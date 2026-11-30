@@ -1,8 +1,8 @@
 {
   "name": "warren",
   "productName": "Warren",
-  "version": "0.3.4",
-  "description": "Agent-first isolated browser environments — one burrow per identity, one egress per burrow",
+  "version": "0.3.5",
+  "description": "Agent-first isolated browser environments \u2014 one burrow per identity, one egress per burrow",
   "license": "MIT",
   "homepage": "https://github.com/saywhy-dev/warren",
   "repository": {
