@@ -28,15 +28,34 @@ export function formatHardStopMessage(error, meta = {}) {
   return lines.join('\n');
 }
 
-export function createOutputBuffer() {
+export function createOutputBuffer(options = {}) {
   const chunks = [];
   let hardStop = null;
   let flushed = false;
+  const onWriteStdout = typeof options.onWriteStdout === 'function' ? options.onWriteStdout : null;
+  const onWriteStderr = typeof options.onWriteStderr === 'function' ? options.onWriteStderr : null;
 
   return {
     push(chunk) {
       if (hardStop !== null) return;
       chunks.push(String(chunk));
+    },
+    /** exec 命令通过它收集脚本日志；显式给了 onWriteStdout 时直写（流式输出）。 */
+    writeStdout(chunk) {
+      if (onWriteStdout) {
+        onWriteStdout(String(chunk));
+        return;
+      }
+      if (hardStop !== null) return;
+      chunks.push(String(chunk));
+    },
+    /** 告警/错误不属于结果体，有 stderr 通道时直接写出，不混进 stdout 结果。 */
+    writeStderr(chunk) {
+      if (onWriteStderr) onWriteStderr(String(chunk));
+    },
+    /** 硬中止后丢弃前序半成功输出，只保留权威中止说明。 */
+    discard() {
+      chunks.length = 0;
     },
     markHardStop(error, meta = {}) {
       if (hardStop === null) {

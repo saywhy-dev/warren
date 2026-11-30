@@ -259,3 +259,31 @@ test('CLI 单步 click 默认启用 includeDelta 并以紧凑文本输出，--no
   assert.match(outLines[0] ?? '', /✓ click @5 -> no change/);
   assert.match(outLines[1] ?? '', /✓ click @5$/);
 });
+
+test('createOutputBuffer 提供 exec 依赖的 writeStdout/writeStderr/discard 接口', () => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const buf = createOutputBuffer({
+    hardStopOnly: true,
+    onWriteStdout: (text: string) => out.push(text),
+    onWriteStderr: (text: string) => err.push(text),
+  });
+
+  // exec 用它们输出 emitResult 与脚本 console 日志
+  buf.writeStdout('result line\n');
+  buf.writeStderr('warn line\n');
+  assert.deepEqual(out, ['result line\n']);
+  assert.deepEqual(err, ['warn line\n']);
+
+  // 没有 stderr 通道时 writeStderr 不应抛错，也不该污染 stdout
+  const quiet = createOutputBuffer();
+  quiet.writeStdout('collected\n');
+  quiet.writeStderr('dropped\n');
+  assert.equal(quiet.render(), 'collected\n');
+
+  // 硬中止后 discard 丢弃前序输出，只留权威说明
+  quiet.markHardStop({ code: 'CONTROL_REVOKED', message: '人工已接管环境' });
+  quiet.discard();
+  assert.match(quiet.render(), /\[HARD-STOP\] CONTROL_REVOKED/);
+  assert.doesNotMatch(quiet.render(), /collected/);
+});
