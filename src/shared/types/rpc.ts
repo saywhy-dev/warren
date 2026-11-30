@@ -17,7 +17,7 @@ import type {
   PluginSignal,
   PluginSkillDocument,
 } from './plugin.ts';
-import type { AgentSkillStatus, AppSettings, SystemDiagnosticsReport } from './settings.ts';
+import type { AgentSkillStatus, AppSettings, AppUpdateStatus, SystemDiagnosticsReport } from './settings.ts';
 import type { MemorySnapshot } from './memory.ts';
 import type {
   BrowserShortcut,
@@ -214,6 +214,9 @@ export interface EnvApi {
   /** 回收空闲隐藏状态的预热浮层（Overlay / Popover），下次触发时按需重建。 */
   reclaimShellSurfaces(): Promise<{ reclaimed: number }>;
   openDataDir(): Promise<{ opened: boolean }>;
+  appUpdateStatus(): Promise<AppUpdateStatus>;
+  appCheckUpdate(): Promise<AppUpdateStatus>;
+  appDownloadUpdate(): Promise<AppUpdateStatus>;
   /** 自带 Skill 在各个 agent 目录里的安装状态（见 src/main/agent-integration.ts）。 */
   agentSkills(): Promise<AgentSkillStatus[]>;
   /** 把自带 Skill（含已启用插件 Skill）装进指定的 agent 目录。返回落盘路径。 */
@@ -227,6 +230,8 @@ export interface EnvApi {
   pluginGrant(id: string, permissions: string[]): Promise<InstalledPlugin>;
   pluginInstall(source?: string): Promise<{ cancelled: boolean; plugin?: InstalledPlugin }>;
   pluginReload(id: string): Promise<InstalledPlugin>;
+  pluginCheckUpdates(): Promise<InstalledPlugin[]>;
+  pluginUpdate(id: string): Promise<InstalledPlugin>;
   pluginLogs(id: string, limit?: number): Promise<PluginLogEntry[]>;
   pluginConfigSet(id: string, key: string, value: string): Promise<InstalledPlugin>;
   pluginSetSkillExposed(id: string, exposed: boolean): Promise<InstalledPlugin>;

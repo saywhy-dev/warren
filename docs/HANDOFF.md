@@ -192,6 +192,13 @@ tests/                   node:test 单元测试 + Vitest tests/ui/ 无头 UI 套
 
 ## 6. 当前状态（实测过的，不是"应该能跑"）
 
+### 应用与插件更新检查（2026-11-30）
+
+- **应用**：打包版按 `updateInterval` 查 `saywhy-dev/warren` 的 GitHub latest release，只认 darwin-arm64 zip。下载到 `WARREN_HOME/updates/`，SHA256 对不上就丢掉。不在进程还活着时替换 `/Applications/Warren.app`。
+- **插件**：按安装记录里的 `path:` / `npm:` / `git:` 只读比较版本。git 没有钉死 tag 或 commit 时不报更新。卡片上的「更新」仍走原来的 `plugin.update`（失败回滚，sandbox 升 host 继续强制停用）。
+- **手动**：设置「通用与外观」有「检查更新」和间隔（关闭 / 6 小时 / 每天 / 每周）。开发态不自动检查。
+- 设置键 `updateInterval` 存在 `app_settings`。默认 `24h`。
+
 ### 原生 tooltip 层（2026-11-28）
 
 - **问题**：主窗 DOM 永远在原生网页视图之下，侧栏/地址栏的 tooltip 越界到网页区域就被盖住（实测 40px 的轨道图标，tooltip 只露出 14px）。

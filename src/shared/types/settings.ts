@@ -20,6 +20,9 @@ export type PluginPolicy = 'ask' | 'auto';
 
 export type ThemePreference = 'dark' | 'light' | 'system';
 
+/** 自动检查更新的间隔。`off` 只保留手动检查。 */
+export type UpdateInterval = 'off' | '6h' | '24h' | '7d';
+
 /**
  * 应用级设置。
  *
@@ -56,6 +59,8 @@ export interface AppSettings {
   pinnedEnvIds?: string[];
   leaseTtlMs?: number;
   showControlPill?: boolean;
+  /** 应用与插件共用的自动检查间隔。 */
+  updateInterval?: UpdateInterval;
 }
 
 export interface SystemDiagnosticCheck {
@@ -73,6 +78,24 @@ export interface SystemDiagnosticsReport {
   platform: string;
   dataDir: string;
   checks: SystemDiagnosticCheck[];
+}
+
+export interface AppReleaseInfo {
+  version: string;
+  tag: string;
+  zipName: string;
+  zipUrl: string;
+  sha256?: string;
+}
+
+/** 应用更新检查的当前结果。下载只落到 WARREN_HOME/updates，不替换正在运行的应用。 */
+export interface AppUpdateStatus {
+  currentVersion: string;
+  checkedAt?: string;
+  latest?: AppReleaseInfo;
+  available: boolean;
+  downloaded?: { path: string; bytes: number };
+  error?: string;
 }
 
 /** 自带 Skill 在一个 agent 目录里的状态。跨 IPC 边界，所以放这里。 */

@@ -36,6 +36,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   pinnedEnvIds: [],
   leaseTtlMs: 60_000,
   showControlPill: true,
+  updateInterval: '24h',
 };
 
 let state: PluginStoreSnapshot = {

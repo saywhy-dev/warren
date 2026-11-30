@@ -28,6 +28,8 @@ import { registerPluginProtocol } from './plugin-protocol.ts';
 import { PluginHost } from './plugins/host';
 import { RpcServer } from './rpc';
 import { Store } from './store';
+import { AppUpdate } from './updates/app-update.ts';
+import { UPDATE_INTERVALS_MS } from './updates/compare.ts';
 import { WindowLayerManager } from './ui/layer-manager.ts';
 import { OverlayHost } from './ui/overlay-host.ts';
 import { PopoverHost } from './ui/popover-host.ts';
@@ -133,6 +135,8 @@ let overlayHost: OverlayHost | undefined;
 let popoverHost: PopoverHost | undefined;
 let tooltipHost: TooltipHost | undefined;
 let memoryMonitor: MemoryMonitor | undefined;
+let appUpdate: AppUpdate | undefined;
+let updateTimer: ReturnType<typeof setTimeout> | undefined;
 let tray: Tray | undefined;
 let quitting = false;
 let suspensionBlocker: number | undefined;
@@ -527,6 +531,7 @@ app.whenReady().then(async () => {
     getManager: () => manager,
     getPlugins: () => plugins,
     getMemoryMonitor: () => memoryMonitor,
+    getAppUpdate: () => appUpdate,
     store,
     homeDir: paths.home,
     coreDir,
@@ -551,6 +556,27 @@ app.whenReady().then(async () => {
 
   store.record(makeEvent('core.ready', `core ready on pid ${process.pid}`));
   scheduleSkillSync();
+
+  appUpdate = new AppUpdate({
+    currentVersion: app.getVersion(),
+    updatesDir: path.join(paths.home, 'updates'),
+  });
+  const scheduleUpdateChecks = (): void => {
+    if (updateTimer) clearTimeout(updateTimer);
+    const interval = UPDATE_INTERVALS_MS[store.appSettings().updateInterval ?? '24h'];
+    if (!app.isPackaged || interval <= 0) return;
+    updateTimer = setTimeout(() => {
+      void appUpdate?.check().catch(() => undefined);
+      void plugins?.checkUpdates().catch(() => undefined);
+      scheduleUpdateChecks();
+    }, interval);
+    updateTimer.unref();
+  };
+  scheduleUpdateChecks();
+  if (app.isPackaged && (store.appSettings().updateInterval ?? '24h') !== 'off') {
+    void appUpdate.check().catch(() => undefined);
+    void plugins.checkUpdates().catch(() => undefined);
+  }
 
   // 第二阶段：后台有界并发激活已启用插件，期间任何 plugin:rpc / run 均通过 waitReady 透明衔接
   void plugins

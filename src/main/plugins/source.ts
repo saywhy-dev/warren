@@ -92,6 +92,10 @@ export function buildToolEnv(executable: string, baseEnv: NodeJS.ProcessEnv = pr
   };
 }
 
+export async function runPublished(file: string, args: string[], cwd?: string): Promise<string> {
+  return run(file, args, cwd);
+}
+
 async function run(file: string, args: string[], cwd?: string): Promise<string> {
   const executable = resolveTool(file);
   try {

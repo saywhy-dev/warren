@@ -14,6 +14,7 @@ import {
   SettingsSection,
 } from '@/components/ui/item-group';
 import { Switch } from '@/components/ui/switch';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useResolvedTheme } from '@/lib/theme';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
@@ -29,7 +30,14 @@ import {
   type SkinColorOverrides,
   type SkinColorPalette,
 } from '@shared/skin';
-import type { ThemePreference } from '@shared/types';
+import type { AppUpdateStatus, ThemePreference, UpdateInterval } from '@shared/types';
+
+const UPDATE_INTERVALS: Array<{ value: UpdateInterval; label: string }> = [
+  { value: 'off', label: '关闭自动检查' },
+  { value: '6h', label: '每 6 小时' },
+  { value: '24h', label: '每天' },
+  { value: '7d', label: '每周' },
+];
 
 const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; hint: string }> = [
   { value: 'dark', label: '深色', hint: '低噪中性暗色工作台（默认）' },
@@ -125,6 +133,9 @@ export function GeneralPanel() {
   const [savingKey, setSavingKey] = useState<string>();
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [jsonDraft, setJsonDraft] = useState('');
+  const [update, setUpdate] = useState<AppUpdateStatus>();
+  const [checking, setChecking] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   const activeSkinId = settings.skin ?? DEFAULT_SKIN_ID;
   const activeSkinDef = resolveSkinDefinition(activeSkinId);
@@ -161,6 +172,32 @@ export function GeneralPanel() {
       });
     } finally {
       setSavingKey(undefined);
+    }
+  };
+
+  const checkUpdate = async () => {
+    setChecking(true);
+    try {
+      setUpdate(await window.envApi.appCheckUpdate());
+      await window.envApi.pluginCheckUpdates();
+    } catch (error) {
+      toast.error('检查更新失败', { description: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const downloadUpdate = async () => {
+    setDownloading(true);
+    try {
+      const next = await window.envApi.appDownloadUpdate();
+      setUpdate(next);
+      if (next.downloaded) toast.success('安装包已下载并校验', { description: next.downloaded.path });
+      else if (next.error) toast.error('下载更新失败', { description: next.error });
+    } catch (error) {
+      toast.error('下载更新失败', { description: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -418,6 +455,72 @@ export function GeneralPanel() {
                 disabled={savingKey === 'pageBorderRadius'}
                 onCheckedChange={(checked) => void patch('pageBorderRadius', { pageBorderRadius: checked })}
               />
+            </ItemActions>
+          </Item>
+        </ItemGroup>
+      </SettingsSection>
+
+      <SettingsSection
+        title="更新"
+        description="应用查 GitHub Release，插件查各自的安装源。下载只保存到数据目录，不在运行时替换自己。"
+        actions={
+          <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkUpdate()}>
+            <Icon name="Refresh" /> {checking ? '检查中…' : '检查更新'}
+          </Button>
+        }
+      >
+        <ItemGroup>
+          <Item>
+            <ItemContent>
+              <ItemTitle>自动检查</ItemTitle>
+              <ItemDescription>关闭后只在你点「检查更新」时查询。开发态不自动检查。</ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Select
+                value={settings.updateInterval ?? '24h'}
+                onValueChange={(value) => void patch('updateInterval', { updateInterval: value as UpdateInterval })}
+              >
+                <SelectTrigger className="w-36">
+                  <SelectValue>
+                    {(value) => UPDATE_INTERVALS.find((item) => item.value === value)?.label ?? '每天'}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {UPDATE_INTERVALS.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </ItemActions>
+          </Item>
+          <Item>
+            <ItemContent>
+              <ItemTitle>Warren {update?.currentVersion ?? '—'}</ItemTitle>
+              <ItemDescription>
+                {update?.error
+                  ? update.error
+                  : update?.available
+                    ? `可更新到 ${update.latest?.version}`
+                    : update?.checkedAt
+                      ? '已是最新'
+                      : '还没有检查'}
+              </ItemDescription>
+              {update?.downloaded && (
+                <ItemDescription className="truncate font-mono">已下载 {update.downloaded.path}</ItemDescription>
+              )}
+            </ItemContent>
+            <ItemActions>
+              {update?.available && (
+                <Button
+                  size="sm"
+                  disabled={downloading || !update.latest?.sha256}
+                  onClick={() => void downloadUpdate()}
+                >
+                  {downloading ? '下载中…' : update.downloaded ? '重新下载' : '下载'}
+                </Button>
+              )}
             </ItemActions>
           </Item>
         </ItemGroup>

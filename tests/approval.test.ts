@@ -65,6 +65,7 @@ test('扩展设置键支持读写归一化且数值被边界夹紧', () => {
     idleHibernateMinutes: '-5',
     leaseTtlMs: '5000',
     showControlPill: '0',
+    updateInterval: 'never',
   });
   assert.equal(parsed.theme, 'light');
   assert.equal(parsed.compactTopbar, true);
@@ -77,4 +78,6 @@ test('扩展设置键支持读写归一化且数值被边界夹紧', () => {
   assert.equal(parsed.idleHibernateMinutes, 0);
   assert.equal(parsed.leaseTtlMs, 30_000);
   assert.equal(parsed.showControlPill, false);
+  assert.equal(parsed.updateInterval, '24h');
+  assert.equal(toAppSettings({ updateInterval: 'off' }).updateInterval, 'off');
 });

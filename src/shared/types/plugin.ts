@@ -139,6 +139,8 @@ export interface InstalledPlugin {
   source: string;
   /** 实际解析结果：版本号 / commit / 绝对路径 */
   resolved: string;
+  /** 安装源上比已装版本更新的版本。没有就是还没查到，或来源不是可比较的版本。 */
+  updateAvailable?: { version: string; resolved: string };
 }
 
 export interface PluginLogEntry {

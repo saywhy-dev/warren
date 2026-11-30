@@ -19,6 +19,7 @@ import type {
   ThemePreference,
   ViewportPresetId,
 } from '../../shared/types';
+import { isUpdateInterval } from '../updates/compare.ts';
 
 export const DEFAULT_APP_SETTINGS: Required<AppSettings> = {
   controlPolicy: 'ask',
@@ -42,6 +43,7 @@ export const DEFAULT_APP_SETTINGS: Required<AppSettings> = {
   pinnedEnvIds: [],
   leaseTtlMs: 60_000,
   showControlPill: true,
+  updateInterval: '24h',
 };
 
 const CONTROL_POLICIES: readonly ControlPolicy[] = ['ask', 'agent-created', 'auto'];
@@ -135,6 +137,7 @@ export function toAppSettings(raw: Record<string, string | undefined>): AppSetti
     pinnedEnvIds: stringListPref(raw.pinnedEnvIds),
     leaseTtlMs: intPref(raw.leaseTtlMs, DEFAULT_APP_SETTINGS.leaseTtlMs, 30_000, 600_000),
     showControlPill: boolPref(raw.showControlPill, DEFAULT_APP_SETTINGS.showControlPill),
+    updateInterval: isUpdateInterval(raw.updateInterval) ? raw.updateInterval : DEFAULT_APP_SETTINGS.updateInterval,
   };
 }
 

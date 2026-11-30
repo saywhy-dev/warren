@@ -29,6 +29,7 @@ import { makeEvent } from './domain/environment.ts';
 import type { EnvironmentManager } from './environments.ts';
 import type { MemoryMonitor } from './memory-monitor.ts';
 import type { PluginHost } from './plugins/host.ts';
+import type { AppUpdate } from './updates/app-update.ts';
 import { RUNTIME_FILE, SOCKET_PATH } from './rpc.ts';
 import type { Store } from './store.ts';
 import { collectSystemDiagnostics } from './system-doctor.ts';
@@ -45,6 +46,7 @@ export interface IpcRoutesDeps {
   getManager: () => EnvironmentManager;
   getPlugins: () => PluginHost;
   getMemoryMonitor?: () => MemoryMonitor | undefined;
+  getAppUpdate?: () => AppUpdate | undefined;
   store: Store;
   homeDir: string;
   coreDir: string;
@@ -356,6 +358,25 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   };
 
   handleShell('plugin:list', () => deps.getPlugins().list());
+  handle('plugin:checkUpdates', async () => {
+    await deps.getPlugins().checkUpdates();
+    deps.broadcastPluginChanged('plugins');
+    return deps.getPlugins().list();
+  });
+  handle('plugin:update', (id: string) => pluginsChanged(() => deps.getPlugins().update(id)));
+  handle('app:updateStatus', () => deps.getAppUpdate?.()?.status() ?? { currentVersion: '0.0.0', available: false });
+  handle(
+    'app:checkUpdate',
+    () =>
+      deps.getAppUpdate?.()?.check() ??
+      Promise.resolve({ currentVersion: '0.0.0', available: false, error: '更新检查还没初始化' }),
+  );
+  handle(
+    'app:downloadUpdate',
+    () =>
+      deps.getAppUpdate?.()?.download() ??
+      Promise.resolve({ currentVersion: '0.0.0', available: false, error: '更新检查还没初始化' }),
+  );
   handle('plugin:enable', (id: string) => pluginsChanged(() => deps.getPlugins().enable(id)));
   handle('plugin:disable', (id: string) => pluginsChanged(() => deps.getPlugins().disable(id)));
   handle('plugin:uninstall', (id: string) => pluginsChanged(() => deps.getPlugins().uninstall(id)));

@@ -13,6 +13,8 @@ import { PluginInvoker, type RunResult } from './invoker.ts';
 import { PluginLifecycle } from './lifecycle.ts';
 import type { Permission } from '../../shared/permissions.ts';
 import { loadPluginState, savePluginState, type PluginState } from './registry.ts';
+import { probePluginSource, type ProbeCommand } from '../updates/probe.ts';
+import type { PluginUpdateCandidate } from '../updates/compare.ts';
 import type { PluginSkillEntry } from '../skills/composer.ts';
 import type {
   InstalledPlugin,
@@ -35,6 +37,8 @@ export class PluginHost {
   #lifecycle: PluginLifecycle;
   #installer: PluginInstaller;
   #invoker: PluginInvoker;
+  #updates = new Map<string, PluginUpdateCandidate>();
+  #checking?: Promise<void>;
 
   constructor(options: {
     root: string;
@@ -142,7 +146,37 @@ export class PluginHost {
   }
 
   async list(): Promise<InstalledPlugin[]> {
-    return this.#installer.list();
+    const items = await this.#installer.list();
+    return items.map((item) => {
+      const update = this.#updates.get(item.id);
+      return update ? { ...item, updateAvailable: update } : item;
+    });
+  }
+
+  /** 只读比较安装源上的版本。失败的来源留空，不下载、不安装。 */
+  async checkUpdates(run?: ProbeCommand): Promise<void> {
+    if (this.#checking) return this.#checking;
+    this.#checking = this.#checkUpdates(run).finally(() => {
+      this.#checking = undefined;
+    });
+    return this.#checking;
+  }
+
+  async #checkUpdates(run?: ProbeCommand): Promise<void> {
+    const probe = run ?? ((file, args, cwd) => import('./source.ts').then((mod) => mod.runPublished(file, args, cwd)));
+    const next = new Map<string, PluginUpdateCandidate>();
+    await Promise.all(
+      Object.entries(this.#state.installs).map(async ([id, install]) => {
+        if (!install.source || !install.version) return;
+        try {
+          const found = await probePluginSource(install.source, install.version, probe);
+          if (found) next.set(id, found);
+        } catch {
+          // 来源暂时不可达，不把上一次的结果保留成过期提醒
+        }
+      }),
+    );
+    this.#updates = next;
   }
 
   /** 安装一个 path / npm / git 包。默认 disabled，必须显式 enable。 */
