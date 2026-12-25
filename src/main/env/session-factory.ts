@@ -18,6 +18,7 @@ import { chromeUserAgent } from '../domain/user-agent.ts';
 import { addExtension, listExtensions, removeExtension } from '../extensions.ts';
 import { NetInterceptor } from '../net/interceptor.ts';
 import { EnvironmentNetOps, type NetInterceptable } from '../net/ops.ts';
+import { fetchRequestInSession, parseProxyCredentials } from './session-net-fetch.ts';
 import { demoPage } from '../demo-page.ts';
 import { newTabPage } from '../newtab.ts';
 import { redactUrl } from '../../shared/redact.ts';
@@ -56,6 +57,7 @@ export class EnvSessionFactory {
   #trustedCas = new Map<string, X509Certificate | undefined>();
   #networkQueues = new Map<string, Promise<unknown>>();
   #lastEffectiveProxy = new Map<string, string | null>();
+  #failedNetworkSync = new Set<string>();
   #netOps: EnvironmentNetOps;
   #telemetry: Telemetry;
 
@@ -69,14 +71,20 @@ export class EnvSessionFactory {
       createInterceptor:
         deps.createInterceptor ??
         ((id, record) =>
-          new NetInterceptor(record, (hit) =>
-            deps.emitBusEvent?.('net.hit', id, {
-              ruleId: hit.ruleId,
-              action: hit.action,
-              method: hit.method,
-              url: redactUrl(hit.url),
-              status: hit.status,
-            }),
+          new NetInterceptor(
+            record,
+            (hit) =>
+              deps.emitBusEvent?.('net.hit', id, {
+                ruleId: hit.ruleId,
+                action: hit.action,
+                method: hit.method,
+                url: redactUrl(hit.url),
+                status: hit.status,
+              }),
+            (ses, request) =>
+              fetchRequestInSession(ses, request, () =>
+                parseProxyCredentials(this.#lastEffectiveProxy.get(id) ?? this.#store.configFor(id)?.proxy),
+              ),
           )),
     });
     // 遥测也落在同一个库上（console / network 摘要）
@@ -153,6 +161,7 @@ export class EnvSessionFactory {
    */
   async openOffscreenReaderPage(id: string): Promise<EphemeralReaderHandle> {
     const ses = this.sessionOf(id);
+    await this.ensureNetworkSynced(id, ses);
     const win = new BrowserWindow({
       show: false,
       width: 1280,
@@ -174,8 +183,9 @@ export class EnvSessionFactory {
       // 某些平台版本忽略 stopPainting
     }
 
-    const load = (url: string, timeoutMs: number): Promise<void> =>
-      new Promise((resolve, reject) => {
+    const load = async (url: string, timeoutMs: number): Promise<void> => {
+      await this.ensureNetworkSynced(id, ses);
+      return new Promise((resolve, reject) => {
         if (win.isDestroyed()) {
           reject(new Error('offscreen reader window already destroyed'));
           return;
@@ -205,6 +215,7 @@ export class EnvSessionFactory {
           if (!/ERR_ABORTED/i.test(msg)) done(err instanceof Error ? err : new Error(msg));
         });
       });
+    };
 
     const client = {
       currentUrl: () => (win.isDestroyed() ? '' : win.webContents.getURL()),
@@ -225,6 +236,22 @@ export class EnvSessionFactory {
     };
   }
 
+  /** 同步 O(1) 判断当前环境 Session 是否已完成代理与 CA 同步且无在途队列/失败脏态。 */
+  isNetworkSynced(id: string): boolean {
+    return !this.#networkQueues.has(id) && this.#lastEffectiveProxy.has(id) && !this.#failedNetworkSync.has(id);
+  }
+
+  /** 确保目标环境 Session 的代理与 CA 同步队列已完成（冷环境或上次同步失败时强制重跑 `syncSessionNetwork`）。 */
+  async ensureNetworkSynced(id: string, ses?: Session): Promise<void> {
+    while (this.#networkQueues.has(id)) {
+      await this.#networkQueues.get(id);
+    }
+    const target = ses ?? this.sessionOf(id);
+    if (!this.#lastEffectiveProxy.has(id) || this.#failedNetworkSync.has(id)) {
+      await this.syncSessionNetwork(id, undefined, target);
+    }
+  }
+
   /** 使用目标环境的隔离 Electron Session 直接发起只读 GET 请求（自动复用环境 Cookie、代理与自定义 CA）。 */
   async fetchInSession(
     id: string,
@@ -239,6 +266,7 @@ export class EnvSessionFactory {
     body: string;
   }> {
     const ses = this.sessionOf(id);
+    await this.ensureNetworkSynced(id, ses);
     const resp = await ses.fetch(url, {
       method: opts.method ?? 'GET',
       headers: opts.headers,
@@ -289,13 +317,8 @@ export class EnvSessionFactory {
     cleanup?: () => Promise<void>;
   }> {
     // 等待在途代理同步队列完成，且对离线（stopped/冷启动 dormant）首次创建 Session 强制先执行 syncSessionNetwork
-    while (this.#networkQueues.has(id)) {
-      await this.#networkQueues.get(id)?.catch(() => undefined);
-    }
     const ses = this.sessionOf(id);
-    if (!this.#lastEffectiveProxy.has(id)) {
-      await this.syncSessionNetwork(id, undefined, ses);
-    }
+    await this.ensureNetworkSynced(id, ses);
     const effectiveProxy = this.#lastEffectiveProxy.get(id);
     if (!effectiveProxy) {
       throw Object.assign(
@@ -312,7 +335,7 @@ export class EnvSessionFactory {
     let proxyCreds: { host: string; port: string; username: string; password: string } | undefined;
     try {
       const parsed = new URL(effectiveProxy);
-      if (parsed.username && parsed.password) {
+      if (parsed.username || parsed.password) {
         proxyCreds = {
           host: normalizeHost(parsed.hostname),
           port: parsed.port,
@@ -562,34 +585,50 @@ export class EnvSessionFactory {
       .then(async () => {
         const latest = this.#store.configFor(id);
         if (!latest) return undefined;
-        // 复验代理配置：存量非法代理必须显式抛错阻断，绝不静默降级直连
-        const validatedProxy = latest.proxy === undefined ? null : validateProxyUrl(latest.proxy);
-        const hadPrev = this.#lastEffectiveProxy.has(id);
-        const prevProxy = this.#lastEffectiveProxy.get(id) ?? null;
-        await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
-        this.#lastEffectiveProxy.set(id, validatedProxy);
+        try {
+          // 复验代理配置：存量非法代理必须显式抛错阻断，绝不静默降级直连
+          const validatedProxy = latest.proxy === undefined ? null : validateProxyUrl(latest.proxy);
+          const hadPrev = this.#lastEffectiveProxy.has(id);
+          const prevProxy = this.#lastEffectiveProxy.get(id) ?? null;
+          await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
+          this.#lastEffectiveProxy.set(id, validatedProxy);
+          this.#failedNetworkSync.delete(id);
 
-        const proxyChanged = hadPrev && prevProxy !== validatedProxy;
-        if (proxyChanged) {
-          const activeDownload = Boolean(this.#hasActiveDownload?.(id));
-          if (options?.forceCloseConnections || !activeDownload) {
-            const closeFn = (ses as Session & { closeAllConnections?: () => Promise<void> }).closeAllConnections;
-            if (typeof closeFn === 'function') {
-              await closeFn.call(ses).catch(() => undefined);
+          const proxyChanged = hadPrev && prevProxy !== validatedProxy;
+          if (proxyChanged) {
+            const activeDownload = Boolean(this.#hasActiveDownload?.(id));
+            if (options?.forceCloseConnections || !activeDownload) {
+              const closeFn = (ses as Session & { closeAllConnections?: () => Promise<void> }).closeAllConnections;
+              if (typeof closeFn === 'function') {
+                await closeFn.call(ses).catch(() => undefined);
+              }
+            } else {
+              this.#store.record(
+                makeEvent(
+                  'environment.proxyCloseDeferred',
+                  `环境 ${id} 代理已变更，但存在活跃下载，已跳过中断现有连接`,
+                  'system',
+                  id,
+                ),
+              );
             }
-          } else {
-            this.#store.record(
-              makeEvent(
-                'environment.proxyCloseDeferred',
-                `环境 ${id} 代理已变更，但存在活跃下载，已跳过中断现有连接`,
-                'system',
-                id,
-              ),
-            );
           }
+          // 证书钩子要早于第一次导航：结果会被网络服务缓存，晚装就对已经验过的域名不生效
+          return this.applyTrustedCa(id, ses, latest.trustedCa);
+        } catch (err) {
+          // 同步失败标记为脏态并清除缓存代理；若环境配置了非空代理则尽力挂死代理黑洞物理阻断直连逃逸
+          this.#lastEffectiveProxy.delete(id);
+          this.#failedNetworkSync.add(id);
+          if (typeof latest.proxy === 'string' && latest.proxy.trim() !== '') {
+            await ses.setProxy({ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:1' }).catch((blackholeErr) => {
+              console.warn(
+                `[session-factory] 环境 ${id} 挂接黑洞代理失败:`,
+                blackholeErr instanceof Error ? blackholeErr.message : String(blackholeErr),
+              );
+            });
+          }
+          throw err;
         }
-        // 证书钩子要早于第一次导航：结果会被网络服务缓存，晚装就对已经验过的域名不生效
-        return this.applyTrustedCa(id, ses, latest.trustedCa);
       });
     this.#networkQueues.set(id, task);
     try {

@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import hostPlugin from '../plugins/whistle/host.mjs';
 import {
   compose,
+  exportData,
   harEntry,
   normalizeTrafficEntry,
   restoreRedactedJsonFields,
@@ -147,4 +150,47 @@ test('whistle host.mjs：compose 走 Agent 强制脱敏、长耗时命令声明 
   // reload / update 路径直接返回，不会尝试调 w2 stop
   await (hostPlugin.dispose as (ctx?: unknown) => Promise<void>)({ reason: 'reload', host: makeMockHost([]) });
   await (hostPlugin.dispose as (ctx?: unknown) => Promise<void>)({ reason: 'update', host: makeMockHost([]) });
+});
+
+void test('exportData：type=fiddler 正确导出为 .saz 后缀并校验导出文件非空', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'warren-whistle-fiddler-'));
+  let receivedExportType = '';
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      if (req.url === '/cgi-bin/status') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ name: 'whistle', version: '2.10.15', storage: 'fiddler-test' }));
+        return;
+      }
+      if (req.url === '/cgi-bin/sessions/export') {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        receivedExportType = form.get('exportFileType') ?? '';
+        res.writeHead(200, { 'content-type': 'application/octet-stream' });
+        res.end(Buffer.from('PK\x03\x04saz-stub'));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    })();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  try {
+    const out = await exportData(makeMockHost([{ storage: 'fiddler-test', port: addr.port }]), {
+      storage: 'fiddler-test',
+      type: 'fiddler',
+      directory: dir,
+      sessions: JSON.stringify([{ url: 'https://example.test/api', req: { method: 'GET' }, res: { statusCode: 200 } }]),
+    });
+    assert.equal(receivedExportType, 'fiddler');
+    assert.ok(out.file.endsWith('.saz'), `期望 .saz 后缀，实际 ${out.file}`);
+    assert.ok(out.bytes > 0);
+    assert.equal((await readFile(out.file)).subarray(0, 4).toString('latin1'), 'PK\x03\x04');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
 });

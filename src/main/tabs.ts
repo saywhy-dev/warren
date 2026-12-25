@@ -5,6 +5,7 @@ import { TabList, closeAgentOnlySet, closeSet } from './domain/tabs.ts';
 import { tabReclaimDecision } from './domain/reclaim-policy.ts';
 import { leafSignedByCa } from './domain/trusted-ca.ts';
 import { browserShortcut } from './browser-shortcuts.ts';
+import { loadUrlAfterNetworkSync } from './env/wake-sync.ts';
 import type { BrowserController } from './browser/controller.ts';
 import type { BackgroundHostLike } from './ui/background-host.ts';
 import type { WindowLayerManager } from './ui/layer-manager.ts';
@@ -93,8 +94,9 @@ interface TabOptions {
   url?: string;
   /** 初始主框架文档代际版本（默认 1；从休眠重建时延续单调递增）。 */
   documentVersion?: number;
-  /** 初始编辑代际序号（默认 0；从休眠重建时延续单调递增）。 */
-  editSeq?: number;
+  editSeq?: number; /** 初始编辑代际序号（默认 0；从休眠重建时延续单调递增）。 */
+  deferLoad?: boolean; /** 仅创建视图暂缓首跳导航（供唤醒期等待代理同步屏障完成）。 */
+  ensureNetworkSynced?: () => Promise<void>; /** 导航前网络同步屏障（失败 fail-closed）。 */
 }
 
 /**
@@ -112,6 +114,7 @@ export class Tab {
   #documentVersion: number;
   #editDirtiness: EditDirtiness = 'clean';
   #editSeq: number;
+  #ensureNetworkSynced?: () => Promise<void>;
 
   constructor(id: string, options: TabOptions) {
     this.id = id;
@@ -120,17 +123,12 @@ export class Tab {
     this.openedBy = options.openedBy;
     this.#documentVersion = options.documentVersion ?? 1;
     this.#editSeq = options.editSeq ?? 0;
-    // 传了 guest 就必须复用；自己新建会阻塞 opener 的同步 window.open
-    // （见 docs/TAB-MODULE-PLAN.md §10 坑 2/3）
+    this.#ensureNetworkSynced = options.ensureNetworkSynced;
     const WebContentsViewCtor = electron.WebContentsView;
     this.view = options.webContents
       ? new WebContentsViewCtor({ webContents: options.webContents })
       : new WebContentsViewCtor({
-          webPreferences: {
-            ...VIEW_PREFERENCES,
-            ...options.webPreferences,
-            session: options.session,
-          },
+          webPreferences: { ...VIEW_PREFERENCES, ...options.webPreferences, session: options.session },
         });
     this.#wireCertificateTrust(options.trustedCa);
   }
@@ -253,11 +251,7 @@ export class Tab {
     const safeUrl = validateNavigationUrl(url, { allowViewSource: true });
     const wc = this.webContents;
     if (!wc || wc.isDestroyed()) return;
-    wc.loadURL(safeUrl).catch((error: Error) => {
-      // 导航失败页面自己会显示错误页，不打断流程 —— 但**必须留痕**：
-      // 静默失败最难查（内置页 / 插件页加载不了时表现就是「标签一片空白」）。
-      console.error('[tab] loadURL failed', safeUrl, error.message);
-    });
+    loadUrlAfterNetworkSync(safeUrl, this.#ensureNetworkSynced, () => wc.loadURL(safeUrl));
   }
 
   destroy(): void {
@@ -282,6 +276,7 @@ export interface TabManagerOptions {
   isViewportReady?: () => boolean;
   session: Session;
   trustedCa?: X509Certificate | (() => X509Certificate | undefined);
+  ensureNetworkSynced?: () => Promise<void>;
   /** 状态变更通知（已节流）—— 渲染层刷新用 */
   onChanged: () => void;
   /** 挂在窗口里的视图换了（新建/切换/关闭）—— 遮罩与 DevTools 要跟随更新 */
@@ -539,6 +534,7 @@ export class TabManager {
       url: state.url,
       documentVersion: nextVersion,
       editSeq: this.#editSeqs.get(id) ?? 0,
+      ensureNetworkSynced: this.#options.ensureNetworkSynced,
     });
     this.#tabs.set(id, tab);
     this.#wire(tab);
@@ -810,6 +806,7 @@ export class TabManager {
       webPreferences: options.webPreferences,
       url: options.url,
       documentVersion: 1,
+      ensureNetworkSynced: this.#options.ensureNetworkSynced,
     });
 
     this.#tabs.set(id, tab);
@@ -822,7 +819,7 @@ export class TabManager {
     if (wc) this.#controllers.set(id, this.#options.createController(id, wc));
 
     // guest 是 Electron 建的、它自己会导航（也才带得上 POST body）；我们自己建的必须手动加载
-    if (!options.webContents && options.url) tab.loadURL(options.url);
+    if (!options.webContents && options.url && !options.deferLoad) tab.loadURL(options.url);
 
     if (this.#list.activeId === id) this.#showActive();
     this.#syncThrottling();
@@ -868,8 +865,11 @@ export class TabManager {
       throw Object.assign(new Error(`TAB_NOT_FOUND: tab not found: ${String(ref)}`), { code: 'TAB_NOT_FOUND' });
     }
     existing.setLoadError(undefined);
-    if (options.hard) wc.reloadIgnoringCache();
-    else wc.reload();
+    loadUrlAfterNetworkSync(existing.state.url, this.#options.ensureNetworkSynced, async () => {
+      if (wc.isDestroyed()) return;
+      if (options.hard) wc.reloadIgnoringCache();
+      else wc.reload();
+    });
     this.#list.update(id, { ...existing.state, loading: true, error: undefined });
     this.#notify();
     return this.item(id);

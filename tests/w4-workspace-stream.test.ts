@@ -226,7 +226,8 @@ describe('F16 WorkspaceStream & client replay reducer', () => {
     assert.equal('thumbnail' in clean, false);
     assert.equal('dataUrl' in clean, false);
     assert.equal('leaseToken' in clean, false);
-    assert.equal(clean.proxy, 'http://user:pass@127.0.0.1:8899');
+    assert.equal(clean.proxy, 'http://127.0.0.1:8899');
+    assert.equal(clean.hasProxyCredentials, true);
     const cleanTabs = clean.tabs as Array<Record<string, unknown>>;
     assert.equal('favicon' in cleanTabs[0]!, false);
   });

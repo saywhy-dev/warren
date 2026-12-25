@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { hasProxyCredentials, stripProxyCredentials } from '../../shared/redact.ts';
 import type {
   AgentSessionState,
   ControlSummary,
@@ -144,7 +145,15 @@ export function sanitizeWorkspaceEnvDto(env: Environment): Environment {
     createdAt: env.createdAt,
     updatedAt: env.updatedAt,
   };
-  if (env.proxy !== undefined) clean.proxy = env.proxy;
+  if (env.proxy !== undefined) {
+    const safeProxy = stripProxyCredentials(env.proxy);
+    if (safeProxy) clean.proxy = safeProxy;
+    if (hasProxyCredentials(env.proxy) || env.hasProxyCredentials) {
+      clean.hasProxyCredentials = true;
+    }
+  } else if (env.hasProxyCredentials) {
+    clean.hasProxyCredentials = true;
+  }
   if (env.approval !== undefined) clean.approval = env.approval;
   if (env.startUrl !== undefined) clean.startUrl = env.startUrl;
   if (env.currentUrl !== undefined) clean.currentUrl = env.currentUrl;

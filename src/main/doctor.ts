@@ -3,6 +3,7 @@
  *
  * 只读，不修环境。每项给出 ok / warn / error + 可执行 hint，便于 agent 先自检再跑用例。
  */
+import { redactProxyUrl } from '../shared/redact.ts';
 import type { EnvironmentManager } from './environments.ts';
 
 export interface DoctorCheck {
@@ -70,7 +71,7 @@ export async function runDoctor(
   checks.push({
     id: 'proxy',
     status: environment.proxy ? 'ok' : 'warn',
-    message: environment.proxy ? `proxy=${environment.proxy}` : '直连（未配置代理）',
+    message: environment.proxy ? `proxy=${redactProxyUrl(environment.proxy)}` : '直连（未配置代理）',
     hint: environment.proxy ? undefined : '如果是测试环境，先 bind Whistle 实例',
   });
 

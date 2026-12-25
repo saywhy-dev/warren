@@ -6,11 +6,11 @@
   "largeFiles": {
     "bin/commands/browser.mjs": 1047,
     "plugins/account-manager/ui/dialogs-page.js": 1285,
-    "plugins/whistle/lib/traffic.mjs": 1035,
+    "plugins/whistle/lib/traffic.mjs": 1034,
     "plugins/whistle/ui/shared.js": 1534,
     "plugins/whistle/ui/traffic-doctor.js": 1188,
     "src/main/env/lease-coordinator.ts": 1487,
-    "src/main/env/lifecycle.ts": 1455,
+    "src/main/env/lifecycle.ts": 1445,
     "src/main/env/view-coordinator.ts": 2095,
     "src/main/environments.ts": 1231,
     "src/main/plugins/host.ts": 1024,
@@ -67,7 +67,7 @@
     "src/main/updates/app-update.ts::#downloadStream": 66,
     "src/renderer/app/App.tsx::App": 83,
     "src/renderer/app/overlay-command-bar.tsx::<anon:CommandBarCard>": 36,
-    "src/renderer/app/overlay-dialogs.tsx::CreateEnvCard": 47,
+    "src/renderer/app/overlay-dialogs.tsx::CreateEnvCard": 46,
     "src/renderer/components/ui/surface-tab.tsx::SurfaceTab": 42,
     "src/renderer/components/ui/tab-shape.tsx::place": 40,
     "src/renderer/features/environments/environment-fleet-wall.tsx::renderPreviewCard": 79,
@@ -188,21 +188,21 @@
     "src/shared/validation.ts": 1
   },
   "expectedCleanupByReason": {
-    "already-closed": 2,
+    "already-closed": 3,
     "already-destroyed": 6,
     "enoent": 2,
     "sqlite-no-active-tx": 1,
-    "stream-aborted": 2
+    "stream-aborted": 5
   },
   "escapes": {
     "asAny": 0,
     "colonAny": 0,
     "tsIgnore": 0,
-    "tsExpectError": 1,
+    "tsExpectError": 0,
     "asNever": 12,
     "lintDisable": 13
   },
-  "tsExpectErrorAllowlist": ["plugins/whistle/lib/traffic.mjs"],
+  "tsExpectErrorAllowlist": [],
   "typeAwareRatchet": {
     "typescript/await-thenable": 3,
     "typescript/no-base-to-string": 101,

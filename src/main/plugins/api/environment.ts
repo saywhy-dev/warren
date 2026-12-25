@@ -1,6 +1,7 @@
 /**
  * 插件环境域 host API。
  */
+import { redactEnvironmentProxy } from '../../../shared/redact.ts';
 import type { Environment } from '../../../shared/types.ts';
 import { validateProxyUrl } from '../../../shared/validation.ts';
 import type { CapabilitySpec } from './types.ts';
@@ -12,7 +13,7 @@ import type { CapabilitySpec } from './types.ts';
 export type PluginEnvironmentView = Omit<Environment, 'leaseId' | 'leaseExpiresAt'>;
 
 export function toPluginEnvironment(env: Environment): PluginEnvironmentView {
-  const copy = { ...env } as Environment & Record<string, unknown>;
+  const copy = redactEnvironmentProxy({ ...env }) as Environment & Record<string, unknown>;
   delete copy.leaseId;
   delete copy.leaseExpiresAt;
   delete copy.proxyBeforePlugin;

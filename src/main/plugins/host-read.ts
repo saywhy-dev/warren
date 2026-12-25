@@ -5,6 +5,7 @@
  * 不要在 `PLUGIN_HOST_READ_METHODS` 之外偷偷加路径；加一条要同时改 shared 常量和测试。
  */
 import type { Permission } from '../../shared/permissions.ts';
+import { stripProxyCredentials } from '../../shared/redact.ts';
 import type { Environment, HostEnvironmentSummary, PageKey } from '../../shared/types.ts';
 import { isPluginHostReadMethod, type PluginHostReadMethod } from '../../shared/plugin-host-api.ts';
 import { resolveSpaceTarget, type TargetEnvSnapshot } from '../env/target-resolver.ts';
@@ -35,12 +36,13 @@ function hostReadError(code: string, message: string): never {
  * 这些结果会经过 `PluginHost.hostRead` 的 toJson（拒绝 undefined）。
  */
 function toSummary(env: Environment): HostEnvironmentSummary {
+  const safeProxy = stripProxyCredentials(env.proxy);
   return {
     id: env.id,
     name: env.name,
     status: env.status,
     owner: env.owner,
-    ...(env.proxy ? { proxy: env.proxy } : {}),
+    ...(safeProxy ? { proxy: safeProxy } : {}),
     ...(env.groupId ? { groupId: env.groupId } : {}),
     ...(env.currentUrl ? { currentUrl: env.currentUrl } : {}),
     ...(env.title ? { title: env.title } : {}),

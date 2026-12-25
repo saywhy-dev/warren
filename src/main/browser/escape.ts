@@ -98,6 +98,7 @@ export async function evaluate(
 
 export async function fetchPage(ctx: PageContext, url: string, opts: FetchOptions = {}): Promise<FetchResult> {
   if (typeof url !== 'string' || !url) throw richErr('BAD_REQUEST', 'fetch 需要 url');
+  if (ctx.ensureNetworkSynced) await ctx.ensureNetworkSynced();
   const pageUrl = ctx.wc.getURL();
   const credentials = defaultCredentials(pageUrl, url, opts.credentials);
   if (credentials === 'include' && !isSameOrigin(pageUrl, url)) {

@@ -759,8 +759,7 @@ export async function exportData(host, input) {
     formBody.set('exportFilename', filename || '');
     body = formBody.toString();
     contentType = 'application/x-www-form-urlencoded';
-    // @ts-expect-error TODO(v2.1-delta0): fix Fiddler case mismatch bug with regression test
-    suffix = fileType === 'har' ? 'har' : fileType === 'Fiddler' || fileType === 'saz' ? 'saz' : 'txt';
+    suffix = fileType === 'har' ? 'har' : fileType === 'fiddler' || fileType === 'saz' ? 'saz' : 'txt';
   } else {
     fail('BAD_REQUEST', `未知 export type: ${type}`);
   }

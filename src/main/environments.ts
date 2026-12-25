@@ -226,8 +226,10 @@ export class EnvironmentManager {
       monoNow: options.monoNow,
       prepareSession: (id, config) => this.#sessions.prepareSession(id, config),
       prepareWakeSession: (id, config) => this.#sessions.prepareWakeSession(id, config),
-      syncSessionNetwork: (id, config, options) =>
-        this.#sessions.syncSessionNetwork(id, config, undefined, options).then(() => undefined),
+      syncSessionNetwork: async (id, cfg, opts) => {
+        await this.#sessions.syncSessionNetwork(id, cfg, undefined, opts);
+      },
+      ensureNetworkSynced: (id) => this.#sessions.ensureNetworkSynced(id),
       clearStorageData: (id) => this.#sessions.clearStorageData(id),
       dropNet: (id) => this.#sessions.drop(id),
       wireDownloads: (ses, id, pendingFor) =>
@@ -270,12 +272,10 @@ export class EnvironmentManager {
     });
   }
 
-  // ── 视图、标签、窗口与导航 ─────────────────────────────────────────
-
   selectSpace(id: string, space: SpaceId): void {
-    this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:selectSpace' }], () => {
-      this.#views.selectSpace(id, space);
-    });
+    this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:selectSpace' }], () =>
+      this.#views.selectSpace(id, space),
+    );
   }
   select(id: string, space?: SpaceId): void {
     const prev = this.#views.selected;
@@ -914,6 +914,7 @@ export class EnvironmentManager {
     try {
       if (this.isDormant(envId)) {
         this.wake(envId);
+        await this.ensureNetworkSynced(envId);
       } else if (!this.#lifecycle.isRunning(envId)) {
         await this.start(envId);
       }
@@ -1111,30 +1112,28 @@ export class EnvironmentManager {
     }
   }
 
-  /** 在环境独立 Session 下以离屏隐藏并发池读取多条 URL（不干扰当前 Tab）。 */
   readUrlsBatch(id: string, urls: readonly string[], options: BatchReadOptions = {}): Promise<BatchReadResult> {
     return readUrlsConcurrently(urls, options, () => this.#sessions.openOffscreenReaderPage(id));
   }
-
-  /** 在环境独立 Session 下直接发起同环境登录态只读 GET（供 Saved Flow 跨 Tab 后台安全复跑）。 */
   fetchInEnvSession(id: string, url: string, opts: { method?: string; headers?: Record<string, string> } = {}) {
     return this.#sessions.fetchInSession(id, url, opts);
   }
-
-  /** 插件 `host.net.fetch` 受控代理会话请求（PB2 / H5）。 */
+  isNetworkSynced(id: string): boolean {
+    return this.#sessions.isNetworkSynced(id);
+  }
+  ensureNetworkSynced(id: string): Promise<void> {
+    return this.#sessions.ensureNetworkSynced(id);
+  }
   pluginFetchInProxySession(
     id: string,
     request: { url: string; method: string; headers: Record<string, string>; body?: string; signal: AbortSignal },
   ) {
     return this.#sessions.pluginFetchInProxySession(id, request);
   }
-  /** 返回当前接管指定环境 `proxy` 的插件 ID（供 PB2 回环代理归属校验使用，不外泄至前端）。 */
   proxyOwnerOf(id: string): string | undefined {
     return this.#store.configFor(id)?.proxyOwnerPlugin;
   }
-
   // ── 内部装配 ───────────────────────────────────────────────────────
-
   #emitChange = (): void => this.#emitWorkspaceHints(this.#activeWorkspaceHints ?? []);
 
   #emitWorkspaceHints(hints: ReadonlyArray<WorkspaceChangeHint>): void {

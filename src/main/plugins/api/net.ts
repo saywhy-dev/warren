@@ -12,6 +12,7 @@
  */
 import { readFileSync } from 'node:fs';
 import tls from 'node:tls';
+import { redactProxyUrl } from '../../../shared/redact.ts';
 import { currentSignal } from '../call-context.ts';
 import {
   defaultDnsLookup,
@@ -135,7 +136,7 @@ export const netCapabilities: Record<string, CapabilitySpec> = {
             if (proxyInfo.entries.some((entry) => entry.isLoopback && !allowPort(entry.port))) {
               throw Object.assign(
                 new Error(
-                  `PLUGIN_FETCH_PROXY_FORBIDDEN: 禁止插件 ${ctx.deps.pluginId} 借用非本插件归属的回环代理 (${trimmedProxy})`,
+                  `PLUGIN_FETCH_PROXY_FORBIDDEN: 禁止插件 ${ctx.deps.pluginId} 借用非本插件归属的回环代理 (${redactProxyUrl(trimmedProxy) || 'redacted'})`,
                 ),
                 { code: 'PLUGIN_FETCH_PROXY_FORBIDDEN' },
               );

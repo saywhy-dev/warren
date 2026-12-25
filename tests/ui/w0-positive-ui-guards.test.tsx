@@ -140,6 +140,7 @@ describe('W0 正向 UI 守护与可控异步测试桥', () => {
     expect(alert.textContent).toContain('http://');
     expect(nameInput.value).toBe('shop-main');
     expect(proxyInput.value).toBe('127.0.0.1:7890');
+    expect(create).not.toHaveBeenCalled();
     expect(resolveOverlay).not.toHaveBeenCalled();
 
     // 修正代理协议后重试创建成功
@@ -147,7 +148,7 @@ describe('W0 正向 UI 守护与可控异步测试桥', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建' }));
 
     await waitFor(() => {
-      expect(create).toHaveBeenCalledTimes(2);
+      expect(create).toHaveBeenCalledTimes(1);
       expect(resolveOverlay).toHaveBeenCalledTimes(1);
     });
     expect(create).toHaveBeenLastCalledWith(

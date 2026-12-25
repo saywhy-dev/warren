@@ -5,16 +5,30 @@
  * Environment 隔离，不需要全局钩子（R8 实测，见 docs/NET-INTERCEPT-PLAN.md §1）。
  *
  * 两条不能破的线：
- * 1. 透传必须 `net.fetch(request, { bypassCustomProtocolHandlers: true })`。不带这个开关
- *    会递归拦自己（R10 实测）。
+ * 1. 透传必须绑定**当前环境的 `Session`** 且带 `bypassCustomProtocolHandlers: true`：
+ *    绝不能调全局 `electron.net.fetch`（会漂移至 `defaultSession` 造成代理逃逸），不带绕过开关会递归拦自己。
  * 2. **handler 里的异常绝不能抛回 Chromium**：session 一旦被规则全量接管，抛出去的表现是
  *    「页面白屏」，不是报错——最难查的一类。所以透传分支整体 try/catch 兜底 + 记事件。
  */
-import { net, type Session } from 'electron';
+import type { Session } from 'electron';
 import { redactHeaders } from '../../shared/redact.ts';
 import type { HarEntry } from './har.ts';
 import { isActive, isExpired, nextExpiry, normalizeRule, pickRule } from './rules.ts';
 import type { NetHit, NetRule } from '../../shared/types';
+
+export type NetSessionFetch = (session: Session, request: Request) => Promise<Response>;
+
+const defaultSessionFetch: NetSessionFetch = (session, request) =>
+  session.fetch(request, { bypassCustomProtocolHandlers: true });
+
+function isSessionDetachedError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'NET_SESSION_DETACHED'
+  );
+}
 
 /** 命中记录环形缓冲上限。 */
 const MAX_HITS = 200;
@@ -31,6 +45,7 @@ export class NetInterceptor {
   #attached = false;
   #record: (type: string, message: string) => void;
   #onHit?: (hit: NetHit) => void;
+  #sessionFetch: NetSessionFetch;
   /** HAR 录制 / 回放开关（N3 接上）。 */
   #recording = false;
   #replaying = false;
@@ -42,9 +57,14 @@ export class NetInterceptor {
   /** 注册给 session 的 handler 必须每次都是同一个引用，`unhandle` 才对得上。 */
   #handler = (request: Request): Promise<Response> => this.#handle(request);
 
-  constructor(record: (type: string, message: string) => void, onHit?: (hit: NetHit) => void) {
+  constructor(
+    record: (type: string, message: string) => void,
+    onHit?: (hit: NetHit) => void,
+    sessionFetch: NetSessionFetch = defaultSessionFetch,
+  ) {
     this.#record = record;
     this.#onHit = onHit;
+    this.#sessionFetch = sessionFetch;
   }
 
   /**
@@ -237,6 +257,33 @@ export class NetInterceptor {
 
   // ── handler ────────────────────────────────────────────────────────
 
+  async #fetchInSession(request: Request): Promise<Response> {
+    const session = this.#session;
+    if (!session) {
+      throw Object.assign(new Error('环境会话已分离，中止上游转发以防代理逃逸'), {
+        code: 'NET_SESSION_DETACHED',
+      });
+    }
+    return this.#sessionFetch(session, request);
+  }
+
+  #detachedResponse(request: Request, rule?: NetRule, message = '环境会话已分离，中止上游转发以防代理逃逸'): Response {
+    this.#record('net.sessionDetached', `${request.method} ${request.url} ${message}`);
+    this.#push({
+      at: new Date().toISOString(),
+      method: request.method,
+      url: request.url,
+      status: 502,
+      ruleId: rule?.id,
+      action: rule?.action.type ?? 'passthrough',
+      note: message,
+    });
+    return new Response(`warren: ${message}`, {
+      status: 502,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }
+
   async #handle(request: Request): Promise<Response> {
     const rule = pickRule(this.#rules, request.url, request.method);
     if (!rule) return this.#passthrough(request);
@@ -247,6 +294,10 @@ export class NetInterceptor {
       return response;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // Session 已分离（如 delay 等待期间 stop/detach）：单次记错返回 502，严禁二次走 #passthrough 或回退直连
+      if (isSessionDetachedError(error)) {
+        return this.#detachedResponse(request, rule, message);
+      }
       this.#record('net.ruleFailed', `${rule.id} ${rule.action.type} 执行失败：${message}（回退透传）`);
       return this.#passthrough(request, rule, `规则执行失败：${message}`);
     }
@@ -277,10 +328,10 @@ export class NetInterceptor {
         // Headers 自己就是大小写不敏感的单值表，直接 set 覆盖同名头（不用手写合并）
         const headers = new Headers(request.headers);
         for (const [key, value] of Object.entries(action.headers)) headers.set(key, value);
-        return net.fetch(new Request(request, { headers }), { bypassCustomProtocolHandlers: true });
+        return this.#fetchInSession(new Request(request, { headers }));
       }
       case 'setResponseHeaders': {
-        const upstream = await net.fetch(request, { bypassCustomProtocolHandlers: true });
+        const upstream = await this.#fetchInSession(request);
         const headers = new Headers(upstream.headers);
         for (const [key, value] of Object.entries(action.headers)) headers.set(key, value);
         // 包一层 Response 不改流：body 直接透传（V21 验流式 / 5MB）
@@ -293,22 +344,25 @@ export class NetInterceptor {
       }
       case 'delay':
         await new Promise((resolve) => setTimeout(resolve, action.ms));
-        return net.fetch(request, { bypassCustomProtocolHandlers: true });
+        return this.#fetchInSession(request);
       case 'passthrough':
-        // 命中就是「别管它」，走正常网络栈。仍然记一条命中——人能看出这条口子被用过。
-        return net.fetch(request, { bypassCustomProtocolHandlers: true });
+        // 命中就是「别管它」，走当前环境 session 的正常网络栈。仍然记一条命中——人能看出这条口子被用过。
+        return this.#fetchInSession(request);
     }
   }
 
   /** 未命中规则（或规则失败后的回退）的透传。**这里抛异常 = 页面白屏**，所以整体兜底。 */
   async #passthrough(request: Request, rule?: NetRule, note?: string): Promise<Response> {
     try {
-      const response = await net.fetch(request, { bypassCustomProtocolHandlers: true });
+      const response = await this.#fetchInSession(request);
       if (rule) this.#note(rule, request, response, note);
       this.#capture(request, response);
       return response;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (isSessionDetachedError(error)) {
+        return this.#detachedResponse(request, rule, message);
+      }
       this.#record('net.passthroughFailed', `${request.method} ${request.url} 透传失败：${message}`);
       this.#push({
         at: new Date().toISOString(),

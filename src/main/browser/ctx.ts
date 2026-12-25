@@ -117,6 +117,8 @@ export interface PageContext {
   inFlightCount?: () => number;
   /** 当前 tab 最近一次主文档导航失败错误（用于诊断 `chrome-error://` 页）。 */
   lastNavigationError?: () => { url: string; error: string; at: string } | null;
+  /** 环境级网络同步屏障（导航与页面 fetch 前调用，失败 fail-closed）。 */
+  ensureNetworkSynced?: () => Promise<void>;
   /** 当前限定的活动 frameId（空表示全部/主文档）。 */
   activeFrameId?: () => string | undefined;
   record: (type: string, message: string) => void;

@@ -14,6 +14,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { redactProxyUrl } from '../shared/redact.ts';
 import { warrenHome } from './paths.ts';
 import type { EnvironmentManager } from './environments.ts';
 
@@ -95,7 +96,7 @@ export async function captureEvidence(
       id: environment.id,
       name: environment.name,
       status: environment.status,
-      proxy: environment.proxy,
+      proxy: environment.proxy ? redactProxyUrl(environment.proxy) : undefined,
       trustedCa: environment.trustedCa,
       currentUrl: environment.currentUrl,
       title: environment.title,

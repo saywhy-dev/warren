@@ -330,8 +330,22 @@ export async function dispatchRpc(
     trackMgr.beginCommand(targetEnvId);
   }
   try {
-    if (endpoint.wake && targetEnvId && deps.manager.isDormant(targetEnvId)) {
-      deps.manager.wake(targetEnvId);
+    if (endpoint.wake && targetEnvId) {
+      const wasDormant = deps.manager.isDormant(targetEnvId);
+      if (wasDormant) deps.manager.wake(targetEnvId);
+      const syncMgr = deps.manager as {
+        isNetworkSynced?: (id: string) => boolean;
+        ensureNetworkSynced?: (id: string) => Promise<void>;
+      };
+      const status = deps.manager.get?.(targetEnvId)?.status;
+      const alreadySynced = typeof syncMgr.isNetworkSynced === 'function' && syncMgr.isNetworkSynced(targetEnvId);
+      if (
+        typeof syncMgr.ensureNetworkSynced === 'function' &&
+        !alreadySynced &&
+        (wasDormant || status === 'running' || status === 'starting')
+      ) {
+        await syncMgr.ensureNetworkSynced(targetEnvId);
+      }
     }
 
     const ctx = buildContext(deps, method, params, options);

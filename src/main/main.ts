@@ -267,7 +267,7 @@ function resolveProxyCredential(host: string, port?: number): { username: string
       const parsed = new URL(env.proxy);
       if (parsed.hostname !== host) continue;
       if (port && parsed.port && Number(parsed.port) !== port) continue;
-      if (!parsed.username || !parsed.password) continue;
+      if (!parsed.username && !parsed.password) continue;
       return {
         username: decodeURIComponent(parsed.username),
         password: decodeURIComponent(parsed.password),

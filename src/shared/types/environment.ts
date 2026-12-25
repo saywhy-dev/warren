@@ -155,6 +155,8 @@ export interface Environment {
   status: EnvironmentStatus;
   storagePath: string;
   proxy?: string;
+  /** 底层代理配置是否含内嵌账密（对外出口已剥离 `proxy` 凭据，仅供编辑框提示只写不回显）。 */
+  hasProxyCredentials?: boolean;
   /** 这个环境额外信任的 CA（PEM 文件路径）。见 docs/WHISTLE-PLUGIN-PLAN.md §3.3 */
   trustedCa?: string;
   /** 谁建的。审批策略里的「AI 创建的环境自动放行」看它。 */

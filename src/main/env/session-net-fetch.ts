@@ -1,0 +1,31 @@
+/**
+ * Electron 主进程绑定目标 `Session` 的请求转发适配器（薄壳绑定 `electron.net.request`）。
+ */
+import { net, type Session } from 'electron';
+import {
+  fetchRequestInSessionWith,
+  parseProxyCredentials,
+  type NetClientRequestLike,
+  type NetRequestFactory,
+  type ProxyCredentials,
+} from './session-net-fetch-core.ts';
+
+export { parseProxyCredentials, type ProxyCredentials };
+
+const electronNetRequestFactory: NetRequestFactory = (options) =>
+  net.request(
+    options as Electron.ClientRequestConstructorOptions & {
+      credentials?: string;
+      cache?: string;
+      bypassCustomProtocolHandlers?: boolean;
+    },
+  ) as unknown as NetClientRequestLike;
+
+/** 严格绑定指定 `Session` 发起请求，杜绝全局 `net.fetch` 漂移至 `defaultSession`。 */
+export function fetchRequestInSession(
+  ses: Session,
+  request: Request,
+  resolveProxyCreds?: () => ProxyCredentials | undefined,
+): Promise<Response> {
+  return fetchRequestInSessionWith(electronNetRequestFactory, ses, request, resolveProxyCreds);
+}

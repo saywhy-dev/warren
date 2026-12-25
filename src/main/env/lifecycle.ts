@@ -18,6 +18,7 @@ import {
   type ReclaimTrigger,
 } from '../domain/reclaim-policy.ts';
 import { CapacityLedger, type SlotFailureInfo } from './capacity-ledger.ts';
+import { absorbSyncPromiseRejection, flushDeferredWakeLoads, waitForLoad, type DeferredWakeLoad } from './wake-sync.ts';
 import type { Store } from '../store.ts';
 import type { Tab, TabManager } from '../tabs.ts';
 import type {
@@ -35,35 +36,6 @@ import type {
 
 /** 扫描间隔：只是掂一下 lastActive，别太勤。 */
 const DORMANT_SWEEP_MS = 30_000;
-
-/**
- * 等第一个标签加载完。和原来 `controller.navigate()` 的等待语义一致。
- *
- * **只有主框架失败才算加载失败**：iframe 和子资源失败不该让它提前返回。
- * 失败原因记在标签自己的 `state.error` 上（见 `tabs.ts`），环境从激活标签派生。
- */
-function waitForLoad(tab: Tab, timeoutMs: number): Promise<void> {
-  const wc = tab.webContents;
-  if (!wc || wc.isDestroyed() || !wc.isLoading()) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      wc.off('did-stop-loading', onStop);
-      wc.off('did-fail-load', onFail);
-      resolve();
-    };
-    const onStop = () => finish();
-    const onFail = (_event: unknown, _code: number, _desc: string, _url: string, isMainFrame: boolean) => {
-      if (isMainFrame) finish();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    wc.once('did-stop-loading', onStop);
-    wc.on('did-fail-load', onFail);
-  });
-}
 
 export interface EnvironmentSpaces {
   person: TabManager;
@@ -92,6 +64,7 @@ export interface LifecycleDeps {
     config?: EnvironmentConfig,
     options?: { forceCloseConnections?: boolean },
   ) => Promise<void>;
+  ensureNetworkSynced?: (id: string) => Promise<void>;
   clearStorageData: (id: string) => Promise<void>;
   dropNet: (id: string) => void;
   ensureDirectory?: (dir: string) => Promise<void>;
@@ -976,6 +949,8 @@ export class EnvLifecycle {
     this.#recordRuntime(id, 'waking', { fallbackBase: 'dormant', retryable: false });
 
     let ownedSpaces: EnvironmentSpaces | undefined;
+    let syncPromise: Promise<void> | undefined;
+    let syncHandled = false;
     // #waking 保护必须覆盖整个唤醒、#materialize 以及异常回滚结束之后，严禁覆盖原 dormant 标签快照
     this.#waking.add(id);
     try {
@@ -983,14 +958,23 @@ export class EnvLifecycle {
         throw Object.assign(new Error(`环境 ${id} 唤醒代际已失效`), { code: 'WAKE_ABORTED' });
       }
       const { session, trustedCa } = this.#deps.prepareWakeSession(id, config);
-      this.#materialize(id, config, session, trustedCa);
+      syncPromise = this.#deps.ensureNetworkSynced?.(id);
+      const deferredLoads: DeferredWakeLoad[] = [];
+      this.#materialize(id, config, session, trustedCa, syncPromise ? deferredLoads : undefined);
       ownedSpaces = this.#spaces.get(id);
       if (!this.#capacity.promoteToResident(id, runId)) {
         throw Object.assign(new Error(`环境 ${id} 唤醒代际已失效`), { code: 'WAKE_ABORTED' });
       }
+      const isCurrent = () => this.#spaces.get(id) === ownedSpaces;
+      if (syncPromise) {
+        syncHandled = true;
+        const onFail = () => {
+          if (isCurrent()) this.stop(id, 'wake-network-sync-failed');
+        };
+        flushDeferredWakeLoads(id, syncPromise, deferredLoads, isCurrent, (e) => this.#deps.store.record(e), onFail);
+      }
       this.#tabSnapshot.delete(id);
       this.#dormant.delete(id);
-      // 唤醒进入 ready 时强制初始化单调活跃基准
       this.#lastActive.set(id, this.#monoNow());
       this.#recordRuntime(id, 'ready', { retryable: false });
       this.#deps.store.record(makeEvent('env.woken', `${id} 从休眠唤醒`, 'system', id));
@@ -999,22 +983,16 @@ export class EnvLifecycle {
       this.#deps.onChange();
       return true;
     } catch (error) {
+      if (!syncHandled) absorbSyncPromiseRejection(id, syncPromise);
       const message = error instanceof Error ? error.message : String(error);
-      if (ownedSpaces && this.#spaces.get(id) === ownedSpaces) {
+      if (ownedSpaces && this.#spaces.get(id) === ownedSpaces)
         this.#teardownSpaces(id, ownedSpaces, { hibernating: true, skipRememberTabs: true });
-      } else if (this.#activeRunIds.get(id) === runId) {
-        const partial = this.#spaces.get(id);
-        if (partial) this.#teardownSpaces(id, partial, { hibernating: true, skipRememberTabs: true });
+      else if (this.#activeRunIds.get(id) === runId) {
+        const p = this.#spaces.get(id);
+        if (p) this.#teardownSpaces(id, p, { hibernating: true, skipRememberTabs: true });
       }
-      if (this.#activeRunIds.get(id) === runId) {
-        this.#activeRunIds.delete(id);
-      }
-      // 释放槽位时记为 failed + fallbackBase: 'dormant'，保持 #dormant 仍为 true 以允许后续重试唤醒
-      this.#capacity.releaseSlot(id, runId, 'failed', {
-        stage: 'restore',
-        reason: message,
-        fallbackBase: 'dormant',
-      });
+      if (this.#activeRunIds.get(id) === runId) this.#activeRunIds.delete(id);
+      this.#capacity.releaseSlot(id, runId, 'failed', { stage: 'restore', reason: message, fallbackBase: 'dormant' });
       this.#recordRuntime(id, 'failed', {
         fallbackBase: 'dormant',
         failureStage: 'restore',
@@ -1028,7 +1006,9 @@ export class EnvLifecycle {
     }
   }
 
-  /** 返回该运行中环境为何受保护免自动休眠/回收；返回 undefined 表示可安全回收。 */
+  ensureNetworkSynced(id: string): Promise<void> {
+    return this.#deps.ensureNetworkSynced?.(id) ?? Promise.resolve();
+  }
   protectionReasonOf(id: string): EnvMemoryProtectionReason | undefined {
     if (!this.#spaces.has(id)) return undefined;
     const decision = reclaimDecision(this.reclaimFactsOf(id), 'manual-bulk', this.#monoNow());
@@ -1372,6 +1352,7 @@ export class EnvLifecycle {
     config: EnvironmentConfig,
     ses: Session,
     trustedCa: X509Certificate | undefined,
+    deferredLoads?: DeferredWakeLoad[],
   ): Tab | undefined {
     const pending = new EnvPending();
     this.#pending.set(id, pending);
@@ -1405,14 +1386,18 @@ export class EnvLifecycle {
             materializeIfActive: false,
           });
         } else {
-          const tab = spaces[space].create({ url: list[index].url, activate: isActive });
+          const url = list[index].url;
+          const tab = spaces[space].create({ url, activate: isActive, deferLoad: Boolean(deferredLoads) });
+          if (deferredLoads && url) deferredLoads.push({ tab, url });
           first ??= tab;
         }
       }
     }
     // Person Space 始终至少有一个入口；Agent Space 则等 agent 第一次操作时再懒建。
     if (spaces.person.size === 0) {
-      first = spaces.person.create({ url: config.startUrl ?? this.#deps.newTabUrl(id) });
+      const url = config.startUrl ?? this.#deps.newTabUrl(id);
+      first = spaces.person.create({ url, deferLoad: Boolean(deferredLoads) });
+      if (deferredLoads && url) deferredLoads.push({ tab: first, url });
     }
     return first;
   }

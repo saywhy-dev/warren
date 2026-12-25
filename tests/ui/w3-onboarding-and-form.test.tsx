@@ -516,7 +516,7 @@ describe('W3 F11：新建表单默认留空、中文友好 ID、冲突避重、I
     fireEvent.click(screen.getByRole('button', { name: '创建' }));
 
     await waitFor(() => {
-      expect(create).toHaveBeenCalledTimes(1);
+      expect(create).not.toHaveBeenCalled();
       const alert = screen.getByRole('alert');
       expect(alert.textContent).toContain('[REDACTED]');
       expect(alert.textContent).not.toContain('my secret');

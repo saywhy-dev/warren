@@ -74,6 +74,7 @@ export interface PageOpsDeps {
   onDomainPrefsChanged?: (envId: string) => void;
   onPagePrefsChanged?: (envId?: string) => void;
   onFindResult?: (result: FindInPageResult) => void;
+  ensureNetworkSynced?: (envId: string) => Promise<void>;
   defaultViewport?: ViewportPresetId;
   platform?: PageOpsPlatformDeps;
 }
@@ -200,11 +201,23 @@ export class PageOps {
     const safeAction: NavigationAction =
       action.kind === 'goto' ? { ...action, url: validateNavigationUrl(action.url) } : action;
     const controller = this.#deps.ensureController(id, undefined, space);
-    if (safeAction.kind === 'back') controller.goBack();
-    else if (safeAction.kind === 'forward') controller.goForward();
-    else if (safeAction.kind === 'goto') void controller.navigate(safeAction.url);
-    else if (safeAction.kind === 'hardReload') void controller.hardReload();
-    else void controller.reload();
+    const dispatch = () => {
+      if (safeAction.kind === 'back') controller.goBack();
+      else if (safeAction.kind === 'forward') controller.goForward();
+      else if (safeAction.kind === 'goto') void controller.navigate(safeAction.url);
+      else if (safeAction.kind === 'hardReload') void controller.hardReload();
+      else void controller.reload();
+    };
+    if (this.#deps.ensureNetworkSynced) {
+      void this.#deps.ensureNetworkSynced(id).then(dispatch, (err: unknown) => {
+        console.error(
+          `[page-ops] humanNavigate(${id}, ${safeAction.kind}) blocked by network sync failure:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+    } else {
+      dispatch();
+    }
     const detail = safeAction.kind === 'goto' ? `goto ${safeAction.url}` : safeAction.kind;
     this.#deps.store.record(makeEvent('browser.navigated', `human ${detail} on ${id}`, 'human', id));
     return controller.navigationState();
@@ -218,6 +231,7 @@ export class PageOps {
     options?: { hard?: boolean; expectedDocumentVersion?: number },
   ): Promise<TabListItem> {
     if (space === 'agent') this.#deps.leases.assertHumanAgentWritable(id);
+    await this.#deps.ensureNetworkSynced?.(id);
     const tabs = this.#requireTabs(id, space);
     const item = tabs.reload(ref, {
       hard: options?.hard,

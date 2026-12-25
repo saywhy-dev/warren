@@ -149,8 +149,8 @@ export function OverlayRoot() {
       ref={containerRef}
       data-slot="overlay-root"
       className={cn(
-        'fixed inset-0 flex flex-col items-center p-4',
-        request.kind === 'command-bar' ? 'justify-start pt-[112px]' : 'justify-center',
+        'fixed inset-0 flex flex-col items-center justify-start overflow-y-auto p-4',
+        request.kind === 'command-bar' && 'pt-[clamp(16px,12vh,112px)]',
       )}
     >
       <button
@@ -160,57 +160,62 @@ export function OverlayRoot() {
         onClick={requestClose}
         className="fixed inset-0 cursor-default bg-dialog-overlay backdrop-blur-[var(--blur-dialog)]"
       />
-      {showDiscardPrompt && (
-        <div
-          role="alert"
-          data-slot="overlay-dirty-guard"
-          className={cn(
-            elevatedMenuSurfaceClass,
-            'relative z-20 mb-2.5 flex w-full max-w-[440px] items-center justify-between gap-3 border border-border-strong px-3.5 py-2.5 text-xs',
-          )}
-        >
-          <span className="text-foreground">表单有未保存更改，确认放弃并关闭？</span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button type="button" size="xs" variant="ghost" onClick={() => setConfirmDiscard(false)}>
-              继续编辑
-            </Button>
-            <Button type="button" size="xs" variant="destructive" onClick={forceClose}>
-              放弃更改
-            </Button>
+      <div
+        data-slot="overlay-scroll-frame"
+        className={cn('flex w-full flex-col items-center', request.kind !== 'command-bar' && 'my-auto')}
+      >
+        {showDiscardPrompt && (
+          <div
+            role="alert"
+            data-slot="overlay-dirty-guard"
+            className={cn(
+              elevatedMenuSurfaceClass,
+              'relative z-20 mb-2.5 flex w-full max-w-[440px] items-center justify-between gap-3 border border-border-strong px-3.5 py-2.5 text-xs',
+            )}
+          >
+            <span className="text-foreground">表单有未保存更改，确认放弃并关闭？</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button type="button" size="xs" variant="ghost" onClick={() => setConfirmDiscard(false)}>
+                继续编辑
+              </Button>
+              <Button type="button" size="xs" variant="destructive" onClick={forceClose}>
+                放弃更改
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
-      {request.kind === 'create-env' && (
-        <CreateEnvCard
-          key={cardKey}
-          initialGroupId={request.initialGroupId}
-          onDirtyChange={setDirty}
-          onRequestClose={requestClose}
-        />
-      )}
-      {request.kind === 'edit-env' && (
-        <EditEnvCard
-          key={cardKey}
-          environment={request.environment}
-          onDirtyChange={setDirty}
-          onRequestClose={requestClose}
-        />
-      )}
-      {request.kind === 'form' && (
-        <FormCard key={cardKey} request={request} onDirtyChange={setDirty} onRequestClose={requestClose} />
-      )}
-      {request.kind === 'confirm' && (
-        <ConfirmCard
-          key={cardKey}
-          title={request.title}
-          description={request.description}
-          confirmLabel={request.confirmLabel}
-          destructive={request.destructive}
-        />
-      )}
-      {request.kind === 'pluginApproval' && <ApprovalCard key={cardKey} request={request} />}
-      {request.kind === 'secret-input' && <SecretInputCard key={cardKey} request={request} />}
-      {request.kind === 'command-bar' && <CommandBarCard key={cardKey} initialQuery={request.initialQuery} />}
+        )}
+        {request.kind === 'create-env' && (
+          <CreateEnvCard
+            key={cardKey}
+            initialGroupId={request.initialGroupId}
+            onDirtyChange={setDirty}
+            onRequestClose={requestClose}
+          />
+        )}
+        {request.kind === 'edit-env' && (
+          <EditEnvCard
+            key={cardKey}
+            environment={request.environment}
+            onDirtyChange={setDirty}
+            onRequestClose={requestClose}
+          />
+        )}
+        {request.kind === 'form' && (
+          <FormCard key={cardKey} request={request} onDirtyChange={setDirty} onRequestClose={requestClose} />
+        )}
+        {request.kind === 'confirm' && (
+          <ConfirmCard
+            key={cardKey}
+            title={request.title}
+            description={request.description}
+            confirmLabel={request.confirmLabel}
+            destructive={request.destructive}
+          />
+        )}
+        {request.kind === 'pluginApproval' && <ApprovalCard key={cardKey} request={request} />}
+        {request.kind === 'secret-input' && <SecretInputCard key={cardKey} request={request} />}
+        {request.kind === 'command-bar' && <CommandBarCard key={cardKey} initialQuery={request.initialQuery} />}
+      </div>
     </div>
   );
 }

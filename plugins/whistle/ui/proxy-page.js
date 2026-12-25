@@ -798,13 +798,13 @@ export function createProxyPageViews(ctx, tabs) {
         open: confirmClearIntents,
         onOpenChange: setConfirmClearIntents,
         title: '清空临时调试规则？',
-        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控调试组及关联的 Mock Value。',
+        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控调试组（保留已有 Mock Value）。',
         confirmLabel: '确认清空',
         busy,
         onConfirm: async () => {
           if (!current?.storage) return;
           await run(
-            () => rpc.call('clearIntents', { storage: current.storage, removeValues: true }),
+            () => rpc.call('clearIntents', { storage: current.storage, removeValues: false }),
             '清空临时调试规则失败',
             '已清空临时调试规则',
           );

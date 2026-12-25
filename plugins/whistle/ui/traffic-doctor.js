@@ -824,7 +824,7 @@ export function createTrafficDoctorTabs(ctx) {
     const [doctorError, setDoctorError] = useState('');
     const [agentRes, setAgentRes] = useState(null);
     const [nonce, setNonce] = useState(0);
-    const [removeValuesOnClear, setRemoveValuesOnClear] = useState(true);
+    const [removeValuesOnClear, setRemoveValuesOnClear] = useState(false);
     const [confirmClearIntents, setConfirmClearIntents] = useState(false);
 
     useEffect(() => {

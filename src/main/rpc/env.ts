@@ -1,6 +1,7 @@
 /**
  * 环境、扩展、标签与分组域 RPC 端点。
  */
+import { redactEnvironmentProxy, stripProxyCredentials } from '../../shared/redact.ts';
 import { MIN_COMPATIBLE_RPC_PROTOCOL, RPC_PROTOCOL_VERSION } from '../../shared/rpc-protocol.ts';
 import {
   validateEnvironmentName,
@@ -28,7 +29,7 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '列出全部浏览器环境',
     params: [],
     gate: 'read',
-    handler: ({ deps }) => deps.manager.list(),
+    handler: ({ deps }) => deps.manager.list().map(redactEnvironmentProxy),
   },
   'env.status': {
     kind: 'read',
@@ -61,7 +62,10 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '读取单个环境详情',
     params: ['id'],
     gate: 'read',
-    handler: (ctx) => ctx.deps.manager.get(ctx.str('id')) ?? null,
+    handler: (ctx) => {
+      const env = ctx.deps.manager.get(ctx.str('id'));
+      return env ? redactEnvironmentProxy(env) : null;
+    },
   },
   'env.create': {
     kind: 'change',
@@ -74,17 +78,19 @@ export const envRpcEndpoints: RpcDomainTable = {
       const rawProxy = ctx.params.proxy;
       const rawStartUrl = ctx.optStr('startUrl');
       const rawOperationId = ctx.optStr('operationId');
-      return ctx.deps.manager.create({
-        id,
-        name: rawName === undefined ? undefined : validateEnvironmentName(rawName, { fallbackToId: true, id }),
-        proxy: rawProxy === undefined ? undefined : (validateProxyUrl(rawProxy as string | null) ?? undefined),
-        startUrl: rawStartUrl === undefined ? undefined : validateStartUrl(rawStartUrl),
-        headed: typeof ctx.params.headed === 'boolean' ? ctx.params.headed : undefined,
-        groupId: groupIdParam(ctx),
-        operationId: rawOperationId?.trim() || undefined,
-        // 走 RPC 的一定是 agent（CLI）。人那条路是 main.ts 的 IPC。
-        createdBy: 'agent',
-      });
+      return redactEnvironmentProxy(
+        ctx.deps.manager.create({
+          id,
+          name: rawName === undefined ? undefined : validateEnvironmentName(rawName, { fallbackToId: true, id }),
+          proxy: rawProxy === undefined ? undefined : (validateProxyUrl(rawProxy as string | null) ?? undefined),
+          startUrl: rawStartUrl === undefined ? undefined : validateStartUrl(rawStartUrl),
+          headed: typeof ctx.params.headed === 'boolean' ? ctx.params.headed : undefined,
+          groupId: groupIdParam(ctx),
+          operationId: rawOperationId?.trim() || undefined,
+          // 走 RPC 的一定是 agent（CLI）。人那条路是 main.ts 的 IPC。
+          createdBy: 'agent',
+        }),
+      );
     },
   },
   'env.remove': {
@@ -107,7 +113,7 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '更新环境配置（name/proxy/trustedCa/startUrl/headed）',
     params: ['id', 'name?', 'proxy?', 'trustedCa?', 'startUrl?', 'headed?'],
     gate: 'none',
-    handler: (ctx) => {
+    handler: async (ctx) => {
       const { params } = ctx;
       const patch: EnvironmentPatch = {};
       /*
@@ -121,7 +127,7 @@ export const envRpcEndpoints: RpcDomainTable = {
       else if (typeof params.trustedCa === 'string') patch.trustedCa = params.trustedCa;
       if (typeof params.startUrl === 'string') patch.startUrl = validateStartUrl(params.startUrl);
       if (typeof params.headed === 'boolean') patch.headed = params.headed;
-      return ctx.deps.manager.update(ctx.str('id'), patch);
+      return redactEnvironmentProxy(await ctx.deps.manager.update(ctx.str('id'), patch));
     },
   },
   'env.start': {
@@ -130,7 +136,7 @@ export const envRpcEndpoints: RpcDomainTable = {
     params: ['id'],
     gate: 'none',
     wake: true,
-    handler: (ctx) => ctx.deps.manager.start(ctx.str('id')),
+    handler: async (ctx) => redactEnvironmentProxy(await ctx.deps.manager.start(ctx.str('id'))),
   },
   'env.stop': {
     kind: 'change',
@@ -207,7 +213,16 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '从休眠唤醒环境',
     params: ['id'],
     gate: 'none',
-    handler: (ctx) => ({ ok: ctx.deps.manager.wake(ctx.str('id')) }),
+    handler: async (ctx) => {
+      const id = ctx.str('id');
+      const ok = ctx.deps.manager.wake(id);
+      const syncMgr = ctx.deps.manager as { ensureNetworkSynced?: (envId: string) => Promise<void> };
+      const status = ctx.deps.manager.get(id)?.status;
+      if (typeof syncMgr.ensureNetworkSynced === 'function' && (ok || status === 'running' || status === 'starting')) {
+        await syncMgr.ensureNetworkSynced(id);
+      }
+      return { ok };
+    },
   },
   'env.select': {
     kind: 'change',
@@ -314,7 +329,7 @@ export const envRpcEndpoints: RpcDomainTable = {
       const environment = ctx.deps.store.get(id);
       return {
         environmentId: id,
-        proxy: environment?.proxy ?? null,
+        proxy: environment?.proxy ? (stripProxyCredentials(environment.proxy) ?? null) : null,
         trustedCa: environment?.trustedCa ?? null,
         url: controller.currentUrl(),
         title: await controller.title(),
@@ -341,7 +356,7 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '移动环境到指定分组或移出分组',
     params: ['id', 'groupId?'],
     gate: 'none',
-    handler: (ctx) => ctx.deps.manager.moveToGroup(ctx.str('id'), groupIdParam(ctx)),
+    handler: (ctx) => redactEnvironmentProxy(ctx.deps.manager.moveToGroup(ctx.str('id'), groupIdParam(ctx))),
   },
   'env.reorder': {
     kind: 'change',

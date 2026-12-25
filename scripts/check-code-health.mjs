@@ -75,7 +75,7 @@ const EXPECTED_ERROR_WHITELIST = [
   },
 ];
 
-const TS_EXPECT_ERROR_ALLOWLIST = ['plugins/whistle/lib/traffic.mjs'];
+const TS_EXPECT_ERROR_ALLOWLIST = [];
 
 const TYPE_AWARE_RATCHET_RULES = [
   'typescript/no-floating-promises',

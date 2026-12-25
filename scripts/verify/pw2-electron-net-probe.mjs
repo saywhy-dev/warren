@@ -11,7 +11,8 @@
  *    - `HttpOnly` Cookie 双向零泄露、零污染 `ses.cookies`；
  *    - 认证代理无凭据触发 `login` 并返回 407，有凭据返回 200；
  *    - 开启 `ses.protocol.handle` 网络规则 + 环境代理时，流量严格走环境代理出口（`proxyHitsDelta === 1, interceptorHitsDelta === 0`）；
- * 3. 记录并验证独立发现：`src/main/net/interceptor.ts` 内部调用全局 `net.fetch` 时会漂移至 `defaultSession`（供基线风险记录）。
+ * 3. 验证真 `NetInterceptor` 绑定目标 `Session`（零 `defaultSession` 漂移、`directTargetHits === 0`）、
+ *    `fetchRequestInSession` 的 `POST + credentials: 'omit'` / `redirect: 'manual'`、以及冷环境 `fetchInSession` / `openOffscreenReaderPage` 同步屏障。
  */
 import assert from 'node:assert/strict';
 import { app, net, session } from 'electron';
@@ -20,6 +21,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { EnvSessionFactory } from '../../src/main/env/session-factory.ts';
+import { fetchRequestInSession } from '../../src/main/env/session-net-fetch.ts';
+import { NetInterceptor } from '../../src/main/net/interceptor.ts';
 import { Store } from '../../src/main/store.ts';
 
 const watchdog = setTimeout(() => {
@@ -104,6 +107,9 @@ function sendViaNetRequest(ses, url, opts = {}) {
   });
 }
 
+// ⑥c 中途会创建并销毁离屏 BrowserWindow；阻止 Electron 默认 window-all-closed 自动退出，确保探针完整跑完并打印结果
+app.on('window-all-closed', () => {});
+
 app.whenReady().then(async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'warren-pw2-e45-'));
   let targetSrv;
@@ -111,10 +117,29 @@ app.whenReady().then(async () => {
   let authProxySrv;
   let exitCode = 0;
   try {
-    targetSrv = await startServer((req, res) => {
+    let directTargetHits = 0;
+    targetSrv = await startServer(async (req, res) => {
+      if (req.headers['x-from-env-proxy'] !== '1') {
+        directTargetHits += 1;
+      }
       if (req.url === '/redirect') {
         res.writeHead(302, { Location: `${targetSrv.url}/final`, 'Set-Cookie': 'leak=1; HttpOnly' });
         res.end('redir');
+        return;
+      }
+      if (req.url === '/post-echo') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            method: req.method,
+            cookie: req.headers.cookie ?? 'NO_COOKIE',
+            customHeader: req.headers['x-post-custom'] ?? '',
+            injectedHeader: req.headers['x-net-rule-req'] ?? '',
+            body: Buffer.concat(chunks).toString('utf8'),
+          }),
+        );
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/plain', 'Set-Cookie': 'fromServer=secret; HttpOnly' });
@@ -126,7 +151,13 @@ app.whenReady().then(async () => {
       proxyHits += 1;
       const u = new URL(req.url);
       const fwd = http.request(
-        { host: u.hostname, port: u.port, path: u.pathname + u.search, method: req.method, headers: req.headers },
+        {
+          host: u.hostname,
+          port: u.port,
+          path: u.pathname + u.search,
+          method: req.method,
+          headers: { ...req.headers, 'x-from-env-proxy': '1' },
+        },
         (upRes) => {
           res.writeHead(upRes.statusCode ?? 200, { ...upRes.headers, 'x-via-env-proxy': 'yes' });
           upRes.pipe(res);
@@ -190,24 +221,130 @@ app.whenReady().then(async () => {
       ['session_secret=TOPSECRET_HTTPONLY'],
     );
 
-    // ④ 开启 interceptor (ses.protocol.handle) + 代理时，bypassCustomProtocolHandlers 严格走环境代理
-    let interceptorHits = 0;
-    ses.protocol.handle('http', async (req) => {
-      interceptorHits += 1;
-      return net.fetch(req, { bypassCustomProtocolHandlers: true });
+    // ④ 开启真 NetInterceptor（含 setRequestHeaders / setResponseHeaders / delay / HAR 录制）+ 代理，断言零逃逸
+    const netEvents = [];
+    const realInterceptor = new NetInterceptor(
+      (type, msg) => netEvents.push({ type, msg }),
+      undefined,
+      (targetSes, req) => fetchRequestInSession(targetSes, req),
+    );
+    realInterceptor.attach(ses);
+    const rReq = realInterceptor.addRule({
+      match: { url: '*/post-echo' },
+      action: { type: 'setRequestHeaders', headers: { 'x-net-rule-req': 'via-interceptor' } },
     });
+    const rRes = realInterceptor.addRule({
+      match: { url: '*/page-check-res' },
+      action: { type: 'setResponseHeaders', headers: { 'x-net-rule-res': 'added' } },
+    });
+    const rDelay = realInterceptor.addRule({
+      match: { url: '*/page-check-delay' },
+      action: { type: 'delay', ms: 15 },
+    });
+    realInterceptor.startRecording();
+
+    // 4a. 插件流量携带 bypassCustomProtocolHandlers 严格走代理
     const proxyBeforePlugin = proxyHits;
+    const directBeforePlugin = directTargetHits;
     const pluginThroughInterceptor = await sendViaNetRequest(ses, `${targetSrv.url}/plugin-check`);
     assert.equal(pluginThroughInterceptor.status, 200);
     assert.equal(proxyHits - proxyBeforePlugin, 1, '插件流量必须严格走环境代理出口');
-    assert.equal(interceptorHits, 0, '插件流量不得被 interceptor.ts 劫持');
+    assert.equal(directTargetHits - directBeforePlugin, 0, '插件流量严禁直连 target');
     assert.equal(pluginThroughInterceptor.headers['x-via-env-proxy'], 'yes');
 
-    // 记录独立发现：interceptor.ts 内调全局 net.fetch 时页面流量会漂移至 defaultSession
+    // 4b. 常规页面请求 (credentials: include) 经过 NetInterceptor 仍走环境代理并携带 Cookie
     const proxyBeforePage = proxyHits;
-    await ses.fetch(`${targetSrv.url}/page-check`, { credentials: 'omit' });
+    const directBeforePage = directTargetHits;
+    const pageIncludeRes = await ses.fetch(`${targetSrv.url}/page-check`, { credentials: 'include' });
+    assert.equal(pageIncludeRes.status, 200);
+    assert.equal(await pageIncludeRes.text(), 'ok:session_secret=TOPSECRET_HTTPONLY');
     const pageProxyHitsDelta = proxyHits - proxyBeforePage;
-    ses.protocol.unhandle('http');
+    assert.equal(pageProxyHitsDelta, 1, '开启 NetInterceptor 后页面流量必须仍走环境代理');
+    assert.equal(directTargetHits - directBeforePage, 0, '开启 NetInterceptor 后严禁直连 target');
+
+    // 4c. setResponseHeaders / delay 分支
+    const resHdrResp = await ses.fetch(`${targetSrv.url}/page-check-res`, { credentials: 'include' });
+    assert.equal(resHdrResp.headers.get('x-net-rule-res'), 'added');
+    assert.equal(resHdrResp.headers.get('x-via-env-proxy'), 'yes');
+    const delayResp = await ses.fetch(`${targetSrv.url}/page-check-delay`, { credentials: 'include' });
+    assert.equal(delayResp.status, 200);
+    assert.equal(delayResp.headers.get('x-via-env-proxy'), 'yes');
+
+    // 4d. POST + credentials: 'omit'（通过 fetchRequestInSession 实证：Electron 45 protocol.handle 会把
+    // ses.fetch 的 credentials 拍平为 same-origin、redirect 拍平为 follow，故直接检验 fetchRequestInSession 分支）
+    const proxyBeforePostOmit = proxyHits;
+    const directBeforePostOmit = directTargetHits;
+    const postPayload = JSON.stringify({ msg: 'hello-post-omit' });
+    const postOmitResp = await fetchRequestInSession(
+      ses,
+      new Request(`${targetSrv.url}/post-echo`, {
+        method: 'POST',
+        credentials: 'omit',
+        headers: {
+          'content-type': 'application/json',
+          'x-post-custom': 'keep-me',
+          'x-net-rule-req': 'via-interceptor',
+        },
+        body: postPayload,
+      }),
+    );
+    assert.equal(postOmitResp.status, 200);
+    assert.equal(postOmitResp.headers.get('x-via-env-proxy'), 'yes');
+    assert.equal(proxyHits - proxyBeforePostOmit, 1, 'POST omit 请求必须严格走环境代理');
+    assert.equal(directTargetHits - directBeforePostOmit, 0, 'POST omit 请求严禁直连 target');
+    const postEcho =
+      /** @type {{ method: string; cookie: string; customHeader: string; injectedHeader: string; body: string }} */ (
+        await postOmitResp.json()
+      );
+    assert.equal(postEcho.method, 'POST');
+    assert.equal(postEcho.cookie, 'NO_COOKIE');
+    assert.equal(postEcho.customHeader, 'keep-me');
+    assert.equal(postEcho.injectedHeader, 'via-interceptor');
+    assert.equal(postEcho.body, postPayload);
+
+    // 4e. redirect: 'manual' 通过 fetchRequestInSession 正常返回 302 + Location 且严守代理出口
+    const proxyBeforeManual = proxyHits;
+    const directBeforeManual = directTargetHits;
+    const manualRedirResp = await fetchRequestInSession(
+      ses,
+      new Request(`${targetSrv.url}/redirect`, {
+        credentials: 'omit',
+        redirect: 'manual',
+      }),
+    );
+    assert.equal(manualRedirResp.status, 302);
+    assert.equal(manualRedirResp.headers.get('location'), `${targetSrv.url}/final`);
+    assert.equal(proxyHits - proxyBeforeManual, 1, 'redirect manual 请求必须严格走环境代理');
+    assert.equal(directTargetHits - directBeforeManual, 0, 'redirect manual 请求严禁直连 target');
+
+    // 4f. 经过真 NetInterceptor 的 setRequestHeaders POST（验证规则改头 + 完整请求体走环境代理）
+    const proxyBeforeIntPost = proxyHits;
+    const directBeforeIntPost = directTargetHits;
+    const intPostResp = await ses.fetch(`${targetSrv.url}/post-echo`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json', 'x-post-custom': 'through-rule' },
+      body: postPayload,
+    });
+    assert.equal(intPostResp.status, 200);
+    assert.equal(proxyHits - proxyBeforeIntPost, 1, 'NetInterceptor POST 必须走环境代理');
+    assert.equal(directTargetHits - directBeforeIntPost, 0, 'NetInterceptor POST 严禁直连 target');
+    const intPostEcho =
+      /** @type {{ method: string; cookie: string; customHeader: string; injectedHeader: string; body: string }} */ (
+        await intPostResp.json()
+      );
+    assert.equal(intPostEcho.method, 'POST');
+    assert.equal(intPostEcho.customHeader, 'through-rule');
+    assert.equal(intPostEcho.injectedHeader, 'via-interceptor');
+    assert.equal(intPostEcho.body, postPayload);
+
+    const harEntries = await realInterceptor.stopRecording();
+    assert.ok(harEntries.length >= 3, `HAR 应至少录制 3 条文本响应，实际 ${harEntries.length}`);
+    realInterceptor.removeRule(rReq.id);
+    realInterceptor.removeRule(rRes.id);
+    realInterceptor.removeRule(rDelay.id);
+    realInterceptor.detach();
+    assert.equal(netEvents.length, 0, `NetInterceptor 不应出现异常事件: ${JSON.stringify(netEvents)}`);
 
     // ⑤ 认证代理：缺凭据触发 login 并拒返 407；带凭据返回 200 且零 Cookie 泄露
     const sesAuth = session.fromPath(path.join(tmpDir, 'ses-auth'));
@@ -268,6 +405,54 @@ app.whenReady().then(async () => {
     }
     await offlineHop.cleanup?.();
 
+    // ⑥b 冷环境 fetchInSession 同步屏障：新建未 start 的冷环境调 fetchInSession 亦必须先 setProxy 且零直连
+    const coldFetchEnv = store.create({
+      id: 'env-cold-fetch',
+      name: 'cold-fetch-env',
+      proxy: `http://127.0.0.1:${proxySrv.port}`,
+    });
+    const coldFetchSes = factory.sessionOf(coldFetchEnv.id);
+    const coldFetchSetProxyCalls = [];
+    const origColdFetchSetProxy = coldFetchSes.setProxy.bind(coldFetchSes);
+    coldFetchSes.setProxy = async (cfg) => {
+      coldFetchSetProxyCalls.push(cfg.proxyRules ?? cfg.mode ?? '');
+      if (cfg.proxyRules) return origColdFetchSetProxy({ ...cfg, proxyBypassRules: '<-loopback>' });
+      return origColdFetchSetProxy(cfg);
+    };
+    const proxyBeforeColdFetch = proxyHits;
+    const directBeforeColdFetch = directTargetHits;
+    const coldFetchRes = await factory.fetchInSession(coldFetchEnv.id, `${targetSrv.url}/cold-fetch-check`);
+    assert.equal(coldFetchSetProxyCalls.length, 1, '冷环境 fetchInSession 前必须先同步 setProxy');
+    assert.equal(coldFetchRes.status, 200);
+    assert.equal(proxyHits - proxyBeforeColdFetch, 1, '冷环境 fetchInSession 必须走环境代理');
+    assert.equal(directTargetHits - directBeforeColdFetch, 0, '冷环境 fetchInSession 严禁直连 target');
+
+    // ⑥c 冷环境 openOffscreenReaderPage 同步屏障：新建未 start 的冷环境调离屏读页也必须先 setProxy 且零直连
+    const coldReaderEnv = store.create({
+      id: 'env-cold-reader',
+      name: 'cold-reader-env',
+      proxy: `http://127.0.0.1:${proxySrv.port}`,
+    });
+    const coldReaderSes = factory.sessionOf(coldReaderEnv.id);
+    const coldReaderSetProxyCalls = [];
+    const origColdReaderSetProxy = coldReaderSes.setProxy.bind(coldReaderSes);
+    coldReaderSes.setProxy = async (cfg) => {
+      coldReaderSetProxyCalls.push(cfg.proxyRules ?? cfg.mode ?? '');
+      if (cfg.proxyRules) return origColdReaderSetProxy({ ...cfg, proxyBypassRules: '<-loopback>' });
+      return origColdReaderSetProxy(cfg);
+    };
+    const proxyBeforeColdReader = proxyHits;
+    const directBeforeColdReader = directTargetHits;
+    const readerHandle = await factory.openOffscreenReaderPage(coldReaderEnv.id);
+    try {
+      await readerHandle.load(`${targetSrv.url}/cold-reader-check`, 8000);
+    } finally {
+      readerHandle.close();
+    }
+    assert.equal(coldReaderSetProxyCalls.length, 1, '冷环境 openOffscreenReaderPage 前必须先同步 setProxy');
+    assert.equal(proxyHits - proxyBeforeColdReader, 1, '冷环境离屏读页必须走环境代理');
+    assert.equal(directTargetHits - directBeforeColdReader, 0, '冷环境离屏读页严禁直连 target');
+
     // ⑦ 真实 EnvSessionFactory.pluginFetchInProxySession：响应头到达后 cancel / abort 仅触发 res:close，流不得挂死
     const slowSrv = await startServer((req, res) => {
       // 加 nosniff 与 4KB 首块避免 Chromium 对小体积 text/plain 做 MIME sniffing 延迟触发 response 事件
@@ -323,12 +508,15 @@ app.whenReady().then(async () => {
         sesFetchRedirectError,
         netRequestRedirect: { status: redir.status, location: redir.location },
         cookieIsolation: { sent: echo.body, storeCount: cookiesAfter.length },
-        interceptorBypass: { proxyHitsDelta: proxyHits - proxyBeforePlugin, interceptorHits: 0 },
+        interceptorBypass: { proxyHitsDelta: proxyHits - proxyBeforePlugin, directTargetHits: directTargetHits },
         interceptorPageTrafficObservedProxyHitsDelta: pageProxyHitsDelta,
+        interceptorPostOmit: { method: postEcho.method, cookie: postEcho.cookie, customHeader: postEcho.customHeader },
         authProxy: { deniedStatus: auth407.status, allowedStatus: auth200.status, authProxyHits },
         offlineColdEnvSync: {
           setProxyCalls: setProxyOrder.length,
           proxyHitsDelta: proxyHits - proxyBeforeOffline,
+          coldFetchSetProxyCalls: coldFetchSetProxyCalls.length,
+          coldFetchProxyHitsDelta: proxyHits - proxyBeforeColdFetch,
         },
         resCloseAbortNoHang: true,
       }) + '\n',

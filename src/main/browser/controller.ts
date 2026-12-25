@@ -89,6 +89,7 @@ interface Ctx {
   record: (type: string, message: string) => void;
   onVisualAction?: (action: VisualActionEvent) => void;
   onEditDirty?: () => void;
+  ensureNetworkSynced?: () => Promise<void>;
 }
 
 export class BrowserController {
@@ -122,6 +123,7 @@ export class BrowserController {
       record: ctx?.record ?? (() => {}),
       onVisualAction: ctx?.onVisualAction,
       onEditDirty: ctx?.onEditDirty,
+      ensureNetworkSynced: ctx?.ensureNetworkSynced,
     };
     wc.on('did-start-navigation', ((_event: unknown, _url: string, _inPlace: boolean, isMainFrame: boolean) => {
       if (!isMainFrame) return;
@@ -173,6 +175,7 @@ export class BrowserController {
       },
       onVisualAction: this.#ctx.onVisualAction,
       onEditDirty: this.#ctx.onEditDirty,
+      ensureNetworkSynced: this.#ctx.ensureNetworkSynced,
     };
     return this.#pageCtx;
   }
@@ -301,6 +304,7 @@ export class BrowserController {
   async navigate(url: string, opts: NavigateOptions = {}): Promise<{ url: string }> {
     const safeUrl = validateNavigationUrl(url);
     this.assertNoDialog();
+    if (this.#ctx.ensureNetworkSynced) await this.#ctx.ensureNetworkSynced();
     const timeoutMs = opts.timeoutMs ?? 30_000;
     const waitUntil = opts.waitUntil ?? 'load';
     if (opts.referer !== undefined) await this.#send('Page.navigate', { url: safeUrl, referrer: opts.referer });
@@ -318,6 +322,7 @@ export class BrowserController {
 
   async #performReload(opts: NavigateOptions, ignoreCache: boolean): Promise<{ url: string }> {
     this.assertNoDialog();
+    if (this.#ctx.ensureNetworkSynced) await this.#ctx.ensureNetworkSynced();
     const timeoutMs = opts.timeoutMs ?? 30_000;
     if (ignoreCache) this.#wc.reloadIgnoringCache();
     else this.#wc.reload();
@@ -386,11 +391,42 @@ export class BrowserController {
   }
 
   goBack(): void {
-    if (this.#wc.navigationHistory.canGoBack()) this.#wc.navigationHistory.goBack();
+    if (!this.#wc.navigationHistory.canGoBack()) return;
+    if (!this.#ctx.ensureNetworkSynced) {
+      this.#wc.navigationHistory.goBack();
+      return;
+    }
+    void this.#ctx.ensureNetworkSynced().then(
+      () => {
+        if (!this.#wc.isDestroyed() && this.#wc.navigationHistory.canGoBack()) this.#wc.navigationHistory.goBack();
+      },
+      (err: unknown) => {
+        console.error(
+          '[controller] goBack blocked by network sync failure:',
+          err instanceof Error ? err.message : String(err),
+        );
+      },
+    );
   }
 
   goForward(): void {
-    if (this.#wc.navigationHistory.canGoForward()) this.#wc.navigationHistory.goForward();
+    if (!this.#wc.navigationHistory.canGoForward()) return;
+    if (!this.#ctx.ensureNetworkSynced) {
+      this.#wc.navigationHistory.goForward();
+      return;
+    }
+    void this.#ctx.ensureNetworkSynced().then(
+      () => {
+        if (!this.#wc.isDestroyed() && this.#wc.navigationHistory.canGoForward())
+          this.#wc.navigationHistory.goForward();
+      },
+      (err: unknown) => {
+        console.error(
+          '[controller] goForward blocked by network sync failure:',
+          err instanceof Error ? err.message : String(err),
+        );
+      },
+    );
   }
 
   async title(): Promise<string> {

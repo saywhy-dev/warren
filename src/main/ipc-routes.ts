@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { normalizeFormRequest } from '../shared/form-schema.ts';
 import type { Permission } from '../shared/permissions.ts';
+import { redactEnvironmentProxy } from '../shared/redact.ts';
 import { DEFAULT_SKIN_ID, resolveSkinPalette } from '../shared/skin.ts';
 import { normalizeTooltipRequest } from '../shared/tooltip-schema.ts';
 import type {
@@ -135,25 +136,27 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     deps.getManager().markWebContentsEdited(sender.id);
   });
 
-  handleShell('env:list', () => deps.getManager().list());
+  handleShell('env:list', () => deps.getManager().list().map(redactEnvironmentProxy));
   handleShell('workspace:snapshot', () => deps.getWorkspaceSnapshot());
   handleShell('window:surfaceState', () => deps.getManager().windowSurfaceState());
   handleCoreShell('env:create', (input: CreateEnvironmentInput) => {
     const groupId = typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : undefined;
     const operationId =
       typeof input.operationId === 'string' && input.operationId.trim() ? input.operationId.trim() : undefined;
-    return deps.getManager().create({
-      id: input.id,
-      name: input.name,
-      proxy: input.proxy,
-      startUrl: input.startUrl,
-      headed: input.headed,
-      groupId,
-      operationId,
-      createdBy: 'human',
-    });
+    return redactEnvironmentProxy(
+      deps.getManager().create({
+        id: input.id,
+        name: input.name,
+        proxy: input.proxy,
+        startUrl: input.startUrl,
+        headed: input.headed,
+        groupId,
+        operationId,
+        createdBy: 'human',
+      }),
+    );
   });
-  handleShell('env:start', (id: string) => deps.getManager().start(id));
+  handleShell('env:start', async (id: string) => redactEnvironmentProxy(await deps.getManager().start(id)));
   handleCoreShell('env:stop', (id: string) => deps.getManager().stop(id));
   handleShell('env:hibernate', (id: string, options?: { discardUnsaved?: boolean; confirmToken?: string }) =>
     deps.getManager().hibernateWithGuard(id, 'manual', {
@@ -165,7 +168,11 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     const hibernated = deps.getManager().hibernateBackground('manual-batch');
     return { hibernated, count: hibernated.length };
   });
-  handleShell('env:wake', (id: string) => ({ ok: deps.getManager().wake(id) }));
+  handleShell('env:wake', async (id: string) => {
+    const ok = deps.getManager().wake(id);
+    if (ok) await deps.getManager().ensureNetworkSynced(id);
+    return { ok };
+  });
   handleShell('env:clearCache', (id: string) => deps.getManager().clearCache(id));
   handleCoreShell('system:clearAllCaches', () => deps.getManager().clearAllCaches());
   handleCoreShell('env:remove', (id: string) => deps.getManager().remove(id));
@@ -191,7 +198,7 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
       if (event.sender === mainWc && (patch.approval !== undefined || patch.proxy !== undefined)) {
         await requireUnofficialGovernanceConfirm(`修改环境 ${id} 安全/代理配置`);
       }
-      return deps.getManager().update(id, patch);
+      return redactEnvironmentProxy(await deps.getManager().update(id, patch));
     },
   );
 
@@ -253,10 +260,12 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     deps.broadcastPluginChanged('settings');
     return next;
   });
-  handleShell('env:moveToGroup', (id: string, groupId?: string) => deps.getManager().moveToGroup(id, groupId));
+  handleShell('env:moveToGroup', (id: string, groupId?: string) =>
+    redactEnvironmentProxy(deps.getManager().moveToGroup(id, groupId)),
+  );
   handleShell('env:setPinned', (id: unknown, pinned: unknown) => {
     const validated = validateSetPinnedInput(id, pinned);
-    return deps.getManager().setEnvPinned(validated.id, validated.pinned);
+    return redactEnvironmentProxy(deps.getManager().setEnvPinned(validated.id, validated.pinned));
   });
 
   handleShell('group:list', () => deps.getManager().listGroups());

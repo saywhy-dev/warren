@@ -13,10 +13,12 @@ import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { ProxyField, getProxyFieldState } from '@/app/overlay-proxy-field';
 import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { getEnvironmentSnapshot } from '@/state/environment-store';
 import { elevatedDialogSurfaceClass } from '@/theme/surface';
+import { stripProxyCredentials } from '@shared/redact';
 import {
   nextAvailableEnvironmentId,
   suggestEnvironmentId,
@@ -25,13 +27,7 @@ import {
   type PluginApprovalOverlayRequest,
   type SecretInputOverlayRequest,
 } from '@shared/types';
-import {
-  ENVIRONMENT_ID_MAX,
-  ENVIRONMENT_ID_RE,
-  ENVIRONMENT_NAME_MAX,
-  PROXY_URL_MAX,
-  START_URL_MAX,
-} from '@shared/validation';
+import { ENVIRONMENT_ID_MAX, ENVIRONMENT_ID_RE, ENVIRONMENT_NAME_MAX, START_URL_MAX } from '@shared/validation';
 
 const DEFAULT_START_URL = '';
 const START_URL_PLACEHOLDER = '留空默认打开内置协作起始页 warren://newtab';
@@ -233,9 +229,10 @@ export function CreateEnvCard({
     !idTooLong &&
     (!ENVIRONMENT_ID_RE.test(effectiveId) || effectiveId === '.' || effectiveId === '..');
   const idConflict = Boolean(effectiveId) && !idTooLong && !idInvalid && existingIds.has(effectiveId);
-  const proxyTooLong = proxy.trim().length > PROXY_URL_MAX;
+  const { tooLong: proxyTooLong, error: proxyError, hasCreds: proxyHasCreds } = getProxyFieldState(proxy);
   const startUrlTooLong = startUrl.trim().length > START_URL_MAX;
-  const hasValidationError = nameTooLong || idTooLong || idInvalid || idConflict || proxyTooLong || startUrlTooLong;
+  const hasValidationError =
+    nameTooLong || idTooLong || idInvalid || idConflict || proxyTooLong || Boolean(proxyError) || startUrlTooLong;
 
   const cancel = () => {
     if (onRequestClose) onRequestClose();
@@ -476,25 +473,19 @@ export function CreateEnvCard({
             )}
           </Field>
         )}
-        <Field>
-          <FieldLabel htmlFor="overlay-new-env-proxy">代理</FieldLabel>
-          <Input
-            id="overlay-new-env-proxy"
-            value={proxy}
-            aria-invalid={proxyTooLong || undefined}
-            onKeyDown={blockImeEnter}
-            onChange={(event) => {
-              setProxy(event.target.value);
-              bumpOperationId();
-            }}
-            placeholder="http://host:port（留空直连）"
-          />
-          {proxyTooLong && (
-            <p role="alert" data-slot="env-proxy-too-long" className="text-[11px] text-destructive">
-              代理地址不能超过 {PROXY_URL_MAX} 个字符（当前 {proxy.trim().length} 个）。
-            </p>
-          )}
-        </Field>
+        <ProxyField
+          id="overlay-new-env-proxy"
+          value={proxy}
+          placeholder="http://host:port（留空直连）"
+          tooLong={proxyTooLong}
+          error={proxyError}
+          hasCreds={proxyHasCreds}
+          onKeyDown={blockImeEnter}
+          onChange={(next) => {
+            setProxy(next);
+            bumpOperationId();
+          }}
+        />
         <Field>
           <FieldLabel htmlFor="overlay-new-env-start-url">启动 URL</FieldLabel>
           <Input
@@ -564,9 +555,20 @@ export function EditEnvCard({
     startUrl !== (environment.startUrl ?? '') ||
     headed !== environment.headed;
   const nameTooLong = name.trim().length > ENVIRONMENT_NAME_MAX;
-  const proxyTooLong = proxy.trim().length > PROXY_URL_MAX;
+  const trimmedProxy = proxy.trim();
+  const prevProxy = (environment.proxy ?? '').trim();
+  const sameNormalizedProxy = (() => {
+    if (trimmedProxy === prevProxy) return true;
+    if (!environment.hasProxyCredentials || !trimmedProxy || !prevProxy) return false;
+    return stripProxyCredentials(trimmedProxy) === stripProxyCredentials(prevProxy);
+  })();
+  const proxyChanged = !sameNormalizedProxy;
+  const proxyFieldState = getProxyFieldState(proxy);
+  const proxyTooLong = proxyChanged && proxyFieldState.tooLong;
+  const proxyError = proxyChanged ? proxyFieldState.error : null;
+  const proxyHasCreds = proxyFieldState.hasCreds;
   const startUrlTooLong = startUrl.trim().length > START_URL_MAX;
-  const hasValidationError = nameTooLong || proxyTooLong || startUrlTooLong;
+  const hasValidationError = nameTooLong || proxyTooLong || Boolean(proxyError) || startUrlTooLong;
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -584,12 +586,10 @@ export function EditEnvCard({
     setSubmitting(true);
     setError(null);
     try {
-      const trimmedProxy = proxy.trim();
-      const prevProxy = (environment.proxy ?? '').trim();
-      // 仅当代理输入值实际发生变化时才传递 proxy，避免仅改名称/启动 URL 时误清 Whistle 托管归属与 CA
+      // 仅当代理输入值实际发生变化（且在有凭据场景下非仅大小写/尾斜杠归一化等价）时才传递 proxy
       const patch = {
         name: trimmedName,
-        ...(trimmedProxy !== prevProxy ? { proxy: trimmedProxy } : {}),
+        ...(proxyChanged ? { proxy: trimmedProxy } : {}),
         startUrl: startUrl.trim(),
         headed,
       };
@@ -658,23 +658,19 @@ export function EditEnvCard({
             </p>
           )}
         </Field>
-        <Field>
-          <FieldLabel htmlFor="overlay-edit-env-proxy">代理</FieldLabel>
-          <Input
-            id="overlay-edit-env-proxy"
-            value={proxy}
-            aria-invalid={proxyTooLong || undefined}
-            onKeyDown={blockImeEnter}
-            onChange={(event) => setProxy(event.target.value)}
-            placeholder="http://host:port（清空后恢复直连）"
-          />
-          {proxyTooLong && (
-            <p role="alert" className="text-[11px] text-destructive">
-              代理地址不能超过 {PROXY_URL_MAX} 个字符（当前 {proxy.trim().length} 个）。
-            </p>
-          )}
-          {willClearProxy && <FieldDescription>保存后将清空代理并恢复直连。</FieldDescription>}
-        </Field>
+        <ProxyField
+          id="overlay-edit-env-proxy"
+          value={proxy}
+          placeholder="http://host:port（清空后恢复直连）"
+          tooLong={proxyTooLong}
+          error={proxyError}
+          hasCreds={proxyHasCreds}
+          credsPreserved={!proxyChanged && Boolean(environment.hasProxyCredentials)}
+          willClear={willClearProxy}
+          onClearProxy={() => setProxy('')}
+          onKeyDown={blockImeEnter}
+          onChange={setProxy}
+        />
         <Field>
           <FieldLabel htmlFor="overlay-edit-env-start-url">启动 URL</FieldLabel>
           <Input
@@ -737,7 +733,6 @@ export function ConfirmCard({
   return (
     <OverlayCard
       title={title}
-      description={description}
       onClose={cancel}
       footer={
         <>
@@ -754,7 +749,9 @@ export function ConfirmCard({
           </Button>
         </>
       }
-    />
+    >
+      <p className="text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">{description}</p>
+    </OverlayCard>
   );
 }
 

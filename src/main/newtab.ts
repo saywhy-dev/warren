@@ -5,6 +5,8 @@
  * 也不需要给被控页面开什么口子。环境名由主进程按 `?env=<id>` 现查现填。
  */
 
+import { redactProxyUrl } from '../shared/redact.ts';
+
 /** 环境名是用户输入，插进 HTML 之前必须转义。 */
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => {
@@ -26,7 +28,7 @@ export function escapeHtml(text: string): string {
 export function newTabPage(environment?: { id: string; name: string; proxy?: string }): string {
   const name = escapeHtml(environment?.name ?? '未知环境');
   const id = escapeHtml(environment?.id ?? '—');
-  const egress = environment?.proxy ? escapeHtml(environment.proxy) : '直连（未配置代理）';
+  const egress = environment?.proxy ? escapeHtml(redactProxyUrl(environment.proxy)) : '直连（未配置代理）';
   return `<!doctype html>
 <html lang="zh-CN">
 <head>

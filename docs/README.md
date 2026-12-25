@@ -22,6 +22,8 @@
 | 文档 | 职责 |
 | --- | --- |
 | [`WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md`](WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md) | **当前重构总纲**：25 项发现全量映射（F01–F25）、七大单一事实源目标架构、W0–W5 施工顺序及 G1–G6 / X1–X5 定量判分标准 |
+| [`WARREN-UIUX-V2.1-DELTA-PLAN.md`](WARREN-UIUX-V2.1-DELTA-PLAN.md) | **v2.1 残余施工单**：双盲差分裁决（67 项 `DELTA_V21`）、`NEW-01`/`NEW-02` P0 止血与 Wave Δ-0..Δ-4 执行蓝图 |
+| [`WARREN-PRE-RELEASE-HUNT-PROMPT-V1.md`](WARREN-PRE-RELEASE-HUNT-PROMPT-V1.md) | **发布前全量验收指南**：7 并发双盲猎虫、独占全量门禁、42 项 MiniWoB++ 基准与封板十项硬门禁 |
 | [`examples/quickstart-manifest.json`](examples/quickstart-manifest.json) | 与中英文 README、`skills/warren/SKILL.md` 及内置起始页同源的 Quickstart 自动/显式租约命令清单 |
 
 ---

@@ -647,13 +647,13 @@ export function createPopoverViews(ctx) {
         open: confirmClearIntents,
         onOpenChange: setConfirmClearIntents,
         title: '清空所有临时调试规则？',
-        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控规则组及对应 Mock Value。',
+        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控规则组（保留已有 Mock Value）。',
         confirmLabel: '确认清空',
         busy,
         onConfirm: async () => {
           if (!bound?.storage) return;
           await run(
-            () => rpc.call('clearIntents', { storage: bound.storage, removeValues: true }),
+            () => rpc.call('clearIntents', { storage: bound.storage, removeValues: false }),
             '清空临时调试规则失败',
             '已清空所有临时调试规则',
           );

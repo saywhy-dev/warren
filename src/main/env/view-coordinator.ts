@@ -165,7 +165,7 @@ export interface ViewCoordinatorDeps {
     | 'maxRunning'
     | 'isTabThrottlingEnabled'
   > &
-    Partial<Pick<EnvLifecycle, 'monoNow'>>;
+    Partial<Pick<EnvLifecycle, 'monoNow' | 'ensureNetworkSynced'>>;
   getLeases: () => Pick<
     LeaseCoordinator,
     | 'syncShield'
@@ -301,6 +301,7 @@ export class EnvViewCoordinator {
       onDomainPrefsChanged: deps.onDomainPrefsChanged,
       onPagePrefsChanged: deps.onPagePrefsChanged,
       onFindResult: deps.onFindResult,
+      ensureNetworkSynced: (id) => this.#deps.getLifecycle().ensureNetworkSynced?.(id) ?? Promise.resolve(),
       platform: {
         saveDialog: async (options) =>
           (await getElectron()?.dialog?.showSaveDialog(this.#window, options)) ?? { canceled: true },
@@ -497,7 +498,6 @@ export class EnvViewCoordinator {
     }
   }
 
-  /** 为指定环境与 Space 构建 `TabManager`，接入遥测、总线事件、缩放到位与右键菜单。 */
   createSpaceManager(
     id: string,
     space: SpaceId,
@@ -515,6 +515,7 @@ export class EnvViewCoordinator {
       isViewportReady: () => this.#layers.isViewportReady(),
       session: ses,
       trustedCa,
+      ensureNetworkSynced: () => this.#deps.getLifecycle().ensureNetworkSynced?.(id) ?? Promise.resolve(),
       throttleBackgroundTabs: this.#deps.getLifecycle().isTabThrottlingEnabled?.() ?? true,
       now: () => this.#deps.getLifecycle().monoNow?.() ?? performance.now(),
       onChanged: () => {
@@ -595,9 +596,8 @@ export class EnvViewCoordinator {
           inFlightCount: () => this.#deps.sessions.inFlightCount(tabId),
           lastNavigationError: () => this.#deps.sessions.lastNavigationError(tabId),
           downloadById: (downloadId: string) => pending.downloadById(downloadId),
-          record: (type: string, message: string) => {
-            this.#deps.store.record(makeEvent(type, message, 'agent', id));
-          },
+          record: (type: string, message: string) => this.#deps.store.record(makeEvent(type, message, 'agent', id)),
+          ensureNetworkSynced: () => this.#deps.getLifecycle().ensureNetworkSynced?.(id) ?? Promise.resolve(),
           onVisualAction: (action: Parameters<LeaseCoordinator['showVisualAction']>[1]) => {
             if (space === 'agent') this.#deps.getLeases().showVisualAction(id, action);
           },
