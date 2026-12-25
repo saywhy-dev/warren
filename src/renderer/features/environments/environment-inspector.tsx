@@ -786,7 +786,7 @@ export function EnvironmentInspector({
 
       <TabsContent value="rules" className="min-h-0">
         <ScrollArea className="h-full">
-          <NetRulesPanel rules={netRules} hits={netHits} onToggle={onNetRuleToggle} />
+          <NetRulesPanel envId={targetEnvId} rules={netRules} hits={netHits} onToggle={onNetRuleToggle} />
         </ScrollArea>
       </TabsContent>
 

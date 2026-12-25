@@ -347,12 +347,11 @@ describe('设置中心全量止血与懒挂载保活', () => {
     );
     expect(mocks.api.clearUrlHistory).not.toHaveBeenCalled();
 
-    // DiagnosticsPanel 同样需要确认后才清理
+    // DiagnosticsPanel 不再重复提供清理地址历史按钮，改为跳转浏览器设置分节
     render(<DiagnosticsPanel active />);
     await waitFor(() => expect(mocks.api.systemDoctor).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: /清理地址历史/ }));
-    await waitFor(() => expect(openOverlay).toHaveBeenCalledTimes(2));
-    expect(mocks.api.clearUrlHistory).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /清理地址历史/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /前往浏览器设置清理历史/ })).toBeTruthy();
   });
 
   it('ApprovalPanel 与 MemoryPolicyForm 尊重 WARREN_* 只读接管不混入回写 patch，并支持恢复默认策略；MemoryOverviewCard 压力徽章高对比', async () => {

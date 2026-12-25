@@ -31,8 +31,8 @@ import {
   validateSkinOverridesInput,
   type SkinColorKey,
   type SkinColorOverrides,
-  type SkinColorPalette,
 } from '@shared/skin';
+import { SkinPresetThumb, ThemePreviewThumb } from './general-appearance-cards';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { AppSettings, AppUpdateStatus, SettingsEnvOverride, ThemePreference, UpdateInterval } from '@shared/types';
 import { hostEnvApi } from '@/lib/host-bridge';
@@ -76,67 +76,6 @@ function formatBytes(bytes: number): string {
   if (safe < 1024) return `${Math.round(safe)} B`;
   if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
   return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function MiniSkinCanvas({ palette }: { palette: SkinColorPalette }) {
-  return (
-    <span className="flex flex-1 gap-1 p-1.5" style={{ backgroundColor: palette.frame }}>
-      <span
-        className="flex flex-1 gap-1 overflow-hidden rounded-[4px] border p-1"
-        style={{ backgroundColor: palette.canvas, borderColor: `${palette.border}66` }}
-      >
-        <span className="flex w-5 flex-col gap-1 rounded-[2px] p-0.5" style={{ backgroundColor: palette.sidebar }}>
-          <span
-            className="block h-1 w-full rounded-full"
-            style={{ backgroundColor: palette.textMuted, opacity: 0.6 }}
-          />
-          <span
-            className="block h-1 w-2/3 rounded-full"
-            style={{ backgroundColor: palette.textMuted, opacity: 0.35 }}
-          />
-        </span>
-        <span className="flex flex-1 flex-col gap-1">
-          <span className="h-1.5 w-7 rounded-full" style={{ backgroundColor: palette.accent }} />
-          <span
-            className="flex-1 rounded-[3px] border"
-            style={{ backgroundColor: palette.surface, borderColor: `${palette.border}55` }}
-          />
-        </span>
-      </span>
-    </span>
-  );
-}
-
-function ThemePreviewThumb({
-  mode,
-  darkPalette,
-  lightPalette,
-}: {
-  mode: ThemePreference;
-  darkPalette: SkinColorPalette;
-  lightPalette: SkinColorPalette;
-}) {
-  if (mode === 'system') {
-    return (
-      <span
-        aria-hidden
-        className="flex aspect-[1.65] w-full overflow-hidden rounded-[var(--radius-lg)] border border-border-grouped bg-sheet transition-transform duration-120 ease-out group-active/choice:scale-[0.97]"
-      >
-        <MiniSkinCanvas palette={darkPalette} />
-        <span className="w-px shrink-0 bg-border-grouped" />
-        <MiniSkinCanvas palette={lightPalette} />
-      </span>
-    );
-  }
-  const palette = mode === 'dark' ? darkPalette : lightPalette;
-  return (
-    <span
-      aria-hidden
-      className="flex aspect-[1.65] w-full overflow-hidden rounded-[var(--radius-lg)] border border-border-grouped bg-sheet transition-transform duration-120 ease-out group-active/choice:scale-[0.97]"
-    >
-      <MiniSkinCanvas palette={palette} />
-    </span>
-  );
 }
 
 interface GeneralPanelProps {
@@ -401,7 +340,10 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
 
   const openDataDir = async () => {
     try {
-      await hostEnvApi.openDataDir();
+      const result = await hostEnvApi.openDataDir();
+      if (!result?.opened) {
+        toast.error('打开数据目录失败', { description: '未能调用系统文件管理器打开该目录' });
+      }
     } catch (error) {
       toast.error('打开数据目录失败', { description: formatUiError(error) });
     }
@@ -432,6 +374,31 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
       commitTimerRef.current = null;
       void flushPendingColorOverrides();
     }, COLOR_DEBOUNCE_MS);
+  };
+
+  const switchSkin = async (nextSkin: string) => {
+    if (nextSkin === activeSkinId && !customized) return;
+    const origin = consumeOrigin();
+    if (customized) {
+      const targetName = resolveSkinDefinition(nextSkin).name;
+      const confirmed = await hostEnvApi.openOverlay<boolean>({
+        kind: 'confirm',
+        title: `切换到「${targetName}」并清空自定义配色？`,
+        description: '当前皮肤已存在微调的色板覆写，切换内置皮肤后将恢复为新皮肤默认色板。',
+        confirmLabel: '切换并清空',
+        destructive: true,
+      });
+      if (!confirmed) return;
+    }
+    cancelPendingColorPreview();
+    const result = await patch(
+      'skin',
+      { skin: nextSkin, skinOverrides: {} },
+      origin ? { animate: true, origin } : { animate: true },
+    );
+    if (result.ok) {
+      setJsonDraft('');
+    }
   };
 
   const resetSkinOverrides = async (event: MouseEvent<HTMLButtonElement>) => {
@@ -506,7 +473,10 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                     )}
                   >
                     <ThemePreviewThumb mode={option.value} darkPalette={darkPalette} lightPalette={lightPalette} />
-                    <span className="text-[13px] leading-[18px] font-medium text-foreground">{option.label}</span>
+                    <span className="flex flex-col items-center gap-0.5 text-center">
+                      <span className="text-[13px] leading-[18px] font-medium text-foreground">{option.label}</span>
+                      <span className="text-[11px] leading-snug text-muted-foreground">{option.hint}</span>
+                    </span>
                     <RadioGroupItem
                       value={option.value}
                       aria-label={option.label}
@@ -544,15 +514,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
               value={activeSkinId}
               disabled={savingKey === 'skin'}
               onValueChange={(value) => {
-                const nextSkin = String(value);
-                if (nextSkin === activeSkinId && !customized) return;
-                cancelPendingColorPreview();
-                const origin = consumeOrigin();
-                void patch(
-                  'skin',
-                  { skin: nextSkin, skinOverrides: {} },
-                  origin ? { animate: true, origin } : { animate: true },
-                );
+                void switchSkin(String(value));
               }}
               className="grid grid-cols-2 gap-3.5 px-4 pt-4 pb-3.5 sm:grid-cols-4"
             >
@@ -571,48 +533,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                       savingKey === 'skin' && 'pointer-events-none opacity-[0.42]',
                     )}
                   >
-                    <span
-                      aria-hidden
-                      className="flex aspect-[1.65] w-full flex-col justify-between overflow-hidden rounded-[var(--radius-md)] border border-border-grouped p-1.5 transition-transform duration-120 ease-out group-active/choice:scale-[0.97]"
-                      style={{ backgroundColor: preview.frame }}
-                    >
-                      <span
-                        className="flex flex-1 gap-1 overflow-hidden rounded-[4px] border p-1"
-                        style={{ backgroundColor: preview.canvas, borderColor: `${preview.border}66` }}
-                      >
-                        <span
-                          className="flex w-4 flex-col gap-1 rounded-[2px] p-0.5"
-                          style={{ backgroundColor: preview.sidebar }}
-                        >
-                          <span
-                            className="block h-1 w-full rounded-full"
-                            style={{ backgroundColor: preview.textMuted, opacity: 0.65 }}
-                          />
-                          <span
-                            className="block h-1 w-2/3 rounded-full"
-                            style={{ backgroundColor: preview.textMuted, opacity: 0.35 }}
-                          />
-                        </span>
-                        <span className="flex flex-1 flex-col gap-1">
-                          <span className="h-1.5 w-6 rounded-full" style={{ backgroundColor: preview.accent }} />
-                          <span
-                            className="flex-1 rounded-[3px] border"
-                            style={{ backgroundColor: preview.surface, borderColor: `${preview.border}55` }}
-                          />
-                        </span>
-                      </span>
-                      <span className="mt-1 flex w-full items-center gap-1">
-                        {[preview.frame, preview.canvas, preview.surface, preview.accent, preview.text].map(
-                          (hex, i) => (
-                            <span
-                              key={i}
-                              className="h-2 flex-1 rounded-[2px] border border-border-strong"
-                              style={{ backgroundColor: hex }}
-                            />
-                          ),
-                        )}
-                      </span>
-                    </span>
+                    <SkinPresetThumb palette={preview} />
                     <span className="text-[13px] leading-[18px] font-medium text-foreground">{skin.name}</span>
                     <RadioGroupItem
                       value={skin.id}
@@ -667,7 +588,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                 </Item>
 
                 <CollapsibleContent>
-                  <div className="flex flex-col gap-3.5 bg-canvas/50 p-3.5">
+                  <div className="flex flex-col gap-3.5 border-t border-border bg-canvas/50 p-3.5">
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                       {SKIN_COLOR_META.map((field) => {
                         const value = currentPalette[field.key];
@@ -700,7 +621,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                       tabIndex={-1}
                       className={cn(settingTargetClass, 'flex flex-col gap-2 border-t border-border pt-3')}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[12px] font-medium text-foreground">{SKIN_JSON_META.title}</span>
                         <div className="flex items-center gap-1.5">
                           <Button size="xs" variant="ghost" onClick={() => void exportCurrentPaletteJson()}>
@@ -716,6 +637,9 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                           </Button>
                         </div>
                       </div>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        应用后会覆盖当前配置中对应的深浅色板微调值；非配色字段会自动忽略。
+                      </p>
                       <Textarea
                         value={jsonDraft}
                         onChange={(event) => setJsonDraft(event.target.value)}
@@ -824,15 +748,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
       )}
 
       <div data-setting-id={UPDATES_META.id} tabIndex={-1} className={settingTargetClass}>
-        <SettingsSection
-          title={UPDATES_META.title}
-          description={UPDATES_META.description}
-          actions={
-            <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkUpdate()}>
-              <Icon name="Refresh" /> {checking ? '检查中…' : '检查更新'}
-            </Button>
-          }
-        >
+        <SettingsSection title={UPDATES_META.title} description={UPDATES_META.description}>
           <ItemGroup>
             <Item data-setting-id={UPDATE_INTERVAL_META.id} tabIndex={-1} className={settingTargetClass}>
               <ItemContent>
@@ -841,6 +757,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
               </ItemContent>
               <ItemActions>
                 <Select
+                  disabled={savingKey === 'updateInterval'}
                   value={settings.updateInterval ?? '24h'}
                   onValueChange={(value) => void patch('updateInterval', { updateInterval: value as UpdateInterval })}
                 >
@@ -930,11 +847,16 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                         {cancellingUpdate ? '取消中…' : '取消下载'}
                       </Button>
                     ) : (
-                      update?.available && (
-                        <Button size="sm" disabled={!update.latest?.sha256} onClick={() => void downloadUpdate()}>
-                          {update.downloaded ? '重新下载' : '下载'}
+                      <>
+                        {update?.available && (
+                          <Button size="sm" disabled={!update.latest?.sha256} onClick={() => void downloadUpdate()}>
+                            {update.downloaded ? '重新下载' : '下载'}
+                          </Button>
+                        )}
+                        <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkUpdate()}>
+                          <Icon name="Refresh" /> {checking ? '检查中…' : '检查更新'}
                         </Button>
-                      )
+                      </>
                     )}
                   </ItemActions>
                 </Item>
@@ -949,8 +871,8 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
           <ItemGroup>
             <Item>
               <ItemContent>
-                <ItemTitle>数据根目录（WARREN_HOME）</ItemTitle>
-                <ItemDescription className="truncate font-mono text-foreground/90">
+                <ItemTitle>本地数据目录</ItemTitle>
+                <ItemDescription className="truncate font-mono text-foreground/90" title={dataDir || '~/.warren'}>
                   {dataDir || '~/.warren'}
                 </ItemDescription>
                 <ItemDescription>{DATA_DIR_META.description}</ItemDescription>
@@ -967,7 +889,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                   </Button>
                 )}
                 <Button size="sm" variant="outline" onClick={() => void openDataDir()}>
-                  <Icon name="FolderOpen" /> 打开目录
+                  <Icon name="FolderOpen" /> 打开数据目录
                 </Button>
               </ItemActions>
             </Item>

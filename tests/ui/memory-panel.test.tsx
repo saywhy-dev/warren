@@ -181,6 +181,7 @@ describe('内存管理面板与快捷入口', () => {
     const clearAllCaches = vi.fn(async () => ({ cleared: 2 }));
     const reclaimShellSurfaces = vi.fn(async () => ({ reclaimed: 1 }));
     const tabSleep = vi.fn(async () => ({ ok: true }));
+    const openOverlay = vi.fn(async () => true);
     const setSettings = vi.fn(async (patch: Partial<import('@shared/types').AppSettings>) => ({
       controlPolicy: 'ask' as const,
       pluginPolicy: 'ask' as const,
@@ -194,6 +195,7 @@ describe('内存管理面板与快捷入口', () => {
       clearAllCaches,
       reclaimShellSurfaces,
       tabSleep,
+      openOverlay: openOverlay as unknown as import('@shared/types').EnvApi['openOverlay'],
       setSettings,
       settings: vi.fn(async () => ({
         controlPolicy: 'ask' as const,

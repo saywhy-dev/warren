@@ -612,7 +612,7 @@ describe('Wave 2A：底部结构化检查器、停靠持久化与 DevTools 共�
     // 复制命令与网络请求 URL 均走 copyText 并展示勾选反馈
     fireEvent.click(document.querySelector('[data-slot="net-rule-copy-cmd"]')!);
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith('warren net rule add');
+      expect(writeText).toHaveBeenCalledWith(`warren net rule add <env> --match='*/api/*' --mock='{"id":1}'`);
       expect(document.querySelector('[data-slot="net-rule-copy-cmd"] [data-icon="Check"]')).not.toBeNull();
     });
 

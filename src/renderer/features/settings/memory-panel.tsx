@@ -169,7 +169,7 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
 
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Icon name="Info" className="size-3.5 shrink-0" />
-        统计口径：基于操作系统工作集（Working Set）并按 PID 严格去重；Agent 自动化后台操作会自动豁免降频与回收。
+        统计口径：基于操作系统实际占用内存并按进程去重；Agent 自动化后台操作会自动豁免降频与回收。
       </p>
     </div>
   );

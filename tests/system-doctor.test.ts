@@ -97,6 +97,16 @@ test('collectSystemDiagnostics 浏览器环境池统计读取 manager 运行时�
   const envCheck = report.checks.find((c) => c.id === 'environments');
   assert.ok(envCheck);
   assert.match(envCheck.detail, /共 2 个环境 · 运行中 1 \/ 休眠 1（上限 8） · Agent 持权中/);
+
+  const sqliteCheck = report.checks.find((c) => c.id === 'sqlite');
+  assert.ok(sqliteCheck);
+  assert.equal(sqliteCheck.label, '本地数据库引擎');
+  assert.doesNotMatch(sqliteCheck.detail, /journal_mode=/);
+
+  const rpcCheck = report.checks.find((c) => c.id === 'rpc');
+  assert.ok(rpcCheck);
+  assert.equal(rpcCheck.label, 'Agent 本地通信服务');
+  assert.doesNotMatch(rpcCheck.detail, /runtime\.json/);
 });
 
 test('collectSystemDiagnostics 补传 plugins.skillEntries()，消除含启用插件时的 Skill 同步矛盾', async () => {

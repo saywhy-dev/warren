@@ -67,7 +67,7 @@ function StatefulSettingsHarness({
 /** 从真实 DOM 中提取每个 [data-setting-id] 容器自身的标题文本（优先直接标题元素，剥离括号后计数/状态说明）。 */
 function extractSettingTitleFromDom(el: HTMLElement): string {
   const id = el.getAttribute('data-setting-id') ?? '';
-  if (id === 'memory.overview' || id === 'memory.attribution' || id === 'plugins.manager') {
+  if (id === 'memory.overview' || id === 'plugins.manager') {
     return el.querySelector('.sr-only')?.textContent?.trim() ?? '';
   }
   if (id === 'general.update-version') {
@@ -360,7 +360,7 @@ describe('W3 F13: 设置控件级注册表、跨分区直达高亮、高级块�
     await refreshPluginsAndSettings(false);
 
     render(<StatefulSettingsHarness initialSection="diagnostics" />);
-    const scroller = document.querySelector<HTMLDivElement>('[data-slot="settings-page"] .overflow-y-auto.px-8')!;
+    const scroller = document.querySelector<HTMLDivElement>('[data-slot="settings-scroll-container"]')!;
     Object.defineProperty(scroller, 'scrollTop', { value: 240, writable: true, configurable: true });
 
     const search = screen.getByRole('textbox', { name: '搜索设置' });

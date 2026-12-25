@@ -406,6 +406,70 @@ function mix(color: string, other: string, percent: number): string {
   return `color-mix(in srgb, ${color}, ${other} ${percent}%)`;
 }
 
+function hexToHsl(hex: string): [number, number, number] {
+  const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
+  const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
+  const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const l = (max + min) / 2;
+  if (delta === 0) return [0, 0, l];
+  const s = delta / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (max === r) h = ((g - b) / delta + 6) % 6;
+  else if (max === g) h = (b - r) / delta + 2;
+  else h = (r - g) / delta + 4;
+  return [h * 60, s, l];
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const toHex = (value: number) =>
+    Math.round(Math.min(1, Math.max(0, value + m)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function hueDistance(a: number, b: number): number {
+  const diff = Math.abs(a - b) % 360;
+  return Math.min(diff, 360 - diff);
+}
+
+/** 基于当前皮肤 12 色板派生 `--chart-4`，保证与 chart-1/2/3/5 色相拉开间距并随皮肤/覆写联动。 */
+function deriveChart4Color(palette: SkinColorPalette, scheme: SkinScheme): string {
+  const [accentHue, accentSat] = hexToHsl(palette.accent);
+  const existingHues = [palette.accent, palette.success, palette.warning, palette.danger].map(
+    (hex) => hexToHsl(hex)[0],
+  );
+  const offsets = [60, 290, 200, 120, 250, 160, 315, 45];
+  let bestHue = (accentHue + 60) % 360;
+  let bestMinDistance = -1;
+  for (const offset of offsets) {
+    const candidate = (accentHue + offset) % 360;
+    const minDistance = Math.min(...existingHues.map((hue) => hueDistance(candidate, hue)));
+    if (minDistance > bestMinDistance) {
+      bestMinDistance = minDistance;
+      bestHue = candidate;
+    }
+  }
+  const saturation = Math.min(0.78, Math.max(0.55, accentSat * 0.85));
+  const lightness = scheme === 'light' ? 0.46 : 0.72;
+  return hslToHex(bestHue, saturation, lightness);
+}
+
 /**
  * 将 12 色皮肤色板派生为完整的 CSS 颜色变量集合。
  *
@@ -582,7 +646,7 @@ export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme)
     '--chart-1': palette.accent,
     '--chart-2': palette.success,
     '--chart-3': palette.warning,
-    '--chart-4': isLight ? '#7c3aed' : '#a78bfa',
+    '--chart-4': deriveChart4Color(palette, scheme),
     '--chart-5': palette.danger,
   };
 }

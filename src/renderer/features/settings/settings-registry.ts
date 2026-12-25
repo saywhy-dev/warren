@@ -140,7 +140,7 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
     id: 'general.data-dir',
     section: 'general',
     title: '本地数据目录',
-    description: '查看或打开保存隔离环境 Session、SQLite 数据库与插件数据的目录（WARREN_HOME）。',
+    description: '查看或打开保存隔离环境会话、本地数据库与插件数据的目录。',
     aliases: ['数据目录', '目录', '路径', '本地数据', 'warren_home', 'sqlite', '打开目录', 'data'],
   },
 
@@ -170,7 +170,7 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
     id: 'browser.domain-prefs',
     section: 'browser',
     title: '按域浏览偏好',
-    description: '按环境与站点 Origin 记住页面缩放比例与响应式视口预设。',
+    description: '按环境与站点域名记住页面缩放比例与响应式视口预设。',
     aliases: ['按域', '域名', '缩放', '站点偏好', 'origin', 'zoom', 'viewport'],
   },
   {
@@ -373,8 +373,7 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
     id: 'agent.cli-launcher',
     section: 'agent',
     title: '安装命令行工具 warren',
-    description:
-      '在 ~/.local/bin/warren 安装零外部 Node 依赖的独立启动器（通过 ELECTRON_RUN_AS_NODE=1 调用随包可执行文件）。',
+    description: '在 ~/.local/bin/warren 安装独立命令行入口，无需系统预装 Node.js 或 npm。',
     aliases: ['cli', 'PATH', '终端', '命令行', '启动器', 'node', 'ELECTRON_RUN_AS_NODE', 'warren', '修复', '安装命令'],
   },
   {
@@ -399,14 +398,14 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
     id: 'diagnostics.doctor',
     section: 'diagnostics',
     title: '健康自检（Doctor）',
-    description: '检查存储引擎、Agent RPC 连接、环境池、Skill 与插件工作进程，支持导出脱敏报告。',
+    description: '检查本地数据库、Agent 通信服务、环境池、Skill 与插件工作进程，支持导出脱敏报告。',
     aliases: ['诊断', '自检', 'doctor', '健康', '报告', '脱敏', 'sqlite', 'wal', 'rpc', 'socket', '重新检测'],
   },
   {
     id: 'diagnostics.runtime-info',
     section: 'diagnostics',
     title: '版本与运行环境',
-    description: '查看 Warren、Electron、Node.js 版本、平台架构与数据目录，支持打开目录或清理地址历史。',
+    description: '查看 Warren、Electron、Node.js 版本、平台架构与本地数据目录，并快速跳转到浏览历史清理。',
     aliases: [
       '关于',
       '版本',

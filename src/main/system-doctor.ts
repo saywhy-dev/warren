@@ -55,24 +55,24 @@ export async function collectSystemDiagnostics(input: CollectSystemDiagnosticsIn
   }
   checks.push({
     id: 'sqlite',
-    label: 'SQLite 存储引擎',
+    label: '本地数据库引擎',
     status: journalMode === 'error' ? 'error' : dbBytes !== null ? 'ok' : 'warn',
     detail:
       journalMode === 'error'
-        ? 'SQLite 读取失败'
-        : `journal_mode=${journalMode} · 主库 ${dbBytes !== null ? formatBytes(dbBytes) : '内存/未知'}${walBytes !== null ? ` · WAL ${formatBytes(walBytes)}` : ''}`,
+        ? '本地数据库读取失败，请重启应用或检查数据目录权限'
+        : `日志模式 ${journalMode} · 主库 ${dbBytes !== null ? formatBytes(dbBytes) : '内存/未知'}${walBytes !== null ? ` · 变更日志 ${formatBytes(walBytes)}` : ''}`,
   });
 
-  // 2. Agent RPC Socket 与运行时凭证
+  // 2. Agent 本地通信通道与运行时凭证
   const [sockSize, runtimeSize] = await Promise.all([fileSize(input.socketPath), fileSize(input.runtimeFile)]);
   checks.push({
     id: 'rpc',
-    label: 'Agent RPC 服务',
+    label: 'Agent 本地通信服务',
     status: sockSize !== null && runtimeSize !== null ? 'ok' : 'warn',
     detail:
       sockSize !== null && runtimeSize !== null
-        ? `Socket 已就绪 (${input.socketPath})`
-        : 'Socket 或 runtime.json 尚未落盘',
+        ? `本地通信通道已就绪（${input.socketPath}）`
+        : '本地通信通道或运行凭证尚未落盘，请重启应用重试',
   });
 
   // 3. 环境池状态（必须读 manager 运行时列表，store.list() 的持久化 status 恒为 stopped）
@@ -126,7 +126,7 @@ export async function collectSystemDiagnostics(input: CollectSystemDiagnosticsIn
     id: 'plugins',
     label: '插件工作进程',
     status: erroredPlugins > 0 ? 'warn' : 'ok',
-    detail: `已安装 ${plugins.length} 个 · 运行中 ${enabledPlugins}${hostPlugins > 0 ? `（含 ${hostPlugins} 个完整 Node 宿主）` : ''}${erroredPlugins > 0 ? ` · ${erroredPlugins} 个存在异常` : ''}`,
+    detail: `已安装 ${plugins.length} 个 · 运行中 ${enabledPlugins}${hostPlugins > 0 ? `（含 ${hostPlugins} 个宿主进程插件）` : ''}${erroredPlugins > 0 ? ` · ${erroredPlugins} 个存在异常` : ''}`,
   });
 
   return {

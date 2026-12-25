@@ -1113,16 +1113,19 @@ export function NetworkInspectorPanel({
  * 这是相对 CDP Fetch 的核心优势——拦截规则不是 agent 的暗箱，人也能看、能关。
  */
 export function NetRulesPanel({
+  envId,
   rules,
   hits,
   onToggle,
 }: {
+  envId?: string;
   rules: NetRule[];
   hits: NetHit[];
   onToggle: (ruleId: string, enabled: boolean) => void;
 }) {
   const [copiedCommand, setCopiedCommand] = useState(false);
   const copyTimerRef = useRef<number>(0);
+  const exampleCommand = `warren net rule add ${envId || '<env>'} --match='*/api/*' --mock='{"id":1}'`;
 
   useEffect(() => {
     return () => {
@@ -1131,7 +1134,7 @@ export function NetRulesPanel({
   }, []);
 
   const handleCopyCommand = () => {
-    void copyText('warren net rule add').then((ok) => {
+    void copyText(exampleCommand).then((ok) => {
       if (!ok) {
         toast.error('复制命令失败');
         return;
@@ -1153,19 +1156,19 @@ export function NetRulesPanel({
         <div className={cn(cardSurfaceClass, 'flex flex-col gap-2 py-2.5')}>
           <span className="font-medium text-foreground">还没有请求拦截规则</span>
           <p className="text-[length:var(--font-size-micro)] leading-relaxed text-muted-foreground">
-            可通过 CLI 为当前环境添加 Mock、阻断或改头规则，或在全局「代理」页使用 Whistle 图形化配置。
+            可通过 CLI 为当前环境添加 Mock、阻断或改头规则，或在地址栏 / 右侧检查器中的 Whistle 插件进行图形化配置。
           </p>
           <button
             type="button"
             data-slot="net-rule-copy-cmd"
             onClick={handleCopyCommand}
             title="点击复制命令"
-            className="inline-flex items-center gap-1.5 self-start rounded-[var(--radius-sm)] border border-border bg-[var(--input-fill)] px-2 py-1 font-mono text-[length:var(--font-size-micro)] text-foreground transition-colors hover:bg-surface-hover"
+            className="inline-flex max-w-full items-center gap-1.5 self-start rounded-[var(--radius-sm)] border border-border bg-[var(--input-fill)] px-2 py-1 text-left font-mono text-[length:var(--font-size-micro)] text-foreground transition-colors hover:bg-surface-hover"
           >
-            <span>warren net rule add</span>
+            <span className="min-w-0 truncate">{exampleCommand}</span>
             <Icon
               name={copiedCommand ? 'Check' : 'Copy'}
-              className={cn('size-3', copiedCommand ? 'text-[var(--success)]' : 'text-subtle-foreground')}
+              className={cn('size-3 shrink-0', copiedCommand ? 'text-[var(--success)]' : 'text-subtle-foreground')}
             />
           </button>
         </div>

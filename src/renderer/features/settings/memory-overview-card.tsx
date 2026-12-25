@@ -79,11 +79,43 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
         dotClass: 'bg-[var(--chart-4)]',
       },
     ];
-    return items.map((item) => ({
+    const raw = items.map((item) => ({
       ...item,
       percent: Math.round((item.kb / totalKb) * 1000) / 10,
     }));
+    const nonZero = raw.filter((item) => item.kb > 0);
+    const minBarWidth = 1.5;
+    let deficit = 0;
+    let surplusTotal = 0;
+    for (const item of nonZero) {
+      if (item.percent < minBarWidth) deficit += minBarWidth - item.percent;
+      else surplusTotal += item.percent - minBarWidth;
+    }
+    return raw.map((item) => {
+      if (item.kb <= 0) return { ...item, barWidth: 0 };
+      if (item.percent < minBarWidth) return { ...item, barWidth: minBarWidth };
+      if (deficit <= 0 || surplusTotal <= 0) return { ...item, barWidth: item.percent };
+      const reduction = ((item.percent - minBarWidth) / surplusTotal) * deficit;
+      return { ...item, barWidth: Math.max(minBarWidth, Math.round((item.percent - reduction) * 100) / 100) };
+    });
   }, [snapshot, totalKb]);
+
+  const confirmAndRun = async (
+    key: string,
+    title: string,
+    description: string,
+    confirmLabel: string,
+    fn: () => Promise<void>,
+  ) => {
+    const confirmed = await hostEnvApi.openOverlay<boolean>({
+      kind: 'confirm',
+      title,
+      description,
+      confirmLabel,
+    });
+    if (!confirmed) return;
+    await onRunAction(key, fn);
+  };
 
   return (
     <div
@@ -130,7 +162,8 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
             seg.kb > 0 ? (
               <div
                 key={seg.key}
-                style={{ width: `${Math.max(1.5, seg.percent)}%` }}
+                data-slot={`memory-segment-${seg.key}`}
+                style={{ width: `${seg.barWidth}%` }}
                 title={`${seg.label}：${formatMemoryKb(seg.kb)} (${seg.percent}%)`}
                 className={cn('h-full transition-[width] duration-300', seg.barClass)}
               />
@@ -158,17 +191,24 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
         <Button
           size="sm"
           variant="secondary"
+          aria-busy={busyAction === 'hibernate-bg'}
           disabled={busyAction !== null || (snapshot?.reclaimableMemoryKb ?? 0) === 0}
           onClick={() =>
-            void onRunAction('hibernate-bg', async () => {
-              await environmentActions.hibernateBackground();
-            })
+            void confirmAndRun(
+              'hibernate-bg',
+              '休眠全部后台环境？',
+              '将释放所有未受保护后台环境的渲染内存；保留登录态与标签网址，未提交的表单内容可能丢失。',
+              '休眠后台环境',
+              async () => {
+                await environmentActions.hibernateBackground();
+              },
+            )
           }
         >
           <Icon name="Zap" />
-          休眠全部后台环境
-          {snapshot && snapshot.reclaimableMemoryKb > 0 && (
-            <span className="font-mono text-[11px] text-muted-foreground">
+          {busyAction === 'hibernate-bg' ? '休眠中…' : '休眠全部后台环境'}
+          {snapshot && snapshot.reclaimableMemoryKb > 0 && busyAction !== 'hibernate-bg' && (
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
               约释放 {formatMemoryKb(snapshot.reclaimableMemoryKb)}
             </span>
           )}
@@ -176,6 +216,7 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
         <Button
           size="sm"
           variant="outline"
+          aria-busy={busyAction === 'sleep-tabs'}
           disabled={busyAction !== null}
           onClick={() =>
             void onRunAction('sleep-tabs', async () => {
@@ -184,24 +225,32 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
           }
         >
           <Icon name="Stop" />
-          释放非激活标签
+          {busyAction === 'sleep-tabs' ? '释放中…' : '释放非激活标签'}
         </Button>
         <Button
           size="sm"
           variant="outline"
+          aria-busy={busyAction === 'clear-caches'}
           disabled={busyAction !== null}
           onClick={() =>
-            void onRunAction('clear-caches', async () => {
-              await environmentActions.clearAllCaches();
-            })
+            void confirmAndRun(
+              'clear-caches',
+              '清理全部 HTTP 缓存？',
+              '将清理所有环境的网页 HTTP 缓存（保留 Cookie 与登录态），下次访问站点时资源会重新加载。',
+              '清理缓存',
+              async () => {
+                await environmentActions.clearAllCaches();
+              },
+            )
           }
         >
           <Icon name="Trash" />
-          清理 HTTP 缓存（保留登录态）
+          {busyAction === 'clear-caches' ? '清理中…' : '清理 HTTP 缓存（保留登录态）'}
         </Button>
         <Button
           size="sm"
           variant="ghost"
+          aria-busy={busyAction === 'reclaim-shell'}
           disabled={busyAction !== null}
           onClick={() =>
             void onRunAction('reclaim-shell', async () => {
@@ -211,7 +260,7 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
             })
           }
         >
-          回收空闲浮层
+          {busyAction === 'reclaim-shell' ? '回收中…' : '回收空闲浮层'}
         </Button>
       </div>
     </div>

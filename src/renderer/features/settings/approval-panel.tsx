@@ -4,12 +4,20 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icons';
+import { Input } from '@/components/ui/input';
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  SettingsSection,
+} from '@/components/ui/item-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { formatEnvOverrideEffective, formatSettingValue, formatUiError } from '@/lib/labels';
 import { cn } from '@/lib/utils';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
-import { cardSurfaceClass } from '@/theme/surface';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type {
   AppSettings,
@@ -67,6 +75,7 @@ const label = <T extends string>(map: Record<T, string>, value: string): string 
 export function ApprovalPanel({ environments }: { environments: Environment[] }) {
   const { settings } = usePluginState();
   const [envOverrides, setEnvOverrides] = useState<SettingsEnvOverride[]>([]);
+  const [envFilter, setEnvFilter] = useState('');
 
   useEffect(() => {
     const readEnvOverrides = hostEnvApi.settingsEnvOverrides;
@@ -128,14 +137,20 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
     leaseLocked && leaseOverride ? leaseOverride.effectiveValue : (settings.leaseTtlMs ?? 60_000),
   );
 
+  const normalizedEnvFilter = envFilter.trim().toLowerCase();
+  const filteredEnvironments = normalizedEnvFilter
+    ? environments.filter(
+        (env) =>
+          env.name.toLowerCase().includes(normalizedEnvFilter) || env.id.toLowerCase().includes(normalizedEnvFilter),
+      )
+    : environments;
+
   return (
-    <div className="flex flex-col gap-5">
-      <div className={cn(cardSurfaceClass, 'flex flex-col gap-4')}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">AI 接管与插件确认规则</span>
-            <span className="text-xs text-muted-foreground">仅可在界面修改，CLI 与外部 Agent 只能只读查看。</span>
-          </div>
+    <div className="flex flex-col gap-6">
+      <SettingsSection
+        title="AI 接管与插件确认规则"
+        description="仅可在界面修改，CLI 与外部 Agent 只能只读查看。"
+        actions={
           <Button
             size="xs"
             variant="ghost"
@@ -145,192 +160,225 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
           >
             恢复默认策略
           </Button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div
-            data-setting-id={CONTROL_POLICY_META.id}
-            tabIndex={-1}
-            className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
-          >
-            <span className="text-xs font-medium">{CONTROL_POLICY_META.title}</span>
-            <Select
-              value={settings.controlPolicy}
-              onValueChange={(value) => void save({ controlPolicy: value as ControlPolicy })}
-            >
-              <SelectTrigger data-slot="approval-control">
-                <SelectValue>{(value) => label(CONTROL_LABELS, String(value))}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(CONTROL_LABELS) as ControlPolicy[]).map((key) => (
-                  <SelectItem key={key} value={key}>
-                    {CONTROL_LABELS[key]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <span className="text-[11px] text-muted-foreground">{CONTROL_POLICY_META.description}</span>
-          </div>
-
-          <div
-            data-setting-id={PLUGIN_POLICY_META.id}
-            tabIndex={-1}
-            className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
-          >
-            <span className="text-xs font-medium">{PLUGIN_POLICY_META.title}</span>
-            <Select
-              value={settings.pluginPolicy}
-              onValueChange={(value) => void save({ pluginPolicy: value as PluginPolicy })}
-            >
-              <SelectTrigger data-slot="approval-plugin">
-                <SelectValue>{(value) => label(PLUGIN_LABELS, String(value))}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(PLUGIN_LABELS) as PluginPolicy[]).map((key) => (
-                  <SelectItem key={key} value={key}>
-                    {PLUGIN_LABELS[key]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <span className="text-[11px] text-muted-foreground">{PLUGIN_POLICY_META.description}</span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 border-t border-border pt-3 sm:grid-cols-2">
-          <div
-            data-setting-id={LEASE_TTL_META.id}
-            tabIndex={-1}
-            className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium">{LEASE_TTL_META.title}</span>
-              {leaseLocked && leaseOverride && (
-                <Badge variant="warning" className="font-mono text-[10px]">
-                  由 {leaseOverride.envVar} 接管（只读）
-                </Badge>
-              )}
-              {leaseInvalid && (
-                <Badge variant="warning" className="text-[10px]">
-                  环境变量非法（已忽略）
-                </Badge>
-              )}
-            </div>
-            <Select
-              disabled={leaseLocked}
-              value={effectiveLeaseTtl}
-              onValueChange={(value) => void save({ leaseTtlMs: Number(value) })}
-            >
-              <SelectTrigger data-slot="approval-lease-ttl">
-                <SelectValue>
-                  {(value) => {
-                    if (leaseLocked && leaseOverride) return formatEnvOverrideEffective(leaseOverride);
-                    return LEASE_TTL_LABELS[String(value)] ?? `${Math.round(Number(value) / 1000)} 秒`;
-                  }}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {Object.keys(LEASE_TTL_LABELS).map((key) => (
-                  <SelectItem key={key} value={key}>
-                    {LEASE_TTL_LABELS[key]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {leaseLocked && leaseOverride ? (
-              <span className="text-[11px] text-muted-foreground">
-                已由启动环境变量 {leaseOverride.envVar}={leaseOverride.rawValue} 锁定；已保存的用户值{' '}
-                {formatSettingValue('leaseTtlMs', settings.leaseTtlMs)} 将在移除该环境变量重启后生效。
-              </span>
-            ) : (
-              <span className="text-[11px] text-muted-foreground">{LEASE_TTL_META.description}</span>
-            )}
-            <details className="text-[11px] text-muted-foreground">
-              <summary className="cursor-pointer select-none hover:text-foreground">
-                技术说明（CLI --lease / 租约）
-              </summary>
-              <p className="mt-1 leading-relaxed">
-                命令行单次调用可通过 <code className="font-mono">--lease</code> 参数指定时长；若设置了启动环境变量{' '}
-                <code className="font-mono">WARREN_LEASE_TTL_MS</code>，则优先生效。
-              </p>
-            </details>
-            {leaseInvalid && leaseOverride && (
-              <output
-                data-slot="env-override-invalid-leaseTtlMs"
-                className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
-              >
-                <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
-                <span>
-                  非法环境变量 {leaseOverride.envVar}={leaseOverride.rawValue || '""'} 已被忽略
-                  {leaseOverride.invalidReason ? `（${leaseOverride.invalidReason}）` : ''}；当前仍按用户设置值生效。
-                </span>
-              </output>
-            )}
-          </div>
-
-          <div
-            data-setting-id={CONTROL_PILL_META.id}
-            tabIndex={-1}
-            className={cn(settingTargetClass, 'flex items-center justify-between gap-3 pt-1')}
-          >
-            <div className="flex flex-col gap-0.5">
-              <span className="text-xs font-medium">{CONTROL_PILL_META.title}</span>
-              <span className="text-[11px] text-muted-foreground">{CONTROL_PILL_META.description}</span>
-            </div>
-            <Switch
-              aria-label={CONTROL_PILL_META.title}
-              checked={settings.showControlPill ?? true}
-              onCheckedChange={(checked) => void save({ showControlPill: checked })}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div
-        data-setting-id={ENV_OVERRIDES_META.id}
-        tabIndex={-1}
-        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+        }
       >
-        <div className="flex flex-col gap-0.5">
-          <span className="text-sm font-medium">
-            {ENV_OVERRIDES_META.title}（{environments.length}）
-          </span>
-          <span className="text-xs text-muted-foreground">{ENV_OVERRIDES_META.description}</span>
-        </div>
-        {environments.length === 0 ? (
-          <p className="text-xs text-muted-foreground">当前还没有可配置的环境。</p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {environments.map((env) => (
+        <ItemGroup>
+          <div className="flex flex-col gap-4 p-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div
-                key={env.id}
-                className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-border px-3 py-1.5"
+                data-setting-id={CONTROL_POLICY_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
               >
-                <span className="min-w-0 flex-1 truncate text-xs">
-                  {env.name}{' '}
-                  <span className="text-muted-foreground">· {env.createdBy === 'agent' ? 'AI 创建' : '人工创建'}</span>
-                </span>
-                <div className="w-36 shrink-0">
-                  <Select
-                    value={env.approval ?? 'inherit'}
-                    onValueChange={(value) => void saveEnv(env.id, value as ApprovalMode)}
-                  >
-                    <SelectTrigger size="sm">
-                      <SelectValue>{(value) => label(ENV_LABELS, String(value))}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(Object.keys(ENV_LABELS) as ApprovalMode[]).map((key) => (
-                        <SelectItem key={key} value={key}>
-                          {ENV_LABELS[key]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <span className="text-xs font-medium">{CONTROL_POLICY_META.title}</span>
+                <Select
+                  value={settings.controlPolicy}
+                  onValueChange={(value) => void save({ controlPolicy: value as ControlPolicy })}
+                >
+                  <SelectTrigger data-slot="approval-control">
+                    <SelectValue>{(value) => label(CONTROL_LABELS, String(value))}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(CONTROL_LABELS) as ControlPolicy[]).map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {CONTROL_LABELS[key]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span className="text-[11px] text-muted-foreground">{CONTROL_POLICY_META.description}</span>
               </div>
-            ))}
+
+              <div
+                data-setting-id={PLUGIN_POLICY_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+              >
+                <span className="text-xs font-medium">{PLUGIN_POLICY_META.title}</span>
+                <Select
+                  value={settings.pluginPolicy}
+                  onValueChange={(value) => void save({ pluginPolicy: value as PluginPolicy })}
+                >
+                  <SelectTrigger data-slot="approval-plugin">
+                    <SelectValue>{(value) => label(PLUGIN_LABELS, String(value))}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(PLUGIN_LABELS) as PluginPolicy[]).map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {PLUGIN_LABELS[key]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span className="text-[11px] text-muted-foreground">{PLUGIN_POLICY_META.description}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 border-t border-border pt-3 sm:grid-cols-2">
+              <div
+                data-setting-id={LEASE_TTL_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-medium">{LEASE_TTL_META.title}</span>
+                  {leaseLocked && leaseOverride && (
+                    <Badge variant="warning" className="font-mono text-[10px]">
+                      由 {leaseOverride.envVar} 接管（只读）
+                    </Badge>
+                  )}
+                  {leaseInvalid && (
+                    <Badge variant="warning" className="text-[10px]">
+                      环境变量非法（已忽略）
+                    </Badge>
+                  )}
+                </div>
+                <Select
+                  disabled={leaseLocked}
+                  value={effectiveLeaseTtl}
+                  onValueChange={(value) => void save({ leaseTtlMs: Number(value) })}
+                >
+                  <SelectTrigger data-slot="approval-lease-ttl">
+                    <SelectValue>
+                      {(value) => {
+                        if (leaseLocked && leaseOverride) return formatEnvOverrideEffective(leaseOverride);
+                        return LEASE_TTL_LABELS[String(value)] ?? `${Math.round(Number(value) / 1000)} 秒`;
+                      }}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.keys(LEASE_TTL_LABELS).map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {LEASE_TTL_LABELS[key]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {leaseLocked && leaseOverride ? (
+                  <span className="text-[11px] text-muted-foreground">
+                    已由启动环境变量 {leaseOverride.envVar}={leaseOverride.rawValue} 锁定；已保存的用户值{' '}
+                    {formatSettingValue('leaseTtlMs', settings.leaseTtlMs)} 将在移除该环境变量重启后生效。
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">{LEASE_TTL_META.description}</span>
+                )}
+                <details className="text-[11px] text-muted-foreground">
+                  <summary className="cursor-pointer select-none hover:text-foreground">
+                    技术说明（CLI --lease / 租约）
+                  </summary>
+                  <p className="mt-1 leading-relaxed">
+                    命令行单次调用可通过 <code className="font-mono">--lease</code> 参数指定时长；若设置了启动环境变量{' '}
+                    <code className="font-mono">WARREN_LEASE_TTL_MS</code>，则优先生效。
+                  </p>
+                </details>
+                {leaseInvalid && leaseOverride && (
+                  <output
+                    data-slot="env-override-invalid-leaseTtlMs"
+                    className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
+                  >
+                    <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                      非法环境变量 {leaseOverride.envVar}={leaseOverride.rawValue || '""'} 已被忽略
+                      {leaseOverride.invalidReason ? `（${leaseOverride.invalidReason}）` : ''}
+                      ；当前仍按用户设置值生效。
+                    </span>
+                  </output>
+                )}
+              </div>
+
+              <div
+                data-setting-id={CONTROL_PILL_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex items-center justify-between gap-3 pt-1')}
+              >
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-xs font-medium">{CONTROL_PILL_META.title}</span>
+                  <span className="text-[11px] text-muted-foreground">{CONTROL_PILL_META.description}</span>
+                </div>
+                <Switch
+                  aria-label={CONTROL_PILL_META.title}
+                  checked={settings.showControlPill ?? true}
+                  onCheckedChange={(checked) => void save({ showControlPill: checked })}
+                />
+              </div>
+            </div>
           </div>
-        )}
+        </ItemGroup>
+      </SettingsSection>
+
+      <div data-setting-id={ENV_OVERRIDES_META.id} tabIndex={-1} className={settingTargetClass}>
+        <SettingsSection
+          title={
+            <span className="tabular-nums">
+              {ENV_OVERRIDES_META.title}（{environments.length}）
+            </span>
+          }
+          description={ENV_OVERRIDES_META.description}
+        >
+          <ItemGroup>
+            {environments.length === 0 ? (
+              <Item size="compact">
+                <ItemContent>
+                  <ItemDescription>当前还没有可配置的环境。</ItemDescription>
+                </ItemContent>
+              </Item>
+            ) : (
+              <>
+                <div className="px-4 py-2.5">
+                  <Input
+                    size="sm"
+                    value={envFilter}
+                    onChange={(event) => setEnvFilter(event.target.value)}
+                    placeholder="按环境名或 ID 筛选…"
+                    aria-label="筛选环境审批覆盖"
+                  />
+                </div>
+                {filteredEnvironments.length === 0 ? (
+                  <Item size="compact">
+                    <ItemContent>
+                      <ItemDescription>没有匹配的环境。</ItemDescription>
+                    </ItemContent>
+                    <ItemActions>
+                      <Button size="xs" variant="ghost" onClick={() => setEnvFilter('')}>
+                        清空筛选
+                      </Button>
+                    </ItemActions>
+                  </Item>
+                ) : (
+                  <div className="flex max-h-72 flex-col divide-y divide-border overflow-y-auto">
+                    {filteredEnvironments.map((env) => (
+                      <div key={env.id} className="flex min-w-0 items-center justify-between gap-3 px-4 py-2">
+                        <span className="min-w-0 flex-1 truncate text-xs" title={`${env.name} (${env.id})`}>
+                          {env.name}{' '}
+                          <span className="text-muted-foreground">
+                            · {env.createdBy === 'agent' ? 'AI 创建' : '人工创建'}
+                          </span>
+                        </span>
+                        <div className="w-36 shrink-0">
+                          <Select
+                            value={env.approval ?? 'inherit'}
+                            onValueChange={(value) => void saveEnv(env.id, value as ApprovalMode)}
+                          >
+                            <SelectTrigger size="sm">
+                              <SelectValue>{(value) => label(ENV_LABELS, String(value))}</SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              {(Object.keys(ENV_LABELS) as ApprovalMode[]).map((key) => (
+                                <SelectItem key={key} value={key}>
+                                  {ENV_LABELS[key]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </ItemGroup>
+        </SettingsSection>
       </div>
     </div>
   );

@@ -124,3 +124,20 @@ test('toAppSettings 规范化 skin 与 skinOverrides，非法值安全退回默�
   assert.deepEqual(fallback.skinOverrides, {});
   assert.deepEqual(sanitizeSkinOverrides(['invalid']), {});
 });
+
+test('deriveSkinCssVars 的 --chart-4 随皮肤色板与 accent 覆写动态派生，且与 chart-1/2/3/5 区分', () => {
+  const neutralDark = deriveSkinCssVars(resolveSkinPalette('neutral', 'dark'), 'dark');
+  const paperDark = deriveSkinCssVars(resolveSkinPalette('paper', 'dark'), 'dark');
+  const neutralLight = deriveSkinCssVars(resolveSkinPalette('neutral', 'light'), 'light');
+  const overridden = deriveSkinCssVars(resolveSkinPalette('neutral', 'dark', { dark: { accent: '#22c55e' } }), 'dark');
+
+  assert.match(neutralDark['--chart-4']!, /^#[0-9a-f]{6}$/);
+  assert.match(neutralLight['--chart-4']!, /^#[0-9a-f]{6}$/);
+  assert.notEqual(neutralDark['--chart-4'], paperDark['--chart-4']);
+  assert.notEqual(neutralDark['--chart-4'], neutralLight['--chart-4']);
+  assert.notEqual(neutralDark['--chart-4'], overridden['--chart-4']);
+  for (const key of ['--chart-1', '--chart-2', '--chart-3', '--chart-5'] as const) {
+    assert.notEqual(neutralDark['--chart-4'], neutralDark[key]);
+    assert.notEqual(paperDark['--chart-4'], paperDark[key]);
+  }
+});

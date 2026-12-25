@@ -576,7 +576,7 @@ export function SettingsPage({
         onValueChange={(value) => onSectionChange(value as SettingsSection)}
         className="min-h-0 flex-1 gap-0"
       >
-        <div className="flex w-[220px] shrink-0 flex-col border-r border-border bg-sidebar">
+        <div className="flex w-[clamp(160px,24vw,220px)] shrink-0 flex-col border-r border-border bg-sidebar">
           <div className="flex flex-col gap-2 px-3 pt-3 pb-2">
             {onClose && (
               <Button
@@ -698,7 +698,11 @@ export function SettingsPage({
           </TabsList>
         </div>
 
-        <div ref={scrollContainerRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-8 py-6">
+        <div
+          ref={scrollContainerRef}
+          data-slot="settings-scroll-container"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-8 lg:py-6"
+        >
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
             {trimmedQuery && (
               <div className={cn(cardSurfaceClass, 'flex flex-col gap-2 p-3')}>
