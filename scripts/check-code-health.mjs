@@ -30,6 +30,8 @@ const EXCLUDE_PATTERNS = [
 const GENERATED_FILES = {
   'plugins/account-manager/server.js':
     '由 scripts/build-account-manager.mjs 从 plugins/account-manager/src/*.js 确定性生成',
+  'plugins/account-manager/src/psl-data.js':
+    '由 scripts/generate-account-psl.mjs 从 tldts 确定性生成（ICANN + Private Domains）',
   'src/renderer/components/plugin-fluent-icons.ts':
     '本文件由 scripts/sync-fluent-icons.mjs 从 @iconify-json/fluent-color（MIT）生成',
 };

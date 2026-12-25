@@ -3,7 +3,22 @@
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 export function createExtraFieldsSection(ctx) {
-  const { h, Button, Icon, IconButton, Input } = ctx;
+  const { h, Badge, Button, Icon, IconButton, Input, cn, domainRestrictionMeta } = ctx;
+
+  function renderEditorDomainBadge(editing) {
+    if (!editing) return null;
+    const drMeta = domainRestrictionMeta(editing);
+    return h(
+      Badge,
+      {
+        variant: 'outline',
+        'data-slot': 'editor-domain-restriction-badge',
+        'data-restriction': drMeta.status,
+        className: cn('text-[length:var(--font-size-micro)]', drMeta.cls),
+      },
+      drMeta.label,
+    );
+  }
 
   function ExtraFieldsSection({
     editing,
@@ -100,5 +115,5 @@ export function createExtraFieldsSection(ctx) {
     );
   }
 
-  return { ExtraFieldsSection };
+  return { ExtraFieldsSection, renderEditorDomainBadge };
 }

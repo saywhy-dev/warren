@@ -1,5 +1,5 @@
 /**
- * Whistle 代理插件前端（whistle@2.10.15 多面协同专业工作台）。
+ * Whistle 代理插件前端（whistle@2.10.16 多面协同专业工作台）。
  *
  * 无构建步骤：纯浏览器 ESM，由主进程经 `warren-plugin://com.warren.whistle/app.js` 供给；
  * React 与组件库全部由宿主注入（`app.React` / `app.h` / `app.ui`）。

@@ -204,7 +204,7 @@ export function createWhistleUiContext(app) {
               DialogHeader,
               null,
               h(DialogTitle, null, '新建 Whistle 代理实例'),
-              h(DialogDescription, null, '一个实例 = 一个独立 whistle@2.10.15 进程：独立端口、规则、Values 与抓包。'),
+              h(DialogDescription, null, '一个实例 = 一个独立 whistle@2.10.16 进程：独立端口、规则、Values 与抓包。'),
             ),
             h(
               'div',

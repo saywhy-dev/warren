@@ -40,7 +40,7 @@ export function createAccountEditorView(ctx) {
     PasswordGeneratorPanel,
   } = ctx;
   const { useCallback, useEffect, useRef, useState } = React;
-  const { ExtraFieldsSection } = createExtraFieldsSection(ctx);
+  const { ExtraFieldsSection, renderEditorDomainBadge } = createExtraFieldsSection(ctx);
 
   function formFromAccount(account) {
     if (!account) return { ...EMPTY_ACCOUNT_FORM, extraRows: [] };
@@ -435,6 +435,7 @@ export function createAccountEditorView(ctx) {
             editing ? `编辑「${editing.name}」` : '新建账号',
           ),
           h(Badge, { variant: 'warning' }, '本地 data.db 明文保存'),
+          renderEditorDomainBadge(editing),
           isDirty ? h(Badge, { variant: 'secondary' }, '未保存') : null,
         ),
         h(

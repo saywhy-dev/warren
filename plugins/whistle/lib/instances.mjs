@@ -1,8 +1,21 @@
 /**
  * Whistle 多实例进程托管与 Warren 环境代理/根证书绑定。
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { cleanupIsolatedAgentHomes } from '../agent-api.mjs';
+import { ignoreExpectedCleanupError } from './expected-error.mjs';
+import {
+  buildStartArgs,
+  cleanupLanGuardFiles,
+  consumeOneTimeLanHint,
+  generateLanCredentials,
+  inspectBinding,
+  isLanListenEnabled,
+  rememberWhistleRoot,
+  stripLanSecrets,
+  writeLanGuardFiles,
+} from './lan-guard.mjs';
 import {
   DEFAULT_PORT_BASE,
   RULE_NAME,
@@ -30,16 +43,20 @@ import {
   runW2,
   statusOf,
   waitForStatus,
-  waitUntilGone,
   whistleEnv,
+  whistleRoot,
 } from './w2-client.mjs';
+import { hasLivePrelockedPid, stopInstanceWithWatchdog, WATCHDOG_TOTAL_BUDGET_MS } from './watchdog.mjs';
 import { ruleLine, upsertRule } from './rules-presets.mjs';
 
-export async function describe(instance, environments, rulesView, status, settings) {
+export async function describe(instance, environments, rulesView, status, settings, ctx) {
   const bound = envBoundTo(environments, instance.port);
   const pid = status && status.storage === instance.storage ? await instancePid(instance, settings) : null;
   const occupiedByOther = Boolean(status) && status.storage !== instance.storage;
-  return {
+  const alive = Boolean(status) && !occupiedByOther;
+  const binding = alive ? inspectBinding(instance, settings, whistleRoot(settings)) : null;
+  const isUi = ctx?.caller === 'ui';
+  const base = {
     storage: instance.storage,
     port: instance.port,
     // 自动化必须能从同一份 live 实例清单定位 Whistle pid；不能再依赖
@@ -49,9 +66,12 @@ export async function describe(instance, environments, rulesView, status, settin
     targetPort: instance.targetPort ?? null,
     createdAt: instance.createdAt,
     // 端口有响应但 storage 对不上，说明跑的是别人的实例：alive 不能算 true
-    alive: Boolean(status) && !occupiedByOther,
+    alive,
     version: status && !occupiedByOther ? status.version : null,
     portOccupant: status ? status.storage : null,
+    boundHost: binding ? binding.boundHost : null,
+    loopbackOnly: binding ? binding.loopbackOnly : null,
+    lanProtected: binding ? binding.lanProtected : false,
     allowMultipleChoice: Boolean(rulesView?.allowMultipleChoice),
     selected: Array.isArray(rulesView?.selected) ? rulesView.selected : [],
     rules: Array.isArray(rulesView?.rules) ? rulesView.rules : [],
@@ -60,6 +80,7 @@ export async function describe(instance, environments, rulesView, status, settin
     environmentName: bound ? bound.name : null,
     environmentProxy: bound ? (bound.proxy ?? null) : null,
   };
+  return isUi ? base : stripLanSecrets(base);
 }
 
 /**
@@ -108,6 +129,57 @@ export function splitDuplicatePorts(instances, statuses) {
  * 启动期后台对账：按端口去重、限流并发探活，仅为已运行的自有实例补开多选规则。
  * 不阻塞 `activate()` 返回，支持通过 `AbortSignal` 在插件销毁时中止。
  */
+async function downgradeLanInstanceIfNeeded(host, instance, status, settings, probe) {
+  if (isLanListenEnabled(settings)) return false;
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
+  const binding = inspectBinding(instance, settings, rootDir);
+  if (binding.boundHost === 'unknown' || binding.loopbackOnly) return false;
+
+  await host.log?.warn?.(
+    `检测到实例 ${instance.storage}（:${instance.port}）仍绑定在 ${binding.boundHost}，而 allowLanListen 已关闭；正在自动回收并按 127.0.0.1 重启`,
+  );
+  const w2 = await resolveW2(host);
+  const env = await whistleEnv(host);
+  await stopInstanceWithWatchdog({
+    instance,
+    whistleRootDir: rootDir,
+    runStop: (budgetMs) => runW2(w2, ['stop', '-S', instance.storage], env, budgetMs),
+    probeAlive: async () => Boolean(await probe(instance.port, { timeoutMs: 300 })),
+    totalBudgetMs: WATCHDOG_TOTAL_BUDGET_MS,
+  });
+  cleanupLanGuardFiles(rootDir, instance.storage);
+  cleanupIsolatedAgentHomes(instance.storage);
+
+  if (status && status.storage === instance.storage) {
+    const args = buildStartArgs({ storage: instance.storage, port: instance.port, allowLan: false });
+    await runW2(w2, args, env);
+    const restarted = await waitForStatus(instance.port, instance.storage);
+    if (restarted) {
+      await enableHttpsCapture(instance.port);
+      await enableMultipleChoice(instance.port);
+    }
+  }
+  return true;
+}
+
+async function pruneStaleEnvironmentRefs(host) {
+  if (typeof host?.storage?.sql?.query !== 'function' || typeof host?.storage?.sql?.run !== 'function') return;
+  try {
+    const instances = await readInstances(host);
+    const validStorages = new Set(instances.map((item) => item.storage));
+    const rows = await host.storage.sql.query('SELECT instance_storage FROM whistle_profiles');
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const storage = String(row?.instance_storage || '');
+      if (storage && !validStorages.has(storage)) {
+        await host.storage.sql.run('DELETE FROM whistle_profiles WHERE instance_storage = ?', [storage]);
+      }
+    }
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'whistle:pruneStaleEnvRefs' });
+  }
+}
+
 export async function reconcileInstances(host, options = {}) {
   const {
     instances: provided,
@@ -118,6 +190,8 @@ export async function reconcileInstances(host, options = {}) {
     enable = enableMultipleChoice,
   } = options;
   const list = Array.isArray(provided) ? provided : await readInstances(host);
+  const settings = (await host?.settings?.get?.()) || {};
+  await pruneStaleEnvironmentRefs(host);
   const byPort = new Map();
   for (const instance of list) {
     let storages = byPort.get(instance.port);
@@ -129,12 +203,13 @@ export async function reconcileInstances(host, options = {}) {
   }
   const entries = [...byPort.entries()];
   if (entries.length === 0 || signal?.aborted) {
-    return { probedPorts: 0, alivePorts: 0, enabledPorts: 0 };
+    return { probedPorts: 0, alivePorts: 0, enabledPorts: 0, downgradedPorts: 0 };
   }
 
   let cursor = 0;
   let alivePorts = 0;
   let enabledPorts = 0;
+  let downgradedPorts = 0;
   const workerCount = Math.max(1, Math.min(concurrency, entries.length));
 
   const worker = async () => {
@@ -147,6 +222,19 @@ export async function reconcileInstances(host, options = {}) {
       if (signal?.aborted || !status) continue;
       if (!storages.has(status.storage)) continue;
       alivePorts += 1;
+      const matched = list.find((item) => item.port === port && item.storage === status.storage);
+      if (matched) {
+        try {
+          if (await downgradeLanInstanceIfNeeded(host, matched, status, settings, probe)) {
+            downgradedPorts += 1;
+          }
+        } catch (error) {
+          if (signal?.aborted) return;
+          await host.log?.warn?.(
+            `实例 ${status.storage}（:${port}）回收 LAN 绑定失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
       try {
         await enable(port);
         enabledPorts += 1;
@@ -161,12 +249,15 @@ export async function reconcileInstances(host, options = {}) {
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
   await reportWhistleExternalPids(host, list);
-  return { probedPorts: entries.length, alivePorts, enabledPorts };
+  return downgradedPorts > 0
+    ? { probedPorts: entries.length, alivePorts, enabledPorts, downgradedPorts }
+    : { probedPorts: entries.length, alivePorts, enabledPorts };
 }
 
-export async function listInstances(host) {
+export async function listInstances(host, ctx) {
   const environments = await host.environment.list();
   const settings = await host.settings.get();
+  rememberWhistleRoot(whistleRoot(settings));
   const instances = await readInstances(host);
   const statuses = new Map();
   await Promise.all(
@@ -188,7 +279,7 @@ export async function listInstances(host) {
   return {
     instances: await Promise.all(
       live.map((instance, index) =>
-        describe(instance, environments, views[index], statuses.get(instance.port), settings),
+        describe(instance, environments, views[index], statuses.get(instance.port), settings, ctx),
       ),
     ),
     stale,
@@ -206,7 +297,30 @@ export async function listInstances(host) {
 
 // ── 动作 ─────────────────────────────────────────────────────────────
 
-export async function forkInstance(host, input) {
+function prepareLaunchConfig(settings, storage, port) {
+  const allowLan = isLanListenEnabled(settings);
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
+  if (!allowLan) {
+    cleanupLanGuardFiles(rootDir, storage);
+    return {
+      allowLan: false,
+      rootDir,
+      args: buildStartArgs({ storage, port, allowLan: false }),
+      lanHint: null,
+    };
+  }
+  const creds = generateLanCredentials();
+  const { shadowRulesFile, configFile } = writeLanGuardFiles(rootDir, storage, port, creds);
+  return {
+    allowLan: true,
+    rootDir,
+    args: buildStartArgs({ storage, port, allowLan: true, creds, shadowRulesFile, configFile }),
+    lanHint: true,
+  };
+}
+
+export async function forkInstance(host, input, ctx) {
   const requested = String((input && input.storage) || '').trim();
   const storage = requested || `dev-${Date.now().toString(36)}`;
   if (!STORAGE_RE.test(storage)) {
@@ -242,9 +356,11 @@ export async function forkInstance(host, input) {
 
   const pre = await preflight(host);
   const env = await whistleEnv(host);
-  const started = await runW2(pre.w2, ['start', '-S', storage, '-p', String(port)], env);
+  const launch = prepareLaunchConfig(settings, storage, port);
+  const started = await runW2(pre.w2, launch.args, env);
   const status = await waitForStatus(port, storage);
   if (!status) {
+    if (launch.allowLan) cleanupLanGuardFiles(launch.rootDir, storage);
     fail(
       'WHISTLE_START_FAILED',
       `w2 start 之后 ${port} 上没有响应这个 storage 的实例。输出：${started.output || '(空)'}`,
@@ -264,9 +380,11 @@ export async function forkInstance(host, input) {
     if (!activated?.selected) fail('WHISTLE_RULE_ENABLE_UNCONFIRMED', '新实例默认规则回读 selected 仍不是 true');
   }
 
+  const pid = await instancePid({ storage, port }, settings);
   const instance = {
     storage,
     port,
+    ...(Number.isInteger(pid) && pid > 1 ? { pid } : {}),
     hostPattern,
     targetPort: targetPort > 0 ? targetPort : null,
     createdAt: new Date().toISOString(),
@@ -274,11 +392,23 @@ export async function forkInstance(host, input) {
   const nextInstances = [...instances, instance];
   await writeInstances(host, nextInstances);
   await reportWhistleExternalPids(host, nextInstances, settings);
-  await host.log.info(`实例 ${storage} 起在 ${port}（HTTPS 解密、多选规则已打开）`);
+  await host.log.info(
+    `实例 ${storage} 起在 ${launch.allowLan ? '0.0.0.0' : '127.0.0.1'}:${port}（HTTPS 解密、多选规则已打开${launch.allowLan ? '，LAN 护栏已激活' : ''}）`,
+  );
   await notifyChanged(host, 'fork', { storage, port });
+  const isUi = ctx?.caller === 'ui';
+  const oneTimeLanHint = launch.allowLan && isUi ? consumeOneTimeLanHint(storage) : null;
+  const listed = await listInstances(host, ctx);
   return {
-    ...(await listInstances(host)),
-    created: { storage, port, allowMultipleChoice: true },
+    ...listed,
+    created: {
+      storage,
+      port,
+      allowMultipleChoice: true,
+      loopbackOnly: !launch.allowLan,
+      lanProtected: launch.allowLan,
+      ...(oneTimeLanHint ? { lanHint: oneTimeLanHint } : {}),
+    },
     ...(pre.warnings.length ? { warnings: pre.warnings } : {}),
   };
 }
@@ -289,12 +419,12 @@ export async function forkInstance(host, input) {
  * `open` 只开 Web UI（页面来自实例自己），实例没跑时它只会显示打不开的页面；
  * 「重启已登记实例」是独立动作，不能混在 open 里（前序审计：open 被当成启动）。
  */
-export async function startInstance(host, input) {
+export async function startInstance(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
   const current = /** @type {{ storage?: string } | null} */ (await statusOf(instance.port));
   if (current && current.storage === instance.storage) {
     return {
-      ...(await listInstances(host)),
+      ...(await listInstances(host, ctx)),
       started: { storage: instance.storage, port: instance.port, alreadyRunning: true },
     };
   }
@@ -304,13 +434,16 @@ export async function startInstance(host, input) {
       `端口 ${instance.port} 上跑的是实例 ${current.storage}，不是 ${instance.storage}；先 stop 对方或改登记端口。`,
     );
   }
+  const settings = await host.settings.get();
   const pre = await preflight(host);
   const env = await whistleEnv(host);
-  const started = await runW2(pre.w2, ['start', '-S', instance.storage, '-p', String(instance.port)], env);
+  const launch = prepareLaunchConfig(settings, instance.storage, instance.port);
+  const started = await runW2(pre.w2, launch.args, env);
   const status = /** @type {{ storage?: string, version?: string | null } | null} */ (
     await waitForStatus(instance.port, instance.storage)
   );
   if (!status) {
+    if (launch.allowLan) cleanupLanGuardFiles(launch.rootDir, instance.storage);
     fail(
       'WHISTLE_START_FAILED',
       `w2 start 之后 ${instance.port} 上没有响应 ${instance.storage} 的实例。输出：${started.output || '(空)'}`,
@@ -318,52 +451,83 @@ export async function startInstance(host, input) {
   }
   await enableHttpsCapture(instance.port);
   await enableMultipleChoice(instance.port);
-  await reportWhistleExternalPids(host, await readInstances(host));
-  await host.log.info(`实例 ${instance.storage} 已在原端口 ${instance.port} 重新拉起`);
+  const pid = await instancePid(instance, settings);
+  if (Number.isInteger(pid) && pid > 1) {
+    const all = await readInstances(host);
+    const updated = all.map((item) => (item.storage === instance.storage ? { ...item, pid } : item));
+    await writeInstances(host, updated);
+    await reportWhistleExternalPids(host, updated, settings);
+  } else {
+    await reportWhistleExternalPids(host, await readInstances(host), settings);
+  }
+  await host.log.info(
+    `实例 ${instance.storage} 已在 ${launch.allowLan ? '0.0.0.0' : '127.0.0.1'}:${instance.port} 重新拉起${launch.allowLan ? '（LAN 护栏已激活）' : ''}`,
+  );
   await notifyChanged(host, 'start', { storage: instance.storage, port: instance.port });
+  const isUi = ctx?.caller === 'ui';
+  const oneTimeLanHint = launch.allowLan && isUi ? consumeOneTimeLanHint(instance.storage) : null;
   return {
-    ...(await listInstances(host)),
+    ...(await listInstances(host, ctx)),
     started: {
       storage: instance.storage,
       port: instance.port,
       alreadyRunning: false,
       version: status.version ?? null,
+      loopbackOnly: !launch.allowLan,
+      lanProtected: launch.allowLan,
+      ...(oneTimeLanHint ? { lanHint: oneTimeLanHint } : {}),
     },
     ...(pre.warnings.length ? { warnings: pre.warnings } : {}),
   };
 }
 
-export async function stopInstance(host, input) {
+export async function stopInstance(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
-  if (!(await statusOf(instance.port))) {
-    return { ...(await listInstances(host)), note: '这个实例本来就没在跑' };
+  const settings = (await host.settings?.get?.()) || {};
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
+  const aliveStatus = await statusOf(instance.port);
+  if (!aliveStatus && !(await hasLivePrelockedPid(instance, rootDir))) {
+    cleanupLanGuardFiles(rootDir, instance.storage);
+    cleanupIsolatedAgentHomes(instance.storage);
+    return { ...(await listInstances(host, ctx)), note: '这个实例本来就没在跑' };
   }
   const w2 = await resolveW2(host);
-  const stopped = await runW2(w2, ['stop', '-S', instance.storage], await whistleEnv(host), 10000);
-  if (!(await waitUntilGone(instance.port))) {
+  const env = await whistleEnv(host);
+  const result = await stopInstanceWithWatchdog({
+    instance,
+    whistleRootDir: rootDir,
+    runStop: (budgetMs) => runW2(w2, ['stop', '-S', instance.storage], env, budgetMs),
+    probeAlive: async () => Boolean(await statusOf(instance.port, { timeoutMs: 200 })),
+    totalBudgetMs: WATCHDOG_TOTAL_BUDGET_MS,
+  });
+  cleanupLanGuardFiles(rootDir, instance.storage);
+  cleanupIsolatedAgentHomes(instance.storage);
+  if (!result.stopped) {
     fail(
       'WHISTLE_STOP_FAILED',
-      `w2 stop 之后 ${instance.port} 还在响应。这个实例可能不是这个 w2 起的（换过 WHISTLE_PATH？）。输出：${
-        stopped.output || '(空)'
-      }`,
+      `w2 stop 之后 ${instance.port} 还在响应（Watchdog 已尝试强杀）。输出：${result.output || '(空)'}`,
     );
   }
-  await reportWhistleExternalPids(host, await readInstances(host));
-  await host.log.info(`实例 ${instance.storage} 已停`);
+  await reportWhistleExternalPids(host, await readInstances(host), settings);
+  await host.log.info(`实例 ${instance.storage} 已停（${result.elapsedMs}ms）`);
   await notifyChanged(host, 'stop', { storage: instance.storage });
-  return listInstances(host);
+  return listInstances(host, ctx);
 }
 
-export async function removeInstance(host, input) {
+export async function removeInstance(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
-  if (await statusOf(instance.port)) await stopInstance(host, input);
+  if (await statusOf(instance.port)) await stopInstance(host, input, ctx);
+  const settings = (await host.settings?.get?.()) || {};
+  cleanupLanGuardFiles(whistleRoot(settings), instance.storage);
+  cleanupIsolatedAgentHomes(instance.storage);
   const instances = await readInstances(host);
   const nextInstances = instances.filter((item) => item.storage !== instance.storage);
   await writeInstances(host, nextInstances);
-  await reportWhistleExternalPids(host, nextInstances);
+  await reportWhistleExternalPids(host, nextInstances, settings);
   await notifyChanged(host, 'remove', { storage: instance.storage });
   // 只从登记表里摘掉：whistle 的规则文件还在磁盘上（想真删就自己去 WHISTLE_PATH 里删）
-  return listInstances(host);
+  return listInstances(host, ctx);
 }
 
 export async function bindEnvironment(host, input) {
@@ -418,6 +582,16 @@ export async function unbindEnvironment(host, input) {
   const environment = await host.environment.get(environmentId);
   if (!environment) fail('ENV_NOT_FOUND', `没有环境 ${environmentId}`);
   await host.environment.update({ id: environmentId, proxy: null, trustedCa: null });
+  if (environment.storagePath) {
+    const caPath = path.join(environment.storagePath, 'trusted-ca.pem');
+    if (existsSync(caPath)) {
+      try {
+        unlinkSync(caPath);
+      } catch (err) {
+        ignoreExpectedCleanupError(err, 'enoent', { context: 'whistle:unbindRemoveCa' });
+      }
+    }
+  }
   await host.log.info(`${environmentId} 已解绑并恢复前置代理配置（热同步生效）`);
   await notifyChanged(host, 'unbind', { environmentId });
   return { environmentId, restarted: false, ...(await listInstances(host)) };

@@ -1,11 +1,11 @@
 ---
 name: whistle
-description: 管理 Warren 环境的独立 whistle@2.10.15 代理，用于 HTTPS 抓包分析、Rules/Values/Presets 编排、受控 Mock/故障注入/本地映射及改参重放 diff；简单内置单条拦截请用 warren net。
+description: 管理 Warren 环境的独立 whistle@2.10.16 代理，用于 HTTPS 抓包分析、Rules/Values/Presets 编排、受控 Mock/故障注入/本地映射及改参重放 diff；简单内置单条拦截请用 warren net。
 ---
 
 # Whistle 代理插件（`com.warren.whistle`）
 
-为每个 Warren 环境托管隔离的 `whistle@2.10.15` 实例（独立 `storage` 与端口、共用根证书）。操作全量通过 `warren plugin run com.warren.whistle <cmd>`（或对应 RPC）执行，**不回落到全局 `127.0.0.1:8899`**。
+为每个 Warren 环境托管隔离的 `whistle@2.10.16` 实例（独立 `storage` 与端口、默认严格锁定 `127.0.0.1`、共用根证书）。操作全量通过 `warren plugin run com.warren.whistle <cmd>`（或对应 RPC）执行，**不回落到全局 `127.0.0.1:8899`**。
 
 ## 排障闭环（Golden Path）
 
@@ -32,9 +32,9 @@ warren plugin run com.warren.whistle clearIntents --input='{"storage":"feat-a","
 ## 安全脱敏边界与导出限制
 
 - `traffic` 条目默认不返回 `requestBodyRaw` / `responseBodyRaw`；`valueList` 默认 `includeValues: false`（仅返回摘要与 120 字符 `preview`）。
-- `traffic`、`compose`、`replay`、`toCurl`、`agent`、`export` 在 **Agent 通道强制脱敏**（即便传入 `"includeSensitive": true` 也会被宿主收口为 `false`），敏感请求头、敏感 JSON 键与敏感 URL query 参数统一替换为 `[REDACTED]`；`replay` 在服务端从原始抓包合并改写项发出。若排查确需未脱敏 Cookie / HAR，只能由用户在 Warren 桌面端 Whistle 界面手动查看或导出。
-- `export` 写入文件路径受限于受管目录（`~/.warren/artifacts/` 或系统临时目录），禁止写入其它任意磁盘路径。
+- `traffic`、`trafficSummary`、`trafficDetail`、`compose`、`replay`、`toCurl`、`captureLink`、`frames`、`agent`、`export`、`valueList`、`valueGet`、`ruleGet`、`rules` 在 **Agent 通道强制脱敏**（即便传入 `"includeSensitive": true` 也会被宿主收口为 `false`），敏感请求头、JSON/表单键、Bearer/Basic/JWT、Base64 文本载荷、URL 与错误文本统一替换为 `[REDACTED]`。Agent 通道 `traffic` 的 `payloadLimit` 强钳位 `256..32768`（默认 `4096`），`count` 强钳位 `1..50`；推荐优先调用 `< 4 KB` 的 `trafficSummary`，再按 `reqId` 调 `trafficDetail`。
+- **`export` 双轨物理目录隔离**：Agent 通道（`caller !== 'ui'`）仅放行 `<WARREN_HOME>/artifacts/whistle`（含子目录）与系统 `os.tmpdir()` 的**严格子目录**（硬拒直接写 `os.tmpdir()` 根目录、代码仓、桌面及软链逃逸），且强制脱敏；UI 端人工导出默认明文（弹窗常驻不可折叠红色风险警告，可选勾选「仅导出脱敏版本」），允许桌面/下载等用户目录，但硬拒 `<WARREN_HOME>/artifacts`、`core`、`whistle`、当前代码仓目录、系统目录及 `~/.ssh` 等高敏目录。
 
 ## 按需查阅详细参数与全量命令
 
-- 需要 `traffic` 全部过滤字段与 17 种 `type`、`replay` / `toCurl` / `captureLink` 示例、`agent` 平铺与命名空间别名、完整脱敏键名表或 46 条命令全量速查时，读取 [`references/commands-and-api.md`](references/commands-and-api.md) 或执行 `warren plugin run com.warren.whistle --help`。
+- 需要 `traffic` 全部过滤字段与 17 种 `type`、`replay` / `toCurl` / `captureLink` 示例、`agent` 平铺与命名空间别名、完整脱敏键名表或 49 条命令全量速查时，读取 [`references/commands-and-api.md`](references/commands-and-api.md) 或执行 `warren plugin run com.warren.whistle --help`。

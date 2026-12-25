@@ -2,21 +2,23 @@
  * Whistle 抓包浏览、排障链接、健康检查与官方 Agent API 门面模块。
  */
 import { agentApiFor, agentApiRequirements, resolveAgentMethod } from '../agent-api.mjs';
+import { inspectBinding, rememberWhistleRoot } from './lan-guard.mjs';
+import { redactAgentResult, redactSessionObject } from './redact.mjs';
 import { PROBE_TIMEOUT_MS, envBoundTo, fail, requireInstance } from './shared.mjs';
 import {
   liveAgentInstance,
   matchesSessionFilters,
-  redactAgentResult,
   selectTraffic,
   trafficFilters,
   trafficSessionObjects,
   tryGetSessionsViaAgentApi,
 } from './traffic-normalize.mjs';
-import { callJson, resolveW2, statusOf } from './w2-client.mjs';
+import { call, callJson, resolveW2, statusOf, whistleRoot } from './w2-client.mjs';
 
 export { normalizeTrafficEntry, requireLiveAgentInstance } from './traffic-normalize.mjs';
 export { exportData, harEntry, toCurl } from './traffic-export.mjs';
 export { compose, replay, restoreRedactedJsonFields } from './traffic-replay.mjs';
+export { trafficDetail, trafficSummary } from './traffic-summary.mjs';
 
 export async function traffic(host, input) {
   const instance = await requireInstance(host, input && input.storage);
@@ -89,8 +91,14 @@ export async function traffic(host, input) {
 }
 
 export async function doctor(host, input) {
+  const settings = (await host?.settings?.get?.()) || {};
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
   const instance = await requireInstance(host, input && input.storage);
-  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (await statusOf(instance.port));
+  const authOpts = { settings, storageHint: instance.storage, whistleRootDir: rootDir };
+  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (
+    await statusOf(instance.port, authOpts)
+  );
   if (!status) {
     return {
       storage: instance.storage,
@@ -103,7 +111,7 @@ export async function doctor(host, input) {
   const checks = [];
   const jsonCheck = async (name, pathname) => {
     try {
-      const data = await callJson(instance.port, pathname);
+      const data = await callJson(instance.port, pathname, authOpts);
       checks.push({ name, ok: data.ec === 0, detail: data });
       return data;
     } catch (error) {
@@ -118,9 +126,13 @@ export async function doctor(host, input) {
   });
   const https = await jsonCheck('https-capture', '/cgi-bin/https-status');
   const rules = await jsonCheck('rules-live', '/cgi-bin/rules/list');
-  const rootCa = await fetch(`http://127.0.0.1:${instance.port}/cgi-bin/rootca?type=pem`, {
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-  })
+  const binding = inspectBinding(instance, settings, rootDir);
+  checks.push({
+    name: 'binding',
+    ok: binding.loopbackOnly || binding.lanProtected,
+    detail: binding,
+  });
+  const rootCa = await call(instance.port, '/cgi-bin/rootca?type=pem', { ...authOpts, timeoutMs: PROBE_TIMEOUT_MS })
     .then(async (response) => {
       const text = await response.text();
       const ok = response.ok && text.includes('BEGIN CERTIFICATE');
@@ -136,6 +148,9 @@ export async function doctor(host, input) {
     port: instance.port,
     alive: true,
     ok: checks.every((item) => item.ok),
+    boundHost: binding.boundHost,
+    loopbackOnly: binding.loopbackOnly,
+    lanProtected: binding.lanProtected,
     httpsCapture: https?.enableCapture === true,
     http2Enabled: https?.enableHttp2 === true,
     allowMultipleChoice: rules?.allowMultipleChoice === true,
@@ -197,13 +212,18 @@ export async function agentStatus(host, input) {
   };
 }
 
-export async function captureLink(host, input) {
+export async function captureLink(host, input, ctx) {
   const registered = await requireInstance(host, input && input.storage);
   const instance = await liveAgentInstance(host, registered);
   let sessions = await trafficSessionObjects(host, input);
   const filters = trafficFilters(input);
   sessions = sessions.filter((session) => matchesSessionFilters(session, filters));
   if (!sessions.length) fail('WHISTLE_CAPTURE_EMPTY', '没有匹配过滤条件的抓包记录，无法生成排障链接');
+
+  const includeSensitive = ctx?.caller === 'ui' && input?.includeSensitive === true;
+  if (!includeSensitive) {
+    sessions = sessions.map(redactSessionObject);
+  }
 
   const w2 = await resolveW2(host);
   const api = agentApiFor(instance, w2);

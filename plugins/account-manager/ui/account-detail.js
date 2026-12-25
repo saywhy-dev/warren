@@ -21,6 +21,7 @@ export function createAccountDetailView(ctx) {
     siteDomainOf,
     shortcutFor,
     accountMatchesEnv,
+    domainRestrictionMeta,
     tagsOf,
     formatTime,
     copyText,
@@ -382,6 +383,19 @@ export function createAccountDetailView(ctx) {
               account.name,
             ),
             isDeleted ? h(Badge, { variant: 'destructive' }, '回收站') : null,
+            (() => {
+              const drMeta = domainRestrictionMeta(account);
+              return h(
+                Badge,
+                {
+                  variant: 'outline',
+                  'data-slot': 'account-domain-restriction-badge',
+                  'data-restriction': drMeta.status,
+                  className: cn('h-5 px-2 text-[length:var(--font-size-micro)]', drMeta.cls),
+                },
+                drMeta.label,
+              );
+            })(),
             !isDeleted && matchInfo.matched
               ? h(
                   Badge,
@@ -473,7 +487,7 @@ export function createAccountDetailView(ctx) {
       try {
         const val = currentSecrets.pwValue || (await revealField('password'));
         patchSecrets({ pwValue: val });
-        await copyText(val, '密码');
+        await copyText(val, '密码', { sensitive: true });
       } catch (err) {
         shell.notify('error', '复制密码失败', String((err && err.message) || err));
       }
@@ -488,7 +502,7 @@ export function createAccountDetailView(ctx) {
           // 复制按钮仅写入缓存不展开明文，保持界面掩码状态
           ...(copyOnly ? {} : { extraRevealed: { ...base.extraRevealed, [key]: true } }),
         }));
-        if (copyOnly) await copyText(val, key);
+        if (copyOnly) await copyText(val, key, { sensitive: true });
       } catch (err) {
         shell.notify('error', `读取字段 ${key} 失败`, String((err && err.message) || err));
       }

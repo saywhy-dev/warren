@@ -84,7 +84,7 @@ export function createDetailTotpSection(ctx) {
             size: 'xs',
             variant: 'outline',
             disabled: !totp.code || Boolean(totp.error),
-            onClick: () => void copyText(totp.code, '动态验证码'),
+            onClick: () => void copyText(totp.code, '动态验证码', { sensitive: true }),
           },
           h(Icon, { name: 'Copy', className: 'size-3' }),
           '复制验证码',
@@ -109,7 +109,11 @@ export function createDetailTotpSection(ctx) {
           totpSecretShown && totpSecretVal
             ? h(
                 Button,
-                { size: 'xs', variant: 'ghost', onClick: () => void copyText(totpSecretVal, 'TOTP 密钥') },
+                {
+                  size: 'xs',
+                  variant: 'ghost',
+                  onClick: () => void copyText(totpSecretVal, 'TOTP 密钥', { sensitive: true }),
+                },
                 '复制密钥',
               )
             : null,

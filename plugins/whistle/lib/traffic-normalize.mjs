@@ -2,9 +2,12 @@
  * Whistle 抓包数据解码、脱敏、归一化、过滤与会话读取辅助。
  */
 import { agentApiFor, isAgentApiVersion } from '../agent-api.mjs';
-import { computeTimings, extractMatchedRules, isSensitiveHeader, isSensitiveJsonKey, redactJson } from '../intents.mjs';
+import { computeTimings, extractMatchedRules } from '../intents.mjs';
+import { redactHeaderMap, redactJson, redactStringSecrets, redactUrl } from './redact.mjs';
 import { fail, requireInstance } from './shared.mjs';
 import { callJson, instancePid, resolveW2, statusOf } from './w2-client.mjs';
+
+export { redactHeaderMap };
 
 export function decodeBody(part, limit = 128 * 1024) {
   if (!part || typeof part !== 'object') return { body: '', encoding: null };
@@ -45,53 +48,6 @@ function requestIdOf(req, res, body) {
   return null;
 }
 
-function redactTrafficUrl(rawUrl) {
-  const value = String(rawUrl ?? '');
-  if (!value) return '';
-  try {
-    const parsed = new URL(value);
-    let changed = false;
-    if (parsed.password) {
-      parsed.password = '[REDACTED]';
-      changed = true;
-    }
-    for (const [key] of [...parsed.searchParams]) {
-      if (isSensitiveJsonKey(key) || isSensitiveHeader(key)) {
-        parsed.searchParams.set(key, '[REDACTED]');
-        changed = true;
-      }
-    }
-    return changed ? parsed.toString() : value;
-  } catch {
-    return value;
-  }
-}
-
-export function redactHeaderMap(headers, redact = true) {
-  if (!headers || typeof headers !== 'object') return {};
-  return Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [key, redact && isSensitiveHeader(key) ? '[REDACTED]' : value]),
-  );
-}
-
-export function redactAgentResult(value) {
-  if (Array.isArray(value)) return value.map(redactAgentResult);
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (key === 'url' && typeof item === 'string') {
-      out[key] = redactTrafficUrl(item);
-    } else if (key === 'headers' && item && typeof item === 'object' && !Array.isArray(item)) {
-      out[key] = redactHeaderMap(item, true);
-    } else if (isSensitiveJsonKey(key) || isSensitiveHeader(key)) {
-      out[key] = '[REDACTED]';
-    } else {
-      out[key] = redactAgentResult(item);
-    }
-  }
-  return out;
-}
-
 function asObject(value) {
   return value && typeof value === 'object' ? value : null;
 }
@@ -114,15 +70,39 @@ function normalizeTiming(item) {
 
 function normalizeEntryUrl(item, redact) {
   if (item?.url == null) return '';
-  return redact ? redactTrafficUrl(item.url) : String(item.url);
+  return redact ? redactUrl(item.url) : String(item.url);
+}
+
+function redactDecodedValue(value, headers) {
+  if (typeof value === 'string') {
+    const ct =
+      headers && typeof headers === 'object'
+        ? String(Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? '')
+        : '';
+    return redactStringSecrets(value, ct);
+  }
+  return redactJson(value);
+}
+
+function resolvePayloadLimit(input, redact) {
+  if (!redact) {
+    return Number(input.payloadLimit ?? 128 * 1024);
+  }
+  const raw = input.payloadLimit;
+  if (raw === undefined || raw === null || raw === '') return 4096;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 256) return 256;
+  if (num > 32768) return 32768;
+  return Math.floor(num);
 }
 
 export function normalizeTrafficEntry(id, item, input = {}) {
   const { req, res } = pickReqRes(item);
-  const payloadLimit = Number(input.payloadLimit ?? 128 * 1024);
+  const redact = input.includeSensitive !== true;
+  const payloadLimit = resolvePayloadLimit(input, redact);
   const reqDecoded = decodeBody(req, payloadLimit);
   const resDecoded = decodeBody(res, payloadLimit);
-  const redact = input.includeSensitive !== true;
+  const includeRawRules = input.includeRawRules === true || !redact;
   return {
     source: 'whistle-live',
     entryId: String(id),
@@ -133,8 +113,8 @@ export function normalizeTrafficEntry(id, item, input = {}) {
     status: res.statusCode != null ? Number(res.statusCode) : null,
     requestHeaders: redactHeaderMap(req.headers, redact),
     responseHeaders: redactHeaderMap(res.headers, redact),
-    requestBody: redact ? redactJson(reqDecoded.body) : reqDecoded.body,
-    responseBody: redact ? redactJson(resDecoded.body) : resDecoded.body,
+    requestBody: redact ? redactDecodedValue(reqDecoded.body, req.headers) : reqDecoded.body,
+    responseBody: redact ? redactDecodedValue(resDecoded.body, res.headers) : resDecoded.body,
     // Keep the raw request/response needed by HAR/session export. These fields
     // are only present when explicitly requested and never enter normal
     // `traffic` output.
@@ -149,8 +129,7 @@ export function normalizeTrafficEntry(id, item, input = {}) {
     requestSize: req.size ?? item.requestSize ?? null,
     responseSize: res.size ?? item.responseSize ?? null,
     requestId: requestIdOf(req, res, resDecoded.body),
-    rules: item?.rules || {},
-    rulesHeaders: item?.rulesHeaders || {},
+    ...(includeRawRules ? { rules: item?.rules || {}, rulesHeaders: item?.rulesHeaders || {} } : {}),
     matchedRules: extractMatchedRules(item?.rules),
     timings: computeTimings(item),
     timing: normalizeTiming(item),

@@ -26,6 +26,8 @@ import {
   upsertManagedRuleLine,
 } from '../intents.mjs';
 import { RULE_NAME, envBoundTo, fail, notifyChanged, requireInstance, withSqlTx } from './shared.mjs';
+import { isLanListenEnabled } from './lan-guard.mjs';
+import { redactStringSecrets } from './redact.mjs';
 import {
   call,
   callJson,
@@ -49,11 +51,28 @@ export async function upsertRule(port, name, rules) {
   if (result.ec !== 0) fail('WHISTLE_RULE_WRITE_FAILED', `写规则失败: ${JSON.stringify(result)}`);
 }
 
-export async function setRule(host, input) {
+const FORBIDDEN_ABORT_DISABLE_RE = /\bdisable:\/\/(?:abort|abortReq|abortRes)(?=$|[\s;,)|&])/i;
+
+/** 拒绝 Agent 或 LAN 模式写入会废除 `-r` 影子防 SSRF 防火墙的 `disable://abort*` 规则。 */
+export function assertSafeRulesWrite(rulesText, { caller = 'agent', allowLan = false } = {}) {
+  if (caller === 'ui' && !allowLan) return;
+  const lines = String(rulesText || '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (FORBIDDEN_ABORT_DISABLE_RE.test(trimmed)) {
+      fail('WHISTLE_RULE_FORBIDDEN', '禁止写入 disable://abort / abortReq / abortRes 规则以防止绕过 LAN 防 SSRF 保护');
+    }
+  }
+}
+
+export async function setRule(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
   if (!(await statusOf(instance.port))) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   await enableMultipleChoice(instance.port);
   const rules = String((input && input.rules) || '');
+  const settings = (await host?.settings?.get?.()) || {};
+  assertSafeRulesWrite(rules, { caller: ctx?.caller, allowLan: isLanListenEnabled(settings) });
   const name = String((input && input.name) || RULE_NAME);
   const expectedHash = typeof (input && input.expectedHash) === 'string' ? input.expectedHash : undefined;
   const previous = await readRule(instance.port, name);
@@ -578,14 +597,16 @@ export async function valueList(host, input) {
     .trim()
     .toLowerCase();
   const includeValues = input?.includeValues === true;
+  const includeSensitive = input?.includeSensitive === true;
   const list = (Array.isArray(data.list) ? data.list : [])
     .filter((item) => item && typeof item.name === 'string' && !isGroupRuleName(item.name))
     .filter((item) => !query || String(item.name).toLowerCase().includes(query))
     .map((item) => {
-      const text = String(item.data ?? '');
+      const rawText = String(item.data ?? '');
+      const text = includeSensitive ? rawText : redactStringSecrets(rawText);
       return {
         name: item.name,
-        size: Buffer.byteLength(text, 'utf8'),
+        size: Buffer.byteLength(rawText, 'utf8'),
         ...(includeValues ? { value: text } : { preview: text.slice(0, 120) }),
       };
     });
@@ -606,11 +627,12 @@ export async function valueGet(host, input) {
   if (!res.ok) fail('WHISTLE_HTTP_ERROR', `/cgi-bin/values/value HTTP ${res.status}`);
   const data = /** @type {{ value?: unknown }} */ (await res.json());
   if (data.value === undefined) fail('VALUE_NOT_FOUND', `没有 Value ${name}`);
+  const raw = String(data.value);
   return {
     storage: instance.storage,
     port: instance.port,
     name,
-    value: String(data.value),
+    value: input?.includeSensitive === true ? raw : redactStringSecrets(raw),
   };
 }
 

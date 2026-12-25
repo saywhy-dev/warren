@@ -617,4 +617,204 @@ describe('内置插件共享原语与深修行为回归', () => {
     );
     whPageView.unmount();
   });
+
+  it('W2A UI: originOf() 完整来源 + 跨源子帧/sandbox 阻断 + domainRestriction 三态徽章 + 30s 持久敏感剪贴板清零', async () => {
+    const { app: accApp } = createMockPluginApp({ rpcImpl: async () => ({}) });
+    const accCtx = createAccountUiContext(accApp);
+
+    // 1. originOf() 保留完整 scheme://host[:port]（含 http://、非标端口与 FQDN 单尾点归一化）
+    expect(accCtx.originOf('http://demo.test/login')).toBe('http://demo.test');
+    expect(accCtx.originOf('http://127.0.0.1:18902/auth')).toBe('http://127.0.0.1:18902');
+    expect(accCtx.originOf('https://app.example.com:8443/path')).toBe('https://app.example.com:8443');
+    expect(accCtx.originOf('https://alice.github.io./')).toBe('https://alice.github.io');
+    expect(accCtx.originOf('not-a-url')).toBe('');
+
+    // 2. 跨源子帧/sandbox 分类
+    expect(
+      accCtx.classifyCrossOriginError(
+        Object.assign(new Error('sandbox iframe 禁止填密'), { code: 'SANDBOX_FRAME_DENIED' }),
+      ),
+    ).toMatchObject({
+      kind: 'sandbox',
+      canOverride: false,
+    });
+    expect(
+      accCtx.classifyCrossOriginError(
+        new Error('跨源子帧凭据填充被拒绝（顶层 http://127.0.0.1:18901，子帧 http://127.0.0.1:18902）'),
+      ),
+    ).toMatchObject({
+      kind: 'frame',
+      canOverride: true,
+      topOrigin: 'http://127.0.0.1:18901',
+      frameOrigin: 'http://127.0.0.1:18902',
+    });
+
+    // 3. 持久敏感剪贴板清零：跨组件卸载仍执行，且用户复制新文本时绝不误清
+    let clipValue = '';
+    const mockClipboard = {
+      writeText: vi.fn(async (v: string) => {
+        clipValue = v;
+      }),
+      readText: vi.fn(async () => clipValue),
+    };
+    await accCtx.copyText('[REDACTED]-pw-1', '密码', {
+      sensitive: true,
+      clearAfterMs: 40,
+      clipboard: mockClipboard,
+    });
+    expect(clipValue).toBe('[REDACTED]-pw-1');
+    await new Promise((r) => setTimeout(r, 90));
+    expect(clipValue).toBe('');
+
+    await accCtx.copyText('[REDACTED]-pw-2', '密码', {
+      sensitive: true,
+      clearAfterMs: 60,
+      clipboard: mockClipboard,
+    });
+    expect(clipValue).toBe('[REDACTED]-pw-2');
+    // 模拟用户在自动清零前复制了别的新内容
+    clipValue = 'user-new-content';
+    await new Promise((r) => setTimeout(r, 110));
+    expect(clipValue).toBe('user-new-content');
+
+    // 4. domainRestriction 三态徽章（restricted / unrestricted / invalid）+ inspector 跨源子帧/sandbox 展示
+    const threeStateAccounts = [
+      {
+        id: 1,
+        name: '受限账号',
+        url: 'https://demo.test/login',
+        username: 'r@demo.test',
+        hasPassword: true,
+        hasTotp: false,
+        extraFieldKeys: [],
+        tags: '',
+        note: '',
+        envIds: [],
+        selectors: {},
+        urls: [],
+        allowedHosts: [],
+        displayAliases: [],
+        appHints: [],
+        manualVerificationHint: '',
+        domainRestriction: 'restricted',
+        pinned: false,
+        useCount: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 2,
+        name: '未限域账号',
+        url: '',
+        username: 'u@demo.test',
+        hasPassword: true,
+        hasTotp: false,
+        extraFieldKeys: [],
+        tags: '',
+        note: '',
+        envIds: [],
+        selectors: {},
+        urls: [],
+        allowedHosts: [],
+        displayAliases: [],
+        appHints: [],
+        manualVerificationHint: '',
+        domainRestriction: 'unrestricted',
+        pinned: false,
+        useCount: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 3,
+        name: '异常域名账号',
+        url: '',
+        username: 'i@demo.test',
+        hasPassword: true,
+        hasTotp: false,
+        extraFieldKeys: [],
+        tags: '',
+        note: '',
+        envIds: [],
+        selectors: {},
+        urls: [],
+        allowedHosts: [],
+        displayAliases: [],
+        appHints: [],
+        manualVerificationHint: '',
+        domainRestriction: 'invalid',
+        pinned: false,
+        useCount: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    const popEnv = createMockPluginApp({
+      rpcImpl: async (method) => {
+        if (method === 'match') {
+          return {
+            matches: threeStateAccounts.map((account) => ({ account, score: 80, reasons: ['exact-origin'] })),
+          };
+        }
+        return {};
+      },
+    });
+    registerAccountsPlugin(popEnv.app);
+    const QuickAutofillPopover = popEnv.surfaces.popover.get('quick-autofill')!.component;
+    const popView = render(
+      React.createElement(QuickAutofillPopover, {
+        environmentId: 'env-1',
+        url: 'http://127.0.0.1:18901/login',
+      }),
+    );
+    await waitFor(() => expect(screen.getByText('http://127.0.0.1:18901')).toBeTruthy());
+    expect(screen.getByText('HTTP')).toBeTruthy();
+    expect(screen.getByText('已绑定域名')).toBeTruthy();
+    expect(screen.getByText('未限域·需审批')).toBeTruthy();
+    expect(screen.getByText('域名配置异常')).toBeTruthy();
+    popView.unmount();
+
+    // 5. Inspector 展示跨源 frameOrigin 与 sandbox iframe 禁用填充
+    const inspEnv = createMockPluginApp({
+      rpcImpl: async (method) => {
+        if (method === 'match')
+          return { matches: [{ account: threeStateAccounts[0], score: 100, reasons: ['exact-origin'] }] };
+        if (method === 'list') return { accounts: threeStateAccounts };
+        if (method === 'detectFields') {
+          return {
+            url: 'http://127.0.0.1:18901/login',
+            host: '127.0.0.1',
+            step: 'single',
+            hasCaptcha: false,
+            hasOtp: false,
+            fields: {
+              password: {
+                kind: 'password',
+                selector: '#p',
+                target: '#p',
+                confidence: 0.9,
+                inCrossOriginFrame: true,
+                frameOrigin: 'http://127.0.0.1:18902',
+                isSandboxed: true,
+              },
+            },
+          };
+        }
+        return {};
+      },
+    });
+    registerAccountsPlugin(inspEnv.app);
+    const AccountsInspectorTab = inspEnv.surfaces.inspectorTab.get('site-accounts')!.component;
+    const inspView = render(
+      React.createElement(AccountsInspectorTab, {
+        environmentId: 'env-1',
+        url: 'http://127.0.0.1:18901/login',
+      }),
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: '探测登录框' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '探测登录框' }));
+    await waitFor(() => expect(screen.getByText('sandbox iframe 禁止填充凭据')).toBeTruthy());
+    expect((screen.getByRole('button', { name: '一键填充' }) as HTMLButtonElement).disabled).toBe(true);
+    inspView.unmount();
+  });
 });

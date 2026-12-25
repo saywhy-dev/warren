@@ -298,7 +298,10 @@ export function createImportExportDialogs(ctx) {
                   null,
                   h(
                     Button,
-                    { variant: 'outline', onClick: () => void copyText(exportedJson, '明文备份 JSON') },
+                    {
+                      variant: 'outline',
+                      onClick: () => void copyText(exportedJson, '明文备份 JSON', { sensitive: true }),
+                    },
                     h(Icon, { name: 'Copy', className: 'size-3.5' }),
                     '复制 JSON',
                   ),

@@ -603,7 +603,7 @@ export function createProxyPageViews(ctx, tabs) {
 
     const boundEnvs = current ? environments.filter((env) => loopbackPortOf(env.proxy) === current.port) : [];
     const openEnvId = current?.environmentId || boundEnvs[0]?.id || '';
-    const versionText = current?.version ? `whistle@${current.version}` : 'whistle@2.10.15';
+    const versionText = current?.version ? `whistle@${current.version}` : 'whistle@2.10.16';
 
     const handleRefreshAll = () => {
       reload();
@@ -714,7 +714,7 @@ export function createProxyPageViews(ctx, tabs) {
                   h(
                     EmptyDescription,
                     null,
-                    '创建一个独立的 whistle@2.10.15 实例，即可配置规则组、Values 数据区、场景预设、实时抓包与健康诊断。',
+                    '创建一个独立的 whistle@2.10.16 实例，即可配置规则组、Values 数据区、场景预设、实时抓包与健康诊断。',
                   ),
                 ),
                 h(
@@ -904,7 +904,7 @@ export function createProxyPageViews(ctx, tabs) {
       h(
         'div',
         { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3') },
-        h('span', { className: 'font-medium text-foreground' }, '核心架构：whistle@2.10.15 多实例隔离托管'),
+        h('span', { className: 'font-medium text-foreground' }, '核心架构：whistle@2.10.16 多实例隔离托管'),
         h(
           'p',
           null,

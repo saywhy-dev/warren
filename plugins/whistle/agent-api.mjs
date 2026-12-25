@@ -5,17 +5,62 @@
  * client 发现逻辑读 `~/.whistle_client.pid`，而 Warren 同时托管多个 storage
  * 实例；所以每次调用都必须在独立的 HOME 下加载 API，不能使用全局 HOME。
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import { ignoreExpectedCleanupError } from './lib/expected-error.mjs';
+import { readSpecialAuthForPort } from './lib/lan-guard.mjs';
+import { redactErrorText } from './lib/redact.mjs';
 
 const require = createRequire(import.meta.url);
+/** @type {Map<string, Promise<string>>} */
 const cache = new Map();
+/** @type {Map<string, Set<string>>} */
+const isolatedHomes = new Map();
 const TEMP_FILE_RE = /^(?:\/?temp\/)?([\da-f]{64})(?:\.[\w.-]+)?$/;
+
+function trackIsolatedHome(storage, homeDir) {
+  const key = String(storage || '');
+  let dirs = isolatedHomes.get(key);
+  if (!dirs) {
+    dirs = new Set();
+    isolatedHomes.set(key, dirs);
+  }
+  dirs.add(homeDir);
+}
+
+export function cleanupIsolatedAgentHomes(storage) {
+  const removeDir = (dir) => {
+    rmSync(dir, { recursive: true, force: true });
+  };
+  if (storage) {
+    const key = String(storage);
+    const dirs = isolatedHomes.get(key);
+    if (!dirs) return 0;
+    for (const dir of dirs) removeDir(dir);
+    const count = dirs.size;
+    isolatedHomes.delete(key);
+    return count;
+  }
+  let count = 0;
+  for (const dirs of isolatedHomes.values()) {
+    for (const dir of dirs) {
+      removeDir(dir);
+      count += 1;
+    }
+  }
+  isolatedHomes.clear();
+  cache.clear();
+  return count;
+}
+
+process.once('exit', () => {
+  cleanupIsolatedAgentHomes();
+});
 
 /** @returns {never} */
 function fail(code, message) {
@@ -101,33 +146,77 @@ function isolateHome(instance) {
   }
   const home = path.join(os.tmpdir(), `warren-whistle-api-${instance.storage}-${pid}`);
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  const rawAuth = String(record?.options?.specialAuth || '');
+  const rawAuth = String(
+    record?.options?.specialAuth ||
+      readSpecialAuthForPort(port, null, instance.storage, instance.startingDataDir) ||
+      '',
+  );
   const auth = /^[A-Za-z0-9._~-]+$/.test(rawAuth) ? rawAuth : '';
   const client = `${pid},127.0.0.1,${port},${auth}\n`;
   writeFileSync(path.join(home, '.whistle_client.pid'), client, { mode: 0o600 });
+  trackIsolatedHome(instance.storage, home);
   return home;
 }
 
-function apiModulePath(instance, w2) {
+function resolveBundledApiPath(w2) {
+  if (w2?.source === 'bundled' && w2?.scriptFile) {
+    const candidate = path.join(path.dirname(w2.scriptFile), 'api.js');
+    if (existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
+function execW2RootApiAsync(w2, home) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      w2.file,
+      [...w2.prefixArgs, 'root', 'bin/api'],
+      {
+        env: { ...process.env, ...w2.env, HOME: home },
+        encoding: 'utf8',
+        timeout: 5000,
+        killSignal: 'SIGKILL',
+      },
+      (error, stdout, stderr) => {
+        if (error || !stdout?.trim()) {
+          reject(
+            Object.assign(
+              new Error(`加载官方 Agent API 失败: ${redactErrorText(stderr || stdout || error?.message || '空输出')}`),
+              { code: 'WHISTLE_API_LOAD_FAILED' },
+            ),
+          );
+          return;
+        }
+        resolve(stdout.trim());
+      },
+    );
+    child.on('error', (err) => {
+      reject(
+        Object.assign(new Error(`加载官方 Agent API 失败: ${redactErrorText(err?.message || err)}`), {
+          code: 'WHISTLE_API_LOAD_FAILED',
+        }),
+      );
+    });
+  });
+}
+
+async function apiModulePath(instance, w2) {
+  // 内置 whistle 直接按相对路径加载 bin/api.js，零子进程、零 spawnSync、零 /tmp 泄漏
+  const bundledApi = resolveBundledApiPath(w2);
+  if (bundledApi) return bundledApi;
+
   const home = isolateHome(instance);
   const key = `${w2.display}:${home}:${instance.storage}`;
-  if (cache.has(key)) return cache.get(key);
-  const { spawnSync } = require('node:child_process');
-  /*
-   * `whistle/bin/api` 是 CommonJS 闭包，内部通过 common.getHomedir() 找
-   * `.whistle_client.pid`；加载时临时切换 HOME，加载完恢复。API 的方法本身
-   * 走已解析的 http 配置，不再依赖调用时的 HOME。
-   */
-  const result = spawnSync(w2.file, [...w2.prefixArgs, 'root', 'bin/api'], {
-    env: { ...process.env, ...w2.env, HOME: home },
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  if (result.status !== 0 || !result.stdout?.trim()) {
-    fail('WHISTLE_API_LOAD_FAILED', `加载官方 Agent API 失败: ${result.stderr || result.stdout || '空输出'}`);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const pending = execW2RootApiAsync(w2, home);
+  cache.set(key, pending);
+  try {
+    return await pending;
+  } catch (err) {
+    cache.delete(key);
+    throw err;
   }
-  cache.set(key, result.stdout.trim());
-  return result.stdout.trim();
 }
 
 /**
@@ -141,6 +230,12 @@ async function requestPort(instance, pathname, data, type) {
   const headers = body
     ? { 'content-type': typeof data === 'string' ? 'application/x-www-form-urlencoded' : 'application/json' }
     : {};
+  const specialAuth =
+    String(instance.specialAuth || '') ||
+    readSpecialAuthForPort(port, null, instance.storage, instance.startingDataDir);
+  if (specialAuth) {
+    headers['x-whistle-special-auth'] = specialAuth;
+  }
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -169,7 +264,11 @@ async function requestPort(instance, pathname, data, type) {
           try {
             resolve(JSON.parse(text));
           } catch {
-            reject(Object.assign(new Error(`非 JSON: ${text.slice(0, 200)}`), { code: 'WHISTLE_API_NON_JSON' }));
+            reject(
+              Object.assign(new Error(`非 JSON: ${redactErrorText(text.slice(0, 200))}`), {
+                code: 'WHISTLE_API_NON_JSON',
+              }),
+            );
           }
         });
       },
@@ -373,8 +472,8 @@ async function handleCreateUrl(instance, sessions) {
   return `${baseUrl}#network?dataUrl=${encodeURIComponent(tempFile)}`;
 }
 
-function assertApiMethodReady(instance, w2, resolved) {
-  const modulePath = apiModulePath(instance, w2);
+async function assertApiMethodReady(instance, w2, resolved) {
+  const modulePath = await apiModulePath(instance, w2);
   const api = require(modulePath);
   if (resolved.apiPath) {
     const [g, a] = resolved.apiPath;
@@ -392,7 +491,7 @@ export async function callAgentApi(instance, w2, method, ...args) {
   if (!resolved) {
     fail('WHISTLE_API_METHOD_UNKNOWN', `官方 Agent API 没有方法 ${method}`);
   }
-  assertApiMethodReady(instance, w2, resolved);
+  await assertApiMethodReady(instance, w2, resolved);
   const status = await requestPort(instance, 'status');
   if (!isAgentApiVersion(status.version)) {
     fail('WHISTLE_API_VERSION', `Whistle ${status.version} < 2.10.7`);

@@ -72,7 +72,7 @@ test('describe 正确映射绑定环境且在端口被其它 storage 占用时�
     { storage: 's1', port: 8900, hostPattern: 'a.test', createdAt: '2026-01-01' },
     [env],
     null,
-    { storage: 'foreign', version: '2.10.15' },
+    { storage: 'foreign', version: '2.10.16' },
     {},
   );
   assert.equal(occupied.alive, false);
@@ -91,7 +91,7 @@ test('setRule 写入后启用规则组，并在 expectedHash 漂移或校验失�
     req.on('end', () => {
       res.setHeader('content-type', 'application/json');
       if (req.url === '/cgi-bin/status') {
-        res.end(JSON.stringify({ name: 'whistle', storage: 's-rule', version: '2.10.15' }));
+        res.end(JSON.stringify({ name: 'whistle', storage: 's-rule', version: '2.10.16' }));
         return;
       }
       if (req.url?.startsWith('/cgi-bin/rules/list')) {
@@ -209,7 +209,7 @@ test('whistle activate() 不被慢端口探活阻塞，后台异步完成多选�
     res.setHeader('content-type', 'application/json');
     if (req.url === '/cgi-bin/status') {
       setTimeout(() => {
-        res.end(JSON.stringify({ name: 'whistle', storage: 'slow-inst', version: '2.10.15' }));
+        res.end(JSON.stringify({ name: 'whistle', storage: 'slow-inst', version: '2.10.16' }));
       }, 220);
       return;
     }

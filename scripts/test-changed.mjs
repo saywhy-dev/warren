@@ -83,7 +83,7 @@ const PATH_RULES = [
   {
     match: /^plugins\/(whistle|account-manager)\//,
     unit: allUnitTests.filter((t) => /whistle|account-manager|wave0/.test(t)),
-    ui: allUiTests.filter((t) => /whistle|plugins-contract|pw3-plugin-ui-governance/.test(t)),
+    ui: allUiTests.filter((t) => /whistle|plugins-contract|pw3-plugin-ui-governance|w5-plugins-and-release-ui/.test(t)),
   },
   {
     match: /^src\/main\/(rpc\.ts|rpc\/|rpc-dispatch\.ts)/,

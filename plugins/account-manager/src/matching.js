@@ -7,7 +7,10 @@
  * - 登录表单选择器优先级与分步字段过滤；
  * - 密码生成、CSV / JSON 导入解析与去重键推导。
  */
-import { accountError, extractUrlMeta, hostMatchesRule, parseStrictDomainHost } from './domain-policy.js';
+import { accountError, extractUrlMeta } from './domain-policy.js';
+import { umScoreAccountForTarget } from './uri-match.js';
+
+export const scoreAccountForTarget = umScoreAccountForTarget;
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BASE32_LOOKUP = new Map([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
@@ -438,145 +441,6 @@ export function computeTotp(rawSecret, timestampMs = Date.now()) {
   const mod = ((nowSec % period) + period) % period;
   const remainingSeconds = period - mod;
   return { code, period, remainingSeconds, digits, algorithm };
-}
-
-function extractDomainCandidate(rawItem, strictDomain) {
-  const s = String(rawItem || '').trim();
-  if (!s) return '';
-  if (/^https?:\/\//i.test(s)) {
-    return extractUrlMeta(s).host;
-  }
-  if (strictDomain) {
-    if (/\s/.test(s)) return '';
-    if (s.toLowerCase() === 'localhost') return 'localhost';
-    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(s)) {
-      return '';
-    }
-  }
-  const cleaned = s.replace(/^\*\./, '');
-  return extractUrlMeta(cleaned).host;
-}
-
-function scoreSiteMatch(account, targetMeta, pushReason) {
-  if (!targetMeta.host) return 0;
-  let siteScore = 0;
-  const primary = extractUrlMeta(account.url);
-  if (targetMeta.origin && primary.origin && targetMeta.origin === primary.origin) {
-    siteScore = Math.max(siteScore, 120);
-    pushReason('exact-origin');
-  } else if (primary.hostWithPort && targetMeta.hostWithPort === primary.hostWithPort) {
-    siteScore = Math.max(siteScore, 105);
-    pushReason('exact-host-port');
-  } else if (primary.host && targetMeta.host === primary.host) {
-    siteScore = Math.max(siteScore, 95);
-    pushReason('exact-host');
-  }
-
-  for (const extraUrl of account.urls) {
-    const m = extractUrlMeta(extraUrl);
-    if (targetMeta.origin && m.origin && targetMeta.origin === m.origin) {
-      siteScore = Math.max(siteScore, 100);
-      pushReason('extra-url-origin');
-    } else if (m.host && m.host === targetMeta.host) {
-      siteScore = Math.max(siteScore, 90);
-      pushReason('extra-url-host');
-    } else if (m.registrableDomain && m.registrableDomain === targetMeta.registrableDomain) {
-      siteScore = Math.max(siteScore, 60);
-      pushReason('same-domain');
-    }
-  }
-
-  for (const allowed of account.allowedHosts) {
-    const ruleHost = parseStrictDomainHost(allowed, 'host');
-    if (ruleHost && hostMatchesRule(targetMeta.host, ruleHost)) {
-      siteScore = Math.max(siteScore, targetMeta.host === ruleHost ? 88 : 75);
-      pushReason('allowed-host');
-    }
-  }
-
-  if (primary.registrableDomain && primary.registrableDomain === targetMeta.registrableDomain) {
-    siteScore = Math.max(siteScore, 60);
-    pushReason('same-domain');
-  }
-
-  for (const alias of account.displayAliases) {
-    const a = alias.trim().toLowerCase();
-    if (!a) continue;
-    const aliasHost = extractDomainCandidate(a, true);
-    if (aliasHost && hostMatchesRule(targetMeta.host, aliasHost)) {
-      siteScore = Math.max(siteScore, 70);
-      pushReason('alias-host');
-    } else if (targetMeta.host.includes(a) || a.includes(targetMeta.host)) {
-      siteScore = Math.max(siteScore, 45);
-      pushReason('alias-match');
-    }
-  }
-  return siteScore;
-}
-
-function scoreQueryMatch(account, query, caller, pushReason) {
-  if (!query) return 0;
-  const q = query.toLowerCase();
-  const hay = [
-    account.name,
-    account.url,
-    ...account.urls,
-    // Agent 通道不把明文 username 纳入匹配打分，防侧信道枚举用户名
-    ...(caller === 'ui' ? [account.username] : []),
-    account.note,
-    account.tags,
-    ...account.displayAliases,
-    ...account.appHints,
-  ]
-    .join(' ')
-    .toLowerCase();
-  if (!hay.includes(q)) return 0;
-  pushReason('query-match');
-  return 40;
-}
-
-function scorePreferenceBonus(account, pushReason) {
-  let bonus = 0;
-  if (account.pinned) {
-    bonus += 15;
-    pushReason('pinned');
-  }
-  if (account.useCount > 0) {
-    bonus += Math.min(15, account.useCount);
-    pushReason('frequent');
-  }
-  if (account.lastUsedAt) {
-    const ageDays = (Date.now() - Date.parse(account.lastUsedAt)) / 86_400_000;
-    if (Number.isFinite(ageDays) && ageDays >= 0 && ageDays <= 30) {
-      bonus += Math.max(1, Math.round(10 - ageDays / 3));
-      pushReason('recent');
-    }
-  }
-  return bonus;
-}
-
-export function scoreAccountForTarget(account, targetMeta, environmentId, query, caller = 'agent') {
-  const reasons = [];
-  const pushReason = (r) => {
-    if (!reasons.includes(r)) reasons.push(r);
-  };
-
-  const siteScore = scoreSiteMatch(account, targetMeta, pushReason);
-  const queryScore = scoreQueryMatch(account, query, caller, pushReason);
-  const hasContextSignal = targetMeta.host ? siteScore > 0 : query ? queryScore > 0 : true;
-  if (!hasContextSignal) {
-    return { score: 0, reasons: [] };
-  }
-
-  let score = siteScore + queryScore;
-  if (environmentId && account.envIds.includes(environmentId)) {
-    score += 25;
-    pushReason('preferred-env');
-  }
-  if (score > 0 || (!targetMeta.host && !query)) {
-    score += scorePreferenceBonus(account, pushReason);
-  }
-  return { score, reasons };
 }
 
 export function pickTarget(explicit, saved, detectedField) {

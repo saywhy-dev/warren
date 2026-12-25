@@ -39,7 +39,7 @@ function makeMockHost(instances: Array<{ storage: string; port: number }> = []) 
 test('Whistle 插件暴露全量观测、Values、Intent 与 Preset 能力，且 CLI 与 RPC 完全对称', async () => {
   const pkg = JSON.parse(await readFile(manifestPath, 'utf8'));
   const warren = pkg.warren;
-  assert.equal(pkg.dependencies.whistle, '2.10.15');
+  assert.equal(pkg.dependencies.whistle, '2.10.16');
   assert.ok(pkg.files.includes('intents.mjs'));
   assert.ok(pkg.files.includes('SKILL.md'));
   assert.ok(pkg.files.includes('lib/'));
@@ -160,7 +160,7 @@ void test('exportData：type=fiddler 正确导出为 .saz 后缀并校验导出�
     void (async () => {
       if (req.url === '/cgi-bin/status') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ name: 'whistle', version: '2.10.15', storage: 'fiddler-test' }));
+        res.end(JSON.stringify({ name: 'whistle', version: '2.10.16', storage: 'fiddler-test' }));
         return;
       }
       if (req.url === '/cgi-bin/sessions/export') {
@@ -210,7 +210,7 @@ void test('exportData：guardExportDirectory 拒绝相对路径、受保护目�
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     if (req.url === '/cgi-bin/status') {
-      res.end(JSON.stringify({ name: 'whistle', version: '2.10.15', storage: 'guard-test' }));
+      res.end(JSON.stringify({ name: 'whistle', version: '2.10.16', storage: 'guard-test' }));
       return;
     }
     if (req.url === '/cgi-bin/rules/list') {
@@ -265,7 +265,7 @@ void test('restoreRedactedJsonFields 还原数组/嵌套敏感字段且保留用
     void (async () => {
       res.setHeader('content-type', 'application/json');
       if (req.url === '/cgi-bin/status') {
-        res.end(JSON.stringify({ name: 'whistle', version: '2.10.15', storage: 'replay-test' }));
+        res.end(JSON.stringify({ name: 'whistle', version: '2.10.16', storage: 'replay-test' }));
         return;
       }
       if (req.url?.startsWith('/cgi-bin/get-data?ids=r1')) {

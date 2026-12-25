@@ -1,11 +1,22 @@
 /**
  * Whistle 抓包导出（rules / values / sessions / HAR / Fiddler .saz）、路径守卫与 cURL 转换。
  */
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sha256 } from '../presets.mjs';
 import { buildCurlCommand } from '../intents.mjs';
+import { buildInternalAuthHeaders } from './lan-guard.mjs';
+import { redactSessionObject, redactStringSecrets, redactUrl } from './redact.mjs';
 import { COMPOSE_TIMEOUT_MS, RULE_NAME, fail, requireInstance } from './shared.mjs';
 import { decodeBody, matchesSessionFilters, trafficFilters, trafficSessionObjects } from './traffic-normalize.mjs';
 import { findSessionByReqId } from './traffic-replay.mjs';
@@ -32,18 +43,56 @@ function isWithinDir(candidate, root) {
   return candidate === clean || candidate.startsWith(clean + path.sep);
 }
 
-function guardExportDirectory(directory) {
-  if (!directory || !path.isAbsolute(directory)) {
-    fail('PATH_DENIED', `导出目录必须是绝对路径: ${directory}`);
+function isStrictSubDir(candidate, root) {
+  const clean = root.endsWith(path.sep) && root.length > 1 ? root.slice(0, -1) : root;
+  return candidate !== clean && candidate.startsWith(clean + path.sep);
+}
+
+function findEnclosingRepoRoot(startDir) {
+  let cursor = path.resolve(startDir);
+  while (true) {
+    if (existsSync(path.join(cursor, '.git'))) return cursor;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return null;
+    cursor = parent;
   }
-  const normalized = path.normalize(directory);
-  const resolved = resolveRealExportPath(normalized);
-  const candidates = resolved === normalized ? [normalized] : [normalized, resolved];
+}
+
+function warrenHomeRoot() {
+  return process.env.WARREN_HOME ? path.resolve(process.env.WARREN_HOME) : path.join(os.homedir(), '.warren');
+}
+
+function assertAgentExportDir(resolved, rawDirectory) {
+  const warrenRoot = warrenHomeRoot();
+  const warrenRootReal = resolveRealExportPath(warrenRoot);
+  const artifactsWhistle = resolveRealExportPath(path.join(warrenRoot, 'artifacts', 'whistle'));
+  const tmpRootReal = resolveRealExportPath(os.tmpdir());
+
+  if (isWithinDir(resolved, artifactsWhistle)) return;
+  if (isStrictSubDir(resolved, tmpRootReal)) {
+    // 若 WARREN_HOME 自身位于系统临时目录下，落入 WARREN_HOME 树内时仅允许 artifacts/whistle（及其子目录）
+    if (isWithinDir(resolved, warrenRootReal)) {
+      fail('PATH_DENIED', `Agent 导出目录落入 WARREN_HOME 内时仅允许 <WARREN_HOME>/artifacts/whistle: ${rawDirectory}`);
+    }
+    return;
+  }
+  fail(
+    'PATH_DENIED',
+    `Agent 导出目录必须位于 <WARREN_HOME>/artifacts/whistle 或系统临时目录严格子目录下: ${rawDirectory}`,
+  );
+}
+
+function assertUiExportDir(resolved, rawDirectory) {
   const home = os.homedir();
-  const warrenRoot = process.env.WARREN_HOME ? path.resolve(process.env.WARREN_HOME) : path.join(home, '.warren');
+  const warrenRoot = warrenHomeRoot();
+  const tmpRootReal = resolveRealExportPath(os.tmpdir());
   const blockedRoots = [
-    warrenRoot,
-    resolveRealExportPath(warrenRoot),
+    path.join(warrenRoot, 'artifacts'),
+    resolveRealExportPath(path.join(warrenRoot, 'artifacts')),
+    path.join(warrenRoot, 'core'),
+    resolveRealExportPath(path.join(warrenRoot, 'core')),
+    path.join(warrenRoot, 'whistle'),
+    resolveRealExportPath(path.join(warrenRoot, 'whistle')),
     ...[
       '.ssh',
       '.aws',
@@ -59,15 +108,38 @@ function guardExportDirectory(directory) {
       return [raw, resolveRealExportPath(raw)];
     }),
     ...(process.platform !== 'win32'
-      ? ['/etc', '/bin', '/sbin', '/usr/bin', '/usr/sbin', '/System', '/private/etc', '/private/var/db']
+      ? ['/etc', '/bin', '/sbin', '/usr', '/System', '/private/etc', '/private/var/db']
       : []),
   ];
-  for (const candidate of candidates) {
-    for (const root of blockedRoots) {
-      if (isWithinDir(candidate, root)) {
-        fail('PATH_DENIED', `禁止导出到受保护目录: ${directory}`);
-      }
+  for (const root of blockedRoots) {
+    if (isWithinDir(resolved, root)) {
+      fail('PATH_DENIED', `UI 明文导出禁止写入受保护或 Agent 可读目录: ${rawDirectory}`);
     }
+  }
+  // 禁止写入代码仓库根及其子目录（若目标在 os.tmpdir() 严格子目录下且本身不是 git 仓，则不误杀）
+  const cwdRepo = findEnclosingRepoRoot(process.cwd());
+  if (cwdRepo) {
+    const cwdRepoReal = resolveRealExportPath(cwdRepo);
+    if (isWithinDir(resolved, cwdRepoReal) && !isStrictSubDir(resolved, tmpRootReal)) {
+      fail('PATH_DENIED', `UI 明文导出禁止写入代码仓库目录: ${rawDirectory}`);
+    }
+  }
+  const targetRepo = findEnclosingRepoRoot(resolved);
+  if (targetRepo && !isStrictSubDir(resolved, tmpRootReal)) {
+    fail('PATH_DENIED', `UI 明文导出禁止写入代码仓库目录: ${rawDirectory}`);
+  }
+}
+
+export function guardExportDirectory(directory, caller = 'agent') {
+  if (!directory || !path.isAbsolute(directory)) {
+    fail('PATH_DENIED', `导出目录必须是绝对路径: ${directory}`);
+  }
+  const normalized = path.normalize(directory);
+  const resolved = resolveRealExportPath(normalized);
+  if (caller === 'ui') {
+    assertUiExportDir(resolved, directory);
+  } else {
+    assertAgentExportDir(resolved, directory);
   }
   return normalized;
 }
@@ -143,12 +215,15 @@ function parseSessionsInput(input) {
   }
 }
 
-async function buildSessionsExportSpec(host, input, type, filename) {
+async function buildSessionsExportSpec(host, input, type, filename, includeSensitive) {
   const fileType = type === 'sessions' ? 'whistle' : type;
   let sessions = parseSessionsInput(input);
   if (!sessions.length) sessions = await trafficSessionObjects(host, input);
   const filters = trafficFilters(input);
   sessions = sessions.filter((session) => matchesSessionFilters(session, filters));
+  if (!includeSensitive) {
+    sessions = sessions.map(redactSessionObject);
+  }
   const exportPayload =
     type === 'har'
       ? {
@@ -175,68 +250,112 @@ async function buildSessionsExportSpec(host, input, type, filename) {
   };
 }
 
-async function buildExportSpec(host, instance, input, type, filename) {
+async function buildExportSpec(host, instance, input, type, filename, includeSensitive) {
   if (type === 'rules') {
     const name = String((input && input.name) || RULE_NAME);
     const rule = await readRule(instance.port, name);
     if (!rule) fail('RULE_NOT_FOUND', `没有规则组 ${name}`);
-    return { pathname: null, body: rule.data, contentType: 'text/plain', suffix: 'txt' };
+    const body = includeSensitive ? rule.data : redactStringSecrets(rule.data);
+    return { pathname: null, body, contentType: 'text/plain', suffix: 'txt' };
   }
   if (type === 'values') {
     return { pathname: '/cgi-bin/values/export', body: '', contentType: 'application/json', suffix: 'txt' };
   }
   if (type === 'sessions' || type === 'har' || type === 'saz' || type === 'fiddler') {
-    return buildSessionsExportSpec(host, input, type, filename);
+    return buildSessionsExportSpec(host, input, type, filename, includeSensitive);
   }
   fail('BAD_REQUEST', `未知 export type: ${type}`);
 }
 
-async function fetchExportBytes(instance, spec, type) {
+async function fetchExportBytes(host, instance, spec, type, includeSensitive) {
+  const settings = (await host?.settings?.get?.()) || {};
+  const headers = buildInternalAuthHeaders(
+    instance.port,
+    { 'content-type': spec.contentType },
+    settings,
+    instance.storage,
+  );
   const response = spec.pathname
     ? await fetch(`http://127.0.0.1:${instance.port}${spec.pathname}`, {
         method: spec.pathname === '/cgi-bin/values/export' ? 'GET' : 'POST',
-        headers: { 'content-type': spec.contentType },
+        headers,
         body: spec.pathname === '/cgi-bin/values/export' ? undefined : spec.body,
         signal: AbortSignal.timeout(COMPOSE_TIMEOUT_MS),
       })
     : new Response(spec.body, { status: 200 });
   if (!response.ok) fail('WHISTLE_EXPORT_FAILED', `导出 HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
+  let bytes = Buffer.from(await response.arrayBuffer());
   if (!bytes.length) {
     fail('WHISTLE_EXPORT_EMPTY', `导出 ${type} 返回 0 字节；没有可导出的 session 或 Whistle 拒绝生成`);
+  }
+  if ((type === 'values' || type === 'rules') && !includeSensitive) {
+    bytes = Buffer.from(redactStringSecrets(bytes.toString('utf8')), 'utf8');
   }
   return bytes;
 }
 
-function resolveSafeExportFile(directory, filename, instanceStorage, type, suffix) {
+export function resolveSafeExportFile(directory, filename, instanceStorage, type, suffix) {
   const requestedFile = filename || `${instanceStorage}-${type}-${Date.now()}.${suffix}`;
-  const baseDir = path.resolve(directory);
+  if (
+    requestedFile.includes('/') ||
+    requestedFile.includes('\\') ||
+    requestedFile === '.' ||
+    requestedFile === '..' ||
+    requestedFile.includes('..') ||
+    path.basename(requestedFile) !== requestedFile
+  ) {
+    fail('PATH_DENIED', `导出文件名必须是单层纯文件名，禁止路径分隔符或 ..: ${requestedFile}`);
+  }
+  const baseDir = realpathSync(path.resolve(directory));
   const targetName = path.extname(requestedFile) ? requestedFile : `${requestedFile}.${suffix}`;
   const file = path.resolve(baseDir, targetName);
-  const rel = path.relative(baseDir, file);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (path.basename(file) !== targetName || realpathSync(path.dirname(file)) !== baseDir) {
     fail('PATH_DENIED', `导出文件名不能逃逸目标目录 ${directory}: ${requestedFile}`);
+  }
+  if (existsSync(file) && lstatSync(file).isSymbolicLink()) {
+    fail('PATH_DENIED', `禁止覆盖符号链接目标文件: ${file}`);
   }
   return file;
 }
 
-export async function exportData(host, input) {
+function writeFileNoFollow(file, bytes) {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  const fd = openSync(file, flags, 0o600);
+  try {
+    writeFileSync(fd, bytes);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export async function exportData(host, input, ctx) {
+  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const includeSensitive = caller === 'ui' && input?.includeSensitive === true;
   const instance = await requireInstance(host, input && input.storage);
   if (!(await statusOf(instance.port))) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   const type = String((input && (input.type || input.format)) || 'rules');
   const filename = String((input && input.filename) || '').trim();
-  const directory = guardExportDirectory(String((input && input.directory) || '').trim());
+  const rawDir = String((input && input.directory) || '').trim();
+  const directory = guardExportDirectory(rawDir, caller);
   mkdirSync(directory, { recursive: true });
-  const spec = await buildExportSpec(host, instance, input, type, filename);
-  const bytes = await fetchExportBytes(instance, spec, type);
-  const file = resolveSafeExportFile(directory, filename, instance.storage, type, spec.suffix);
-  writeFileSync(file, bytes);
+  // 软链 TOCTOU 二次复验：mkdirSync 后再次核对最终 realpath
+  const realDirAfterMkdir = realpathSync(directory);
+  if (caller === 'ui') {
+    assertUiExportDir(realDirAfterMkdir, rawDir);
+  } else {
+    assertAgentExportDir(realDirAfterMkdir, rawDir);
+  }
+  const spec = await buildExportSpec(host, instance, input, type, filename, includeSensitive);
+  const bytes = await fetchExportBytes(host, instance, spec, type, includeSensitive);
+  const file = resolveSafeExportFile(realDirAfterMkdir, filename, instance.storage, type, spec.suffix);
+  writeFileNoFollow(file, bytes);
   return {
     storage: instance.storage,
     type,
     file,
     bytes: bytes.length,
     sha256: sha256(bytes),
+    sensitiveIncluded: includeSensitive,
   };
 }
 
@@ -246,12 +365,13 @@ export async function toCurl(host, input) {
   const session = await findSessionByReqId(host, instance, reqId);
   const includeSensitive = input?.includeSensitive === true;
   const curl = buildCurlCommand(session, { includeSensitive });
+  const rawUrl = String(session.url || '');
   return {
     storage: instance.storage,
     port: instance.port,
     reqId,
     method: String(session.req?.method || 'GET').toUpperCase(),
-    url: String(session.url || ''),
+    url: includeSensitive ? rawUrl : redactUrl(rawUrl),
     sensitiveIncluded: includeSensitive,
     curl,
   };

@@ -440,7 +440,7 @@ export interface PluginHost {
         accountId?: string;
         accountName?: string;
         unrestrictedBatchId?: string;
-        secretFieldKind?: 'username' | 'password' | 'totp' | 'extra';
+        secretFieldKind?: 'username' | 'password' | 'totp' | 'extra' | `extra:${string}`;
         fieldKinds?: string[];
       } & PluginBrowserTargetOptions,
     ): Promise<{ filled: boolean; space: SpaceId }>;

@@ -3,37 +3,22 @@
  *
  * 独占职责：
  * - 统一错误构造与基础字段/数组/选择器校验；
- * - URL 与域名规范化、严格域名解析与白名单规则校验；
- * - F21 域名绑定三态推导（unrestricted | restricted | invalid，兼容既有契约与单测）。
+ * - 域名绑定校验与三态推导（unrestricted | restricted | invalid）；
+ * - 协议降级与本地/内网主机端口隔离策略聚合（`evaluateDomainPolicy`）。
  */
+import {
+  defaultPortForProtocol,
+  hasControlChar,
+  hpExtractUrlMeta,
+  isBarePublicSuffix,
+  isBoundaryLocalHost,
+  parseStrictDomainEntry,
+  parseStrictDomainHost,
+} from './host-parser.js';
+
+export const extractUrlMeta = hpExtractUrlMeta;
 
 export const RESERVED_FIELD_KEYS = new Set(['username', 'password', 'totp', 'submit', 'extra']);
-
-const TWO_PART_PUBLIC_SUFFIXES = new Set([
-  'co.uk',
-  'org.uk',
-  'ac.uk',
-  'gov.uk',
-  'com.cn',
-  'net.cn',
-  'org.cn',
-  'gov.cn',
-  'edu.cn',
-  'co.jp',
-  'ne.jp',
-  'or.jp',
-  'com.au',
-  'net.au',
-  'org.au',
-  'com.tw',
-  'com.hk',
-  'co.kr',
-  'com.sg',
-  'com.br',
-]);
-
-const IPV4_PART_RE = /^\d{1,3}$/;
-const DOMAIN_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 export function accountError(code, message, extra) {
   const err = /** @type {Error & { code?: string, [key: string]: unknown }} */ (new Error(message));
@@ -154,162 +139,35 @@ export function idOf(input) {
   return id;
 }
 
-export function registrableDomainOf(host) {
-  if (!host) return '';
-  if (host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
-    return host;
-  }
-  const parts = host.split('.').filter(Boolean);
-  if (parts.length <= 2) return parts.join('.');
-  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-  if (TWO_PART_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
-    return parts.slice(-3).join('.');
-  }
-  return lastTwo;
-}
-
-export function extractUrlMeta(rawInput) {
-  const s = String(rawInput || '').trim();
-  if (!s) return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
-  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
-  const candidate = hasScheme ? s : `https://${s.replace(/^\.+/, '')}`;
-  let parsed;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!host) return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
-  const hostWithPort = parsed.host.toLowerCase();
-  const origin = hasScheme ? parsed.origin.toLowerCase() : '';
-  return {
-    origin,
-    host,
-    hostWithPort,
-    registrableDomain: registrableDomainOf(host),
-  };
-}
-
 export function hostMatchesRule(host, ruleHost) {
   if (!host || !ruleHost) return false;
   const h = host.toLowerCase();
   const d = ruleHost.toLowerCase().replace(/^\*?\./, '');
   if (!d) return false;
+  if (!d.includes('.') || isBoundaryLocalHost(d)) return h === d;
   return h === d || h.endsWith(`.${d}`);
 }
 
-function hasControlChar(value) {
-  const str = String(value ?? '');
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
-function isValidIpv4(host) {
-  const parts = host.split('.');
-  if (parts.length !== 4) return false;
-  return parts.every((part) => {
-    if (!IPV4_PART_RE.test(part)) return false;
-    const num = Number(part);
-    return num >= 0 && num <= 255;
-  });
-}
-
-function isValidHostname(rawHost) {
-  const host = String(rawHost || '').toLowerCase();
-  if (!host || host.length > 253) return false;
-  if (hasControlChar(host) || /\s/.test(host) || host.includes('*')) return false;
-  if (host === 'localhost') return true;
-  if (isValidIpv4(host)) return true;
-  if (host.startsWith('[') && host.endsWith(']')) {
-    const inner = host.slice(1, -1);
-    if (!inner || !inner.includes(':')) return false;
-    return URL.canParse(`http://${host}`) && new URL(`http://${host}`).hostname.toLowerCase() === host;
-  }
-  if (host.includes(':')) {
-    const normalized = `[${host}]`;
-    return (
-      URL.canParse(`http://${normalized}`) && new URL(`http://${normalized}`).hostname.toLowerCase() === normalized
-    );
-  }
-  if (/^\d+(\.\d+)*$/.test(host)) return false;
-  const labels = host.split('.');
-  if (labels.length < 2) return false;
-  return labels.every((label) => DOMAIN_LABEL_RE.test(label));
-}
-
-function parseUrlHostStrict(s, hasScheme) {
-  if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
-    return '';
-  }
-  if (s.startsWith('/') || s.includes('*')) return '';
-  if (!URL.canParse(`https://${s}`)) return '';
-  const parsed = new URL(`https://${s}`);
-  return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
-}
-
-function parseAllowedHostStrict(s, hasScheme) {
-  if (s.includes('/') || s.includes('?') || s.includes('#') || s.includes('@')) return '';
-  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s) && !isValidHostname(s)) {
-    return '';
-  }
-  if (s.startsWith('*.')) {
-    const candidate = s.slice(2);
-    if (!candidate || candidate.includes('*')) return '';
-    const hostWithoutPort = candidate.replace(/:\d+$/, '');
-    if (hostWithoutPort === 'localhost' || isValidIpv4(hostWithoutPort) || hostWithoutPort.includes(':')) {
-      return '';
-    }
-    return isValidHostname(hostWithoutPort) ? hostWithoutPort.toLowerCase() : '';
-  }
-  if (s.includes('*')) return '';
-  if (s.includes(':') && !s.startsWith('[') && isValidHostname(s)) {
-    return `[${s.toLowerCase()}]`;
-  }
-  if (!URL.canParse(`https://${s}`)) return '';
-  const parsed = new URL(`https://${s}`);
-  if (parsed.pathname !== '/' && parsed.pathname !== '') return '';
-  return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
-}
-
-export function parseStrictDomainHost(rawItem, kind) {
-  if (typeof rawItem !== 'string' || hasControlChar(rawItem)) return '';
-  const s = rawItem.trim();
-  if (!s || /\s/.test(s)) return '';
-
-  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) {
-    if (!URL.canParse(s)) return '';
-    const parsed = new URL(s);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
-  }
-  return kind === 'url' ? parseUrlHostStrict(s, hasScheme) : parseAllowedHostStrict(s, hasScheme);
-}
-
-function invalidDomainError(fieldName, reason) {
+function dpInvalidDomainError(fieldName, reason) {
   return accountError('ACCOUNT_INVALID_DOMAIN', `${fieldName} ${reason}`);
 }
 
 export function validateDomainFieldValue(input, key, max, kind) {
   if (!input || input[key] === undefined || input[key] === null) return '';
   if (typeof input[key] !== 'string') {
-    throw invalidDomainError(key, '必须是字符串（合法域名或 http/https URL）');
+    throw dpInvalidDomainError(key, '必须是字符串（合法域名或 http/https URL）');
   }
   const rawValue = input[key];
   if (rawValue.length > max) {
     throw accountError('ACCOUNT_FIELD_TOO_LONG', `${key} 不能超过 ${max} 个字符`);
   }
   if (hasControlChar(rawValue)) {
-    throw invalidDomainError(key, '不能包含控制字符');
+    throw dpInvalidDomainError(key, '不能包含控制字符');
   }
   const trimmed = rawValue.trim();
   if (!trimmed) return '';
   if (!parseStrictDomainHost(trimmed, kind)) {
-    throw invalidDomainError(key, '格式非法（禁止空白、裸通配符 * 或非 http/https 协议，请填合法域名或 URL）');
+    throw dpInvalidDomainError(key, '格式非法（禁止裸公共后缀、公共后缀通配、空白、裸 * 或非 http/https 协议）');
   }
   return trimmed;
 }
@@ -318,28 +176,28 @@ export function validateDomainArrayInput(input, key, maxItems, maxLength, kind) 
   if (!input || input[key] === undefined) return undefined;
   const value = input[key];
   if (!Array.isArray(value) || value.length > maxItems) {
-    throw invalidDomainError(key, `必须是字符串数组，最多 ${maxItems} 项`);
+    throw dpInvalidDomainError(key, `必须是字符串数组，最多 ${maxItems} 项`);
   }
   const normalized = value.map((item) => {
     if (typeof item !== 'string') {
-      throw invalidDomainError(key, '每一项都必须是合法域名或 URL 字符串');
+      throw dpInvalidDomainError(key, '每一项都必须是合法域名或 URL 字符串');
     }
     if (hasControlChar(item)) {
-      throw invalidDomainError(key, '包含控制字符，已拒绝写入');
+      throw dpInvalidDomainError(key, '包含控制字符，已拒绝写入');
     }
     const trimmed = item.trim();
     if (!trimmed || trimmed.length > maxLength) {
-      throw invalidDomainError(key, `每一项必须为 1-${maxLength} 个字符且不能为空`);
+      throw dpInvalidDomainError(key, `每一项必须为 1-${maxLength} 个字符且不能为空`);
     }
     if (!parseStrictDomainHost(trimmed, kind)) {
-      throw invalidDomainError(key, '包含非法域名或 URL（禁止空白、裸通配符 * 或非 http/https 协议）');
+      throw dpInvalidDomainError(key, '包含非法域名、裸公共后缀或公共后缀通配（禁止空白、裸 * 或非 http/https 协议）');
     }
     return trimmed;
   });
   return JSON.stringify(normalized);
 }
 
-function parseRawDomainArray(rawValue) {
+function dpParseRawDomainArray(rawValue) {
   if (Array.isArray(rawValue)) return { ok: true, items: rawValue };
   if (rawValue === undefined || rawValue === null) return { ok: true, items: [] };
   const str = String(rawValue);
@@ -353,18 +211,11 @@ function parseRawDomainArray(rawValue) {
   }
 }
 
-/**
- * 推导账号域名绑定三态：
- * - unrestricted：url / urls / allowedHosts 均真未配置
- * - restricted：至少一项有效且无非法项
- * - invalid：存在非空但格式非法（或 JSON 损坏）的配置，填充时必须阻断
- */
-export function evaluateDomainRestriction(source) {
+function dpCollectDomainEntries(source) {
   const isRawRow = Boolean(source && Object.prototype.hasOwnProperty.call(source, 'allowed_hosts'));
   const rawUrl = source && source.url !== undefined && source.url !== null ? String(source.url) : '';
-  const urlsParsed = parseRawDomainArray(source ? source.urls : []);
-  const hostsParsed = parseRawDomainArray(isRawRow ? source.allowed_hosts : source ? source.allowedHosts : []);
-
+  const urlsParsed = dpParseRawDomainArray(source ? source.urls : []);
+  const hostsParsed = dpParseRawDomainArray(isRawRow ? source.allowed_hosts : source ? source.allowedHosts : []);
   const hasCorruptArray = !urlsParsed.ok || !hostsParsed.ok;
   const entries = [];
   if (hasControlChar(rawUrl) || rawUrl.trim().length > 0) {
@@ -376,30 +227,100 @@ export function evaluateDomainRestriction(source) {
   for (const item of hostsParsed.items) {
     entries.push({ value: item, kind: 'host', field: 'allowedHosts' });
   }
+  return { entries, hasCorruptArray };
+}
 
-  if (hasCorruptArray) {
-    const allowedSet = new Set();
-    for (const entry of entries) {
-      const host = parseStrictDomainHost(entry.value, entry.kind);
-      if (host) allowedSet.add(host);
-    }
-    return { domainRestriction: 'invalid', allowedDomains: [...allowedSet], invalidCount: 1 };
-  }
-
-  if (entries.length === 0) {
-    return { domainRestriction: 'unrestricted', allowedDomains: [], invalidCount: 0 };
-  }
-
+/**
+ * 推导账号域名绑定三态（保持既有 `{ domainRestriction, allowedDomains, invalidCount }` 契约）：
+ * - unrestricted：url / urls / allowedHosts 均真未配置
+ * - restricted：至少一项有效且无非法项
+ * - invalid：存在非空但格式非法（含裸公共后缀 / JSON 损坏）的配置，填充时必须阻断
+ */
+export function evaluateDomainRestriction(source) {
+  const { entries, hasCorruptArray } = dpCollectDomainEntries(source);
   const allowedSet = new Set();
-  let invalidCount = 0;
+  let invalidCount = hasCorruptArray ? 1 : 0;
+
   for (const entry of entries) {
     const host = parseStrictDomainHost(entry.value, entry.kind);
     if (host) allowedSet.add(host);
     else invalidCount += 1;
   }
   const allowedDomains = [...allowedSet];
-  if (invalidCount > 0 || allowedDomains.length === 0) {
+  if (hasCorruptArray || invalidCount > 0 || (entries.length > 0 && allowedDomains.length === 0)) {
     return { domainRestriction: 'invalid', allowedDomains, invalidCount: Math.max(1, invalidCount) };
   }
+  if (entries.length === 0) {
+    return { domainRestriction: 'unrestricted', allowedDomains: [], invalidCount: 0 };
+  }
   return { domainRestriction: 'restricted', allowedDomains, invalidCount: 0 };
+}
+
+/**
+ * 推导面向宿主 `fillSecret` 与 `match` 的完整域名/来源策略：
+ * - `hostAllowedDomains`：对显式带端口的本地/IP/内网主机保留 `host:port` 以严格隔离端口；
+ * - `allowedOrigins`：规范化 `scheme://host[:port]` 列表；
+ * - `httpsOrigins` / `httpOrigins`：用于判定 HTTPS → HTTP 协议降级阻断。
+ */
+export function evaluateDomainPolicy(source) {
+  const { entries, hasCorruptArray } = dpCollectDomainEntries(source);
+  const allowedSet = new Set();
+  const hostAllowedSet = new Set();
+  const allowedOriginsSet = new Set();
+  const httpsEntries = [];
+  const httpEntries = [];
+  let invalidCount = hasCorruptArray ? 1 : 0;
+
+  for (const entry of entries) {
+    const parsed = parseStrictDomainEntry(entry.value, entry.kind);
+    if (!parsed) {
+      invalidCount += 1;
+      continue;
+    }
+    allowedSet.add(parsed.host);
+    const keepPort = isBoundaryLocalHost(parsed.host) && (parsed.hasExplicitPort || Boolean(parsed.protocol));
+    const effectivePort = parsed.port || defaultPortForProtocol(parsed.protocol);
+    hostAllowedSet.add(keepPort && effectivePort ? `${parsed.host}:${effectivePort}` : parsed.host);
+    if (parsed.origin) {
+      allowedOriginsSet.add(parsed.origin);
+      if (parsed.protocol === 'https:') httpsEntries.push(parsed);
+      else if (parsed.protocol === 'http:') httpEntries.push(parsed);
+    }
+  }
+
+  const allowedDomains = [...allowedSet];
+  let domainRestriction = 'restricted';
+  if (hasCorruptArray || invalidCount > 0 || (entries.length > 0 && allowedDomains.length === 0)) {
+    domainRestriction = 'invalid';
+    invalidCount = Math.max(1, invalidCount);
+  } else if (entries.length === 0) {
+    domainRestriction = 'unrestricted';
+  }
+
+  return {
+    domainRestriction,
+    allowedDomains,
+    hostAllowedDomains: [...hostAllowedSet],
+    allowedOrigins: [...allowedOriginsSet],
+    httpsEntries,
+    httpEntries,
+    invalidCount,
+  };
+}
+
+/** 判定目标 URL 对给定账号策略是否构成 HTTPS → HTTP 协议降级。 */
+export function isHttpDowngradeForPolicy(targetUrlOrOrigin, policy) {
+  if (!policy || !policy.httpsEntries || policy.httpsEntries.length === 0) return false;
+  const target = extractUrlMeta(targetUrlOrOrigin);
+  if (!target.host || target.protocol !== 'http:') return false;
+  const targetPort = target.port || defaultPortForProtocol(target.protocol);
+  const hasHttpMatch = (policy.httpEntries || []).some((entry) => {
+    const entryPort = entry.port || defaultPortForProtocol(entry.protocol);
+    return entry.host === target.host && entryPort === targetPort;
+  });
+  if (hasHttpMatch) return false;
+  return policy.httpsEntries.some((entry) => {
+    if (isBarePublicSuffix(entry.host)) return false;
+    return hostMatchesRule(target.host, entry.host);
+  });
 }

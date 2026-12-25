@@ -55,7 +55,7 @@ function buildCatalogDefinitions() {
       meta: {
         taskTitle: '调试网络流量与本地代理',
         taskSummary:
-          '为指定环境托管隔离的 Whistle 2.10.15 本地代理，支持抓包分析、规则/Values、一键 Mock、故障注入与请求重放。',
+          '为指定环境托管隔离的 Whistle 2.10.16 本地代理，支持抓包分析、规则/Values、一键 Mock、故障注入与请求重放。',
         dataDirRelative: 'core/plugin-data/com.warren.whistle',
         whenToUse: '需要在隔离浏览器环境中抓包排障、改写请求/响应、Mock 接口、注入延迟/错误码或映射本地前端构建时。',
         whenNotToUse: '不需要本地代理抓包，或仅需浏览器内置 DevTools 网络面板做一次性查看时。',

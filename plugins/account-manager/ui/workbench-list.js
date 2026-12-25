@@ -43,29 +43,34 @@ export function createWorkbenchListHelpers(ctx, listPageSize) {
   }
 
   function renderCrossOriginAlert(target, busy, onCancel, onConfirm) {
+    const kind = target?.kind || 'page';
+    const title =
+      kind === 'frame'
+        ? '确认向跨源子帧填充凭据？'
+        : kind === 'downgrade'
+          ? '确认向 HTTP 明文页面降级填充？'
+          : '确认跨站填充凭据？';
+    const desc = !target
+      ? ''
+      : kind === 'frame'
+        ? `当前顶层来源 ${target.targetOrigin} 包含跨源子帧 ${target.frameOrigin || '未知子帧来源'}，账号「${target.account.name}」绑定域名为 ${target.boundText}。确认仍要填入该跨源子帧吗？`
+        : kind === 'downgrade'
+          ? `账号「${target.account.name}」仅绑定 HTTPS 站点（${target.boundText}），当前页面为非加密 HTTP 来源 ${target.targetOrigin}，存在明文窃听风险。确认仍要降级填充吗？`
+          : `账号「${target.account.name}」绑定域名为 ${target.boundText}，与当前页面来源 ${target.targetOrigin} 不一致。确认仍要向当前页面填入凭据吗？`;
+    const confirmLabel =
+      kind === 'frame' ? '仍要填入跨源子帧' : kind === 'downgrade' ? '仍要降级填充（HTTP）' : '仍要跨站填充';
     return h(
       AlertDialog,
       { open: Boolean(target), onOpenChange: (open) => !open && onCancel() },
       h(
         AlertDialogContent,
         null,
-        h(
-          AlertDialogHeader,
-          null,
-          h(AlertDialogTitle, null, '确认跨站填充凭据？'),
-          h(
-            AlertDialogDescription,
-            null,
-            target
-              ? `账号「${target.account.name}」绑定域名为 ${target.boundText}，与当前页面域名 ${target.targetHost} 不一致。确认仍要向当前页面填入凭据吗？`
-              : '',
-          ),
-        ),
+        h(AlertDialogHeader, null, h(AlertDialogTitle, null, title), h(AlertDialogDescription, null, desc)),
         h(
           AlertDialogFooter,
           null,
           h(AlertDialogCancel, { onClick: onCancel }, '取消'),
-          h(AlertDialogAction, { variant: 'destructive', disabled: busy, onClick: onConfirm }, '仍要跨站填充'),
+          h(AlertDialogAction, { variant: 'destructive', disabled: busy, onClick: onConfirm }, confirmLabel),
         ),
       ),
     );

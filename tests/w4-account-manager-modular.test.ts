@@ -12,10 +12,10 @@ import { PluginStorage } from '../src/main/plugins/storage.ts';
 import {
   evaluateDomainRestriction,
   extractUrlMeta,
-  parseStrictDomainHost,
   validateDomainArrayInput,
   validateDomainFieldValue,
 } from '../plugins/account-manager/src/domain-policy.js';
+import { parseStrictDomainHost } from '../plugins/account-manager/src/host-parser.js';
 import {
   allowAutoField,
   computeTotp,
@@ -222,19 +222,39 @@ test('架构边界：四层反向依赖约束、sandbox 清单与构建产物字
   assert.equal(pkg.warren.runtime, 'sandbox');
   assert.equal(pkg.warren.server, 'server.js');
 
-  const [domainSrc, matchingSrc, projectionSrc, storeSrc, appServiceSrc, indexSrc] = await Promise.all([
+  const [
+    pslDataSrc,
+    hostParserSrc,
+    domainSrc,
+    uriMatchSrc,
+    matchingSrc,
+    projectionSrc,
+    storeSrc,
+    fillRunnerSrc,
+    appServiceSrc,
+    indexSrc,
+  ] = await Promise.all([
+    readFile(path.join(SRC_DIR, 'psl-data.js'), 'utf8'),
+    readFile(path.join(SRC_DIR, 'host-parser.js'), 'utf8'),
     readFile(path.join(SRC_DIR, 'domain-policy.js'), 'utf8'),
+    readFile(path.join(SRC_DIR, 'uri-match.js'), 'utf8'),
     readFile(path.join(SRC_DIR, 'matching.js'), 'utf8'),
     readFile(path.join(SRC_DIR, 'projection.js'), 'utf8'),
     readFile(path.join(SRC_DIR, 'store.js'), 'utf8'),
+    readFile(path.join(SRC_DIR, 'fill-runner.js'), 'utf8'),
     readFile(path.join(SRC_DIR, 'app-service.js'), 'utf8'),
     readFile(path.join(SRC_DIR, 'index.js'), 'utf8'),
   ]);
 
-  // 1. domain-policy.js 是零依赖纯叶子层
-  assert.equal(/^\s*import\s+/m.test(domainSrc), false, 'domain-policy.js 不得有任何 import');
+  // 1. psl-data.js 是零依赖纯数据叶子层；host-parser / domain-policy / uri-match / matching 零宿主 ctx / SQL
+  assert.equal(/^\s*import\s+/m.test(pslDataSrc), false, 'psl-data.js 不得有任何 import');
+  const hostParserImports = [...hostParserSrc.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.deepEqual(hostParserImports, ['./psl-data.js'], 'host-parser.js 仅允许依赖 ./psl-data.js');
   for (const [name, src] of [
+    ['psl-data.js', pslDataSrc],
+    ['host-parser.js', hostParserSrc],
     ['domain-policy.js', domainSrc],
+    ['uri-match.js', uriMatchSrc],
     ['matching.js', matchingSrc],
   ] as const) {
     assert.equal(
@@ -265,8 +285,9 @@ test('架构边界：四层反向依赖约束、sandbox 清单与构建产物字
   assert.equal(/\bstorage\.sql\b/.test(projectionSrc), false);
   assert.equal(/from '\.\/(store|matching|app-service|index)\.js'/.test(projectionSrc), false);
 
-  // 4. app-service.js 不直接拼写 SQL 语句（统一收口 store.js）
+  // 4. app-service.js 与 fill-runner.js 不直接拼写 SQL 语句（统一收口 store.js）
   assert.equal(/\bstorage\.sql\b/.test(appServiceSrc), false, 'app-service.js 不得绕过 store.js 直连 SQL');
+  assert.equal(/\bstorage\.sql\b/.test(fillRunnerSrc), false, 'fill-runner.js 不得绕过 store.js 直连 SQL');
 
   // 5. index.js 不得读取客户端输入里的 caller
   assert.equal(/\b(input|rawInput)\.caller\b/.test(indexSrc), false, 'index.js 严禁读取请求体 caller');

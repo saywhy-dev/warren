@@ -42,13 +42,13 @@ export function createWorkbenchViews(ctx, views) {
     cn,
     SORT_OPTIONS,
     hostOf,
-    hostWithPortOf,
+    originOf,
     boundDomainsOf,
     siteDomainOf,
     shortcutFor,
     tagsOf,
     isImeEvent,
-    isCrossOriginError,
+    classifyCrossOriginError,
     createDirtyGuard,
     DirtyGuardDialog,
     sortLabelOf,
@@ -497,11 +497,17 @@ export function createWorkbenchViews(ctx, views) {
       }
     };
 
-    const handleFillCurrent = async (account, allowCrossOrigin = false) => {
+    const handleFillCurrent = async (
+      account,
+      /** @type {boolean | { allowCrossOriginPage?: boolean, allowCrossOriginFrame?: boolean }} */ overrideOpts = false,
+    ) => {
       if (!environmentId) {
         if (account.url) void handleOpenAndFill(account);
         return;
       }
+      const allowPage =
+        overrideOpts === true || Boolean(typeof overrideOpts === 'object' && overrideOpts?.allowCrossOriginPage);
+      const allowFrame = Boolean(typeof overrideOpts === 'object' && overrideOpts?.allowCrossOriginFrame);
       setBusy(true);
       try {
         const res = await rpc.call('autoFill', {
@@ -510,20 +516,33 @@ export function createWorkbenchViews(ctx, views) {
           space: space || 'person',
           submit: false,
           ...(pageKey ? { expectedKey: pageKey } : {}),
-          ...(allowCrossOrigin ? { allowCrossOrigin: true } : {}),
+          ...(allowPage ? { allowCrossOriginPage: true } : {}),
+          ...(allowFrame ? { allowCrossOriginFrame: true } : {}),
         });
         setCrossOriginTarget(null);
         const fieldsText = Array.isArray(res?.filled) && res.filled.length ? res.filled.join(' / ') : '凭据';
         shell.notify('success', `已填充「${account.name}」`, `已填入：${fieldsText}`);
+        if (res?.pausedReason === 'captcha') {
+          shell.notify(
+            'info',
+            '检测到验证码已暂停提交',
+            res.captchaKind ? `类型：${res.captchaKind}` : '请人工完成验证',
+          );
+        }
         if (res?.manualVerificationHint) {
           shell.notify('info', '需人工验证配合', res.manualVerificationHint);
         }
       } catch (err) {
-        if (!allowCrossOrigin && isCrossOriginError(err)) {
+        const classified = classifyCrossOriginError(err);
+        if (classified?.kind === 'sandbox') {
+          shell.notify('error', 'sandbox iframe 禁止填充凭据', classified.message);
+        } else if (classified?.canOverride && !(allowPage || allowFrame)) {
           setCrossOriginTarget({
             account,
+            kind: classified.kind,
             boundText: boundDomainsOf(account).join(', ') || '未限制',
-            targetHost: hostWithPortOf(currentEnvUrl) || '未知域名',
+            targetOrigin: classified.topOrigin || originOf(currentEnvUrl) || currentEnvUrl || '未知来源',
+            frameOrigin: classified.frameOrigin || '',
           });
         } else {
           shell.notify('error', '填充失败', String((err && err.message) || err));
@@ -773,7 +792,12 @@ export function createWorkbenchViews(ctx, views) {
         () => setCrossOriginTarget(null),
         () => {
           const target = crossOriginTarget;
-          if (target) void handleFillCurrent(target.account, true);
+          if (target) {
+            void handleFillCurrent(target.account, {
+              allowCrossOriginPage: target.kind !== 'frame',
+              allowCrossOriginFrame: target.kind === 'frame',
+            });
+          }
         },
       ),
       h(

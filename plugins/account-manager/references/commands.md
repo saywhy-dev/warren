@@ -11,9 +11,9 @@
 | `create` | CLI & RPC | 新增账号 | `name`(必填), `url`, `urls[]`, `username`, `password`, `totpSecret`, `extraFields{}`, `selectors{}`, `allowedHosts[]`, `envIds[]`, `pinned`, `manualVerificationHint`, `note`, `tags` |
 | `update` | CLI & RPC | 修改字段；Agent-first，`url` / `urls` / `allowedHosts` 也可由 Agent 维护 | `id`(必填) + 任意允许修改的字段 |
 | `match` | CLI & RPC | 智能站点匹配 | `url`, `host`, `environmentId`, `query`, `limit` |
-| `detectFields` | CLI & RPC | 隔离世界探测登录框 | `environmentId` |
-| `fill` | CLI & RPC | 定向填充（可选选择器） | `id`, `environmentId`, `fields?`, `submit?`, `noWaitAfter?` |
-| `autoFill` | CLI & RPC | 自动匹配并填充 | `environmentId`, `id?`, `pickBest?`, `submit?`, `fields?` |
+| `detectFields` | CLI & RPC | 隔离世界探测登录框（含 `hasCaptcha`/`captchaKind`/`formKind`/`frameOrigin`/`isSandboxed`/`readOnlyAntiAutofill`/`segmentedTargets`） | `environmentId` |
+| `fill` | CLI & RPC | 定向填充（显式传非空 `fields` 默认只填所请求字段；TOTP 临界 `<=2s` 前置等待新周期） | `id`, `environmentId`, `fields?`, `autoDetect?`, `waitFreshTotp?`, `submit?`, `noWaitAfter?` |
+| `autoFill` | CLI & RPC | 自动匹配受限账号并零手写选择器填充（排除 `unrestricted`/HTTP 降级；遇 `signup`/`change-password` 拒填；遇验证码抑制提交并返回 `pausedReason: "captcha"`） | `environmentId`, `id?`, `pickBest?`, `submit?`, `fields?`, `waitFreshTotp?` |
 | `togglePin` | CLI & RPC | 置顶/取消置顶 | `id`, `pinned?` |
 | `saveSelectors` | CLI & RPC | 合并或覆盖选择器模板 | `id`, `selectors`, `replace?` |
 | `generatePassword` | CLI & RPC | 生成高强度密码 | `length`(8-128), `uppercase`, `lowercase`, `numbers`, `symbols`, `excludeAmbiguous` |

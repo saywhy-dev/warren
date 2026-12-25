@@ -1,7 +1,8 @@
 /**
  * Whistle Composer 合成、敏感占位符还原与请求重放差分。
  */
-import { diffResponses, isSensitiveHeader, isSensitiveJsonKey, redactJson } from '../intents.mjs';
+import { diffResponses, isSensitiveHeader, isSensitiveJsonKey } from '../intents.mjs';
+import { redactJson, redactStringSecrets, redactUrl } from './redact.mjs';
 import { COMPOSE_TIMEOUT_MS, fail, requireInstance } from './shared.mjs';
 import { decodeBody, redactHeaderMap, tryGetSessionsViaAgentApi } from './traffic-normalize.mjs';
 import { callJson, requireRunningInstance, statusOf } from './w2-client.mjs';
@@ -59,16 +60,18 @@ export async function compose(host, input) {
   );
   const response = composerResponse(data);
   const includeSensitive = input?.includeSensitive === true;
+  const safeUrl = includeSensitive ? url : redactUrl(url);
   return {
     source: 'whistle-compose',
     storage: instance.storage,
     port: instance.port,
+    url: safeUrl,
     capturedAt: new Date().toISOString(),
     request: {
-      url,
+      url: safeUrl,
       method: body.method,
       headers: includeSensitive ? body.headers : redactHeaderMap(body.headers, true),
-      body: includeSensitive ? body.body : redactJson(body.body),
+      body: includeSensitive ? body.body : redactStringSecrets(body.body),
       enableProxyRules: body.enableProxyRules,
     },
     response: includeSensitive
@@ -76,7 +79,7 @@ export async function compose(host, input) {
       : {
           ...response,
           headers: redactHeaderMap(response.headers, true),
-          body: redactJson(response.body),
+          body: typeof response.body === 'string' ? redactStringSecrets(response.body) : redactJson(response.body),
           json: redactJson(response.json),
         },
     ok: response.status != null && response.status >= 200 && response.status < 400,
@@ -189,7 +192,11 @@ function buildOriginalSnapshot(origRes, includeSensitive) {
   const original = {
     status: origRes.statusCode ?? null,
     headers: includeSensitive ? origRawHeaders : redactHeaderMap(origRawHeaders, true),
-    body: includeSensitive ? origDecoded.body : redactJson(origDecoded.body),
+    body: includeSensitive
+      ? origDecoded.body
+      : typeof origDecoded.body === 'string'
+        ? redactStringSecrets(origDecoded.body)
+        : redactJson(origDecoded.body),
     json: includeSensitive ? origJson : redactJson(origJson),
   };
   return { original, origDecoded, origJson, origRawHeaders };
@@ -223,7 +230,9 @@ export async function replay(host, input) {
   const diff =
     input?.diff === true
       ? diffResponses(
-          { status: origRes.statusCode ?? null, headers: origRawHeaders, body: origDecoded.body, json: origJson },
+          includeSensitive
+            ? { status: origRes.statusCode ?? null, headers: origRawHeaders, body: origDecoded.body, json: origJson }
+            : original,
           composed.response,
           { includeSensitive },
         )

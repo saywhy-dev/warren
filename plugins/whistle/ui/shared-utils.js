@@ -287,7 +287,7 @@ export function createWhistleSharedUtils(deps) {
       defaultBindEnvId && environments.some((env) => env.id === defaultBindEnvId) ? defaultBindEnvId : BIND_NONE;
     return {
       title: '新建 Whistle 代理实例',
-      description: '一个实例 = 一个独立 whistle@2.10.15 进程：独立端口、规则、Values 与抓包。',
+      description: '一个实例 = 一个独立 whistle@2.10.16 进程：独立端口、规则、Values 与抓包。',
       submitLabel: '创建实例',
       source: 'Whistle 代理',
       fields: [

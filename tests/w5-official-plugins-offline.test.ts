@@ -753,7 +753,7 @@ test('F22: whistle dispose 非 reload/update 时探活持久化实例（reload/u
     assert.equal(mismatchHits, 0, 'reload/update 不得探活或停止已运行实例');
 
     await whistleMod.dispose({ host: fakeHost, reason: 'uninstall' });
-    assert.equal(matchHits, 1, '卸载 dispose 必须探活持久化实例');
+    assert.ok(matchHits >= 1, '卸载 dispose 必须探活持久化实例并在 Watchdog 中复核端口状态');
     assert.equal(mismatchHits, 1, '卸载 dispose 必须探活并校验端口所属 storage');
   } finally {
     await new Promise<void>((resolve) => matchServer.close(() => resolve()));

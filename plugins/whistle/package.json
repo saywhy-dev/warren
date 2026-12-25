@@ -17,7 +17,7 @@
     "README.md"
   ],
   "dependencies": {
-    "whistle": "2.10.15"
+    "whistle": "2.10.16"
   },
   "bundleDependencies": [
     "whistle"
@@ -32,7 +32,7 @@
     "icon": "Globe",
     "skill": {
       "entry": "SKILL.md",
-      "summary": "托管隔离的 Whistle 2.10.15 代理实例：抓包分析、规则/Values 管理、一键 Mock/故障注入/本地映射、请求重放对比、cURL 导出与排障链接。",
+      "summary": "托管隔离的 Whistle 2.10.16 代理实例：抓包分析、规则/Values 管理、一键 Mock/故障注入/本地映射、请求重放对比、cURL 导出与排障链接。",
       "triggers": [
         "代理",
         "抓包",
@@ -237,8 +237,130 @@
           "summary": "检查实例存活、HTTPS 解密、HTTP2、多选规则与根证书"
         },
         {
+          "name": "ruleCompose",
+          "summary": "离线或在线通过 Whistle 2.10.16 纯函数构造器生成合法规则与 Values（不触碰 .whistle_client.pid）",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "pattern": {
+                "type": "string"
+              },
+              "patterns": {},
+              "operation": {},
+              "operations": {},
+              "rules": {
+                "type": "array"
+              },
+              "values": {
+                "type": "object"
+              },
+              "apply": {
+                "type": "object",
+                "properties": {
+                  "storage": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "storage"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "trafficSummary",
+          "summary": "Agent 默认低开销流量概览（严格 < 4KB，含状态码桶、Top 域名、慢请求 Top-5、4xx/5xx 聚簇与脱敏摘要）",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "storage"
+            ],
+            "properties": {
+              "storage": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "urls": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "method": {
+                "type": "string"
+              },
+              "methods": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "status": {
+                "type": "number"
+              },
+              "statuses": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "since": {
+                "type": "number"
+              },
+              "subUrl": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "count": {
+                "type": "number"
+              },
+              "latest": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
+          "name": "trafficDetail",
+          "summary": "按 reqId 返回单条抓包会话的完整脱敏头、受钳位脱敏 Body、timings 与 matchedRules",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "storage",
+              "reqId"
+            ],
+            "properties": {
+              "storage": {
+                "type": "string"
+              },
+              "reqId": {
+                "type": "string"
+              },
+              "payloadLimit": {
+                "type": "number",
+                "minimum": 256,
+                "maximum": 32768
+              },
+              "includeSensitive": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
           "name": "agent",
-          "summary": "调用 Whistle 2.10.15 官方 Local Agent API（支持平铺名与命名空间别名）：--input='{\"storage\":\"a\",\"method\":\"rules.getList\",\"args\":[]}'"
+          "summary": "调用 Whistle 2.10.16 官方 Local Agent API（支持平铺名与命名空间别名）：--input='{\"storage\":\"a\",\"method\":\"rules.getList\",\"args\":[]}'"
         },
         {
           "name": "agentStatus",
@@ -280,6 +402,14 @@
           "label": "允许回退系统 w2",
           "default": false,
           "description": "默认关闭；仅排障时允许在内置 Whistle 缺失且未填 w2Path 时回退系统 PATH 上的 w2",
+          "reloadOnChange": true
+        },
+        {
+          "key": "allowLanListen",
+          "type": "boolean",
+          "label": "允许局域网监听（高风险）",
+          "default": false,
+          "description": "默认关闭（严格仅监听 127.0.0.1）。开启需经系统安全浮层核准，并以随机强口令与防宿主机回环/IMDS SSRF 保护启动 0.0.0.0 监听。",
           "reloadOnChange": true
         }
       ],
@@ -345,6 +475,7 @@
         "ruleValidate",
         "ruleDiff",
         "ruleTest",
+        "ruleCompose",
         "clearDnsCache",
         "valueList",
         "valueGet",
@@ -356,6 +487,8 @@
         "mapLocal",
         "clearIntents",
         "traffic",
+        "trafficSummary",
+        "trafficDetail",
         "compose",
         "replay",
         "toCurl",

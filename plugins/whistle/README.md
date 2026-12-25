@@ -1,10 +1,10 @@
 # Whistle 代理（`com.warren.whistle`）
 
-Warren 官方插件包，基于内置 `whistle@2.10.15`（`runtime: "host"`），为每个环境托管隔离代理实例与规则/抓包调试工作流。
+Warren 官方插件包，基于内置 `whistle@2.10.16`（`runtime: "host"`），为每个环境托管隔离代理实例与规则/抓包调试工作流。
 
 ## 架构与模块划分
 
-- **后端（`host.mjs` + `lib/*.mjs`）**：共享单源 `COMMANDS` 表同时注册 46 个 CLI 命令与前端 RPC；域逻辑拆分在 `lib/{instances,rules-presets,traffic,w2-client,shared}.mjs`，纯规则/意图分析位于 `presets.mjs` / `intents.mjs` / `preflight.mjs` / `agent-api.mjs`。
+- **后端（`host.mjs` + `lib/*.mjs`）**：共享单源 `COMMANDS` 表同时注册 49 个 CLI 命令与前端 RPC；域逻辑拆分在 `lib/{instances,lan-guard,redact,rule-compose,rules-presets,traffic,traffic-summary,w2-client,watchdog,shared}.mjs`，纯规则/意图分析位于 `presets.mjs` / `intents.mjs` / `preflight.mjs` / `agent-api.mjs`。
 - **前端（`app.js` + `ui/*.js`）**：零构建多文件 ESM（`ui/{shared,popover,inspector,proxy-page,rules-values-presets,traffic-doctor}.js`），复用宿主 `app.ui` 与主题 token。
 - **Node 隔离**：内置 CLI 由桌面端自带的 Node 经 `STARTING_EXEC_PATH` 启动守护进程，不依赖宿主机 PATH 中的 Node；`w2Path` 仅作可选外部 fork 覆盖。
 

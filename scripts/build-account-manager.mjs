@@ -10,6 +10,7 @@
  *   node ./scripts/build-account-manager.mjs          # 重新生成 server.js
  *   node ./scripts/build-account-manager.mjs --check  # 校验产物与源码构建结果字节一致
  */
+import { existsSync } from 'node:fs';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -778,6 +779,23 @@ async function buildBundle() {
   // 编译校验：保证产物是合法的单文件 CommonJS/VM 脚本，不含残留 ESM import/export。
   new vm.Script(bundle, { filename: 'plugins/account-manager/server.js' });
   return bundle;
+}
+
+const PSL_SCRIPT_FILE = path.join(import.meta.dirname, 'generate-account-psl.mjs');
+const TLDTS_DIR = path.join(ROOT, 'node_modules', 'tldts');
+
+if (existsSync(PSL_SCRIPT_FILE) && existsSync(TLDTS_DIR)) {
+  const { runGenerateAccountPsl } = await import('./generate-account-psl.mjs');
+  if (CHECK_MODE) {
+    try {
+      await runGenerateAccountPsl({ check: true });
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  } else {
+    await runGenerateAccountPsl({ check: false });
+  }
 }
 
 const bundle = await buildBundle();

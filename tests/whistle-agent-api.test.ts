@@ -17,11 +17,11 @@ import { agent, agentStatus, requireLiveAgentInstance } from '../plugins/whistle
 const ROOT = path.join(import.meta.dirname, '..');
 const manifest = path.join(ROOT, 'plugins', 'whistle', 'package.json');
 
-test('官方能力清单覆盖 network/rules/values/plugins/HTTPS 与 2.10.15 createUrl', () => {
+test('官方能力清单覆盖 network/rules/values/plugins/HTTPS 与 2.10.16 createUrl', () => {
   assert.equal(isAgentApiVersion('2.10.6'), false);
   assert.equal(isAgentApiVersion('2.10.7'), true);
   assert.equal(isAgentApiVersion('2.10.12'), true);
-  assert.equal(isAgentApiVersion('2.10.15'), true);
+  assert.equal(isAgentApiVersion('2.10.16'), true);
   for (const method of [
     'network.getStatus',
     'network.getSessions',
@@ -99,7 +99,7 @@ test('插件暴露 agent / agentStatus，并与 RPC 共用同一派发表', asyn
 test('Agent API 使用隔离 HOME、版本门槛校验并精准路由到实例端口', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'warren-whistle-api-test-'));
   const seenRequests: Array<{ url: string; method: string }> = [];
-  let reportedVersion = '2.10.15';
+  let reportedVersion = '2.10.16';
 
   const server = http.createServer((req, res) => {
     seenRequests.push({ url: req.url || '/', method: req.method || 'GET' });
@@ -199,7 +199,7 @@ test('Agent API 端到端通过 traffic.mjs 调用内置 Whistle（别名解析�
   const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     if (req.url === '/cgi-bin/status') {
-      res.end(JSON.stringify({ name: 'whistle', version: '2.10.15', storage: 'live-e2e' }));
+      res.end(JSON.stringify({ name: 'whistle', version: '2.10.16', storage: 'live-e2e' }));
       return;
     }
     if (req.url === '/cgi-bin/rules/list') {
@@ -318,7 +318,7 @@ void test('callAgentApi 表驱动路由覆盖全动作（rules/values/plugins/ht
       recorded.push({ url: req.url || '/', method: req.method || 'GET', body });
       if (req.url === '/cgi-bin/status') {
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ version: '2.10.15', storage: 'route-all' }));
+        res.end(JSON.stringify({ version: '2.10.16', storage: 'route-all' }));
         return;
       }
       if (req.url === '/cgi-bin/rootca') {

@@ -8,16 +8,13 @@ import { accountError, isPlainObject } from './domain-policy.js';
 import { generatePassword } from './matching.js';
 import { trustedCallerOf } from './projection.js';
 import { migrateAccountsDb } from './store.js';
+import { autoFill, detectFields, fill, matchAccounts } from './fill-runner.js';
 import {
-  autoFill,
   create,
-  detectFields,
   exportAccounts,
-  fill,
   get,
   importAccounts,
   listAccounts,
-  matchAccounts,
   purge,
   remove,
   restore,

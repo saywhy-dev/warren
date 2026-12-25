@@ -93,7 +93,7 @@ test('upsertManagedRuleLine 对同 pattern 幂等替换并保留同组其他规�
   assert.equal(replacedAll, 'https://d.example.com/4 statusCode://500\n');
 });
 
-test('injectFault 生成延迟、限速、状态码与 Whistle 2.10.15 disable://encoding', () => {
+test('injectFault 生成延迟、限速、状态码与 Whistle 2.10.16 disable://encoding', () => {
   const fault = buildFaultRuleLine({
     pattern: 'example.com/api/',
     delayMs: 1200,

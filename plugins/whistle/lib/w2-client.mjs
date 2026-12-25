@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkRootCa, checkW2, combine } from '../preflight.mjs';
+import { buildInternalAuthHeaders, rememberWhistleRoot } from './lan-guard.mjs';
+import { redactErrorText } from './redact.mjs';
 import { INSPECT_TIMEOUT_MS, PROBE_TIMEOUT_MS, fail, requireInstance, sleep } from './shared.mjs';
 
 export function findOnPath(name) {
@@ -40,7 +42,7 @@ export async function resolveW2(host, options = {}) {
       source,
     };
   };
-  const settings = (await host.settings.get()) || {};
+  const settings = (await host?.settings?.get?.()) || {};
   const configured = String(settings.w2Path || '').trim();
   const allowSystemW2 = settings.allowSystemW2 === true;
   const defaultBundled = path.join(
@@ -178,7 +180,7 @@ export async function preflight(host) {
 }
 
 export async function whistleEnv(host) {
-  const settings = await host.settings.get();
+  const settings = (await host?.settings?.get?.()) || {};
   const env = { ...process.env };
   /*
    * 数据根（和 src/main/paths.ts 一致，默认 `~/.warren`）：
@@ -189,6 +191,7 @@ export async function whistleEnv(host) {
    * 代价是用户手敲 `w2 status` 看不到我们起的实例（除非他也设 STARTING_DATA_DIR）。
    */
   const dir = whistleRoot(settings);
+  rememberWhistleRoot(dir);
   env.WHISTLE_PATH = dir;
   env.STARTING_DATA_DIR = dir;
   return env;
@@ -214,11 +217,21 @@ export function runW2(w2, args, env, timeoutMs = 12000) {
 // ── whistle 的 HTTP API（本地无鉴权） ─────────────────────────────────
 
 export async function call(port, pathname, options = {}) {
-  const { timeoutMs = PROBE_TIMEOUT_MS, signal, ...fetchOptions } = options;
+  const {
+    timeoutMs = PROBE_TIMEOUT_MS,
+    signal,
+    headers,
+    settings,
+    storageHint,
+    whistleRootDir,
+    ...fetchOptions
+  } = options;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const mergedHeaders = buildInternalAuthHeaders(port, headers || {}, settings, storageHint, whistleRootDir);
   const response = await fetch(`http://127.0.0.1:${port}${pathname}`, {
     ...fetchOptions,
+    headers: mergedHeaders,
     signal: combinedSignal,
   });
   return response;
@@ -262,8 +275,11 @@ export async function statusOf(port, options = {}) {
 }
 
 export async function callJson(port, pathname, options = {}, timeout = INSPECT_TIMEOUT_MS) {
+  const { headers, settings, storageHint, whistleRootDir, ...fetchOptions } = options;
+  const mergedHeaders = buildInternalAuthHeaders(port, headers || {}, settings, storageHint, whistleRootDir);
   const response = await fetch(`http://127.0.0.1:${port}${pathname}`, {
-    ...options,
+    ...fetchOptions,
+    headers: mergedHeaders,
     signal: AbortSignal.timeout(timeout),
   });
   const text = await response.text();
@@ -271,11 +287,14 @@ export async function callJson(port, pathname, options = {}, timeout = INSPECT_T
   try {
     data = JSON.parse(text);
   } catch {
-    fail('WHISTLE_NON_JSON', `${pathname} 返回非 JSON（HTTP ${response.status}）`);
+    fail('WHISTLE_NON_JSON', `${redactErrorText(pathname)} 返回非 JSON（HTTP ${response.status}）`);
   }
-  if (!response.ok) fail('WHISTLE_HTTP_ERROR', `${pathname} HTTP ${response.status}`);
+  if (!response.ok) fail('WHISTLE_HTTP_ERROR', `${redactErrorText(pathname)} HTTP ${response.status}`);
   if (!data || data.ec !== 0) {
-    fail('WHISTLE_API_ERROR', `${pathname} 返回失败：${JSON.stringify(data).slice(0, 800)}`);
+    fail(
+      'WHISTLE_API_ERROR',
+      `${redactErrorText(pathname)} 返回失败：${redactErrorText(JSON.stringify(data).slice(0, 800))}`,
+    );
   }
   return data;
 }
@@ -369,8 +388,8 @@ export async function pickPort(base) {
 // ── 规则 ─────────────────────────────────────────────────────────────
 
 /** @returns {Promise<{ allowMultipleChoice?: boolean, list?: Array<{ name?: string, data?: string, selected?: boolean }> }>} */
-export async function readRulesData(port) {
-  const response = await call(port, '/cgi-bin/rules/list');
+export async function readRulesData(port, authOpts = {}) {
+  const response = await call(port, '/cgi-bin/rules/list', authOpts);
   return /** @type {{ allowMultipleChoice?: boolean, list?: Array<{ name?: string, data?: string, selected?: boolean }> }} */ (
     await response.json()
   );
@@ -391,8 +410,8 @@ export async function readRules(port) {
 }
 
 /** 规则 `rules/list` 事实视图：多选、query、选中态都以 live API 回读为准。 */
-export async function readRulesView(port) {
-  const data = await readRulesData(port);
+export async function readRulesView(port, authOpts = {}) {
+  const data = await readRulesData(port, authOpts);
   return {
     rules: rulesFromData(data),
     allowMultipleChoice: data.allowMultipleChoice === true,
@@ -408,9 +427,15 @@ export function isGroupRuleName(name) {
 
 /** `rules` 的共用视图：命令和 rpc 读同一份 live 回读，实例没跑时给确定状态而不是抛 API 错误。 */
 export async function rulesView(host, input) {
+  const settings = (await host?.settings?.get?.()) || {};
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
   const instance = await requireInstance(host, input && input.storage);
-  const status = await statusOf(instance.port);
-  const view = status ? await readRulesView(instance.port) : { rules: [], allowMultipleChoice: false, selected: [] };
+  const authOpts = { settings, storageHint: instance.storage, whistleRootDir: rootDir };
+  const status = await statusOf(instance.port, authOpts);
+  const view = status
+    ? await readRulesView(instance.port, authOpts)
+    : { rules: [], allowMultipleChoice: false, selected: [] };
   return { storage: instance.storage, port: instance.port, alive: Boolean(status), ...view };
 }
 
@@ -434,7 +459,9 @@ export async function readFrames(port, input) {
  */
 export async function instancePid(instance, settings) {
   // 注册表跟着 STARTING_DATA_DIR 走，也就是 whistleRoot（设置里的 whistlePath 优先）
-  const root = path.join(whistleRoot(settings), '.startingAppData');
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
+  const root = path.join(rootDir, '.startingAppData');
   for (const name of [`#${instance.storage}#`, `%23${instance.storage}%23`]) {
     const file = path.join(root, name);
     try {
@@ -455,8 +482,11 @@ export async function instancePid(instance, settings) {
 }
 
 export async function requireRunningInstance(host, input) {
+  const settings = (await host?.settings?.get?.()) || {};
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
   const instance = await requireInstance(host, input && input.storage);
-  const status = await statusOf(instance.port);
+  const status = await statusOf(instance.port, { settings, storageHint: instance.storage, whistleRootDir: rootDir });
   if (!status) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   return { instance, status };
 }

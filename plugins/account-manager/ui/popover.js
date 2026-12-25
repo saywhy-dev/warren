@@ -22,7 +22,9 @@ export function createPopoverViews(ctx) {
     cn,
     REASON_LABELS,
     hostOf,
-    hostWithPortOf,
+    originOf,
+    isPlainHttpOrigin,
+    domainRestrictionMeta,
     boundDomainsOf,
     tagsOf,
     spaceLabel,
@@ -364,13 +366,14 @@ export function createPopoverViews(ctx) {
     const revealAndCopyPassword = async (account) => {
       try {
         const res = await rpc.call('reveal', { id: account.id, field: 'password' });
-        await copyText(String(res?.value || ''), '密码');
+        await copyText(String(res?.value || ''), '密码', { sensitive: true });
       } catch (err) {
         shell.notify('error', '读取密码失败', String((err && err.message) || err));
       }
     };
 
-    const currentHost = hostWithPortOf(resolvedUrl);
+    const currentOrigin = originOf(resolvedUrl);
+    const isPlainHttp = isPlainHttpOrigin(resolvedUrl);
 
     const onSearchKeyDown = (event) => {
       if (isImeEvent(event)) return;
@@ -428,9 +431,20 @@ export function createPopoverViews(ctx) {
           h(Icon, { name: 'Globe', className: 'size-3.5 shrink-0 text-muted-foreground' }),
           h(
             'span',
-            { className: 'min-w-0 flex-1 truncate font-mono text-foreground' },
-            currentHost || '当前环境未打开网页',
+            { className: 'min-w-0 flex-1 truncate font-mono text-foreground', title: currentOrigin || undefined },
+            currentOrigin || '当前环境未打开网页',
           ),
+          isPlainHttp
+            ? h(
+                Badge,
+                {
+                  variant: 'outline',
+                  className:
+                    'h-4 border-warning/35 bg-warning-soft px-1 text-[length:var(--font-size-micro)] text-warning-text',
+                },
+                'HTTP',
+              )
+            : null,
           h(
             Badge,
             {
@@ -516,8 +530,8 @@ export function createPopoverViews(ctx) {
                   h(
                     'p',
                     { className: 'max-w-56 text-[11px] leading-relaxed text-muted-foreground' },
-                    currentHost
-                      ? `未找到匹配 ${currentHost} 的凭据，可以直接新建或切换查看全部账号。`
+                    currentOrigin
+                      ? `未找到匹配 ${currentOrigin} 的凭据，可以直接新建或切换查看全部账号。`
                       : '你可以从全部账号中搜索，或先打开登录页后再使用快捷填充。',
                   ),
                   h(
@@ -588,6 +602,19 @@ export function createPopoverViews(ctx) {
                                   '2FA',
                                 )
                               : null,
+                            (() => {
+                              const drMeta = domainRestrictionMeta(account);
+                              return h(
+                                Badge,
+                                {
+                                  variant: 'outline',
+                                  'data-slot': 'popover-domain-restriction-badge',
+                                  'data-restriction': drMeta.status,
+                                  className: cn('h-4 shrink-0 px-1 text-[length:var(--font-size-micro)]', drMeta.cls),
+                                },
+                                drMeta.label,
+                              );
+                            })(),
                           ),
                           h(
                             'div',
@@ -661,7 +688,7 @@ export function createPopoverViews(ctx) {
                         : null,
                       // 实时 TOTP 倒计时
                       account.hasTotp ? h(TotpLiveBar, { accountId: account.id, compact: true }) : null,
-                      // 跨站白名单二次确认条
+                      // 跨站/降级/跨源子帧二次确认条
                       showCrossConfirm
                         ? h(
                             'div',
@@ -672,7 +699,11 @@ export function createPopoverViews(ctx) {
                             h(
                               'span',
                               { className: 'break-all' },
-                              `账号绑定域名（${boundDomainsOf(account).join(', ') || '未限制'}）与当前页（${currentHost || '未知域名'}）不一致：`,
+                              crossOriginCandidate.kind === 'frame'
+                                ? `跨源子帧确认：顶层 ${crossOriginCandidate.topOrigin || currentOrigin || '未知来源'} / 子帧 ${crossOriginCandidate.frameOrigin || '未知子帧来源'}`
+                                : crossOriginCandidate.kind === 'downgrade'
+                                  ? `HTTP 降级风险：账号绑定 ${boundDomainsOf(account).join(', ') || '未限制'}，当前明文页 ${currentOrigin || '未知来源'}`
+                                  : `账号绑定域名（${boundDomainsOf(account).join(', ') || '未限制'}）与当前页（${currentOrigin || '未知来源'}）不一致：`,
                             ),
                             h(
                               'div',
@@ -685,10 +716,15 @@ export function createPopoverViews(ctx) {
                                   onClick: () =>
                                     void runFill(account, {
                                       submit: crossOriginCandidate.submit,
-                                      allowCrossOrigin: true,
+                                      allowCrossOriginPage: crossOriginCandidate.kind !== 'frame',
+                                      allowCrossOriginFrame: crossOriginCandidate.kind === 'frame',
                                     }),
                                 },
-                                '仍要填到此页（允许跨站）',
+                                crossOriginCandidate.kind === 'frame'
+                                  ? '仍要填入跨源子帧'
+                                  : crossOriginCandidate.kind === 'downgrade'
+                                    ? '仍要降级填充（HTTP）'
+                                    : '仍要填到此页（允许跨站）',
                               ),
                             ),
                           )

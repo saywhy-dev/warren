@@ -2,6 +2,7 @@
  * 全屏工作台子标签：Traffic 实时抓包重放与 Doctor 环境诊断（缎面风格）。
  */
 import { createDoctorTab } from './tab-doctor.js';
+import { createExportHarDialog } from './export-har-dialog.js';
 
 export function createTrafficDoctorTabs(ctx) {
   const {
@@ -10,12 +11,6 @@ export function createTrafficDoctorTabs(ctx) {
     rpc,
     Badge,
     Button,
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
     Empty,
     EmptyDescription,
     EmptyHeader,
@@ -52,6 +47,7 @@ export function createTrafficDoctorTabs(ctx) {
   } = ctx;
   const { useEffect, useRef, useState } = React;
   const { DoctorTab } = createDoctorTab(ctx);
+  const { ExportHarDialog } = createExportHarDialog(ctx);
 
   function statusBadgeVariant(code) {
     const num = Number(code);
@@ -84,6 +80,7 @@ export function createTrafficDoctorTabs(ctx) {
     const [framesData, setFramesData] = useState(null);
     const [exportOpen, setExportOpen] = useState(false);
     const [exportDir, setExportDir] = useState('');
+    const [exportRedactedOnly, setExportRedactedOnly] = useState(false);
     const replayOrigRef = useRef({ entryId: '', headers: {}, body: '' });
 
     useEffect(() => {
@@ -249,12 +246,14 @@ export function createTrafficDoctorTabs(ctx) {
 
     const doExportHar = async () => {
       if (!exportDir.trim()) return;
+      const includeSensitive = !exportRedactedOnly;
       const res = await run(
         () =>
           rpc.call('export', {
             storage: instance.storage,
             type: 'har',
             directory: exportDir.trim(),
+            includeSensitive,
             ...(subUrl.trim() ? { urls: [subUrl.trim()] } : {}),
             ...(methodFilter !== 'ALL' ? { methods: [methodFilter] } : {}),
           }),
@@ -262,7 +261,7 @@ export function createTrafficDoctorTabs(ctx) {
       );
       if (res?.file) {
         setExportOpen(false);
-        notifySuccess('HAR 导出成功', res.file);
+        notifySuccess(includeSensitive ? '原始明文 HAR 导出成功' : '脱敏 HAR 导出成功', res.file);
       }
     };
 
@@ -799,45 +798,17 @@ export function createTrafficDoctorTabs(ctx) {
         ),
       ),
 
-      // 导出 HAR 弹窗
-      h(
-        Dialog,
-        { open: exportOpen, onOpenChange: setExportOpen },
-        h(
-          DialogContent,
-          null,
-          h(
-            DialogHeader,
-            null,
-            h(DialogTitle, null, '导出 HAR 抓包文件'),
-            h(DialogDescription, null, '将当前过滤后的抓包记录导出为标准 HAR 文件。'),
-          ),
-          h(
-            Field,
-            null,
-            h(FieldLabel, null, '保存目录（绝对路径）'),
-            h(Input, {
-              value: exportDir,
-              placeholder: '输入绝对目录路径（如桌面或下载目录）',
-              onChange: (e) => setExportDir(e.target.value),
-              onKeyDown: (e) => {
-                if (isImeEvent(e)) return;
-                if (e.key === 'Enter' && !busy && exportDir.trim()) {
-                  e.preventDefault();
-                  void doExportHar();
-                }
-              },
-              className: 'font-mono text-xs',
-            }),
-          ),
-          h(
-            DialogFooter,
-            null,
-            h(Button, { variant: 'ghost', onClick: () => setExportOpen(false) }, '取消'),
-            h(Button, { disabled: busy || !exportDir.trim(), onClick: () => void doExportHar() }, '导出 HAR'),
-          ),
-        ),
-      ),
+      // 导出 HAR 弹窗（OD-5 默认明文 + 不可折叠红警 + 可选脱敏开关）
+      h(ExportHarDialog, {
+        open: exportOpen,
+        onOpenChange: setExportOpen,
+        exportDir,
+        setExportDir,
+        redactedOnly: exportRedactedOnly,
+        setRedactedOnly: setExportRedactedOnly,
+        busy,
+        onConfirm: doExportHar,
+      }),
     );
   }
 

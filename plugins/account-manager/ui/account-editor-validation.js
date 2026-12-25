@@ -59,22 +59,46 @@ export const ACCOUNT_LIMITS = {
 const HOST_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 function isValidHostEntry(entry) {
-  const cleaned = String(entry || '')
+  let cleaned = String(entry || '')
     .trim()
     .toLowerCase()
     .replace(/^\*\./, '');
-  if (!cleaned || /\s/.test(cleaned) || cleaned.includes('://') || cleaned.includes('/') || cleaned.includes('*')) {
+  if (
+    !cleaned ||
+    /\s/.test(cleaned) ||
+    cleaned.includes('://') ||
+    cleaned.includes('/') ||
+    cleaned.includes('*') ||
+    cleaned.includes('..')
+  ) {
     return false;
+  }
+  if (cleaned.endsWith('.')) cleaned = cleaned.slice(0, -1);
+  if (!cleaned) return false;
+  if (cleaned.startsWith('[')) {
+    const closeIdx = cleaned.indexOf(']');
+    if (closeIdx < 0) return false;
+    const ipv6 = cleaned.slice(0, closeIdx + 1);
+    const rest = cleaned.slice(closeIdx + 1);
+    if (rest && (!/^:\d{1,5}$/.test(rest) || Number(rest.slice(1)) < 1 || Number(rest.slice(1)) > 65535)) {
+      return false;
+    }
+    return typeof URL.canParse === 'function' ? URL.canParse(`http://${ipv6}`) : true;
+  }
+  const colonIdx = cleaned.lastIndexOf(':');
+  if (colonIdx > 0 && cleaned.indexOf(':') === colonIdx) {
+    const port = cleaned.slice(colonIdx + 1);
+    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return false;
+    cleaned = cleaned.slice(0, colonIdx);
+    if (cleaned.endsWith('.')) cleaned = cleaned.slice(0, -1);
   }
   if (cleaned === 'localhost') return true;
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(cleaned)) {
     return cleaned.split('.').every((part) => Number(part) >= 0 && Number(part) <= 255);
   }
-  if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
-    return typeof URL.canParse === 'function' ? URL.canParse(`http://${cleaned}`) : true;
-  }
+  if (/^\d+(\.\d+)*$/.test(cleaned)) return false;
   const labels = cleaned.split('.');
-  return labels.length >= 2 && labels.every((label) => HOST_LABEL_RE.test(label));
+  return labels.length >= 1 && labels.every((label) => HOST_LABEL_RE.test(label));
 }
 
 function isValidUrlInput(rawUrl) {

@@ -121,4 +121,73 @@ describe('whistle TrafficTab 与 DoctorTab 行为锁单测', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('代理状态读取失败：agent offline');
   });
+
+  it('OD-5: UI 导出 HAR 弹窗默认导出明文、常驻不可折叠红色风险警告并支持切换脱敏版本', async () => {
+    const sampleEntry = {
+      entryId: 'req-har-1',
+      url: 'https://api.example.com/v1/profile',
+      method: 'GET',
+      status: 200,
+      requestHeaders: { host: 'api.example.com' },
+      responseHeaders: { 'content-type': 'application/json' },
+      responseBody: '{"ok":true}',
+      timings: { total: 18 },
+      matchedRules: [],
+    };
+    const { tabs, rpcCall } = createMockApp(async (method) => {
+      if (method === 'traffic') return { entries: [sampleEntry] };
+      if (method === 'export') return { file: '/Users/demo/Desktop/out.har' };
+      return {};
+    });
+
+    render(
+      React.createElement(tabs.TrafficTab, {
+        instance: { storage: 'dev', alive: true, port: 8901, environmentId: 'env-1' },
+        environmentId: 'env-1',
+        busy: false,
+        run: vi.fn(async (work: () => Promise<unknown>) => work()),
+        signalTick: 0,
+      }),
+    );
+
+    await screen.findByText('api.example.com/v1/profile');
+    fireEvent.click(screen.getByRole('button', { name: '导出 HAR' }));
+
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent).toContain('明文凭据风险警告');
+    expect(warning.textContent).toContain('Cookie');
+
+    const toggle = screen.getByRole('checkbox', {
+      name: /仅导出脱敏版本/,
+    }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+
+    const dirInput = screen.getByPlaceholderText('输入绝对目录路径（如桌面或下载目录）');
+    fireEvent.change(dirInput, { target: { value: '/Users/demo/Desktop' } });
+    fireEvent.click(screen.getByRole('button', { name: '导出原始明文 HAR' }));
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith('export', {
+        storage: 'dev',
+        type: 'har',
+        directory: '/Users/demo/Desktop',
+        includeSensitive: true,
+      }),
+    );
+
+    // 重新打开弹窗并勾选「仅导出脱敏版本」
+    await waitFor(() => expect(screen.queryByText('明文凭据风险警告')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: '导出 HAR' }));
+    const toggle2 = (await screen.findByRole('checkbox', { name: /仅导出脱敏版本/ })) as HTMLInputElement;
+    fireEvent.click(toggle2);
+    expect(toggle2.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '导出脱敏 HAR' }));
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith('export', {
+        storage: 'dev',
+        type: 'har',
+        directory: '/Users/demo/Desktop',
+        includeSensitive: false,
+      }),
+    );
+  });
 });

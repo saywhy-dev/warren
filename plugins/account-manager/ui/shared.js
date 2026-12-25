@@ -2,6 +2,17 @@
  * 账号管理 UI 共享常量、纯格式化 helper、站点首字色块、TOTP Hook、常驻明文警示条、密码生成器与填充调度 Hook。
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
+import {
+  cancelSensitiveClipboardClear,
+  classifyCrossOriginError,
+  createCopyTextHelper,
+  domainRestrictionMeta,
+  isCrossOriginError,
+  isPlainHttpOrigin,
+  originOf,
+  scheduleSensitiveClipboardClear,
+} from './origin-clipboard.js';
+
 export function createAccountUiContext(app) {
   const { h, React, ui, rpc, host, shell, useSignal } = app;
   const { useCallback, useEffect, useRef, useState } = React;
@@ -78,6 +89,7 @@ export function createAccountUiContext(app) {
     'allowed-host': '白名单域',
     'alias-host': '别名域名',
     'alias-match': '别名命中',
+    'protocol-downgrade': 'HTTP 降级风险',
     'preferred-env': '绑定环境',
     pinned: '置顶',
     frequent: '常用',
@@ -369,32 +381,10 @@ export function createAccountUiContext(app) {
     return raw;
   }
 
-  function isCrossOriginError(err) {
-    const code = String((err && err.code) || '').toUpperCase();
-    const msg = String((err && err.message) || err || '');
-    return (
-      code.includes('DOMAIN') ||
-      code.includes('ORIGIN') ||
-      code.includes('HOST') ||
-      code === 'PATH_DENIED' ||
-      /跨站|白名单|allowedDomains|域名不匹配|domain/i.test(msg)
-    );
-  }
+  const copyText = createCopyTextHelper(shell);
 
   function spaceLabel(space) {
     return space === 'agent' ? 'Agent 空间' : '我的空间';
-  }
-
-  async function copyText(text, label) {
-    if (!text) return false;
-    try {
-      await navigator.clipboard.writeText(text);
-      shell.notify('success', `已复制${label}`);
-      return true;
-    } catch (err) {
-      shell.notify('error', `复制${label}失败`, String((err && err.message) || err));
-      return false;
-    }
   }
 
   function sortLabelOf(value) {
@@ -526,8 +516,8 @@ export function createAccountUiContext(app) {
       'button',
       {
         type: 'button',
-        title: '点击复制动态验证码',
-        onClick: () => void copyText(totp.code, '动态验证码'),
+        title: '点击复制动态验证码（30s 后自动清空）',
+        onClick: () => void copyText(totp.code, '动态验证码', { sensitive: true }),
         disabled: !totp.code,
         className: cn(
           'group/totp flex w-full flex-col gap-1.5 rounded-[var(--radius-md)] border border-border bg-sheet-inset text-left transition-none hover:bg-control-hover',
@@ -715,10 +705,10 @@ export function createAccountUiContext(app) {
             {
               type: 'button',
               size: 'icon-xs',
-              title: '复制生成密码',
+              title: '复制生成密码（30s 后自动清空）',
               'aria-label': '复制生成密码',
               disabled: !preview,
-              onClick: () => void copyText(preview, '生成密码'),
+              onClick: () => void copyText(preview, '生成密码', { sensitive: true }),
             },
             h(Icon, { name: 'Copy' }),
           ),
@@ -780,9 +770,11 @@ export function createAccountUiContext(app) {
     const runFill = useCallback(
       async (
         account,
-        /** @type {{ submit?: boolean, allowCrossOrigin?: boolean, expectedKey?: string }} */ {
+        /** @type {{ submit?: boolean, allowCrossOrigin?: boolean, allowCrossOriginPage?: boolean, allowCrossOriginFrame?: boolean, expectedKey?: string }} */ {
           submit = false,
           allowCrossOrigin = false,
+          allowCrossOriginPage = false,
+          allowCrossOriginFrame = false,
           expectedKey,
         } = {},
       ) => {
@@ -790,6 +782,7 @@ export function createAccountUiContext(app) {
           shell.notify('error', '未选中运行中的环境', '请先选择并启动一个环境后再填充');
           return false;
         }
+        const effectiveAllowPage = allowCrossOrigin || allowCrossOriginPage;
         const key = `${account.id}:${submit ? 'submit' : 'fill'}`;
         setBusyKey(key);
         try {
@@ -800,25 +793,47 @@ export function createAccountUiContext(app) {
             space,
             submit,
             ...(lockedKey ? { expectedKey: lockedKey } : {}),
-            ...(allowCrossOrigin ? { allowCrossOrigin: true } : {}),
+            ...(effectiveAllowPage ? { allowCrossOriginPage: true } : {}),
+            ...(allowCrossOriginFrame ? { allowCrossOriginFrame: true } : {}),
           });
           setCrossOriginCandidate(null);
           const filledText = Array.isArray(res?.filled) && res.filled.length ? res.filled.join(' / ') : '凭据';
           const submitSuffix = res?.submitted ? '并已提交登录' : '';
           shell.notify('success', `已填充「${account.name}」${submitSuffix}`, `填入字段：${filledText}`);
+          if (res?.pausedReason === 'captcha') {
+            shell.notify(
+              'info',
+              '检测到验证码已暂停提交',
+              res.captchaKind ? `类型：${res.captchaKind}` : '请人工完成验证',
+            );
+          }
           if (res?.manualVerificationHint) {
             shell.notify('info', '需人工验证配合', res.manualVerificationHint);
           }
           onSuccess?.(res, account);
           return true;
         } catch (err) {
-          if (!allowCrossOrigin && isCrossOriginError(err)) {
+          const classified = classifyCrossOriginError(err);
+          if (classified?.kind === 'sandbox') {
+            shell.notify('error', 'sandbox iframe 禁止填充凭据', classified.message);
+          } else if (classified?.canOverride && !(effectiveAllowPage || allowCrossOriginFrame)) {
             setCrossOriginCandidate({
               accountId: account.id,
               submit,
-              message: String((err && err.message) || err),
+              kind: classified.kind,
+              topOrigin: classified.topOrigin,
+              frameOrigin: classified.frameOrigin,
+              message: classified.message,
             });
-            shell.notify('info', '站点与账号白名单不一致', '可在卡片中确认「仍要填到此页（允许跨站）」');
+            shell.notify(
+              'info',
+              classified.kind === 'frame'
+                ? '检测到跨源子帧'
+                : classified.kind === 'downgrade'
+                  ? '检测到 HTTP 降级风险'
+                  : '站点与账号白名单不一致',
+              '请在卡片中核对完整来源并显式确认后再填充',
+            );
           } else {
             shell.notify('error', submit ? '填充并登录失败' : '一键填充失败', String((err && err.message) || err));
           }
@@ -906,6 +921,12 @@ export function createAccountUiContext(app) {
     FIELD_LABELS,
     hostOf,
     hostWithPortOf,
+    originOf,
+    isPlainHttpOrigin,
+    domainRestrictionMeta,
+    classifyCrossOriginError,
+    scheduleSensitiveClipboardClear,
+    cancelSensitiveClipboardClear,
     siteDomainOf,
     siteHueOf,
     siteInitialOf,

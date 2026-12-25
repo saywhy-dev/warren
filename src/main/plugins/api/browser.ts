@@ -253,9 +253,18 @@ function needsLeaseForTarget(ctx: CapabilityContext, rawOpts: unknown, explicitE
   return ctx.caller() === 'ui' && space === 'person' ? false : envId;
 }
 
-type SecretFieldKind = 'username' | 'password' | 'totp' | 'extra';
+type SecretFieldKind = 'username' | 'password' | 'totp' | 'extra' | `extra:${string}`;
 
-const VALID_SECRET_FIELD_KINDS = new Set<SecretFieldKind>(['username', 'password', 'totp', 'extra']);
+const VALID_SECRET_FIELD_KINDS = new Set<string>(['username', 'password', 'totp', 'extra']);
+const EXTRA_SECRET_FIELD_KIND_RE = /^extra:[A-Za-z0-9_.:-]{1,64}$/;
+
+function parseSecretFieldKind(raw: unknown): SecretFieldKind | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (VALID_SECRET_FIELD_KINDS.has(raw) || EXTRA_SECRET_FIELD_KIND_RE.test(raw)) {
+    return raw as SecretFieldKind;
+  }
+  return undefined;
+}
 const UNRESTRICTED_APPROVAL_TTL_MS = 30_000;
 const UNRESTRICTED_BATCH_TTL_MS = 10_000;
 
@@ -336,11 +345,8 @@ function parseAccountMeta(
 > {
   const rawBatchId = nonEmptyString(obj.unrestrictedBatchId) ?? '';
   const unrestrictedBatchId = rawBatchId.length >= 8 && rawBatchId.length <= 128 ? rawBatchId : undefined;
-  const secretFieldKind =
-    typeof obj.secretFieldKind === 'string' && VALID_SECRET_FIELD_KINDS.has(obj.secretFieldKind as SecretFieldKind)
-      ? (obj.secretFieldKind as SecretFieldKind)
-      : undefined;
-  const fieldKinds = cleanStringList(obj, 'fieldKinds').list.slice(0, 8);
+  const secretFieldKind = parseSecretFieldKind(obj.secretFieldKind);
+  const fieldKinds = cleanStringList(obj, 'fieldKinds').list.slice(0, 32);
   const accountId =
     nonEmptyString(obj.accountId) ??
     (typeof obj.accountId === 'number' && Number.isFinite(obj.accountId) ? String(obj.accountId) : undefined);

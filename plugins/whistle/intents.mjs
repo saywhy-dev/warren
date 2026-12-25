@@ -11,6 +11,9 @@
  */
 import { createHash } from 'node:crypto';
 import { normalizeText } from './presets.mjs';
+import { isSensitiveHeader, isSensitiveJsonKey, redactJson, redactStringSecrets, redactUrl } from './lib/redact.mjs';
+
+export { isSensitiveHeader, isSensitiveJsonKey };
 
 export const CONTROLLED_GROUPS = Object.freeze({
   mock: 'warren-mock',
@@ -20,84 +23,8 @@ export const CONTROLLED_GROUPS = Object.freeze({
 
 export const MOCK_VALUE_PREFIX = 'warren-mock-';
 
-const SENSITIVE_HEADERS = new Set([
-  'authorization',
-  'cookie',
-  'proxy-authorization',
-  'set-cookie',
-  'x-csrfcode',
-  'x-csrf-token',
-  'x-xsrf-token',
-  'saas_token',
-  'saas-token',
-  'x-api-key',
-  'x-auth-token',
-]);
-
-const SENSITIVE_JSON_KEYS = new Set([
-  'authorization',
-  'cookie',
-  'password',
-  'passwd',
-  'secret',
-  'csrftoken',
-  'saastoken',
-  'accesstoken',
-  'refreshtoken',
-  'ticket',
-  'apikey',
-  'token',
-]);
-
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
-}
-
-export function isSensitiveHeader(name) {
-  return SENSITIVE_HEADERS.has(String(name || '').toLowerCase());
-}
-
-export function isSensitiveJsonKey(key) {
-  return SENSITIVE_JSON_KEYS.has(
-    String(key || '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, ''),
-  );
-}
-
-export function redactJson(value) {
-  if (Array.isArray(value)) return value.map(redactJson);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => {
-      if (isSensitiveJsonKey(key)) {
-        return [key, item ? '[REDACTED]' : ''];
-      }
-      return [key, redactJson(item)];
-    }),
-  );
-}
-
-export function redactUrlSecrets(rawUrl) {
-  const input = String(rawUrl || '');
-  if (!input) return input;
-  try {
-    const parsed = new URL(input);
-    let mutated = false;
-    if (parsed.password) {
-      parsed.password = '[REDACTED]';
-      mutated = true;
-    }
-    for (const [key, val] of [...parsed.searchParams.entries()]) {
-      if (isSensitiveJsonKey(key) && val) {
-        parsed.searchParams.set(key, '[REDACTED]');
-        mutated = true;
-      }
-    }
-    return mutated ? parsed.toString() : input;
-  } catch {
-    return input;
-  }
 }
 
 function isFiniteNum(value) {
@@ -585,41 +512,59 @@ function tryParseJson(body) {
 }
 
 function redactValueForDiff(key, value, includeSensitive) {
-  if (!includeSensitive && isSensitiveJsonKey(key)) {
+  if (includeSensitive) return value;
+  if (key && isSensitiveJsonKey(key)) {
     return value ? '[REDACTED]' : '';
   }
+  if (typeof value === 'string') return redactStringSecrets(value);
+  if (value && typeof value === 'object') return redactJson(value);
   return value;
 }
 
 function walkJsonDiff(a, b, prefix, out, includeSensitive, depth = 0) {
-  if (depth > 6) return;
-  if (a === b) return;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) {
-    out.changed.push({ path: prefix || '$', from: a, to: b });
+  const safeA = depth === 0 && !includeSensitive ? redactValueForDiff('', a, false) : a;
+  const safeB = depth === 0 && !includeSensitive ? redactValueForDiff('', b, false) : b;
+  if (safeA === safeB) return;
+  if (depth > 6) {
+    out.changed.push({
+      path: prefix || '$',
+      from: redactValueForDiff('', safeA, includeSensitive),
+      to: redactValueForDiff('', safeB, includeSensitive),
+    });
     return;
   }
-  if (Array.isArray(a)) {
-    const max = Math.max(a.length, b.length);
+  if (
+    !safeA ||
+    !safeB ||
+    typeof safeA !== 'object' ||
+    typeof safeB !== 'object' ||
+    Array.isArray(safeA) !== Array.isArray(safeB)
+  ) {
+    out.changed.push({ path: prefix || '$', from: safeA, to: safeB });
+    return;
+  }
+  if (Array.isArray(safeA)) {
+    const max = Math.max(safeA.length, safeB.length);
     for (let i = 0; i < max; i += 1) {
       const itemPath = `${prefix}[${i}]`;
-      if (i >= a.length) out.added.push({ path: itemPath, value: b[i] });
-      else if (i >= b.length) out.removed.push({ path: itemPath, value: a[i] });
-      else walkJsonDiff(a[i], b[i], itemPath, out, includeSensitive, depth + 1);
+      if (i >= safeA.length) out.added.push({ path: itemPath, value: safeB[i] });
+      else if (i >= safeB.length) out.removed.push({ path: itemPath, value: safeA[i] });
+      else walkJsonDiff(safeA[i], safeB[i], itemPath, out, includeSensitive, depth + 1);
     }
     return;
   }
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  const keys = new Set([...Object.keys(safeA), ...Object.keys(safeB)]);
   for (const key of keys) {
     const nextPath = prefix ? `${prefix}.${key}` : key;
-    const hasA = Object.hasOwn(a, key);
-    const hasB = Object.hasOwn(b, key);
+    const hasA = Object.hasOwn(safeA, key);
+    const hasB = Object.hasOwn(safeB, key);
     if (!hasA) {
-      out.added.push({ path: nextPath, value: redactValueForDiff(key, b[key], includeSensitive) });
+      out.added.push({ path: nextPath, value: redactValueForDiff(key, safeB[key], includeSensitive) });
     } else if (!hasB) {
-      out.removed.push({ path: nextPath, value: redactValueForDiff(key, a[key], includeSensitive) });
+      out.removed.push({ path: nextPath, value: redactValueForDiff(key, safeA[key], includeSensitive) });
     } else {
-      const valA = redactValueForDiff(key, a[key], includeSensitive);
-      const valB = redactValueForDiff(key, b[key], includeSensitive);
+      const valA = redactValueForDiff(key, safeA[key], includeSensitive);
+      const valB = redactValueForDiff(key, safeB[key], includeSensitive);
       walkJsonDiff(valA, valB, nextPath, out, includeSensitive, depth + 1);
     }
   }
@@ -683,26 +628,9 @@ export function shellEscape(value) {
 
 function redactCurlBody(bodyText, headers) {
   if (!bodyText) return bodyText;
-  const parsed = tryParseJson(bodyText);
-  if (parsed) return JSON.stringify(redactJson(parsed));
   const contentTypeEntry = Object.entries(headers || {}).find(([k]) => String(k).toLowerCase() === 'content-type');
-  const contentType = String(contentTypeEntry ? contentTypeEntry[1] : '').toLowerCase();
-  if (contentType.includes('application/x-www-form-urlencoded')) {
-    try {
-      const form = new URLSearchParams(bodyText);
-      let mutated = false;
-      for (const [k, v] of [...form.entries()]) {
-        if (isSensitiveJsonKey(k) && v) {
-          form.set(k, '[REDACTED]');
-          mutated = true;
-        }
-      }
-      if (mutated) return form.toString();
-    } catch {
-      return bodyText;
-    }
-  }
-  return bodyText;
+  const contentType = String(contentTypeEntry ? contentTypeEntry[1] : '');
+  return redactStringSecrets(bodyText, contentType);
 }
 
 /** 将抓包 session 或归一化条目转为安全可执行的 curl 命令。 */
@@ -712,7 +640,7 @@ export function buildCurlCommand(session, options = {}) {
   const req = session.req || session.raw?.req || {};
   const rawUrl = String(session.url || '').trim();
   if (!rawUrl) fail('BAD_REQUEST', 'session 缺少 url');
-  const url = includeSensitive ? rawUrl : redactUrlSecrets(rawUrl);
+  const url = includeSensitive ? rawUrl : redactUrl(rawUrl);
   const method = String(req.method || session.method || 'GET').toUpperCase();
   const headers = req.headers || session.requestHeaders || {};
 

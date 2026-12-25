@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -855,6 +856,11 @@ test('边界 4：account-manager 静态 Bundle 100% 字节新鲜度、sandbox �
       path.join(ROOT, 'scripts', 'build-account-manager.mjs'),
       path.join(tmpScripts, 'build-account-manager.mjs'),
     );
+    copyFileSync(
+      path.join(ROOT, 'scripts', 'generate-account-psl.mjs'),
+      path.join(tmpScripts, 'generate-account-psl.mjs'),
+    );
+    symlinkSync(path.join(ROOT, 'node_modules'), path.join(tempRoot, 'node_modules'), 'dir');
     for (const file of readdirSync(ACCOUNT_SRC_DIR)) {
       if (file.endsWith('.js')) {
         copyFileSync(path.join(ACCOUNT_SRC_DIR, file), path.join(tmpSrc, file));

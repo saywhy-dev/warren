@@ -26,7 +26,8 @@ export function createInspectorViews(ctx) {
     REASON_LABELS,
     STEP_META,
     FIELD_LABELS,
-    hostWithPortOf,
+    originOf,
+    isPlainHttpOrigin,
     boundDomainsOf,
     shortcutFor,
     formatSelectorTarget,
@@ -192,13 +193,32 @@ export function createInspectorViews(ctx) {
     const copyPassword = async (account) => {
       try {
         const res = await rpc.call('reveal', { id: account.id, field: 'password' });
-        await copyText(String(res?.value || ''), '密码');
+        await copyText(String(res?.value || ''), '密码', { sensitive: true });
       } catch (err) {
         shell.notify('error', '读取密码失败', String((err && err.message) || err));
       }
     };
 
-    const currentHost = hostWithPortOf(pageUrl);
+    const currentOrigin = originOf(pageUrl);
+    const isPlainHttp = isPlainHttpOrigin(pageUrl);
+    const detectedEntries = detected?.fields
+      ? ['username', 'password', 'totp', 'submit']
+          .filter((k) => Boolean(detected.fields[k]))
+          .map((k) => [k, detected.fields[k]])
+      : [];
+    const hasSandboxedField = detectedEntries.some(([, field]) => field?.isSandboxed === true);
+    const crossOriginFrameOrigins = [
+      ...new Set(
+        detectedEntries
+          .map(([, field]) => {
+            if (!field) return '';
+            const fOrigin = originOf(field.frameOrigin) || field.frameOrigin || '';
+            if (field.inCrossOriginFrame || (fOrigin && currentOrigin && fOrigin !== currentOrigin)) return fOrigin;
+            return '';
+          })
+          .filter(Boolean),
+      ),
+    ];
     const quickShortcut = shortcutFor('quick-autofill');
     const matchedIds = new Set(matches.map((m) => m.account.id));
     const displayList = showUnmatched
@@ -209,11 +229,6 @@ export function createInspectorViews(ctx) {
       : matches;
     const targetAccountName = allAccounts.find((a) => String(a.id) === targetAccountId)?.name || '选择目标账号';
     const stepMeta = detected ? STEP_META[detected.step] || STEP_META.none : null;
-    const detectedEntries = detected?.fields
-      ? ['username', 'password', 'totp', 'submit']
-          .filter((k) => Boolean(detected.fields[k]))
-          .map((k) => [k, detected.fields[k]])
-      : [];
 
     const matchedSection = h(
       'div',
@@ -348,7 +363,11 @@ export function createInspectorViews(ctx) {
                           h(
                             'span',
                             { className: 'min-w-0 flex-1 break-all' },
-                            `跨站确认：账号绑定 ${boundDomainsOf(account).join(', ') || '未限制'} ≠ 当前页 ${currentHost || '未知域名'}`,
+                            crossOriginCandidate.kind === 'frame'
+                              ? `跨源子帧确认：顶层 ${crossOriginCandidate.topOrigin || currentOrigin || '未知来源'} / 子帧 ${crossOriginCandidate.frameOrigin || '未知子帧来源'}`
+                              : crossOriginCandidate.kind === 'downgrade'
+                                ? `HTTP 降级风险：绑定 ${boundDomainsOf(account).join(', ') || '未限制'} / 当前明文页 ${currentOrigin || '未知来源'}`
+                                : `跨站确认：账号绑定 ${boundDomainsOf(account).join(', ') || '未限制'} ≠ 当前页 ${currentOrigin || '未知来源'}`,
                           ),
                           h(
                             Button,
@@ -358,10 +377,15 @@ export function createInspectorViews(ctx) {
                               onClick: () =>
                                 void runFill(account, {
                                   submit: crossOriginCandidate.submit,
-                                  allowCrossOrigin: true,
+                                  allowCrossOriginPage: crossOriginCandidate.kind !== 'frame',
+                                  allowCrossOriginFrame: crossOriginCandidate.kind === 'frame',
                                 }),
                             },
-                            '允许跨站填充',
+                            crossOriginCandidate.kind === 'frame'
+                              ? '允许跨源子帧填充'
+                              : crossOriginCandidate.kind === 'downgrade'
+                                ? '允许 HTTP 降级填充'
+                                : '允许跨站填充',
                           ),
                         )
                       : null,
@@ -373,7 +397,8 @@ export function createInspectorViews(ctx) {
                         {
                           size: 'xs',
                           variant: isSelectedTarget ? 'default' : 'secondary',
-                          disabled: !environmentId || Boolean(busyKey),
+                          disabled: !environmentId || Boolean(busyKey) || hasSandboxedField,
+                          title: hasSandboxedField ? 'sandbox iframe 禁止填充凭据' : undefined,
                           onClick: () => void runFill(account, { submit: false }),
                         },
                         busyKey === `${account.id}:fill` ? '填充中…' : '一键填充',
@@ -383,7 +408,8 @@ export function createInspectorViews(ctx) {
                         {
                           size: 'xs',
                           variant: 'outline',
-                          disabled: !environmentId || Boolean(busyKey),
+                          disabled: !environmentId || Boolean(busyKey) || hasSandboxedField,
+                          title: hasSandboxedField ? 'sandbox iframe 禁止填充凭据' : undefined,
                           onClick: () => void runFill(account, { submit: true }),
                         },
                         busyKey === `${account.id}:submit` ? '登录中…' : '填充并登录',
@@ -513,19 +539,29 @@ export function createInspectorViews(ctx) {
                                 confidencePct,
                               )
                             : null,
-                          field.inCrossOriginFrame
+                          field.isSandboxed
                             ? h(
                                 Badge,
-                                { variant: 'outline', className: 'h-4 px-1 text-[length:var(--font-size-micro)]' },
-                                '跨源框',
+                                {
+                                  variant: 'outline',
+                                  className:
+                                    'h-4 border-danger-border/40 bg-danger-soft px-1 text-[length:var(--font-size-micro)] text-danger-text',
+                                },
+                                'sandbox 禁填',
                               )
-                            : field.inShadow
+                            : field.inCrossOriginFrame
                               ? h(
                                   Badge,
                                   { variant: 'outline', className: 'h-4 px-1 text-[length:var(--font-size-micro)]' },
-                                  'Shadow',
+                                  field.frameOrigin ? `跨源框 ${field.frameOrigin}` : '跨源框',
                                 )
-                              : null,
+                              : field.inShadow
+                                ? h(
+                                    Badge,
+                                    { variant: 'outline', className: 'h-4 px-1 text-[length:var(--font-size-micro)]' },
+                                    'Shadow',
+                                  )
+                                : null,
                         ),
                         h(
                           Button,
@@ -601,7 +637,22 @@ export function createInspectorViews(ctx) {
           'div',
           { className: 'flex min-w-0 items-center gap-1.5 text-muted-foreground' },
           h(Icon, { name: 'Globe', className: 'size-3.5 shrink-0' }),
-          h('span', { className: 'truncate font-mono text-[11px]' }, currentHost || '未打开网页'),
+          h(
+            'span',
+            { className: 'truncate font-mono text-[11px]', title: currentOrigin || undefined },
+            currentOrigin || '未打开网页',
+          ),
+          isPlainHttp
+            ? h(
+                Badge,
+                {
+                  variant: 'outline',
+                  className:
+                    'h-4 shrink-0 border-warning/35 bg-warning-soft px-1 text-[length:var(--font-size-micro)] text-warning-text',
+                },
+                'HTTP',
+              )
+            : null,
         ),
         h(
           Button,
@@ -614,6 +665,27 @@ export function createInspectorViews(ctx) {
           h(Icon, { name: 'ExternalLink', className: 'size-3' }),
         ),
       ),
+      hasSandboxedField
+        ? h(
+            'div',
+            {
+              'data-slot': 'account-inspector-sandbox-warning',
+              className:
+                'rounded-[var(--radius-md)] border border-danger-border/40 bg-danger-soft px-3 py-2 text-[11px] text-danger-text',
+            },
+            'sandbox iframe 禁止填充凭据',
+          )
+        : crossOriginFrameOrigins.length > 0
+          ? h(
+              'div',
+              {
+                'data-slot': 'account-inspector-cross-origin-frame',
+                className:
+                  'rounded-[var(--radius-md)] border border-warning/35 bg-warning-soft px-3 py-2 text-[11px] text-warning-text',
+              },
+              `检测到跨源子帧：顶层 ${currentOrigin || '未知来源'} / 子帧 ${crossOriginFrameOrigins.join('、')}`,
+            )
+          : null,
       error
         ? h(
             'div',
