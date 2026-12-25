@@ -7,7 +7,11 @@ import { Button } from '@/components/ui/button';
 import { formatUiError } from '@/lib/labels';
 import { cn, copyText } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
+import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { AgentSkillStatus } from '@shared/types';
+
+const SKILLS_META = getSettingMeta('agent.skills');
+const CLI_META = getSettingMeta('agent.cli-snippets');
 
 const QUICK_CLI_SNIPPETS = [
   { id: 'skill', label: '打印合成版 Skill（含已启用插件）', cmd: 'warren --skill' },
@@ -87,14 +91,15 @@ export function AgentPanel() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')}>
+      <div
+        data-setting-id={SKILLS_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+      >
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">内置 Skill 与插件 Skill 自动注入</span>
-            <span className="text-xs text-muted-foreground">
-              将 Warren 核心 Skill 与当前已启用插件的 Skill 同步到外部编码 Agent
-              目录；插件启停或更新后会自动刷新已安装目录。
-            </span>
+            <span className="text-sm font-medium">{SKILLS_META.title}</span>
+            <span className="text-xs text-muted-foreground">{SKILLS_META.description}</span>
           </div>
           {hasOutdated && (
             <Button size="sm" variant="outline" disabled={refreshingAll} onClick={() => void refreshAll()}>
@@ -154,12 +159,14 @@ export function AgentPanel() {
         </div>
       </div>
 
-      <div className={cn(cardSurfaceClass, 'flex flex-col gap-2.5')}>
+      <div
+        data-setting-id={CLI_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-2.5')}
+      >
         <div className="flex flex-col gap-0.5">
-          <span className="text-sm font-medium">CLI 自发现与排查命令</span>
-          <span className="text-xs text-muted-foreground">
-            外部 Agent 在终端中直接运行即可实时拉取当前协议方法列表与 Skill 约定。
-          </span>
+          <span className="text-sm font-medium">{CLI_META.title}</span>
+          <span className="text-xs text-muted-foreground">{CLI_META.description}</span>
         </div>
         <div className="flex flex-col gap-1.5">
           {QUICK_CLI_SNIPPETS.map((item) => (

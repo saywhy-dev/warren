@@ -30,6 +30,7 @@ import type {
   WaitPredicate,
 } from '../../shared/types.ts';
 import { VIEWPORT_PRESET_SPECS } from '../../shared/viewport-presets.ts';
+import { validateNavigationUrl } from '../../shared/validation.ts';
 import { acceptDialog, dismissDialog, downloadCancel, downloadSaveAs, downloadStatus } from './actions.ts';
 import { readAxFrames } from './ax-tree.ts';
 import type { PageContext, PendingSink, VisualActionEvent } from './ctx.ts';
@@ -288,11 +289,12 @@ export class BrowserController {
   // ── 导航与视口 ──────────────────────────────────────────────────────────
 
   async navigate(url: string, opts: NavigateOptions = {}): Promise<{ url: string }> {
+    const safeUrl = validateNavigationUrl(url);
     this.assertNoDialog();
     const timeoutMs = opts.timeoutMs ?? 30_000;
     const waitUntil = opts.waitUntil ?? 'load';
-    if (opts.referer !== undefined) await this.#send('Page.navigate', { url, referrer: opts.referer });
-    else await this.#send('Page.navigate', { url });
+    if (opts.referer !== undefined) await this.#send('Page.navigate', { url: safeUrl, referrer: opts.referer });
+    else await this.#send('Page.navigate', { url: safeUrl });
     const loaded = await awaitLoad(this.page, waitUntil, timeoutMs);
     if (loaded.timedOut) {
       throw richErr(

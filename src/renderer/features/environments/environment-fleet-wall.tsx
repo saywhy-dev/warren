@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FocusEvent } from 'react';
 import { Icon } from '@/components/icons';
 import { EnvIdentityAvatar } from '@/components/identity-glyphs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { formatLocalTime } from '@/lib/format';
 import { HONEST_HIBERNATE_SUMMARY, ownerLabel, statusLabel } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
-import type { PendingDirtyHibernate } from '@/state/environment-store';
+import { environmentActions, type PendingDirtyHibernate } from '@/state/environment-store';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { redactProxyUrl, redactUrl } from '@shared/redact';
 import type {
+  AgentControlState,
   Environment,
   EnvironmentThumbnailItem,
   PageKey,
@@ -23,9 +25,23 @@ import type {
 } from '@shared/types';
 import { DirtyHibernateDialog } from './dirty-hibernate-dialog';
 
-type FleetFilter = 'all' | 'running' | 'agent' | 'inactive';
+export type FleetFilter = 'all' | 'attention' | 'agent' | 'running' | 'inactive';
 
+export interface FleetWallViewState {
+  filter: FleetFilter;
+  query: string;
+  inactiveExpanded: boolean;
+  scrollTop: number;
+  focusedEnvId: string | null;
+}
+
+type BucketKey = 'attention' | 'agent' | 'running' | 'inactive';
+type FrozenOrder = Record<BucketKey, string[]>;
+
+const FLEET_FILTERS: readonly FleetFilter[] = ['all', 'attention', 'agent', 'running', 'inactive'];
 const REFRESH_INTERVAL_MS = 8_000;
+const TRAILING_TOKEN_RE = /([-_\s#]+[A-Za-z0-9]{1,8})$/;
+const TRAILING_DIGITS_RE = /[-_\s#]*(\d{1,6})$/;
 
 interface Props {
   environments: Environment[];
@@ -38,7 +54,15 @@ interface Props {
   /** 由上层统一调用主进程预检获取 `confirmToken` 并托管脏页确认弹窗（避免双弹窗与令牌丢失）。 */
   delegateDirtyConfirm?: boolean;
   onTakeover: (id: string, options?: { expectedKey?: Partial<PageKey> }) => void;
+  /** `attention` 卡片「查看并接管」动作：若提供，则在接管成功后切回舞台目标环境。 */
+  onViewAndTakeover?: (id: string, options?: { expectedKey?: Partial<PageKey> }) => void;
   onRelease: (id: string) => void;
+  onApproveControl?: (id: string) => void;
+  onRejectControl?: (id: string) => void;
+  /** 仅结束 Agent 托管会话（不强跳 Person 页面）；省略时走 `environmentActions.finishAgentSession`。 */
+  onEndSession?: (id: string) => void;
+  initialViewState?: Partial<FleetWallViewState>;
+  onViewStateChange?: (next: FleetWallViewState) => void;
   onClose: () => void;
 }
 
@@ -51,16 +75,303 @@ interface CardTargetInfo {
   url: string;
 }
 
+interface ControlPresentation {
+  state: AgentControlState;
+  label: string;
+  detail?: string;
+  callerLabel?: string;
+  badgeVariant: 'warning' | 'info' | 'secondary' | 'success';
+}
+
+interface PriorityBuckets {
+  attention: Environment[];
+  agent: Environment[];
+  running: Environment[];
+  inactive: Environment[];
+}
+
+function isFleetFilter(value: unknown): value is FleetFilter {
+  return typeof value === 'string' && FLEET_FILTERS.includes(value as FleetFilter);
+}
+
+const graphemeSegmenter: Intl.Segmenter | null =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+function splitGraphemes(text: string): string[] {
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(text), (item) => item.segment);
+  }
+  return Array.from(text);
+}
+
+/**
+ * 首尾保留、中间省略纯函数（按字素簇切分，避免撕裂代理对与 ZWJ 复合 Emoji）。
+ * 用于超长同前缀环境名的高辨识度展示。
+ */
+export function middleEllipsis(name: string, maxHead = 10, maxTail = 6): string {
+  const graphemes = splitGraphemes(name);
+  if (maxHead < 0 || maxTail < 0) return name;
+  if (graphemes.length <= maxHead + maxTail + 1) return name;
+  const head = graphemes.slice(0, maxHead).join('');
+  const tail = maxTail === 0 ? '' : graphemes.slice(-maxTail).join('');
+  return `${head}…${tail}`;
+}
+
+/**
+ * 将名称拆成 `head + tail` 两段（恒满足 `head + tail === name`）：
+ * 窄宽下由 CSS 让 `head` 省略而 `tail` 保持 `shrink-0` 完整可见，实现响应式中间省略且不破坏完整文本语义。
+ */
+function splitNameTail(name: string, fallbackTailChars = 6): { head: string; tail: string } {
+  const graphemes = splitGraphemes(name);
+  if (graphemes.length <= fallbackTailChars + 4) {
+    return { head: name, tail: '' };
+  }
+  const match = TRAILING_TOKEN_RE.exec(name);
+  if (match && match[1]) {
+    const token = match[1];
+    const tokenGraphemes = splitGraphemes(token);
+    if (graphemes.length - tokenGraphemes.length >= 4) {
+      return {
+        head: name.slice(0, name.length - token.length),
+        tail: token,
+      };
+    }
+  }
+  return {
+    head: graphemes.slice(0, graphemes.length - fallbackTailChars).join(''),
+    tail: graphemes.slice(graphemes.length - fallbackTailChars).join(''),
+  };
+}
+
+/** 提取用于在卡头前置展示的短 ID / 尾号徽章，避免 50 个同前缀环境只靠 hover 区分。 */
+function extractEnvShortBadge(env: Environment): string {
+  const digitMatch = TRAILING_DIGITS_RE.exec(env.name.trim());
+  if (digitMatch && digitMatch[1]) {
+    return `#${digitMatch[1]}`;
+  }
+  if (env.id.length <= 10) return env.id;
+  const segments = env.id.split('-').filter(Boolean);
+  const last = segments[segments.length - 1] ?? env.id;
+  return last.length <= 8 ? last : last.slice(-6);
+}
+
+function formatDurationCompact(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 60_000) return `${Math.max(1, Math.floor(ms / 1000))} 秒`;
+  const totalMinutes = Math.floor(ms / 60_000);
+  if (totalMinutes < 60) return `${totalMinutes} 分钟`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
+}
+
+function getAttentionReasons(env: Environment): string[] {
+  const reasons: string[] = [];
+  const cs = env.controlSummary;
+  if (cs?.state === 'awaiting-approval') {
+    reasons.push(cs.callerLabel ? `等待人工批准控制权（${cs.callerLabel}）` : '等待人工批准控制权');
+  }
+  if (cs?.state === 'inactive-warning') {
+    const elapsed = formatDurationCompact(cs.inactiveMs);
+    const lastAction = cs.currentOrLastAction ? `上次动作：${cs.currentOrLastAction}` : '尚无新动作记录';
+    reasons.push(`长时间无活动${elapsed ? `（${elapsed}）` : ''} · ${lastAction}`);
+  }
+  if (env.runtime?.failureStage === 'quota') {
+    reasons.push(env.runtime.reason ? `容量受阻：${env.runtime.reason}` : '容量受阻：并发运行槽位已满');
+  } else if (env.status === 'error' || env.error || env.runtime?.phase === 'failed') {
+    reasons.push(env.error || env.runtime?.reason || '运行异常或启动失败，需排查');
+  }
+  if (env.editDirtiness === 'edited') {
+    reasons.push('存在未提交编辑（自动休眠已保护）');
+  }
+  return reasons;
+}
+
+function needsAttention(env: Environment): boolean {
+  return getAttentionReasons(env).length > 0;
+}
+
+function attentionSeverity(env: Environment): number {
+  const cs = env.controlSummary;
+  if (cs?.state === 'awaiting-approval') return 0;
+  if (env.runtime?.failureStage === 'quota' || env.status === 'error' || env.error || env.runtime?.phase === 'failed') {
+    return 1;
+  }
+  if (cs?.state === 'inactive-warning') return 2;
+  if (env.editDirtiness === 'edited') return 3;
+  return 4;
+}
+
 function isAgentOperating(env: Environment): boolean {
-  return env.status === 'running' && (env.owner === 'agent' || Boolean(env.agentSession?.active));
+  if (env.status !== 'running') return false;
+  const state = env.controlSummary?.state;
+  if (state === 'human-takeover' || state === 'idle') return false;
+  if (
+    state === 'awaiting-approval' ||
+    state === 'acting' ||
+    state === 'locked-standby' ||
+    state === 'waiting-next-step' ||
+    state === 'inactive-warning'
+  ) {
+    return true;
+  }
+  return env.owner === 'agent' || Boolean(env.agentSession?.active);
+}
+
+function isControlTierEnv(env: Environment): boolean {
+  return isAgentOperating(env) || (env.status === 'running' && env.controlSummary?.state === 'human-takeover');
+}
+
+function hasManagedControlSession(env: Environment): boolean {
+  if (env.status !== 'running') return false;
+  const state = env.controlSummary?.state;
+  return (
+    state === 'waiting-next-step' ||
+    state === 'inactive-warning' ||
+    state === 'acting' ||
+    state === 'locked-standby' ||
+    state === 'awaiting-approval' ||
+    Boolean(env.agentSession?.active)
+  );
 }
 
 function isInactive(env: Environment): boolean {
   return env.status === 'dormant' || env.status === 'stopped' || env.status === 'error';
 }
 
+function resolveControlPresentation(env: Environment): ControlPresentation {
+  const cs = env.controlSummary;
+  if (cs) {
+    switch (cs.state) {
+      case 'awaiting-approval':
+        return {
+          state: 'awaiting-approval',
+          label: '等待人工批准',
+          callerLabel: cs.callerLabel,
+          detail: cs.currentOrLastAction ? `请求动作：${cs.currentOrLastAction}` : '等待桌面端确认控制权',
+          badgeVariant: 'warning',
+        };
+      case 'inactive-warning': {
+        const elapsed = formatDurationCompact(cs.inactiveMs);
+        const lastAction = cs.currentOrLastAction ? `上次动作：${cs.currentOrLastAction}` : '尚无新动作记录';
+        return {
+          state: 'inactive-warning',
+          label: '长时间无活动',
+          callerLabel: cs.callerLabel,
+          detail: `${lastAction}${elapsed ? ` · 已 ${elapsed}` : ''}`,
+          badgeVariant: 'warning',
+        };
+      }
+      case 'acting':
+        return {
+          state: 'acting',
+          label: cs.currentOrLastAction ? `操作中 · ${cs.currentOrLastAction}` : '操作中',
+          callerLabel: cs.callerLabel,
+          detail: cs.callerLabel
+            ? `调用方：${cs.callerLabel}${cs.currentOrLastAction ? ` · 当前动作：${cs.currentOrLastAction}` : ''}`
+            : undefined,
+          badgeVariant: 'info',
+        };
+      case 'locked-standby':
+        return {
+          state: 'locked-standby',
+          label: '已锁定待命',
+          callerLabel: cs.callerLabel,
+          detail: cs.callerLabel ? `调用方：${cs.callerLabel} · 持锁无在途命令` : '持锁无在途命令',
+          badgeVariant: 'info',
+        };
+      case 'waiting-next-step':
+        return {
+          state: 'waiting-next-step',
+          label: '等待下一步',
+          callerLabel: cs.callerLabel,
+          detail: cs.currentOrLastAction
+            ? `已释放瞬时锁，保留托管 · 上次：${cs.currentOrLastAction}`
+            : '已释放瞬时锁，保留托管',
+          badgeVariant: 'secondary',
+        };
+      case 'human-takeover':
+        return {
+          state: 'human-takeover',
+          label: '人工接管中',
+          callerLabel: cs.callerLabel,
+          detail:
+            cs.canAgentRecover === 'blocked-by-takeover' ? '已由人工接管，Agent 暂停写入' : '人工接管中，可随时交还',
+          badgeVariant: 'success',
+        };
+      case 'idle':
+        return { state: 'idle', label: '空闲', badgeVariant: 'secondary' };
+    }
+  }
+
+  if (env.status === 'running' && env.agentSession?.active) {
+    if (env.agentSession.phase === 'thinking') {
+      return {
+        state: 'waiting-next-step',
+        label: '等待下一步',
+        callerLabel: env.agentSession.label,
+        detail: env.agentSession.lastAction
+          ? `已释放瞬时锁，保留托管 · 上次：${env.agentSession.lastAction}`
+          : '已释放瞬时锁，保留托管',
+        badgeVariant: 'secondary',
+      };
+    }
+    return {
+      state: 'acting',
+      label: env.agentSession.lastAction ? `操作中 · ${env.agentSession.lastAction}` : '操作中',
+      callerLabel: env.agentSession.label,
+      detail: env.agentSession.label ? `调用方：${env.agentSession.label}` : undefined,
+      badgeVariant: 'info',
+    };
+  }
+  if (env.status === 'running' && env.owner === 'agent') {
+    return {
+      state: 'locked-standby',
+      label: '已锁定待命',
+      callerLabel: env.leaseLabel,
+      detail: env.leaseLabel ? `调用方：${env.leaseLabel} · 持锁无在途命令` : undefined,
+      badgeVariant: 'info',
+    };
+  }
+  if (env.status === 'running' && env.owner === 'human') {
+    return {
+      state: 'human-takeover',
+      label: '人工接管中',
+      badgeVariant: 'success',
+    };
+  }
+  return { state: 'idle', label: '空闲', badgeVariant: 'secondary' };
+}
+
+function partitionByPriority(envs: readonly Environment[]): PriorityBuckets {
+  const buckets: PriorityBuckets = {
+    attention: [],
+    agent: [],
+    running: [],
+    inactive: [],
+  };
+  for (const env of envs) {
+    if (needsAttention(env)) {
+      buckets.attention.push(env);
+    } else if (isControlTierEnv(env)) {
+      buckets.agent.push(env);
+    } else if (env.status === 'running' || env.status === 'starting') {
+      buckets.running.push(env);
+    } else {
+      buckets.inactive.push(env);
+    }
+  }
+  buckets.attention.sort((a, b) => attentionSeverity(a) - attentionSeverity(b) || a.order - b.order);
+  return buckets;
+}
+
 function envStatusTone(env: Environment): StatusDotTone {
-  if (env.error || env.status === 'error') return 'error';
+  if (env.error || env.status === 'error' || env.runtime?.phase === 'failed') return 'error';
+  if (env.controlSummary?.state === 'awaiting-approval' || env.controlSummary?.state === 'inactive-warning') {
+    return 'warning';
+  }
   if (isAgentOperating(env)) return 'info';
   if (env.status === 'running') return 'success';
   if (env.status === 'dormant' || env.status === 'starting') return 'warning';
@@ -92,7 +403,7 @@ function absentLabel(reason?: TargetAbsentReason): string {
 
 /**
  * 解析巡检卡片的唯一权威目标（图、文、徽章、进入/接管同源）：
- * - 在「AI 活跃」筛选下强锁定 `agent` Space，绝不回退读取 `person` 或顶层 `env.title/currentUrl`；
+ * - 在「Agent 任务」筛选下强锁定 `agent` Space，绝不回退读取 `person` 或顶层 `env.title/currentUrl`；
  * - 其他视图下绑定 `env.activeSpaceId`，仅在无 `spaces` 结构（停机/休眠/旧夹具）时读顶层标题与 URL。
  */
 function resolveCardTarget(env: Environment, filter: FleetFilter): CardTargetInfo {
@@ -152,12 +463,12 @@ function resolveCardTarget(env: Environment, filter: FleetFilter): CardTargetInf
   };
 }
 
-function formatSafeCardDisplay(target: CardTargetInfo, isRunning: boolean): { text: string; title: string } {
+function formatSafeCardDisplay(target: CardTargetInfo): { text: string; title: string } {
   if (target.space === 'agent' && target.absentReason) {
     const msg = absentLabel(target.absentReason);
     return { text: msg, title: msg };
   }
-  const safeUrl = target.url ? redactUrl(target.url) : isRunning ? '未打开页面' : '未打开页面';
+  const safeUrl = target.url ? redactUrl(target.url) : '未打开页面';
   const text = target.title ? `${target.title} · ${safeUrl}` : safeUrl;
   return { text, title: text };
 }
@@ -172,13 +483,59 @@ function countDirtyTabs(env: Environment): number {
   return dirtyCount > 0 ? dirtyCount : 1;
 }
 
+function MiddleEllipsisName({ name, onClick, className }: { name: string; onClick: () => void; className?: string }) {
+  const { head, tail } = splitNameTail(name);
+  return (
+    <button
+      type="button"
+      data-slot="fleet-card-name"
+      title={name}
+      data-middle-ellipsis={middleEllipsis(name)}
+      onClick={onClick}
+      className={cn(
+        'flex min-w-0 flex-1 cursor-pointer items-baseline truncate text-left text-[13px] font-medium text-foreground outline-none hover:underline focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+        className,
+      )}
+    >
+      <span className="min-w-0 truncate">{head}</span>
+      {tail && <span className="shrink-0 whitespace-pre">{tail}</span>}
+    </button>
+  );
+}
+
 /**
  * 实时巡检墙（⌘E）：
- * - 仅复用主进程 `captureThumbnails`（`wc.capturePage(undefined, { stayHidden: true })`）按需抓拍；
- * - 「AI 活跃」视图强绑定 `purpose: 'agent-task'` 与 `expectedSpace: 'agent'`，图/文/进入/接管四同源，绝不拿 Person 页顶替；
- * - 追踪每张卡片的缩略图新鲜度：目标 `PageKey` 变化立即清旧图，同键连续失败提示过期与重试；
- * - 卸载时立即清理定时器并置取消标志，所有 URL 与代理展示均复用 `redactUrl` 脱敏凭据。
+ * - 按四级任务紧急度分层：需人工处理 → Agent 任务与控制态 → 运行中空闲 → 已休眠与已停止紧凑列表行；
+ * - 使用产品库 `RadioGroup` 承载互斥筛选与唯一汇总统计，支持方向键循环漫游、温和 `aria-live` 播报与焦点守护；
+ * - 「Agent 任务」视图强绑定 `purpose: 'agent-task'` 与 `expectedSpace: 'agent'`，图/文/进入/接管四同源，绝不拿 Person 页顶替。
  */
+function applyFrozenOrder(buckets: PriorityBuckets, frozen: FrozenOrder): PriorityBuckets {
+  const envMap = new Map<string, Environment>();
+  const placed = new Set<string>();
+  for (const key of ['attention', 'agent', 'running', 'inactive'] as const) {
+    for (const env of buckets[key]) envMap.set(env.id, env);
+  }
+  const result: PriorityBuckets = { attention: [], agent: [], running: [], inactive: [] };
+  for (const key of ['attention', 'agent', 'running', 'inactive'] as const) {
+    for (const id of frozen[key]) {
+      const env = envMap.get(id);
+      if (env && !placed.has(id)) {
+        result[key].push(env);
+        placed.add(id);
+      }
+    }
+  }
+  for (const key of ['attention', 'agent', 'running', 'inactive'] as const) {
+    for (const env of buckets[key]) {
+      if (!placed.has(env.id)) {
+        result[key].push(env);
+        placed.add(env.id);
+      }
+    }
+  }
+  return result;
+}
+
 export function EnvironmentFleetWall({
   environments,
   selected,
@@ -189,19 +546,162 @@ export function EnvironmentFleetWall({
   onHibernate,
   delegateDirtyConfirm = false,
   onTakeover,
+  onViewAndTakeover,
   onRelease,
+  onApproveControl,
+  onRejectControl,
+  onEndSession,
+  initialViewState,
+  onViewStateChange,
   onClose,
 }: Props) {
   const { settings } = usePluginState();
-  const [filter, setFilter] = useState<FleetFilter>('all');
-  const [query, setQuery] = useState('');
+  const filterIdPrefix = useId();
+  const [filter, setFilterState] = useState<FleetFilter>(() =>
+    isFleetFilter(initialViewState?.filter) ? initialViewState.filter : 'all',
+  );
+  const [query, setQueryState] = useState<string>(() => initialViewState?.query ?? '');
+  const [inactiveExpanded, setInactiveExpandedState] = useState<boolean>(
+    () => initialViewState?.inactiveExpanded ?? true,
+  );
+  const [frozenOrder, setFrozenOrder] = useState<FrozenOrder | null>(null);
   const [thumbnails, setThumbnails] = useState<Record<string, EnvironmentThumbnailItem>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [dirtyTarget, setDirtyTarget] = useState<PendingDirtyHibernate | null>(null);
   const [dirtyBusy, setDirtyBusy] = useState(false);
+
+  const rootRef = useRef<HTMLElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const focusedEnvIdRef = useRef<string | null>(initialViewState?.focusedEnvId ?? null);
+  const hoveredEnvIdRef = useRef<string | null>(null);
+  const focusedCardEnvIdRef = useRef<string | null>(null);
+  const frozenOrderRef = useRef<FrozenOrder | null>(null);
+  const currentBucketsRef = useRef<PriorityBuckets>({ attention: [], agent: [], running: [], inactive: [] });
+  const prevVisibleIdsRef = useRef<string[]>([]);
+  const dirtyTriggerRef = useRef<HTMLElement | null>(null);
+  const onViewStateChangeRef = useRef(onViewStateChange);
+  useEffect(() => {
+    onViewStateChangeRef.current = onViewStateChange;
+  }, [onViewStateChange]);
+  const viewStateRef = useRef<FleetWallViewState>({
+    filter: isFleetFilter(initialViewState?.filter) ? initialViewState.filter : 'all',
+    query: initialViewState?.query ?? '',
+    inactiveExpanded: initialViewState?.inactiveExpanded ?? true,
+    scrollTop: initialViewState?.scrollTop ?? 0,
+    focusedEnvId: initialViewState?.focusedEnvId ?? null,
+  });
+  const emitViewState = useCallback((patch: Partial<FleetWallViewState>) => {
+    const next: FleetWallViewState = { ...viewStateRef.current, ...patch };
+    viewStateRef.current = next;
+    onViewStateChangeRef.current?.(next);
+  }, []);
+  const clearOrderLock = useCallback(() => {
+    if (frozenOrderRef.current !== null) {
+      frozenOrderRef.current = null;
+      setFrozenOrder(null);
+    }
+  }, []);
+  const lockOrderIfNeeded = useCallback(() => {
+    if (frozenOrderRef.current !== null) return;
+    const snap = currentBucketsRef.current;
+    const next: FrozenOrder = {
+      attention: snap.attention.map((env) => env.id),
+      agent: snap.agent.map((env) => env.id),
+      running: snap.running.map((env) => env.id),
+      inactive: snap.inactive.map((env) => env.id),
+    };
+    frozenOrderRef.current = next;
+    setFrozenOrder(next);
+  }, []);
+  const unlockOrderIfIdle = useCallback(() => {
+    if (hoveredEnvIdRef.current === null && focusedCardEnvIdRef.current === null) {
+      clearOrderLock();
+    }
+  }, [clearOrderLock]);
+  const setFilter = useCallback(
+    (next: FleetFilter) => {
+      clearOrderLock();
+      setFilterState(next);
+      emitViewState({ filter: next });
+    },
+    [clearOrderLock, emitViewState],
+  );
+  const setQuery = useCallback(
+    (next: string) => {
+      clearOrderLock();
+      setQueryState(next);
+      emitViewState({ query: next });
+    },
+    [clearOrderLock, emitViewState],
+  );
+  const setInactiveExpanded = useCallback(
+    (updater: boolean | ((prev: boolean) => boolean)) => {
+      setInactiveExpandedState((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        emitViewState({ inactiveExpanded: next });
+        return next;
+      });
+    },
+    [emitViewState],
+  );
+  const handleCardPointerEnter = useCallback(
+    (envId: string) => {
+      hoveredEnvIdRef.current = envId;
+      lockOrderIfNeeded();
+    },
+    [lockOrderIfNeeded],
+  );
+  const handleCardPointerLeave = useCallback(
+    (envId: string) => {
+      if (hoveredEnvIdRef.current === envId) {
+        hoveredEnvIdRef.current = null;
+        unlockOrderIfIdle();
+      }
+    },
+    [unlockOrderIfIdle],
+  );
+  const handleCardFocusCapture = useCallback(
+    (envId: string) => {
+      focusedEnvIdRef.current = envId;
+      focusedCardEnvIdRef.current = envId;
+      emitViewState({ focusedEnvId: envId });
+      lockOrderIfNeeded();
+    },
+    [emitViewState, lockOrderIfNeeded],
+  );
+  const handleCardBlurCapture = useCallback(
+    (envId: string, event: FocusEvent<HTMLElement>) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+      if (focusedCardEnvIdRef.current === envId) {
+        focusedCardEnvIdRef.current = null;
+        unlockOrderIfIdle();
+      }
+    },
+    [unlockOrderIfIdle],
+  );
+  const handleApproveControl = useCallback(
+    (envId: string) => {
+      if (onApproveControl) {
+        onApproveControl(envId);
+        return;
+      }
+      void environmentActions.approveAgentControl(envId);
+    },
+    [onApproveControl],
+  );
+  const handleRejectControl = useCallback(
+    (envId: string) => {
+      if (onRejectControl) {
+        onRejectControl(envId);
+        return;
+      }
+      void environmentActions.rejectAgentControl(envId);
+    },
+    [onRejectControl],
+  );
 
   const effectivePinnedSet = useMemo(
     () => new Set(pinnedEnvIds ?? settings.pinnedEnvIds ?? []),
@@ -219,8 +719,20 @@ export function EnvironmentFleetWall({
     [onTogglePin],
   );
 
+  const handleEndSession = useCallback(
+    (envId: string) => {
+      if (onEndSession) {
+        onEndSession(envId);
+        return;
+      }
+      void environmentActions.finishAgentSession(envId);
+    },
+    [onEndSession],
+  );
+
   const handleHibernateClick = useCallback(
-    (env: Environment) => {
+    (env: Environment, triggerEl?: HTMLElement | null) => {
+      dirtyTriggerRef.current = triggerEl ?? null;
       if (!delegateDirtyConfirm && (env.editDirtiness === 'edited' || env.editDirtiness === 'unknown')) {
         setDirtyTarget({
           envId: env.id,
@@ -236,6 +748,7 @@ export function EnvironmentFleetWall({
   );
 
   const runningEnvs = useMemo(() => environments.filter((env) => env.status === 'running'), [environments]);
+  const attentionCount = useMemo(() => environments.filter(needsAttention).length, [environments]);
   const agentActiveCount = useMemo(() => environments.filter(isAgentOperating).length, [environments]);
   const inactiveCount = useMemo(() => environments.filter(isInactive).length, [environments]);
 
@@ -393,7 +906,6 @@ export function EnvironmentFleetWall({
             const expectedSig = allowedKeys.get(key) ?? '';
             const itemSig = itemPageKeySig(item);
             if (itemSig && expectedSig && itemSig !== expectedSig) {
-              // 抓图返回时目标已换代：立即丢弃旧图，绝不串页显示
               delete next[key];
               continue;
             }
@@ -416,7 +928,6 @@ export function EnvironmentFleetWall({
                 stale: true,
               };
             } else if (item.error && existing?.dataUrl && samePage) {
-              // 同 PageKey 瞬态失败保留上次成功图，但立即打上过期提示并累计连续失败次数
               next[key] = {
                 ...existing,
                 error: item.error,
@@ -561,6 +1072,7 @@ export function EnvironmentFleetWall({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return environments.filter((env) => {
+      if (filter === 'attention' && !needsAttention(env)) return false;
       if (filter === 'running' && env.status !== 'running') return false;
       if (filter === 'agent' && !isAgentOperating(env)) return false;
       if (filter === 'inactive' && !isInactive(env)) return false;
@@ -574,36 +1086,633 @@ export function EnvironmentFleetWall({
     });
   }, [environments, filter, query]);
 
+  const rawBuckets = useMemo(() => partitionByPriority(filtered), [filtered]);
+  const buckets = useMemo(
+    () => (frozenOrder ? applyFrozenOrder(rawBuckets, frozenOrder) : rawBuckets),
+    [rawBuckets, frozenOrder],
+  );
+  useEffect(() => {
+    currentBucketsRef.current = buckets;
+  }, [buckets]);
+  const hasSearchInInactive = Boolean(query.trim()) && buckets.inactive.length > 0;
+  const showInactiveRows = filter === 'inactive' || hasSearchInInactive || inactiveExpanded;
+
+  const visibleEnvIds = useMemo(
+    () => [
+      ...buckets.attention.map((e) => e.id),
+      ...buckets.agent.map((e) => e.id),
+      ...buckets.running.map((e) => e.id),
+      ...(showInactiveRows ? buckets.inactive.map((e) => e.id) : []),
+    ],
+    [buckets, showInactiveRows],
+  );
+
+  // 挂载时恢复上次滚动偏移与焦点锚点（往返巡检墙 ↔ 舞台不丢定位）
+  const restoredOnceRef = useRef(false);
+  useEffect(() => {
+    if (restoredOnceRef.current) return;
+    restoredOnceRef.current = true;
+    const initialScrollTop = initialViewState?.scrollTop ?? 0;
+    if (initialScrollTop > 0 && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = initialScrollTop;
+    }
+    const initialFocusId = initialViewState?.focusedEnvId;
+    if (initialFocusId) {
+      const preview = rootRef.current?.querySelector<HTMLElement>(
+        `[data-slot="fleet-card"][data-env-id="${CSS.escape(initialFocusId)}"] [data-slot="fleet-card-preview"]`,
+      );
+      if (preview) {
+        focusedEnvIdRef.current = initialFocusId;
+        preview.focus({ preventScroll: true });
+      }
+    }
+  }, [initialViewState]);
+
+  // 若正悬停或聚焦的卡片已被移除，及时解除防跳位锁，避免永久冻结
+  useEffect(() => {
+    if (hoveredEnvIdRef.current && !visibleEnvIds.includes(hoveredEnvIdRef.current)) {
+      hoveredEnvIdRef.current = null;
+    }
+    if (focusedCardEnvIdRef.current && !visibleEnvIds.includes(focusedCardEnvIdRef.current)) {
+      focusedCardEnvIdRef.current = null;
+    }
+    if (hoveredEnvIdRef.current === null && focusedCardEnvIdRef.current === null && frozenOrderRef.current !== null) {
+      frozenOrderRef.current = null;
+      setFrozenOrder(null);
+    }
+  }, [visibleEnvIds]);
+
   const filterChips: ReadonlyArray<{ id: FleetFilter; label: string; count: number }> = [
     { id: 'all', label: '全部', count: environments.length },
+    { id: 'attention', label: '需人工处理', count: attentionCount },
+    { id: 'agent', label: 'Agent 任务', count: agentActiveCount },
     { id: 'running', label: '运行中', count: runningEnvs.length },
-    { id: 'agent', label: 'AI 活跃', count: agentActiveCount },
     { id: 'inactive', label: '休眠与停机', count: inactiveCount },
   ];
 
+  // 温和读屏播报：仅随筛选类别、搜索词与匹配总数变动，定时缩略图轮询绝不触发复读
+  const activeChipLabel = filterChips.find((chip) => chip.id === filter)?.label ?? '全部';
+  const trimmedQuery = query.trim();
+  const liveAnnouncement = trimmedQuery
+    ? `${activeChipLabel}（搜索“${trimmedQuery}”）：共 ${filtered.length} 个环境`
+    : `${activeChipLabel}：共 ${filtered.length} 个环境`;
+
+  const focusFilterChip = useCallback(
+    (targetFilter: FleetFilter = filter) => {
+      const chip = rootRef.current?.querySelector<HTMLElement>(`[data-slot="fleet-filter-${targetFilter}"]`);
+      chip?.focus();
+    },
+    [filter],
+  );
+
+  const restoreFocusAfterDialog = useCallback(() => {
+    window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      const trigger = dirtyTriggerRef.current;
+      dirtyTriggerRef.current = null;
+      if (trigger && trigger.isConnected && !trigger.hasAttribute('disabled')) {
+        trigger.focus();
+        return;
+      }
+      const focusedId = focusedEnvIdRef.current;
+      if (focusedId) {
+        const preview = rootRef.current?.querySelector<HTMLElement>(
+          `[data-slot="fleet-card"][data-env-id="${CSS.escape(focusedId)}"] [data-slot="fleet-card-preview"]`,
+        );
+        if (preview) {
+          preview.focus();
+          return;
+        }
+      }
+      focusFilterChip();
+    }, 0);
+  }, [focusFilterChip]);
+
+  // 焦点守护：当已聚焦的卡片因状态改变/删除离开当前列表导致焦点掉到 document.body 时，迁移到相邻卡片或当前筛选单选项
+  useEffect(() => {
+    const prevIds = prevVisibleIdsRef.current;
+    prevVisibleIdsRef.current = visibleEnvIds;
+    if (dirtyTarget) return;
+    const focusedId = focusedEnvIdRef.current;
+    if (!focusedId || visibleEnvIds.includes(focusedId)) return;
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl !== document.body && activeEl !== document.documentElement) return;
+
+    const prevIndex = prevIds.indexOf(focusedId);
+    const nextId =
+      visibleEnvIds.length > 0 ? visibleEnvIds[Math.min(Math.max(prevIndex, 0), visibleEnvIds.length - 1)] : undefined;
+    if (nextId) {
+      const nextEl = rootRef.current?.querySelector<HTMLElement>(
+        `[data-slot="fleet-card"][data-env-id="${CSS.escape(nextId)}"] [data-slot="fleet-card-preview"]`,
+      );
+      if (nextEl) {
+        focusedEnvIdRef.current = nextId;
+        emitViewState({ focusedEnvId: nextId });
+        nextEl.focus();
+        return;
+      }
+    }
+    focusedEnvIdRef.current = null;
+    emitViewState({ focusedEnvId: null });
+    focusFilterChip();
+  }, [visibleEnvIds, dirtyTarget, focusFilterChip, emitViewState]);
+
+  const renderPreviewCard = (env: Environment, tier: 'attention' | 'agent' | 'running') => {
+    const running = env.status === 'running';
+    const agentActive = isAgentOperating(env);
+    const managedSession = hasManagedControlSession(env);
+    const humanTakenOver = running && (env.owner === 'human' || env.controlSummary?.state === 'human-takeover');
+    const cardTarget = resolveCardTarget(env, filter);
+    const control = resolveControlPresentation(env);
+    const attentionReasons = tier === 'attention' ? getAttentionReasons(env) : [];
+    const hasSevereError =
+      env.status === 'error' ||
+      Boolean(env.error) ||
+      env.runtime?.phase === 'failed' ||
+      env.runtime?.failureStage === 'quota';
+    const rawThumb = thumbnails[thumbCacheKey(env.id, cardTarget.space)];
+    const thumbMatchesKey = (() => {
+      if (!rawThumb || cardTarget.absentReason) return false;
+      const sig = itemPageKeySig(rawThumb);
+      return !sig || !cardTarget.keySig || sig === cardTarget.keySig;
+    })();
+    const thumb = thumbMatchesKey ? rawThumb : undefined;
+    const isSelected = env.id === selected;
+    const isPinned = env.isPinned ?? effectivePinnedSet.has(env.id);
+    const safeDisplay = formatSafeCardDisplay(cardTarget);
+    const safeProxy = redactProxyUrl(env.proxy) || '直连';
+    const staleCount = thumb?.consecutiveFailures ?? 0;
+    const showStaleBanner = Boolean(running && thumb?.stale && thumb?.dataUrl);
+    const showAgentTakeover = Boolean(
+      running && agentActive && cardTarget.space === 'agent' && !cardTarget.absentReason && cardTarget.tab,
+    );
+    const takeoverExpectedKey: Partial<PageKey> | undefined =
+      thumb?.actualKey ??
+      (cardTarget.tab
+        ? {
+            envId: env.id,
+            spaceId: 'agent',
+            tabId: cardTarget.tab.id,
+            documentVersion: cardTarget.tab.documentVersion ?? 1,
+          }
+        : undefined);
+    const showViewAgentShortcut = Boolean(running && agentActive && cardTarget.space === 'person');
+    const capturedClock = thumb?.capturedAt ? formatLocalTime(thumb.capturedAt) : '';
+    const shortBadge = extractEnvShortBadge(env);
+    const showControlBadge = tier !== 'running' || control.state !== 'idle';
+    const statusChipText = showControlBadge ? control.label : (statusLabel[env.status] ?? env.status);
+
+    return (
+      <article
+        key={env.id}
+        data-slot="fleet-card"
+        data-env-id={env.id}
+        data-tier={tier}
+        data-density={tier === 'attention' ? 'attention' : 'preview'}
+        data-target-space={cardTarget.space}
+        data-target-tab-id={cardTarget.tab?.id ?? ''}
+        data-control-state={control.state}
+        data-selected={isSelected ? 'true' : undefined}
+        onPointerEnter={() => handleCardPointerEnter(env.id)}
+        onPointerLeave={() => handleCardPointerLeave(env.id)}
+        onFocusCapture={() => handleCardFocusCapture(env.id)}
+        onBlurCapture={(event) => handleCardBlurCapture(env.id, event)}
+        className={cn(
+          'flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-sheet',
+          tier === 'attention' && (hasSevereError ? 'border-danger/45' : 'border-warning/45'),
+          isSelected
+            ? 'border-surface-selected-border ring-1 ring-surface-selected-border'
+            : tier !== 'attention' && 'border-border',
+        )}
+      >
+        {running ? (
+          <button
+            type="button"
+            data-slot="fleet-card-preview"
+            aria-label={`进入环境 ${env.name}（${spaceDisplayName(cardTarget.space)}）`}
+            onClick={() => void handleOpenCardTarget(env, cardTarget)}
+            className="group relative aspect-[16/10] w-full cursor-pointer overflow-hidden border-b border-border bg-surface-recessed text-left outline-none focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-focus)]"
+          >
+            {thumb?.dataUrl ? (
+              <img
+                src={thumb.dataUrl}
+                alt={`${env.name} ${spaceDisplayName(cardTarget.space)}预览`}
+                className="h-full w-full object-cover object-top"
+              />
+            ) : (
+              <div
+                data-slot={cardTarget.space === 'agent' && cardTarget.absentReason ? 'fleet-agent-empty' : undefined}
+                className="flex h-full w-full flex-col items-center justify-center gap-2 px-3 text-center"
+              >
+                <EnvIdentityAvatar
+                  envId={env.id}
+                  name={env.name}
+                  status={env.status}
+                  hasError={Boolean(env.error)}
+                  size="md"
+                />
+                <span className="max-w-full text-xs leading-snug text-muted-foreground">
+                  {cardTarget.space === 'agent' && cardTarget.absentReason
+                    ? absentLabel(cardTarget.absentReason)
+                    : thumb?.error
+                      ? '暂未捕获到画面'
+                      : '等待实时画面…'}
+                </span>
+              </div>
+            )}
+
+            <div
+              data-slot="fleet-control-state"
+              data-control-state={control.state}
+              className="pointer-events-none absolute top-2 left-2 flex max-w-[60%] items-center gap-1.5 truncate rounded-full border border-border bg-sheet/90 px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium text-foreground backdrop-blur-sm"
+            >
+              <StatusDot tone={envStatusTone(env)} className={cn(control.state === 'acting' && 'animate-pulse')} />
+              <span className="truncate">{statusChipText}</span>
+            </div>
+
+            <div
+              data-slot="fleet-card-space"
+              className={cn(
+                'pointer-events-none absolute top-2 right-2 rounded-full border px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium backdrop-blur-sm',
+                cardTarget.space === 'agent'
+                  ? agentActive
+                    ? 'border-accent-seed/40 bg-accent-soft/90 text-accent-text'
+                    : 'border-border bg-sheet/90 text-foreground'
+                  : humanTakenOver
+                    ? 'border-success/40 bg-success-soft/90 text-success-text'
+                    : 'border-border bg-sheet/90 text-foreground',
+              )}
+            >
+              {spaceDisplayName(cardTarget.space)}
+              {cardTarget.space === 'agent' && agentActive
+                ? ` · ${control.callerLabel || env.agentSession?.label || env.leaseLabel || ownerLabel.agent}`
+                : ''}
+            </div>
+
+            {showStaleBanner && (
+              <div
+                data-slot="fleet-card-stale"
+                data-consecutive-failures={staleCount}
+                className="pointer-events-none absolute right-2 bottom-2 left-2 truncate rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft/95 px-2 py-0.5 text-[length:var(--font-size-micro)] text-warning-text backdrop-blur-sm"
+              >
+                {staleCount >= 2
+                  ? `画面未更新 · 上次采集于 ${capturedClock || '--:--:--'}`
+                  : `画面可能过期 · ${capturedClock || '--:--:--'}`}
+              </div>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-slot="fleet-card-preview"
+            aria-label={`进入排障环境 ${env.name}`}
+            onClick={() => void handleOpenCardTarget(env, cardTarget)}
+            className={cn(
+              'flex w-full cursor-pointer items-center justify-between gap-2 border-b px-3 py-2 text-left outline-none focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-focus)]',
+              hasSevereError ? 'border-danger/30 bg-danger-soft/50' : 'border-warning/30 bg-warning-soft/50',
+            )}
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
+              <StatusDot tone={envStatusTone(env)} />
+              <span>{statusLabel[env.status] ?? env.status}</span>
+            </span>
+            <span className="shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground">
+              {env.runtime?.since ? formatLocalTime(env.runtime.since) : formatLocalTime(env.updatedAt)}
+            </span>
+          </button>
+        )}
+
+        <div className="flex min-w-0 flex-1 flex-col gap-2 p-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Badge
+              variant={tier === 'attention' ? (hasSevereError ? 'destructive' : 'warning') : 'secondary'}
+              data-slot="fleet-card-short-id"
+              className="h-[20px] shrink-0 px-1.5 font-mono text-[length:var(--font-size-micro)] tabular-nums"
+            >
+              {shortBadge}
+            </Badge>
+            <EnvIdentityAvatar
+              envId={env.id}
+              name={env.name}
+              status={env.status}
+              hasError={Boolean(env.error)}
+              size="sm"
+            />
+            <MiddleEllipsisName name={env.name} onClick={() => void handleOpenCardTarget(env, cardTarget)} />
+            {isPinned && (
+              <Badge
+                variant="secondary"
+                data-slot="fleet-card-pinned"
+                className="shrink-0 gap-1 text-[length:var(--font-size-micro)]"
+              >
+                <Icon name="Lock" className="size-3" />
+                已固定
+              </Badge>
+            )}
+            <span
+              data-slot="fleet-card-proxy"
+              title={safeProxy}
+              className="max-w-[36%] min-w-0 shrink truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
+            >
+              {safeProxy}
+            </span>
+          </div>
+
+          {attentionReasons.length > 0 && (
+            <div
+              data-slot="fleet-attention-reason"
+              className={cn(
+                'flex items-start gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1.5 text-xs leading-snug',
+                hasSevereError
+                  ? 'border-danger/35 bg-danger-soft text-danger-text'
+                  : 'border-warning/35 bg-warning-soft text-warning-text',
+              )}
+            >
+              <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                {attentionReasons.map((reason) => (
+                  <p key={reason} className="break-words">
+                    {reason}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {showControlBadge && tier !== 'attention' && control.detail && (
+            <p
+              data-slot="fleet-control-detail"
+              className="min-w-0 truncate text-[11px] leading-4 text-muted-foreground"
+              title={control.detail}
+            >
+              {control.detail}
+            </p>
+          )}
+
+          <p
+            data-slot="fleet-card-url"
+            className="min-w-0 truncate font-mono text-[length:var(--font-size-micro)] text-subtle-foreground"
+            title={safeDisplay.title}
+          >
+            {safeDisplay.text}
+          </p>
+
+          <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1">
+              {running ? (
+                <>
+                  {control.state === 'awaiting-approval' && (
+                    <>
+                      <Button
+                        size="xs"
+                        variant="default"
+                        data-slot="fleet-approve-control-button"
+                        onClick={() => handleApproveControl(env.id)}
+                      >
+                        <Icon name="Check" className="size-3" />
+                        批准接管
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        data-slot="fleet-reject-control-button"
+                        onClick={() => handleRejectControl(env.id)}
+                      >
+                        <Icon name="X" className="size-3" />
+                        拒绝
+                      </Button>
+                    </>
+                  )}
+                  {showAgentTakeover && (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      data-slot="fleet-takeover-button"
+                      onClick={() => {
+                        const options = takeoverExpectedKey ? { expectedKey: takeoverExpectedKey } : undefined;
+                        if (tier === 'attention' && onViewAndTakeover) {
+                          onViewAndTakeover(env.id, options);
+                        } else {
+                          onTakeover(env.id, options);
+                        }
+                      }}
+                    >
+                      <Icon name="Grab" className="size-3" />
+                      {tier === 'attention' ? '查看并接管' : '由我接管'}
+                    </Button>
+                  )}
+                  {showViewAgentShortcut && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-slot="fleet-view-agent-button"
+                      onClick={() => setFilter('agent')}
+                    >
+                      查看 Agent 页
+                    </Button>
+                  )}
+                  {managedSession && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-slot="fleet-end-session-button"
+                      title="仅结束本次 Agent 托管会话，不切换当前浏览空间"
+                      onClick={() => handleEndSession(env.id)}
+                    >
+                      <Icon name="Stop" className="size-3" />
+                      仅结束托管
+                    </Button>
+                  )}
+                  {humanTakenOver && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-slot="fleet-release-button"
+                      onClick={() => onRelease(env.id)}
+                    >
+                      <Icon name="Release" className="size-3" />
+                      交还给 Agent
+                    </Button>
+                  )}
+                  {staleCount >= 2 && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-slot="fleet-card-retry"
+                      onClick={() => handleRetryCard(env, cardTarget)}
+                    >
+                      重试
+                    </Button>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    data-slot="fleet-hibernate-button"
+                    disabled={agentActive}
+                    title={
+                      agentActive ? '请先「仅结束托管」或「由我接管」后再休眠' : `休眠：${HONEST_HIBERNATE_SUMMARY}`
+                    }
+                    onClick={(event) => handleHibernateClick(env, event.currentTarget)}
+                  >
+                    休眠
+                  </Button>
+                </>
+              ) : (
+                <Button size="xs" variant="outline" data-slot="fleet-start-button" onClick={() => onStart(env.id)}>
+                  <Icon name="Play" className="size-3" />
+                  {env.status === 'dormant' ? '唤醒' : env.status === 'error' ? '重试启动' : '启动'}
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant={isPinned ? 'secondary' : 'ghost'}
+                data-slot="fleet-pin-button"
+                aria-pressed={isPinned}
+                title={isPinned ? '取消固定（允许自动休眠与 LRU 回收）' : '固定环境（免自动休眠与 LRU 回收）'}
+                onClick={() => handleTogglePin(env, isPinned)}
+              >
+                <Icon name="Lock" className="size-3" />
+                {isPinned ? '已固定' : '固定'}
+              </Button>
+            </div>
+            <Button size="xs" variant="ghost" onClick={() => void handleOpenCardTarget(env, cardTarget)}>
+              {!running && tier === 'attention' ? '进入排障' : '进入'}
+            </Button>
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const renderCompactInactiveRow = (env: Environment) => {
+    const cardTarget = resolveCardTarget(env, filter);
+    const isSelected = env.id === selected;
+    const isPinned = env.isPinned ?? effectivePinnedSet.has(env.id);
+    const safeProxy = redactProxyUrl(env.proxy) || '直连';
+    const safeDisplay = formatSafeCardDisplay(cardTarget);
+    const shortBadge = extractEnvShortBadge(env);
+    const dormant = env.status === 'dormant';
+    const tabCount =
+      env.spaces.length > 0 ? env.spaces.reduce((acc, space) => acc + space.tabs.length, 0) : (env.tabs?.length ?? 0);
+
+    return (
+      <article
+        key={env.id}
+        data-slot="fleet-card"
+        data-env-id={env.id}
+        data-tier="inactive"
+        data-density="compact"
+        data-target-space={cardTarget.space}
+        data-target-tab-id={cardTarget.tab?.id ?? ''}
+        data-selected={isSelected ? 'true' : undefined}
+        onPointerEnter={() => handleCardPointerEnter(env.id)}
+        onPointerLeave={() => handleCardPointerLeave(env.id)}
+        onFocusCapture={() => handleCardFocusCapture(env.id)}
+        onBlurCapture={(event) => handleCardBlurCapture(env.id, event)}
+        className={cn(
+          'flex min-w-0 flex-wrap items-center gap-2 overflow-hidden rounded-[var(--radius-md)] border bg-sheet px-2.5 py-2 sm:flex-nowrap',
+          isSelected ? 'border-surface-selected-border ring-1 ring-surface-selected-border' : 'border-border',
+        )}
+      >
+        <button
+          type="button"
+          data-slot="fleet-card-preview"
+          aria-label={`进入环境 ${env.name}（${statusLabel[env.status] ?? env.status}）`}
+          onClick={() => void handleOpenCardTarget(env, cardTarget)}
+          className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--control-radius)] outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]"
+        >
+          <EnvIdentityAvatar
+            envId={env.id}
+            name={env.name}
+            status={env.status}
+            hasError={Boolean(env.error)}
+            size="sm"
+          />
+          <Badge
+            variant="secondary"
+            data-slot="fleet-card-short-id"
+            className="h-[20px] shrink-0 px-1.5 font-mono text-[length:var(--font-size-micro)] tabular-nums"
+          >
+            {shortBadge}
+          </Badge>
+        </button>
+
+        <MiddleEllipsisName name={env.name} onClick={() => void handleOpenCardTarget(env, cardTarget)} />
+
+        <span
+          title={dormant ? HONEST_HIBERNATE_SUMMARY : undefined}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface-recessed px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium text-muted-foreground"
+        >
+          <StatusDot tone={envStatusTone(env)} />
+          <span>
+            {statusLabel[env.status] ?? env.status}
+            {dormant && tabCount > 0 ? ` · ${tabCount} 页` : ''}
+          </span>
+        </span>
+
+        {isPinned && (
+          <Badge
+            variant="secondary"
+            data-slot="fleet-card-pinned"
+            className="shrink-0 gap-1 text-[length:var(--font-size-micro)]"
+          >
+            <Icon name="Lock" className="size-3" />
+            已固定
+          </Badge>
+        )}
+
+        <span
+          data-slot="fleet-card-proxy"
+          title={safeProxy}
+          className="max-w-[140px] min-w-0 shrink truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
+        >
+          {safeProxy}
+        </span>
+
+        <span
+          data-slot="fleet-card-url"
+          title={safeDisplay.title}
+          className="hidden max-w-[180px] min-w-0 shrink truncate font-mono text-[length:var(--font-size-micro)] text-subtle-foreground lg:inline"
+        >
+          {safeDisplay.text}
+        </span>
+
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Button size="xs" variant="outline" data-slot="fleet-start-button" onClick={() => onStart(env.id)}>
+            <Icon name="Play" className="size-3" />
+            {dormant ? '唤醒' : '启动'}
+          </Button>
+          <Button
+            size="xs"
+            variant={isPinned ? 'secondary' : 'ghost'}
+            data-slot="fleet-pin-button"
+            aria-pressed={isPinned}
+            title={isPinned ? '取消固定（允许自动休眠与 LRU 回收）' : '固定环境（免自动休眠与 LRU 回收）'}
+            onClick={() => handleTogglePin(env, isPinned)}
+          >
+            <Icon name="Lock" className="size-3" />
+            {isPinned ? '已固定' : '固定'}
+          </Button>
+          <Button size="xs" variant="ghost" onClick={() => void handleOpenCardTarget(env, cardTarget)}>
+            进入
+          </Button>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <section
+      ref={rootRef}
       data-slot="fleet-wall"
+      data-order-locked={frozenOrder ? 'true' : undefined}
       aria-label="实时巡检墙"
       className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas"
     >
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <Icon name="Desktop" className="size-4 text-foreground" />
-            <h1 className="text-[15px] leading-5 font-semibold tracking-[-0.01em] text-foreground">实时巡检墙</h1>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="success" className="tabular-nums">
-              {runningEnvs.length} 运行
-            </Badge>
-            <Badge variant="info" className="tabular-nums">
-              {agentActiveCount} AI 活跃
-            </Badge>
-            <Badge variant="secondary" className="tabular-nums">
-              {inactiveCount} 休眠/停机
-            </Badge>
-          </div>
+        <div className="flex min-w-0 items-center gap-2">
+          <Icon name="Desktop" className="size-4 text-foreground" />
+          <h1 className="text-[15px] leading-5 font-semibold tracking-[-0.01em] text-foreground">实时巡检墙</h1>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
@@ -623,29 +1732,45 @@ export function EnvironmentFleetWall({
       </header>
 
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-sheet-inset/50 px-4 py-2">
-        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="巡检筛选">
+        <RadioGroup
+          aria-label="筛选巡检任务"
+          value={filter}
+          onValueChange={(nextValue) => {
+            if (isFleetFilter(nextValue)) setFilter(nextValue);
+          }}
+          className="flex w-auto flex-wrap items-center gap-1 p-0.5"
+        >
           {filterChips.map((chip) => {
             const active = filter === chip.id;
+            const labelId = `${filterIdPrefix}-${chip.id}`;
             return (
-              <Button
+              <label
                 key={chip.id}
-                size="xs"
-                role="tab"
-                aria-selected={active}
-                variant={active ? 'secondary' : 'ghost'}
-                data-slot={`fleet-filter-${chip.id}`}
-                data-active={active ? 'true' : undefined}
-                onClick={() => setFilter(chip.id)}
-                className={cn('gap-1.5', active && 'border border-surface-selected-border bg-surface-selected')}
+                className={cn(
+                  'relative inline-flex h-[var(--control-height-compact)] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] leading-none font-medium transition-none select-none',
+                  active
+                    ? 'border-surface-selected-border bg-surface-selected text-foreground'
+                    : 'border-transparent bg-transparent text-text-secondary hover:bg-control-hover hover:text-foreground',
+                  chip.id === 'attention' && chip.count > 0 && !active && 'text-warning-text',
+                )}
               >
-                <span>{chip.label}</span>
-                <span className="font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums">
-                  {chip.count}
+                <RadioGroupItem
+                  value={chip.id}
+                  data-slot={`fleet-filter-${chip.id}`}
+                  data-active={active ? 'true' : undefined}
+                  aria-labelledby={labelId}
+                  className="absolute inset-0 z-0 aspect-auto size-full h-full w-full rounded-full border-0 bg-transparent opacity-100 shadow-none after:hidden focus-visible:border-0 focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] data-checked:border-0 data-checked:bg-transparent [&_[data-slot=radio-group-indicator]]:hidden"
+                />
+                <span id={labelId} className="pointer-events-none relative z-10 inline-flex items-center gap-1.5">
+                  <span>{chip.label}</span>
+                  <span className="font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums">
+                    {chip.count}
+                  </span>
                 </span>
-              </Button>
+              </label>
             );
           })}
-        </div>
+        </RadioGroup>
 
         <div className="relative w-full max-w-[260px]">
           <Icon
@@ -682,7 +1807,15 @@ export function EnvironmentFleetWall({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <output aria-live="polite" aria-atomic="true" data-slot="fleet-live-status" className="sr-only">
+        {liveAnnouncement}
+      </output>
+
+      <div
+        ref={scrollContainerRef}
+        onScroll={(event) => emitViewState({ scrollTop: event.currentTarget.scrollTop })}
+        className="min-h-0 flex-1 overflow-auto p-4"
+      >
         {filtered.length === 0 ? (
           <Empty className="h-full border-0">
             <EmptyHeader>
@@ -716,273 +1849,80 @@ export function EnvironmentFleetWall({
             )}
           </Empty>
         ) : (
-          <div data-slot="fleet-grid" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {filtered.map((env) => {
-              const running = env.status === 'running';
-              const agentActive = isAgentOperating(env);
-              const humanTakenOver = running && env.owner === 'human';
-              const cardTarget = resolveCardTarget(env, filter);
-              const rawThumb = thumbnails[thumbCacheKey(env.id, cardTarget.space)];
-              const thumbMatchesKey = (() => {
-                if (!rawThumb) return false;
-                if (cardTarget.absentReason) return false;
-                const sig = itemPageKeySig(rawThumb);
-                return !sig || !cardTarget.keySig || sig === cardTarget.keySig;
-              })();
-              const thumb = thumbMatchesKey ? rawThumb : undefined;
-              const isSelected = env.id === selected;
-              const isPinned = env.isPinned ?? effectivePinnedSet.has(env.id);
-              const safeDisplay = formatSafeCardDisplay(cardTarget, running);
-              const safeProxy = redactProxyUrl(env.proxy) || '直连';
-              const staleCount = thumb?.consecutiveFailures ?? 0;
-              const showStaleBanner = Boolean(running && thumb?.stale && thumb?.dataUrl);
-              const showAgentTakeover = Boolean(
-                running && agentActive && cardTarget.space === 'agent' && !cardTarget.absentReason && cardTarget.tab,
-              );
-              const takeoverExpectedKey: Partial<PageKey> | undefined =
-                thumb?.actualKey ??
-                (cardTarget.tab
-                  ? {
-                      envId: env.id,
-                      spaceId: 'agent',
-                      tabId: cardTarget.tab.id,
-                      documentVersion: cardTarget.tab.documentVersion ?? 1,
-                    }
-                  : undefined);
-              const showViewAgentShortcut = Boolean(running && agentActive && cardTarget.space === 'person');
-              const capturedClock = thumb?.capturedAt ? formatLocalTime(thumb.capturedAt) : '';
+          <div data-slot="fleet-grid" className="flex flex-col gap-5">
+            {buckets.attention.length > 0 && (
+              <section data-slot="fleet-group-attention" aria-label="需人工处理" className="flex flex-col gap-2.5">
+                <div className="flex items-center gap-2">
+                  <Icon name="AlertTriangle" className="size-3.5 text-[var(--warning)]" />
+                  <h2 className="text-xs font-semibold text-foreground">需人工处理</h2>
+                  <Badge variant="warning" className="h-[18px] px-1.5 font-mono tabular-nums">
+                    {buckets.attention.length}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {buckets.attention.map((env) => renderPreviewCard(env, 'attention'))}
+                </div>
+              </section>
+            )}
 
-              return (
-                <article
-                  key={env.id}
-                  data-slot="fleet-card"
-                  data-env-id={env.id}
-                  data-target-space={cardTarget.space}
-                  data-target-tab-id={cardTarget.tab?.id ?? ''}
-                  data-selected={isSelected ? 'true' : undefined}
-                  className={cn(
-                    'flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-sheet',
-                    isSelected ? 'border-surface-selected-border ring-1 ring-surface-selected-border' : 'border-border',
-                  )}
+            {buckets.agent.length > 0 && (
+              <section data-slot="fleet-group-agent" aria-label="Agent 任务与控制态" className="flex flex-col gap-2.5">
+                <div className="flex items-center gap-2">
+                  <Icon name="Robot" className="size-3.5 text-[var(--accent-text)]" />
+                  <h2 className="text-xs font-semibold text-foreground">Agent 任务与控制态</h2>
+                  <Badge variant="info" className="h-[18px] px-1.5 font-mono tabular-nums">
+                    {buckets.agent.length}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                  {buckets.agent.map((env) => renderPreviewCard(env, 'agent'))}
+                </div>
+              </section>
+            )}
+
+            {buckets.running.length > 0 && (
+              <section data-slot="fleet-group-running" aria-label="运行中但空闲" className="flex flex-col gap-2.5">
+                <div className="flex items-center gap-2">
+                  <StatusDot tone="success" />
+                  <h2 className="text-xs font-semibold text-foreground">运行中 · 空闲</h2>
+                  <Badge variant="secondary" className="h-[18px] px-1.5 font-mono tabular-nums">
+                    {buckets.running.length}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                  {buckets.running.map((env) => renderPreviewCard(env, 'running'))}
+                </div>
+              </section>
+            )}
+
+            {buckets.inactive.length > 0 && (
+              <section data-slot="fleet-group-inactive" aria-label="已休眠与已停止" className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  data-slot="fleet-inactive-toggle"
+                  aria-expanded={showInactiveRows}
+                  onClick={() => setInactiveExpanded((prev) => !prev)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--control-radius)] px-1 py-1 text-left outline-none hover:bg-surface-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]"
                 >
-                  <button
-                    type="button"
-                    data-slot="fleet-card-preview"
-                    aria-label={`进入环境 ${env.name}（${spaceDisplayName(cardTarget.space)}）`}
-                    onClick={() => void handleOpenCardTarget(env, cardTarget)}
-                    className="group relative aspect-[16/10] w-full cursor-pointer overflow-hidden border-b border-border bg-surface-recessed text-left outline-none focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-focus)]"
-                  >
-                    {running && thumb?.dataUrl ? (
-                      <img
-                        src={thumb.dataUrl}
-                        alt={`${env.name} ${spaceDisplayName(cardTarget.space)}预览`}
-                        className="h-full w-full object-cover object-top"
-                      />
-                    ) : (
-                      <div
-                        data-slot={
-                          cardTarget.space === 'agent' && cardTarget.absentReason ? 'fleet-agent-empty' : undefined
-                        }
-                        className="flex h-full w-full flex-col items-center justify-center gap-2 px-3 text-center"
-                      >
-                        <EnvIdentityAvatar
-                          envId={env.id}
-                          name={env.name}
-                          status={env.status}
-                          hasError={Boolean(env.error)}
-                          size="md"
-                        />
-                        <span className="max-w-full text-xs leading-snug text-muted-foreground">
-                          {running
-                            ? cardTarget.space === 'agent' && cardTarget.absentReason
-                              ? absentLabel(cardTarget.absentReason)
-                              : thumb?.error
-                                ? '暂未捕获到画面'
-                                : '等待实时画面…'
-                            : env.status === 'dormant'
-                              ? '已休眠 · 保留登录状态与标签网址，唤醒时页面会重新加载'
-                              : (statusLabel[env.status] ?? env.status)}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1.5 rounded-full border border-border bg-sheet/85 px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium text-foreground backdrop-blur-sm">
-                      <StatusDot tone={envStatusTone(env)} className={cn(agentActive && 'animate-pulse')} />
-                      <span>{statusLabel[env.status] ?? env.status}</span>
-                    </div>
-
-                    {running && (
-                      <div
-                        data-slot="fleet-card-space"
-                        className={cn(
-                          'pointer-events-none absolute top-2 right-2 rounded-full border px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium backdrop-blur-sm',
-                          cardTarget.space === 'agent'
-                            ? agentActive
-                              ? 'border-accent-seed/40 bg-accent-soft/90 text-accent-text'
-                              : 'border-border bg-sheet/85 text-foreground'
-                            : humanTakenOver
-                              ? 'border-success/40 bg-success-soft/90 text-success-text'
-                              : 'border-border bg-sheet/85 text-foreground',
-                        )}
-                      >
-                        {spaceDisplayName(cardTarget.space)}
-                        {cardTarget.space === 'agent' && agentActive
-                          ? ` · ${env.agentSession?.label || env.leaseLabel || ownerLabel.agent}`
-                          : ''}
-                      </div>
-                    )}
-
-                    {showStaleBanner && (
-                      <div
-                        data-slot="fleet-card-stale"
-                        data-consecutive-failures={staleCount}
-                        className="pointer-events-none absolute right-2 bottom-2 left-2 truncate rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft/95 px-2 py-0.5 text-[length:var(--font-size-micro)] text-warning-text backdrop-blur-sm"
-                      >
-                        {staleCount >= 2
-                          ? `画面未更新 · 上次采集于 ${capturedClock || '--:--:--'}`
-                          : `画面可能过期 · ${capturedClock || '--:--:--'}`}
-                      </div>
-                    )}
-                  </button>
-
-                  <div className="flex min-w-0 flex-col gap-2 p-2.5">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <EnvIdentityAvatar
-                        envId={env.id}
-                        name={env.name}
-                        status={env.status}
-                        hasError={Boolean(env.error)}
-                        size="sm"
-                      />
-                      <button
-                        type="button"
-                        data-slot="fleet-card-name"
-                        title={env.name}
-                        onClick={() => void handleOpenCardTarget(env, cardTarget)}
-                        className="min-w-0 flex-1 cursor-pointer truncate text-left text-[13px] font-medium text-foreground hover:underline"
-                      >
-                        {env.name}
-                      </button>
-                      {isPinned && (
-                        <Badge
-                          variant="secondary"
-                          data-slot="fleet-card-pinned"
-                          className="shrink-0 gap-1 text-[length:var(--font-size-micro)]"
-                        >
-                          <Icon name="Lock" className="size-3" />
-                          已固定
-                        </Badge>
-                      )}
-                      <span
-                        data-slot="fleet-card-proxy"
-                        title={safeProxy}
-                        className="max-w-[44%] min-w-0 shrink truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
-                      >
-                        {safeProxy}
-                      </span>
-                    </div>
-
-                    <p
-                      data-slot="fleet-card-url"
-                      className="min-w-0 truncate font-mono text-[length:var(--font-size-micro)] text-subtle-foreground"
-                      title={safeDisplay.title}
-                    >
-                      {safeDisplay.text}
-                    </p>
-
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {running ? (
-                          <>
-                            {showAgentTakeover && (
-                              <Button
-                                size="xs"
-                                variant="secondary"
-                                data-slot="fleet-takeover-button"
-                                onClick={() =>
-                                  onTakeover(
-                                    env.id,
-                                    takeoverExpectedKey ? { expectedKey: takeoverExpectedKey } : undefined,
-                                  )
-                                }
-                              >
-                                <Icon name="Grab" className="size-3" />
-                                接管
-                              </Button>
-                            )}
-                            {showViewAgentShortcut && (
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                data-slot="fleet-view-agent-button"
-                                onClick={() => setFilter('agent')}
-                              >
-                                查看 Agent 页
-                              </Button>
-                            )}
-                            {humanTakenOver && (
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                data-slot="fleet-release-button"
-                                onClick={() => onRelease(env.id)}
-                              >
-                                <Icon name="Release" className="size-3" />
-                                交还给 Agent
-                              </Button>
-                            )}
-                            {staleCount >= 2 && (
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                data-slot="fleet-card-retry"
-                                onClick={() => handleRetryCard(env, cardTarget)}
-                              >
-                                重试
-                              </Button>
-                            )}
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              data-slot="fleet-hibernate-button"
-                              disabled={agentActive}
-                              title={`休眠：${HONEST_HIBERNATE_SUMMARY}`}
-                              onClick={() => handleHibernateClick(env)}
-                            >
-                              休眠
-                            </Button>
-                          </>
-                        ) : (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            data-slot="fleet-start-button"
-                            onClick={() => onStart(env.id)}
-                          >
-                            <Icon name="Play" className="size-3" />
-                            {env.status === 'dormant' ? '唤醒' : '启动'}
-                          </Button>
-                        )}
-                        <Button
-                          size="xs"
-                          variant={isPinned ? 'secondary' : 'ghost'}
-                          data-slot="fleet-pin-button"
-                          aria-pressed={isPinned}
-                          title={isPinned ? '取消固定（允许自动休眠与 LRU 回收）' : '固定环境（免自动休眠与 LRU 回收）'}
-                          onClick={() => handleTogglePin(env, isPinned)}
-                        >
-                          <Icon name="Lock" className="size-3" />
-                          {isPinned ? '已固定' : '固定'}
-                        </Button>
-                      </div>
-                      <Button size="xs" variant="ghost" onClick={() => void handleOpenCardTarget(env, cardTarget)}>
-                        进入
-                      </Button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+                  <span className="inline-flex items-center gap-2">
+                    <Icon
+                      name={showInactiveRows ? 'ChevronDown' : 'ChevronRight'}
+                      className="size-3.5 text-muted-foreground"
+                    />
+                    <span className="text-xs font-semibold text-foreground">已休眠与已停止</span>
+                    <Badge variant="secondary" className="h-[18px] px-1.5 font-mono tabular-nums">
+                      {buckets.inactive.length}
+                    </Badge>
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {showInactiveRows ? '紧凑列表 · 唤醒时页面重新加载' : '已折叠 · 点击展开'}
+                  </span>
+                </button>
+                {showInactiveRows && (
+                  <div className="flex flex-col gap-1.5">{buckets.inactive.map(renderCompactInactiveRow)}</div>
+                )}
+              </section>
+            )}
           </div>
         )}
       </div>
@@ -990,14 +1930,20 @@ export function EnvironmentFleetWall({
       <DirtyHibernateDialog
         target={dirtyTarget}
         busy={dirtyBusy}
-        onCancel={() => setDirtyTarget(null)}
+        onCancel={() => {
+          setDirtyTarget(null);
+          restoreFocusAfterDialog();
+        }}
         onPin={async (target) => {
           setDirtyBusy(true);
           try {
             const ok = onTogglePin
               ? await onTogglePin(target.envId, true, target.envName)
               : await pluginActions.setEnvPinned(target.envId, true, target.envName);
-            if (ok !== false) setDirtyTarget(null);
+            if (ok !== false) {
+              setDirtyTarget(null);
+              restoreFocusAfterDialog();
+            }
           } finally {
             setDirtyBusy(false);
           }
@@ -1010,6 +1956,7 @@ export function EnvironmentFleetWall({
               ? { discardUnsaved: true, confirmToken: target.confirmToken }
               : { discardUnsaved: true },
           );
+          restoreFocusAfterDialog();
         }}
       />
     </section>

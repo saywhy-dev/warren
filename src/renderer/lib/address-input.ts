@@ -9,8 +9,9 @@
  * 纯函数、无依赖——`node --test` 能直接加载。
  */
 
-/** 只认 http/https：隔离浏览器里 file:// 之类没有意义，也不该被地址栏打开。 */
+/** 允许 http/https，以及只读内置页 warren://newtab 与 warren://demo。 */
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
+const ALLOWED_INTERNAL_HOSTS = new Set(['newtab', 'demo']);
 /**
  * 只有 `scheme://` 才算显式协议。
  * 不能写成 `^scheme:`——那样 `localhost:8899` 会被当成 scheme 叫 localhost。
@@ -18,6 +19,13 @@ const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 const EXPLICIT_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 const IPV4_PATTERN = /^\d{1,3}(\.\d{1,3}){3}$/;
 const HOSTNAME_PATTERN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+
+function resolveWarrenInternalUrl(url: URL): string | null {
+  const host = url.hostname.toLowerCase();
+  if (!ALLOWED_INTERNAL_HOSTS.has(host)) return null;
+  if (url.username || url.password || url.port) return null;
+  return `warren://${host}${url.pathname}${url.search}${url.hash}`;
+}
 
 /** 本地回环走 http——本地 fixture 没有证书，补 https 只会打不开。 */
 function isLocalHost(host: string): boolean {
@@ -45,10 +53,11 @@ export function resolveAddressInput(raw: string): string | null {
   const input = raw.trim();
   if (input.length === 0) return null;
 
-  // 已经带协议：只放行 http/https
+  // 已经带协议：放行 http/https 与只读内置页 warren://newtab、warren://demo
   if (EXPLICIT_SCHEME_PATTERN.test(input)) {
     try {
       const url = new URL(input);
+      if (url.protocol === 'warren:') return resolveWarrenInternalUrl(url);
       return ALLOWED_PROTOCOLS.has(url.protocol) ? url.toString() : null;
     } catch {
       return null;

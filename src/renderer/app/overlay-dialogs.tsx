@@ -14,11 +14,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
+import { getEnvironmentSnapshot } from '@/state/environment-store';
 import { elevatedDialogSurfaceClass } from '@/theme/surface';
-import type { Environment, Group } from '@shared/types';
+import { nextAvailableEnvironmentId, suggestEnvironmentId, type Environment, type Group } from '@shared/types';
+import {
+  ENVIRONMENT_ID_MAX,
+  ENVIRONMENT_ID_RE,
+  ENVIRONMENT_NAME_MAX,
+  PROXY_URL_MAX,
+  START_URL_MAX,
+} from '@shared/validation';
 
-const DEFAULT_START_URL = 'https://example.com';
-const ENVIRONMENT_NAME_MAX = 40;
+const DEFAULT_START_URL = '';
+const START_URL_PLACEHOLDER = '留空默认打开内置协作起始页 warren://newtab';
 const UNGROUPED_VALUE = '__ungrouped__';
 
 function createOperationId(): string {
@@ -117,22 +125,6 @@ export function OverlayCard({
   );
 }
 
-const ENV_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
-
-function slugifyEnvId(raw: string): string {
-  const ascii = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[^a-z0-9]+/, '')
-    .replace(/-+$/, '');
-  if (ascii && ascii !== '.' && ascii !== '..') return ascii.slice(0, 32);
-  if (!raw.trim()) return '';
-  let hash = 0;
-  for (const ch of raw.trim()) hash = ((hash << 5) - hash + ch.codePointAt(0)!) | 0;
-  return `env-${Math.abs(hash).toString(36).slice(0, 6)}`;
-}
-
 export function CreateEnvCard({
   initialGroupId,
   onDirtyChange,
@@ -143,6 +135,7 @@ export function CreateEnvCard({
   onRequestClose?: () => void;
 }) {
   const [name, setName] = useState('');
+  const [committedName, setCommittedName] = useState('');
   const [id, setId] = useState('');
   const [idManual, setIdManual] = useState(false);
   const [proxy, setProxy] = useState('');
@@ -150,10 +143,15 @@ export function CreateEnvCard({
   const [headed, setHeaded] = useState(true);
   const [targetGroupId, setTargetGroupId] = useState(initialGroupId ?? '');
   const [groups, setGroups] = useState<Group[]>([]);
+  const [existingIds, setExistingIds] = useState<Set<string>>(
+    () => new Set(getEnvironmentSnapshot().environments.map((item) => item.id.toLowerCase())),
+  );
   const [staleGroupId, setStaleGroupId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  const nameComposingRef = useRef(false);
+  const idComposingRef = useRef(false);
   const operationIdRef = useRef<string>(createOperationId());
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -175,6 +173,16 @@ export function CreateEnvCard({
       })
       .catch((err) => {
         console.warn('[create-env] 加载分组列表失败:', formatUiError(err));
+      });
+    void window.envApi
+      .list()
+      .then((envs) => {
+        if (!cancelled && Array.isArray(envs)) {
+          setExistingIds(new Set(envs.map((item) => item.id.toLowerCase())));
+        }
+      })
+      .catch((err) => {
+        console.warn('[create-env] 加载环境列表失败:', formatUiError(err));
       });
     return () => {
       cancelled = true;
@@ -206,9 +214,20 @@ export function CreateEnvCard({
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
 
-  const effectiveId = (idManual ? id : slugifyEnvId(name)).trim();
+  const trimmedName = name.trim();
+  const trimmedCommittedName = committedName.trim();
+  const autoId = trimmedCommittedName ? suggestEnvironmentId(trimmedCommittedName) : '';
+  const effectiveId = (idManual ? id : autoId).trim().toLowerCase();
+  const nameTooLong = trimmedName.length > ENVIRONMENT_NAME_MAX;
+  const idTooLong = effectiveId.length > ENVIRONMENT_ID_MAX;
   const idInvalid =
-    Boolean(effectiveId) && (!ENV_ID_RE.test(effectiveId) || effectiveId === '.' || effectiveId === '..');
+    Boolean(effectiveId) &&
+    !idTooLong &&
+    (!ENVIRONMENT_ID_RE.test(effectiveId) || effectiveId === '.' || effectiveId === '..');
+  const idConflict = Boolean(effectiveId) && !idTooLong && !idInvalid && existingIds.has(effectiveId);
+  const proxyTooLong = proxy.trim().length > PROXY_URL_MAX;
+  const startUrlTooLong = startUrl.trim().length > START_URL_MAX;
+  const hasValidationError = nameTooLong || idTooLong || idInvalid || idConflict || proxyTooLong || startUrlTooLong;
 
   const cancel = () => {
     if (onRequestClose) onRequestClose();
@@ -224,15 +243,31 @@ export function CreateEnvCard({
     bumpOperationId();
   };
 
+  const pickAvailableId = () => {
+    const candidate = nextAvailableEnvironmentId(effectiveId || autoId || 'env', existingIds);
+    setIdManual(true);
+    setId(candidate);
+    setError(null);
+    bumpOperationId();
+  };
+
+  const resetAutoId = () => {
+    setIdManual(false);
+    setId('');
+    setCommittedName(name);
+    setError(null);
+    bumpOperationId();
+  };
+
   const submit = async () => {
-    if (!effectiveId || idInvalid || submittingRef.current) return;
+    if (!effectiveId || hasValidationError || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
       const created = await window.envApi.create({
         id: effectiveId,
-        name: name.trim() || effectiveId,
+        name: trimmedName || effectiveId,
         proxy: proxy.trim() || undefined,
         startUrl: startUrl.trim() || undefined,
         headed,
@@ -265,7 +300,7 @@ export function CreateEnvCard({
   return (
     <OverlayCard
       title="新建环境"
-      description="一个环境 = 独立浏览器存储 + 独立出口。"
+      description="一个环境 = 独立浏览器存储 + 独立出口，默认打开内置双空间协作起始页。"
       onClose={cancel}
       onSubmit={(event) => {
         event.preventDefault();
@@ -276,7 +311,7 @@ export function CreateEnvCard({
           <Button type="button" variant="ghost" onClick={cancel} disabled={submitting}>
             取消
           </Button>
-          <Button type="submit" disabled={!effectiveId || idInvalid || submitting}>
+          <Button type="submit" disabled={!effectiveId || hasValidationError || submitting}>
             {submitting ? '创建中…' : '创建'}
           </Button>
         </>
@@ -286,7 +321,12 @@ export function CreateEnvCard({
         <Field>
           <div className="flex items-center justify-between gap-2">
             <FieldLabel htmlFor="overlay-new-env-name">环境名称</FieldLabel>
-            <span className="text-[11px] tabular-nums text-subtle-foreground">
+            <span
+              className={cn(
+                'text-[11px] tabular-nums',
+                nameTooLong ? 'font-medium text-destructive' : 'text-subtle-foreground',
+              )}
+            >
               {name.length}/{ENVIRONMENT_NAME_MAX}
             </span>
           </div>
@@ -295,32 +335,100 @@ export function CreateEnvCard({
             id="overlay-new-env-name"
             value={name}
             maxLength={ENVIRONMENT_NAME_MAX}
+            aria-invalid={nameTooLong || undefined}
             onKeyDown={blockImeEnter}
-            onChange={(event) => {
-              setName(event.target.value);
+            onCompositionStart={() => {
+              nameComposingRef.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              nameComposingRef.current = false;
+              const next = event.currentTarget.value;
+              setName(next);
+              setCommittedName(next);
               bumpOperationId();
             }}
-            placeholder="例如 店铺主号 / alpha"
+            onChange={(event) => {
+              const next = event.target.value;
+              setName(next);
+              if (!nameComposingRef.current && !isImeEvent(event)) {
+                setCommittedName(next);
+              }
+              bumpOperationId();
+            }}
+            placeholder="例如 北京门店01 / shop-us-01"
           />
+          {nameTooLong && (
+            <p role="alert" className="text-[11px] text-destructive">
+              环境名称不能超过 {ENVIRONMENT_NAME_MAX} 个字符（当前 {trimmedName.length} 个）。
+            </p>
+          )}
         </Field>
         <Field>
-          <FieldLabel htmlFor="overlay-new-env-id">环境 ID（唯一标识）</FieldLabel>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor="overlay-new-env-id">环境 ID（唯一标识）</FieldLabel>
+            {idManual && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-slot="env-id-reset-auto"
+                className="h-5 px-1.5 text-[11px]"
+                onClick={resetAutoId}
+              >
+                恢复自动生成
+              </Button>
+            )}
+          </div>
           <Input
             id="overlay-new-env-id"
-            value={idManual ? id : effectiveId}
+            value={idManual ? id : autoId}
+            aria-invalid={idInvalid || idTooLong || idConflict || undefined}
             onKeyDown={blockImeEnter}
-            onChange={(event) => {
+            onCompositionStart={() => {
+              idComposingRef.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              idComposingRef.current = false;
               setIdManual(true);
-              setId(event.target.value.toLowerCase());
+              setId(event.currentTarget.value.toLowerCase());
               bumpOperationId();
             }}
-            placeholder="例如 alpha（自动根据名称生成，可自定义）"
+            onChange={(event) => {
+              const next = event.target.value;
+              setIdManual(true);
+              setId(idComposingRef.current || isImeEvent(event) ? next : next.toLowerCase());
+              bumpOperationId();
+            }}
+            placeholder="例如 env-01-7k3m9a（根据名称自动生成，可手动修改）"
             className="font-mono text-xs"
           />
+          {idTooLong && (
+            <p role="alert" data-slot="env-id-too-long" className="text-[11px] text-destructive">
+              环境标识不能超过 {ENVIRONMENT_ID_MAX} 个字符（当前 {effectiveId.length} 个）。
+            </p>
+          )}
           {idInvalid && (
-            <p className="text-[11px] text-destructive">
+            <p role="alert" className="text-[11px] text-destructive">
               仅支持以小写字母或数字开头，包含小写字母、数字、点、下划线或短横线。
             </p>
+          )}
+          {idConflict && (
+            <div
+              data-slot="env-id-conflict"
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-warning-text"
+            >
+              <span>标识「{effectiveId}」已存在，请更换或点击自动避重。</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-slot="env-id-pick-available"
+                onClick={pickAvailableId}
+              >
+                换一个可用标识
+              </Button>
+            </div>
           )}
         </Field>
         {(groups.length > 0 || Boolean(initialGroupId) || Boolean(staleGroupId)) && (
@@ -365,6 +473,7 @@ export function CreateEnvCard({
           <Input
             id="overlay-new-env-proxy"
             value={proxy}
+            aria-invalid={proxyTooLong || undefined}
             onKeyDown={blockImeEnter}
             onChange={(event) => {
               setProxy(event.target.value);
@@ -372,19 +481,30 @@ export function CreateEnvCard({
             }}
             placeholder="http://host:port（留空直连）"
           />
+          {proxyTooLong && (
+            <p role="alert" data-slot="env-proxy-too-long" className="text-[11px] text-destructive">
+              代理地址不能超过 {PROXY_URL_MAX} 个字符（当前 {proxy.trim().length} 个）。
+            </p>
+          )}
         </Field>
         <Field>
           <FieldLabel htmlFor="overlay-new-env-start-url">启动 URL</FieldLabel>
           <Input
             id="overlay-new-env-start-url"
             value={startUrl}
+            aria-invalid={startUrlTooLong || undefined}
             onKeyDown={blockImeEnter}
             onChange={(event) => {
               setStartUrl(event.target.value);
               bumpOperationId();
             }}
-            placeholder={DEFAULT_START_URL}
+            placeholder={START_URL_PLACEHOLDER}
           />
+          {startUrlTooLong && (
+            <p role="alert" data-slot="env-start-url-too-long" className="text-[11px] text-destructive">
+              启动 URL 不能超过 {START_URL_MAX} 个字符（当前 {startUrl.trim().length} 个）。
+            </p>
+          )}
         </Field>
         <Field orientation="horizontal">
           <Switch
@@ -435,6 +555,10 @@ export function EditEnvCard({
     proxy !== (environment.proxy ?? '') ||
     startUrl !== (environment.startUrl ?? '') ||
     headed !== environment.headed;
+  const nameTooLong = name.trim().length > ENVIRONMENT_NAME_MAX;
+  const proxyTooLong = proxy.trim().length > PROXY_URL_MAX;
+  const startUrlTooLong = startUrl.trim().length > START_URL_MAX;
+  const hasValidationError = nameTooLong || proxyTooLong || startUrlTooLong;
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -447,7 +571,7 @@ export function EditEnvCard({
 
   const submit = async () => {
     const trimmedName = name.trim();
-    if (!trimmedName || submittingRef.current) return;
+    if (!trimmedName || hasValidationError || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -488,7 +612,7 @@ export function EditEnvCard({
           <Button type="button" variant="ghost" onClick={cancel} disabled={submitting}>
             取消
           </Button>
-          <Button type="submit" disabled={!name.trim() || submitting}>
+          <Button type="submit" disabled={!name.trim() || hasValidationError || submitting}>
             {submitting ? '保存中…' : '保存'}
           </Button>
         </>
@@ -498,7 +622,12 @@ export function EditEnvCard({
         <Field>
           <div className="flex items-center justify-between gap-2">
             <FieldLabel htmlFor="overlay-edit-env-name">显示名</FieldLabel>
-            <span className="text-[11px] tabular-nums text-subtle-foreground">
+            <span
+              className={cn(
+                'text-[11px] tabular-nums',
+                nameTooLong ? 'font-medium text-destructive' : 'text-subtle-foreground',
+              )}
+            >
               {name.length}/{ENVIRONMENT_NAME_MAX}
             </span>
           </div>
@@ -507,20 +636,32 @@ export function EditEnvCard({
             id="overlay-edit-env-name"
             value={name}
             maxLength={ENVIRONMENT_NAME_MAX}
+            aria-invalid={nameTooLong || undefined}
             onKeyDown={blockImeEnter}
             onChange={(event) => setName(event.target.value)}
             placeholder={environment.id}
           />
+          {nameTooLong && (
+            <p role="alert" className="text-[11px] text-destructive">
+              环境名称不能超过 {ENVIRONMENT_NAME_MAX} 个字符（当前 {name.trim().length} 个）。
+            </p>
+          )}
         </Field>
         <Field>
           <FieldLabel htmlFor="overlay-edit-env-proxy">代理</FieldLabel>
           <Input
             id="overlay-edit-env-proxy"
             value={proxy}
+            aria-invalid={proxyTooLong || undefined}
             onKeyDown={blockImeEnter}
             onChange={(event) => setProxy(event.target.value)}
             placeholder="http://host:port（清空后恢复直连）"
           />
+          {proxyTooLong && (
+            <p role="alert" className="text-[11px] text-destructive">
+              代理地址不能超过 {PROXY_URL_MAX} 个字符（当前 {proxy.trim().length} 个）。
+            </p>
+          )}
           {willClearProxy && <FieldDescription>保存后将清空代理并恢复直连。</FieldDescription>}
         </Field>
         <Field>
@@ -528,10 +669,16 @@ export function EditEnvCard({
           <Input
             id="overlay-edit-env-start-url"
             value={startUrl}
+            aria-invalid={startUrlTooLong || undefined}
             onKeyDown={blockImeEnter}
             onChange={(event) => setStartUrl(event.target.value)}
-            placeholder={DEFAULT_START_URL}
+            placeholder={START_URL_PLACEHOLDER}
           />
+          {startUrlTooLong && (
+            <p role="alert" className="text-[11px] text-destructive">
+              启动 URL 不能超过 {START_URL_MAX} 个字符（当前 {startUrl.trim().length} 个）。
+            </p>
+          )}
         </Field>
         <Field orientation="horizontal">
           <Switch id="overlay-edit-env-headed" checked={headed} onCheckedChange={setHeaded} />

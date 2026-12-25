@@ -7,7 +7,11 @@ import { Button } from '@/components/ui/button';
 import { formatUiError } from '@/lib/labels';
 import { cn, copyText } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
+import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { SystemDiagnosticCheck, SystemDiagnosticsReport } from '@shared/types';
+
+const DOCTOR_META = getSettingMeta('diagnostics.doctor');
+const RUNTIME_META = getSettingMeta('diagnostics.runtime-info');
 
 function checkBadge(status: SystemDiagnosticCheck['status']) {
   if (status === 'ok') {
@@ -107,13 +111,15 @@ export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) 
 
   return (
     <div className="flex flex-col gap-5">
-      <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')}>
+      <div
+        data-setting-id={DOCTOR_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">健康自检（Doctor）</span>
-            <span className="text-xs text-muted-foreground">
-              检查存储引擎、Agent RPC Socket、环境池、Skill 与插件工作进程。
-            </span>
+            <span className="text-sm font-medium">{DOCTOR_META.title}</span>
+            <span className="text-xs text-muted-foreground">{DOCTOR_META.description}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <Button size="sm" variant="ghost" disabled={!report} onClick={() => void copyReport()}>
@@ -150,8 +156,12 @@ export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) 
         </div>
       </div>
 
-      <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')}>
-        <span className="text-sm font-medium">版本与运行环境</span>
+      <div
+        data-setting-id={RUNTIME_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+      >
+        <span className="text-sm font-medium">{RUNTIME_META.title}</span>
         <div className="grid grid-cols-2 gap-y-2 text-xs">
           <span className="text-muted-foreground">Warren 版本</span>
           <span className="font-mono">{report?.appVersion ?? '—'}</span>

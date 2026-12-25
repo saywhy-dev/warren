@@ -11,11 +11,15 @@ import {
 } from '@/components/ui/list-row';
 import { EnvIdentityAvatar } from '@/components/identity-glyphs';
 import { Spinner } from '@/components/ui/spinner';
-import { ownerLabel, statusLabel } from '@/lib/labels';
+import { formatAgentRecoverHint, ownerLabel, statusLabel } from '@/lib/labels';
 import type { PluginBadgeSnapshot, PluginEnvBadge } from '@/lib/plugin-badges';
 import { cn } from '@/lib/utils';
 import { redactProxyUrl } from '@shared/redact';
 import type { Environment } from '@shared/types';
+
+function isHumanTakeoverEnv(env: Environment): boolean {
+  return env.controlSummary?.state === 'human-takeover' || env.owner === 'human';
+}
 
 export function egressLabel(proxy?: string): string {
   return redactProxyUrl(proxy) || '直连';
@@ -24,7 +28,8 @@ export function egressLabel(proxy?: string): string {
 function rowTitle(env: Environment): string {
   const parts = [env.name, statusLabel[env.status] ?? env.status];
   if (env.title) parts.push(env.title);
-  if (env.owner !== 'none') parts.push(ownerLabel[env.owner]);
+  if (isHumanTakeoverEnv(env)) parts.push(ownerLabel.human);
+  else if (env.owner !== 'none') parts.push(ownerLabel[env.owner]);
   parts.push(egressLabel(env.proxy));
   if (env.error) parts.push(`页面加载失败：${env.error}`);
   return parts.join(' · ');
@@ -84,12 +89,13 @@ export function SidebarEnvRow({
   onContextMenu,
 }: Props) {
   const badge = badgesForEnv(env.id, pluginBadges);
+  const isHumanTakeover = isHumanTakeoverEnv(env);
 
   if (compact) {
     const subtitle = [
       statusLabel[env.status] ?? env.status,
       egressLabel(env.proxy),
-      env.owner !== 'none' ? ownerLabel[env.owner] : null,
+      isHumanTakeover ? ownerLabel.human : env.owner !== 'none' ? ownerLabel[env.owner] : null,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -180,23 +186,25 @@ export function SidebarEnvRow({
                   异常
                 </span>
               )}
-              {(env.owner !== 'none' || env.agentSession?.active) && (
+              {(isHumanTakeover || env.owner !== 'none' || env.agentSession?.active) && (
                 <span
                   className={cn(
                     'inline-flex shrink-0 items-center gap-0.5 font-mono',
-                    env.owner === 'human' ? 'text-success-text' : 'text-accent-text',
+                    isHumanTakeover ? 'text-success-text' : 'text-accent-text',
                   )}
                   title={
-                    env.owner === 'human'
-                      ? ownerLabel.human
+                    isHumanTakeover
+                      ? env.controlSummary
+                        ? `${ownerLabel.human} · ${formatAgentRecoverHint(env.controlSummary.canAgentRecover)}`
+                        : ownerLabel.human
                       : env.owner !== 'agent' && env.agentSession?.phase === 'thinking'
                         ? 'Agent 思考中（托管常驻）'
                         : ownerLabel.agent
                   }
                 >
-                  <Icon name={env.owner === 'human' ? 'User' : 'Robot'} className="size-3" />
+                  <Icon name={isHumanTakeover ? 'User' : 'Robot'} className="size-3" />
                   <span className="max-w-[6.5rem] truncate">
-                    {env.owner === 'human' ? '接管中' : env.agentSession?.label || env.leaseLabel || 'AI'}
+                    {isHumanTakeover ? '接管中' : env.agentSession?.label || env.leaseLabel || 'AI'}
                   </span>
                 </span>
               )}

@@ -4,15 +4,14 @@
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Creator, Environment, EnvironmentConfig, Group } from '../../shared/types';
-import { validateEnvironmentName, validateProxyUrl } from '../../shared/validation.ts';
-import { tx } from '../db.ts';
 import {
-  assertEnvironmentId,
-  createEnvironmentConfig,
-  safeEnvKey,
-  toEnvironment,
-  type EnvironmentPatch,
-} from '../domain/environment.ts';
+  validateEnvironmentName,
+  validateNewEnvironmentId,
+  validateProxyUrl,
+  validateStartUrl,
+} from '../../shared/validation.ts';
+import { tx } from '../db.ts';
+import { createEnvironmentConfig, safeEnvKey, toEnvironment, type EnvironmentPatch } from '../domain/environment.ts';
 import {
   createGroup,
   detachGroupEnvironments,
@@ -132,7 +131,8 @@ export class EnvironmentRepository {
     operationId?: string;
     createdBy?: Creator;
   }): { environment: Environment; created: boolean } {
-    assertEnvironmentId(input.id);
+    validateNewEnvironmentId(input.id);
+    const startUrl = validateStartUrl(input.startUrl);
     const groupId = typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : undefined;
     const operationId =
       typeof input.operationId === 'string' && input.operationId.trim() ? input.operationId.trim() : undefined;
@@ -158,7 +158,7 @@ export class EnvironmentRepository {
         name: input.name,
         storagePath: this.storagePathFor(input.id),
         proxy: input.proxy,
-        startUrl: input.startUrl,
+        startUrl,
         headed: input.headed,
         groupId,
         createdBy: input.createdBy,
@@ -192,7 +192,7 @@ export class EnvironmentRepository {
       ...(patch.proxy === undefined ? {} : { proxy: validateProxyUrl(patch.proxy) ?? undefined }),
       ...(patch.trustedCa === undefined ? {} : { trustedCa: patch.trustedCa ?? undefined }),
       ...(patch.approval === undefined ? {} : { approval: patch.approval ?? undefined }),
-      ...(patch.startUrl === undefined ? {} : { startUrl: patch.startUrl }),
+      ...(patch.startUrl === undefined ? {} : { startUrl: validateStartUrl(patch.startUrl) }),
       ...(patch.headed === undefined ? {} : { headed: patch.headed }),
       updatedAt: new Date().toISOString(),
     };

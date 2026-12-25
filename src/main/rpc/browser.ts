@@ -1,6 +1,7 @@
 /**
  * 浏览器观测、导航、输入动作、等待、批处理与诊断域 RPC 端点。
  */
+import { validateNavigationUrl } from '../../shared/validation.ts';
 import {
   keyboardDown,
   keyboardInsert,
@@ -163,8 +164,10 @@ export const browserRpcEndpoints: RpcDomainTable = {
     params: ['id', 'url', 'leaseId', 'waitUntil?', 'includeDelta?'],
     gate: 'write',
     wake: true,
-    handler: (ctx) =>
-      withOptionalDelta(ctx, () => ctx.controller().navigate(ctx.str('url'), asNavigateOptions(ctx.params))),
+    handler: (ctx) => {
+      const url = validateNavigationUrl(ctx.str('url'));
+      return withOptionalDelta(ctx, () => ctx.controller().navigate(url, asNavigateOptions(ctx.params)));
+    },
   },
   'browser.reload': {
     kind: 'change',
@@ -251,8 +254,8 @@ export const browserRpcEndpoints: RpcDomainTable = {
     gate: 'write',
     wake: true,
     handler: async (ctx) => {
-      const urlA = ctx.str('a');
-      const urlB = ctx.str('b');
+      const urlA = validateNavigationUrl(ctx.str('a'));
+      const urlB = validateNavigationUrl(ctx.str('b'));
       const interactiveOnly = Boolean(ctx.params.interactiveOnly);
       const c = ctx.controller();
       await c.navigate(urlA);

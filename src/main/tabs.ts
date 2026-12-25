@@ -9,6 +9,7 @@ import type { BrowserController } from './browser/controller.ts';
 import type { BackgroundHostLike } from './ui/background-host.ts';
 import type { WindowLayerManager } from './ui/layer-manager.ts';
 import type { EditDirtiness, EnvRunPhase, SpaceId, TabRef, TabState, ViewportRect } from '../shared/types.ts';
+import { validateNavigationUrl } from '../shared/validation.ts';
 
 const PAGE_PRELOAD_PATH = path.join(
   typeof __dirname === 'string' ? __dirname : import.meta.dirname,
@@ -249,12 +250,13 @@ export class Tab {
   }
 
   loadURL(url: string): void {
+    const safeUrl = validateNavigationUrl(url, { allowViewSource: true });
     const wc = this.webContents;
     if (!wc || wc.isDestroyed()) return;
-    wc.loadURL(url).catch((error: Error) => {
+    wc.loadURL(safeUrl).catch((error: Error) => {
       // 导航失败页面自己会显示错误页，不打断流程 —— 但**必须留痕**：
       // 静默失败最难查（内置页 / 插件页加载不了时表现就是「标签一片空白」）。
-      console.error('[tab] loadURL failed', url, error.message);
+      console.error('[tab] loadURL failed', safeUrl, error.message);
     });
   }
 
@@ -1117,6 +1119,15 @@ export class TabManager {
     };
 
     wc.on('page-title-updated', () => sync());
+    wc.on('will-navigate', (event, url) => {
+      try {
+        validateNavigationUrl(url);
+      } catch (error) {
+        event.preventDefault();
+        const message = error instanceof Error ? error.message : '不允许导航到不安全的协议';
+        this.#options.onEvent('browser.navBlocked', `已拦截不安全导航：${message}`);
+      }
+    });
     wc.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument) {
         tab.setLoadError(undefined);

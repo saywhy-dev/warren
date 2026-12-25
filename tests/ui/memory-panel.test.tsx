@@ -231,8 +231,10 @@ describe('内存管理面板与快捷入口', () => {
       expect(tabSleep).toHaveBeenCalledWith('bg-shop', 'person', 't-2');
     });
 
-    // 触发顶部一键动作
-    fireEvent.click(screen.getByRole('button', { name: /休眠全部后台环境/ }));
+    // 触发顶部一键动作（先等待上一步 tabSleep 的 busyAction 清零，消除并行高负载 flake）
+    const hibernateBtn = screen.getByRole('button', { name: /休眠全部后台环境/ }) as HTMLButtonElement;
+    await waitFor(() => expect(hibernateBtn.disabled).toBe(false));
+    fireEvent.click(hibernateBtn);
     await waitFor(() => expect(hibernateBackground).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '释放非激活标签' }));

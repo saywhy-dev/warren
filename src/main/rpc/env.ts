@@ -1,7 +1,13 @@
 /**
  * 环境、扩展、标签与分组域 RPC 端点。
  */
-import { validateEnvironmentName, validateProxyUrl } from '../../shared/validation.ts';
+import {
+  validateEnvironmentName,
+  validateNavigationUrl,
+  validateNewEnvironmentId,
+  validateProxyUrl,
+  validateStartUrl,
+} from '../../shared/validation.ts';
 import { actionTraceRing } from '../browser/ops/action-trace.ts';
 import { sessionContextTracker } from '../browser/ops/context-tracker.ts';
 import { actionLoopDetector } from '../browser/ops/loop-detector.ts';
@@ -36,15 +42,16 @@ export const envRpcEndpoints: RpcDomainTable = {
     params: ['id', 'name?', 'proxy?', 'startUrl?', 'headed?', 'groupId?', 'operationId?'],
     gate: 'none',
     handler: (ctx) => {
-      const id = ctx.str('id');
+      const id = validateNewEnvironmentId(ctx.str('id'));
       const rawName = ctx.optStr('name');
       const rawProxy = ctx.params.proxy;
+      const rawStartUrl = ctx.optStr('startUrl');
       const rawOperationId = ctx.optStr('operationId');
       return ctx.deps.manager.create({
         id,
         name: rawName === undefined ? undefined : validateEnvironmentName(rawName, { fallbackToId: true, id }),
         proxy: rawProxy === undefined ? undefined : (validateProxyUrl(rawProxy as string | null) ?? undefined),
-        startUrl: ctx.optStr('startUrl'),
+        startUrl: rawStartUrl === undefined ? undefined : validateStartUrl(rawStartUrl),
         headed: typeof ctx.params.headed === 'boolean' ? ctx.params.headed : undefined,
         groupId: groupIdParam(ctx),
         operationId: rawOperationId?.trim() || undefined,
@@ -85,7 +92,7 @@ export const envRpcEndpoints: RpcDomainTable = {
       if (params.proxy !== undefined) patch.proxy = validateProxyUrl(params.proxy as string | null);
       if (params.trustedCa === null || params.trustedCa === 'none' || params.trustedCa === '') patch.trustedCa = null;
       else if (typeof params.trustedCa === 'string') patch.trustedCa = params.trustedCa;
-      if (typeof params.startUrl === 'string') patch.startUrl = params.startUrl;
+      if (typeof params.startUrl === 'string') patch.startUrl = validateStartUrl(params.startUrl);
       if (typeof params.headed === 'boolean') patch.headed = params.headed;
       return ctx.deps.manager.update(ctx.str('id'), patch);
     },
@@ -175,10 +182,21 @@ export const envRpcEndpoints: RpcDomainTable = {
   'env.acquire': {
     kind: 'change',
     summary: '申请 Agent Space 控制权租约',
-    params: ['id', 'label?', 'space?', 'leaseId?'],
+    params: ['id', 'label?', 'space?', 'leaseId?', 'waitForApproval?', 'approvalTimeoutMs?'],
     gate: 'none',
     wake: true,
-    handler: (ctx) => ctx.deps.manager.acquire(ctx.str('id'), 'agent', ctx.optStr('label'), ctx.space, ctx.leaseId),
+    handler: (ctx) => {
+      const id = ctx.str('id');
+      const label = ctx.optStr('label');
+      if (ctx.params.waitForApproval === true) {
+        const approvalTimeoutMs = ctx.num('approvalTimeoutMs');
+        return ctx.deps.manager.acquireWithApproval(id, label, ctx.space, ctx.leaseId, {
+          waitForApproval: true,
+          ...(approvalTimeoutMs !== undefined ? { approvalTimeoutMs } : {}),
+        });
+      }
+      return ctx.deps.manager.acquire(id, 'agent', label, ctx.space, ctx.leaseId);
+    },
   },
   'env.takeover': {
     kind: 'change',
@@ -191,22 +209,46 @@ export const envRpcEndpoints: RpcDomainTable = {
   'env.release': {
     kind: 'change',
     summary: '归还控制权（keepSession=true 时仅释放底层写锁，保持 Agent 托管蒙层常驻）',
-    params: ['id', 'leaseId', 'keepSession?'],
+    params: ['id', 'leaseId', 'keepSession?', 'sessionId?'],
     gate: 'none',
     handler: (ctx) => {
-      ctx.deps.manager.release(ctx.str('id'), ctx.str('leaseId'), 'agent', {
+      const sessionId = ctx.optStr('sessionId');
+      const result = ctx.deps.manager.release(ctx.str('id'), ctx.str('leaseId'), 'agent', {
         keepSession: typeof ctx.params.keepSession === 'boolean' ? ctx.params.keepSession : undefined,
+        ...(sessionId ? { sessionId } : {}),
       });
+      if (result && typeof result === 'object' && result.ignoredReason) {
+        return { ok: false, ignoredReason: result.ignoredReason };
+      }
       return { ok: true };
     },
   },
   'env.finish': {
     kind: 'change',
     summary: '显式结束 Agent Space 托管操作会话并撤除蒙层',
-    params: ['id'],
+    params: ['id', 'sessionId?', 'leaseId?'],
     gate: 'none',
     handler: (ctx) => {
-      const result = ctx.deps.manager.finishAgentSession(ctx.str('id'), 'agent');
+      const id = ctx.str('id');
+      const sessionId = ctx.optStr('sessionId');
+      const leaseId = ctx.optStr('leaseId');
+      const result = ctx.deps.manager.finishAgentSession(id, 'agent', {
+        ...(sessionId ? { sessionId } : {}),
+        ...(leaseId ? { leaseId } : {}),
+      });
+      if (result?.ignoredReason === 'session-superseded') {
+        return { ok: false, finished: false, ignoredReason: 'session-superseded' };
+      }
+      if (result?.ignoredReason === 'active-lease-conflict') {
+        throw new RpcError(
+          'ENV_BUSY',
+          `环境 ${id} 正被另一活跃写锁占用，拒绝无会话标识的强关；请在桌面端核对或传入 --session=<sessionId> / --lease=<leaseId>`,
+          {
+            hint: `当前环境存在活跃 Agent 写锁，请勿盲目强关；可先运行 warren env list 查看或传入对应 --session / --lease。`,
+            remedy: 'warren env list',
+          },
+        );
+      }
       return { ok: true, ...result };
     },
   },
@@ -309,16 +351,19 @@ export const envRpcEndpoints: RpcDomainTable = {
     params: ['id', 'url?', 'background?', 'leaseId?', 'space?'],
     gate: 'tab',
     wake: true,
-    handler: (ctx) =>
-      ctx.deps.manager.newTab(
+    handler: (ctx) => {
+      const rawUrl = ctx.optStr('url');
+      const safeUrl = rawUrl !== undefined && rawUrl !== '' ? validateNavigationUrl(rawUrl) : rawUrl;
+      return ctx.deps.manager.newTab(
         ctx.str('id'),
-        ctx.optStr('url'),
+        safeUrl,
         {
           activate: ctx.params.background !== true,
           openedBy: ctx.space === 'agent' ? 'agent' : 'human',
         },
         ctx.space,
-      ),
+      );
+    },
   },
   'tab.select': {
     kind: 'change',

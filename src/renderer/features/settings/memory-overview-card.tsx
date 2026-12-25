@@ -8,7 +8,10 @@ import { formatLimitMb, formatMemoryKb } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { environmentActions } from '@/state/environment-store';
 import { cardSurfaceClass } from '@/theme/surface';
+import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { MemoryPressureLevel, MemorySnapshot } from '@shared/types';
+
+const OVERVIEW_META = getSettingMeta('memory.overview');
 
 const PRESSURE_META: Record<MemoryPressureLevel, { label: string; tone: StatusDotTone; badgeClass: string }> = {
   normal: {
@@ -82,10 +85,15 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
   }, [snapshot, totalKb]);
 
   return (
-    <div className={cn(cardSurfaceClass, 'flex flex-col gap-4')}>
+    <div
+      data-setting-id={OVERVIEW_META.id}
+      tabIndex={-1}
+      className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-4')}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">
+            <span className="sr-only">{OVERVIEW_META.title}</span>
             <span className="text-xs font-medium text-muted-foreground">Warren 总内存（按 PID 去重）</span>
             <Badge variant="ghost" className={cn('gap-1.5 font-medium', pressureMeta.badgeClass)}>
               <StatusDot tone={pressureMeta.tone} />

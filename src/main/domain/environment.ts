@@ -7,20 +7,34 @@ import type {
   EventRecord,
   LeaseDenialReason,
 } from '../../shared/types';
-import { ENVIRONMENT_NAME_MAX, validateEnvironmentName, validateProxyUrl } from '../../shared/validation.ts';
+import {
+  ENVIRONMENT_ID_MAX,
+  ENVIRONMENT_NAME_MAX,
+  PROXY_URL_MAX,
+  START_URL_MAX,
+  isEnvironmentId,
+  validateEnvironmentName,
+  validateNewEnvironmentId,
+  validateProxyUrl,
+  validateStartUrl,
+} from '../../shared/validation.ts';
 
-export { ENVIRONMENT_NAME_MAX, validateEnvironmentName, validateProxyUrl };
+export {
+  ENVIRONMENT_ID_MAX,
+  ENVIRONMENT_NAME_MAX,
+  PROXY_URL_MAX,
+  START_URL_MAX,
+  isEnvironmentId,
+  validateEnvironmentName,
+  validateNewEnvironmentId,
+  validateProxyUrl,
+  validateStartUrl,
+};
 
 /**
  * 环境 id 会进 `sessions/<id>`、`warren-downloads/<id>` 这些路径。
- * 只允许小写字母/数字开头，后接小写字母/数字/`.`/`_`/`-`；`..` 和绝对路径一律拒绝。
+ * 路径安全语法单一来源位于 `src/shared/validation.ts`。
  */
-const ENVIRONMENT_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
-
-export function isEnvironmentId(id: string): boolean {
-  return ENVIRONMENT_ID_RE.test(id) && id !== '.' && id !== '..';
-}
-
 export function assertEnvironmentId(id: string): void {
   if (isEnvironmentId(id)) return;
   throw Object.assign(new Error(`invalid environment id: ${JSON.stringify(id)}`), { code: 'BAD_REQUEST' });

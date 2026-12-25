@@ -16,9 +16,11 @@ const POLL_INTERVAL_MS = 3000;
 interface MemoryPanelProps {
   /** 是否处于当前可见设置分节；false 时暂停 3s 定时轮询，切回 true 时按需刷新。 */
   active?: boolean;
+  /** 来自设置搜索直达高级项的受控展开信号。 */
+  expandAdvancedNonce?: number | null;
 }
 
-export function MemoryPanel({ active = true }: MemoryPanelProps = {}) {
+export function MemoryPanel({ active = true, expandAdvancedNonce = null }: MemoryPanelProps = {}) {
   const { settings } = usePluginState();
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
   const [envOverrides, setEnvOverrides] = useState<SettingsEnvOverride[]>([]);
@@ -156,7 +158,12 @@ export function MemoryPanel({ active = true }: MemoryPanelProps = {}) {
         onRunAction={runPanelAction}
       />
 
-      <MemoryPolicyForm settings={settings} envOverrides={envOverrides} onSave={saveSettings} />
+      <MemoryPolicyForm
+        settings={settings}
+        envOverrides={envOverrides}
+        expandAdvancedNonce={expandAdvancedNonce}
+        onSave={saveSettings}
+      />
 
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Icon name="Info" className="size-3.5 shrink-0" />

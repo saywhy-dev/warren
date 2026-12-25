@@ -16,7 +16,17 @@ import {
 } from '@/lib/labels';
 import { cn } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
+import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { AppSettings, LruEvictAction, SettingsEnvOverride } from '@shared/types';
+
+const PRESET_META = getSettingMeta('memory.policy-preset');
+const SOFT_LIMIT_META = getSettingMeta('memory.soft-limit');
+const MAX_RUNNING_META = getSettingMeta('memory.max-running');
+const IDLE_HIBERNATE_META = getSettingMeta('memory.idle-hibernate');
+const TAB_SLEEP_META = getSettingMeta('memory.tab-sleep');
+const LRU_EVICT_META = getSettingMeta('memory.lru-evict');
+const LAZY_RESTORE_META = getSettingMeta('memory.lazy-restore');
+const THROTTLE_BG_META = getSettingMeta('memory.throttle-bg');
 
 const SOFT_LIMIT_OPTIONS = ['3072', '4096', '6144', '8192', '12288', '0'];
 const MAX_RUNNING_OPTIONS = ['4', '6', '8', '12', '16', '0'];
@@ -102,12 +112,19 @@ function matchesPreset(settings: AppSettings, preset: PolicyPreset): boolean {
 interface Props {
   settings: AppSettings;
   envOverrides?: SettingsEnvOverride[];
+  /** 来自设置搜索直达高级项的受控展开信号（数值变更即展开）。 */
+  expandAdvancedNonce?: number | null;
   onSave: (patch: Partial<AppSettings>, notice?: string) => Promise<void | boolean | { ok: boolean; error?: unknown }>;
 }
 
 /** 内存策略预设与可折叠高级阈值：默认展示三档推荐预设，高级参数一键展开微调。 */
-export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props) {
+export function MemoryPolicyForm({ settings, envOverrides = [], expandAdvancedNonce = null, onSave }: Props) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [handledExpandNonce, setHandledExpandNonce] = useState<number | null>(null);
+  if (expandAdvancedNonce !== null && expandAdvancedNonce !== handledExpandNonce) {
+    setHandledExpandNonce(expandAdvancedNonce);
+    if (!advancedOpen) setAdvancedOpen(true);
+  }
 
   const maxRunningOverride = envOverrides.find((ov) => ov.setting === 'maxRunning');
   const maxRunningLocked = Boolean(maxRunningOverride && !maxRunningOverride.isInvalid);
@@ -144,13 +161,16 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
   };
 
   return (
-    <div className={cn(cardSurfaceClass, 'flex flex-col gap-4')}>
+    <div
+      data-setting-id={PRESET_META.id}
+      tabIndex={-1}
+      className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-4')}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex flex-col gap-0.5">
-          <span className="text-sm font-medium">自动内存治理策略</span>
+          <span className="text-sm font-medium">{PRESET_META.title}</span>
           <span className="text-xs text-muted-foreground">
-            默认选择一档预设即可稳定运行；所有自动回收绝不中断当前查看、Agent 持权、已固定或存在未保存编辑的环境。
-            休眠会{HONEST_HIBERNATE_SUMMARY}
+            {PRESET_META.description} 休眠会{HONEST_HIBERNATE_SUMMARY}
           </span>
         </div>
         <Button
@@ -228,8 +248,12 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
         {advancedOpen && (
           <div className="mt-3 flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium">内存软水位上限（自动压力守卫）</span>
+              <div
+                data-setting-id={SOFT_LIMIT_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+              >
+                <span className="text-xs font-medium">{SOFT_LIMIT_META.title}</span>
                 <Select
                   value={String(settings.memorySoftLimitMb ?? 6144)}
                   onValueChange={(value) => saveSafe({ memorySoftLimitMb: Number(value) })}
@@ -245,14 +269,16 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                     ))}
                   </SelectContent>
                 </Select>
-                <span className="text-[11px] text-muted-foreground">
-                  超出软水位时自动释放闲置标签并休眠最久未用的后台环境，回落至 85% 安全水位即止。
-                </span>
+                <span className="text-[11px] text-muted-foreground">{SOFT_LIMIT_META.description}</span>
               </div>
 
-              <div className="flex flex-col gap-1.5">
+              <div
+                data-setting-id={MAX_RUNNING_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+              >
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-medium">并发运行环境上限</span>
+                  <span className="text-xs font-medium">{MAX_RUNNING_META.title}</span>
                   {maxRunningLocked && maxRunningOverride && (
                     <Badge variant="warning" className="font-mono text-[10px]">
                       由 {maxRunningOverride.envVar} 接管（只读）
@@ -292,9 +318,7 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                     {formatSettingValue('maxRunning', settings.maxRunning)} 将在移除该环境变量重启后生效。
                   </span>
                 ) : (
-                  <span className="text-[11px] text-muted-foreground">
-                    同时运行的环境超过上限时按最久未使用顺序回收。
-                  </span>
+                  <span className="text-[11px] text-muted-foreground">{MAX_RUNNING_META.description}</span>
                 )}
                 {maxRunningInvalid && maxRunningOverride && (
                   <output
@@ -311,9 +335,13 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                 )}
               </div>
 
-              <div className="flex flex-col gap-1.5">
+              <div
+                data-setting-id={IDLE_HIBERNATE_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+              >
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-medium">后台环境闲置休眠</span>
+                  <span className="text-xs font-medium">{IDLE_HIBERNATE_META.title}</span>
                   {idleHibernateLocked && idleHibernateOverride && (
                     <Badge variant="warning" className="font-mono text-[10px]">
                       由 {idleHibernateOverride.envVar} 接管（只读）
@@ -386,8 +414,12 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                 )}
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium">后台非激活标签自动休眠</span>
+              <div
+                data-setting-id={TAB_SLEEP_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+              >
+                <span className="text-xs font-medium">{TAB_SLEEP_META.title}</span>
                 <Select
                   value={String(settings.tabSleepMinutes ?? 20)}
                   onValueChange={(value) => saveSafe({ tabSleepMinutes: Number(value) })}
@@ -405,13 +437,15 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                     ))}
                   </SelectContent>
                 </Select>
-                <span className="text-[11px] text-muted-foreground">
-                  仅回收长时间未切换的非激活标签，绝不休眠发声、加载中或打开 DevTools 的标签。
-                </span>
+                <span className="text-[11px] text-muted-foreground">{TAB_SLEEP_META.description}</span>
               </div>
 
-              <div className="flex flex-col gap-1.5 sm:col-span-2">
-                <span className="text-xs font-medium">达到并发上限时的 LRU 回收方式</span>
+              <div
+                data-setting-id={LRU_EVICT_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex flex-col gap-1.5 sm:col-span-2')}
+              >
+                <span className="text-xs font-medium">{LRU_EVICT_META.title}</span>
                 <Select
                   value={settings.lruEvictAction ?? 'hibernate'}
                   onValueChange={(value) => saveSafe({ lruEvictAction: value as LruEvictAction })}
@@ -432,33 +466,38 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                     <SelectItem value="stop">直接停止环境</SelectItem>
                   </SelectContent>
                 </Select>
+                <span className="text-[11px] text-muted-foreground">{LRU_EVICT_META.description}</span>
               </div>
             </div>
 
             <div className="flex flex-col gap-3 border-t border-border pt-3">
-              <div className="flex items-center justify-between gap-4">
+              <div
+                data-setting-id={LAZY_RESTORE_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex items-center justify-between gap-4')}
+              >
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-xs font-medium">惰性恢复非激活标签与非活跃空间</span>
-                  <span className="text-[11px] text-muted-foreground">
-                    启动或唤醒环境时仅加载当前激活标签，其余标签保持 0 内存占位，点击或 Agent 访问时再实例化。
-                  </span>
+                  <span className="text-xs font-medium">{LAZY_RESTORE_META.title}</span>
+                  <span className="text-[11px] text-muted-foreground">{LAZY_RESTORE_META.description}</span>
                 </div>
                 <Switch
-                  aria-label="惰性恢复非激活标签与非活跃空间"
+                  aria-label={LAZY_RESTORE_META.title}
                   checked={settings.lazyRestoreTabs ?? true}
                   onCheckedChange={(checked) => saveSafe({ lazyRestoreTabs: checked })}
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-4">
+              <div
+                data-setting-id={THROTTLE_BG_META.id}
+                tabIndex={-1}
+                className={cn(settingTargetClass, 'flex items-center justify-between gap-4')}
+              >
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-xs font-medium">后台标签自动降频（Agent 持权期间自动豁免）</span>
-                  <span className="text-[11px] text-muted-foreground">
-                    对不可见页面启用 Chromium 后台节流以显著降低 CPU 与内存波动；切到前台或 Agent 持权时自动解除。
-                  </span>
+                  <span className="text-xs font-medium">{THROTTLE_BG_META.title}</span>
+                  <span className="text-[11px] text-muted-foreground">{THROTTLE_BG_META.description}</span>
                 </div>
                 <Switch
-                  aria-label="后台标签自动降频"
+                  aria-label={THROTTLE_BG_META.title}
                   checked={settings.throttleBackgroundTabs ?? true}
                   onCheckedChange={(checked) => saveSafe({ throttleBackgroundTabs: checked })}
                 />

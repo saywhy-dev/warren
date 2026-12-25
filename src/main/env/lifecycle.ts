@@ -185,6 +185,8 @@ export class EnvLifecycle {
   /** hibernate 销毁标签时 onSpaceEmpty 不该把「休眠」改写成「主动停止」。 */
   #hibernating = new Set<string>();
   #starting = new Map<string, Promise<Environment>>();
+  /** 独立跟踪尚未彻底收敛的启动任务（即使 stop() 已提前摘除 #starting，remove() 仍须排空等待）。 */
+  #pendingStarts = new Map<string, Set<Promise<Environment>>>();
   #startAbortControllers = new Map<string, AbortController>();
   #epoch = new Map<string, number>();
   #activeRunIds = new Map<string, string>();
@@ -329,10 +331,26 @@ export class EnvLifecycle {
     return total;
   }
 
-  /** 生成与环境运行代际及当前脏编辑代际绑定的确定性确认令牌。 */
+  /** 生成与环境运行代际及当前脏标签集合签名绑定的确定性确认令牌（彻底防跨标签一清一脏和值碰撞）。 */
   confirmTokenOf(id: string): string {
     const runId = this.#capacity.activeRunIdOf(id) ?? this.#activeRunIds.get(id) ?? 'none';
-    return `${id}:${runId}:${this.dirtyEditSeqOf(id)}`;
+    const spaces = this.#spaces.get(id);
+    if (!spaces) return `${id}:${runId}:none:0`;
+    const entries: Array<{ key: string; seq: number }> = [];
+    let total = 0;
+    for (const space of SPACE_IDS) {
+      const manager = spaces[space];
+      for (const tab of manager.list()) {
+        if (tab.editDirtiness === 'edited' || tab.editDirtiness === 'unknown') {
+          const seq = typeof manager.editSeqOf === 'function' ? manager.editSeqOf(tab.id) : 0;
+          entries.push({ key: `${space}/${tab.id}`, seq });
+          total += seq;
+        }
+      }
+    }
+    entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const sig = entries.length > 0 ? entries.map((entry) => `${entry.key}=${entry.seq}`).join(',') : 'none';
+    return `${id}:${runId}:${sig}:${total}`;
   }
 
   /** 构建统一回收事实表（绝不把缺失活跃基准伪造成 0）。 */
@@ -520,10 +538,16 @@ export class EnvLifecycle {
     this.#bumpEpoch(id);
     const config = this.#deps.store.configFor(id);
     const inflight = this.#abortInflightStart(id);
+    const pendingSet = new Set<Promise<Environment>>();
+    if (inflight) pendingSet.add(inflight);
+    const trackedPending = this.#pendingStarts.get(id);
+    if (trackedPending) {
+      for (const task of trackedPending) pendingSet.add(task);
+    }
     this.stop(id, 'removed');
-    if (inflight) {
-      // 等在途 start / prepareSession 完全收敛后再删存储目录，防止并发重建已删目录
-      await inflight.catch(() => {});
+    if (pendingSet.size > 0) {
+      // 等所有在途 start / prepareSession 完全收敛后再删存储目录，防止并发重建已删目录
+      await Promise.allSettled([...pendingSet]);
     }
     const leftoverSpaces = this.#spaces.get(id);
     if (leftoverSpaces) {
@@ -587,9 +611,20 @@ export class EnvLifecycle {
     const task = this.#startImpl(id, controller.signal).finally(() => {
       if (this.#starting.get(id) === task) this.#starting.delete(id);
       if (this.#startAbortControllers.get(id) === controller) this.#startAbortControllers.delete(id);
+      const pending = this.#pendingStarts.get(id);
+      if (pending) {
+        pending.delete(task);
+        if (pending.size === 0) this.#pendingStarts.delete(id);
+      }
     });
     this.#starting.set(id, task);
     this.#startAbortControllers.set(id, controller);
+    let pending = this.#pendingStarts.get(id);
+    if (!pending) {
+      pending = new Set();
+      this.#pendingStarts.set(id, pending);
+    }
+    pending.add(task);
     return task;
   }
 
@@ -1251,6 +1286,10 @@ export class EnvLifecycle {
       try {
         await this.start(id);
         restored.push(id);
+        // 若当前选中环境配置为 headed: false，start() 内部不会再挂窗，这里补一次 selectEnv 确保视图挂载
+        if (id === selected && this.#spaces.has(id) && this.#deps.store.configFor(id)?.headed === false) {
+          this.#deps.selectEnv(id);
+        }
       } catch (error) {
         this.#deps.store.record(
           makeEvent('env.restoreFailed', `${id} 恢复失败：${(error as Error).message}`, 'system', id),

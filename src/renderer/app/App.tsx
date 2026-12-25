@@ -7,7 +7,7 @@ import { SidebarProvider } from '@/components/ui/sidebar';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { DirtyHibernateDialog } from '@/features/environments/dirty-hibernate-dialog';
-import { EnvironmentFleetWall } from '@/features/environments/environment-fleet-wall';
+import { EnvironmentFleetWall, type FleetWallViewState } from '@/features/environments/environment-fleet-wall';
 import { EnvironmentSidebar } from '@/features/environments/environment-sidebar';
 import { EnvironmentStage } from '@/features/environments/environment-stage';
 import { usePluginBadges } from '@/lib/plugin-badges';
@@ -87,6 +87,7 @@ export function App() {
     ready: environmentsReady,
     error: environmentsError,
     pendingDirtyHibernate,
+    activeDemoResult,
   } = useEnvironmentState();
   const { plugins, settings, registry } = usePluginState();
   const { route, settingsSection, requestedPage, inspectorOpen, inspectorTab, inspectorDock } = useNavigationState();
@@ -109,6 +110,13 @@ export function App() {
   const [spaceLayoutMode, setSpaceLayoutMode] = useState<SpaceLayoutMode>('single');
   const [stageWidth, setStageWidth] = useState(0);
   const [devToolsDocked, setDevToolsDocked] = useState(false);
+  const [fleetViewState, setFleetViewState] = useState<FleetWallViewState>({
+    filter: 'all',
+    query: '',
+    inactiveExpanded: true,
+    scrollTop: 0,
+    focusedEnvId: null,
+  });
 
   const stageRef = useRef<HTMLDivElement>(null);
   const personStageRef = useRef<HTMLDivElement>(null);
@@ -891,6 +899,9 @@ export function App() {
                   agentStageRef={agentStageRef}
                   spaceLayoutMode={effectiveLayoutMode}
                   stageReplaced={stageReplaced}
+                  ready={environmentsReady}
+                  environmentCount={environments.length}
+                  demoResult={activeDemoResult}
                   loadError={environmentsError}
                   onRetryLoad={() => void environmentActions.retryLoad()}
                   maxRightInspectorWidth={maxRightInspectorWidth}
@@ -905,8 +916,20 @@ export function App() {
                   onTabClose={(id, space, ref) => void environmentActions.tabClose(id, space, ref)}
                   onTabCreate={(id, space) => void environmentActions.tabCreate(id, space)}
                   onTabReopen={(id, space) => void environmentActions.tabReopen(id, space)}
-                  onTakeover={(id, options) => void environmentActions.takeover(id, 'agent', options)}
+                  onTakeover={(id, options) => {
+                    void environmentActions.takeover(id, 'agent', options).then((ok) => {
+                      if (ok && rawActiveSpaceId !== 'agent' && effectiveLayoutMode !== 'split') {
+                        void environmentActions.selectSpace(id, 'agent');
+                      }
+                    });
+                  }}
                   onRelease={(id) => void environmentActions.release(id)}
+                  onFinishSession={(id) => void environmentActions.finishAgentSession(id)}
+                  onApproveControl={(id) => void environmentActions.approveAgentControl(id)}
+                  onRejectControl={(id) => void environmentActions.rejectAgentControl(id)}
+                  onSelectSpace={(id, space) => void environmentActions.selectSpace(id, space)}
+                  onCleanupDemo={(id) => void environmentActions.cleanupDemo(id)}
+                  onDismissDemo={() => environmentActions.clearDemoBanner()}
                   isPinned={
                     current ? (current.isPinned ?? Boolean(settings.pinnedEnvIds?.includes(current.id))) : false
                   }
@@ -926,6 +949,8 @@ export function App() {
                     environments={environments}
                     selected={selected}
                     pinnedEnvIds={settings.pinnedEnvIds}
+                    initialViewState={fleetViewState}
+                    onViewStateChange={setFleetViewState}
                     onTogglePin={(id, pinned, name) => pluginActions.setEnvPinned(id, pinned, name)}
                     onOpenEnvironment={(id) => {
                       openEnvironments();
@@ -935,7 +960,21 @@ export function App() {
                     onHibernate={(id, options) => void environmentActions.hibernate(id, options)}
                     delegateDirtyConfirm
                     onTakeover={(id, options) => void environmentActions.takeover(id, 'agent', options)}
+                    onViewAndTakeover={(id, options) => {
+                      void environmentActions.takeover(id, 'agent', options).then(async (ok) => {
+                        if (!ok) return;
+                        selectEnvFromView(id);
+                        await pendingSelectPromiseRef.current;
+                        const targetEnv = environments.find((env) => env.id === id);
+                        if (targetEnv?.activeSpaceId !== 'agent' && effectiveLayoutMode !== 'split') {
+                          await environmentActions.selectSpace(id, 'agent');
+                        }
+                        openEnvironments();
+                      });
+                    }}
                     onRelease={(id) => void environmentActions.release(id)}
+                    onApproveControl={(id) => void environmentActions.approveAgentControl(id)}
+                    onRejectControl={(id) => void environmentActions.rejectAgentControl(id)}
                     onClose={openEnvironments}
                   />
                 </div>

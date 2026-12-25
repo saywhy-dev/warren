@@ -3,6 +3,7 @@
  */
 import { app, dialog, ipcMain, nativeTheme, shell, type BrowserWindow, type WebContents } from 'electron';
 import os from 'node:os';
+import path from 'node:path';
 import { normalizeFormRequest } from '../shared/form-schema.ts';
 import type { Permission } from '../shared/permissions.ts';
 import { DEFAULT_SKIN_ID, resolveSkinPalette } from '../shared/skin.ts';
@@ -40,6 +41,7 @@ import {
   resolveEffectiveSettings,
   type StartupEnvSnapshot,
 } from './domain/effective-settings.ts';
+import { collectAgentConnectionDiagnostics } from './demo-page.ts';
 import { makeEvent } from './domain/environment.ts';
 import { matchesExpectedPageKey } from './env/target-resolver.ts';
 import type { EnvironmentManager } from './environments.ts';
@@ -265,6 +267,25 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   });
   handle('env:finishAgentSession', (id: string) => {
     deps.getManager().finishAgentSession(id, 'human');
+  });
+  handle('env:runOnboardingDemo', (options?: { envId?: string }) => deps.getManager().runOnboardingDemo(options));
+  handle('env:cleanup-onboarding-demo', (id?: string) => deps.getManager().cleanupOnboardingDemo(id));
+  handle('env:approve-control', (id: string) => deps.getManager().approveAgentControl(id));
+  handle('env:reject-control', (id: string) => deps.getManager().rejectAgentControl(id));
+  handleShell('agent:connectionDiagnostics', async (envId?: string) => {
+    const cliEntryPath = app.isPackaged
+      ? path.join(process.resourcesPath, 'bin', 'warren.mjs')
+      : path.resolve(deps.skillSourceDir(), '..', 'bin', 'warren.mjs');
+    const skills = await skillStatus(os.homedir(), deps.skillSourceDir(), await deps.getPlugins().skillEntries()).catch(
+      () => [],
+    );
+    return collectAgentConnectionDiagnostics({
+      cliEntryPath,
+      socketPath: SOCKET_PATH,
+      appVersion: app.getVersion(),
+      skillsInstalledCount: skills.filter((item) => item.installed).length,
+      envId,
+    });
   });
   handle('events:list', (id?: string) => deps.store.events(id));
 

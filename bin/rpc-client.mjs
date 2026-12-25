@@ -202,6 +202,7 @@ export function createRpcClient({
 
   async function withLease(environmentId, flags, label, fn) {
     let leaseId = typeof flags.lease === 'string' ? flags.lease : undefined;
+    let sessionId;
     const auto = !leaseId;
     let stopRenewer = () => {};
     const effectiveLabel =
@@ -214,6 +215,7 @@ export function createRpcClient({
         throw enrichLeaseError(error, environmentId, { mode: 'auto' });
       }
       leaseId = lease.leaseId;
+      sessionId = typeof lease.sessionId === 'string' && lease.sessionId ? lease.sessionId : undefined;
       stopRenewer = startLeaseRenewer(environmentId, leaseId, lease.expiresAt ?? lease.leaseExpiresAt);
     }
     try {
@@ -223,7 +225,14 @@ export function createRpcClient({
     } finally {
       stopRenewer();
       // 单条命令结束后仅释放瞬时写锁，保留 Agent 空间托管会话态（思考期间蒙层常驻不闪烁，由 `env finish` 或人工结束）
-      if (auto) await call('env.release', { id: environmentId, leaseId, keepSession: true }).catch(() => {});
+      if (auto) {
+        await call('env.release', {
+          id: environmentId,
+          leaseId,
+          keepSession: true,
+          ...(sessionId ? { sessionId } : {}),
+        }).catch(() => {});
+      }
     }
   }
 

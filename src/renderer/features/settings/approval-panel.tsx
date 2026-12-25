@@ -9,6 +9,7 @@ import { formatEnvOverrideEffective, formatSettingValue, formatUiError } from '@
 import { cn } from '@/lib/utils';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { cardSurfaceClass } from '@/theme/surface';
+import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type {
   AppSettings,
   ApprovalMode,
@@ -17,6 +18,12 @@ import type {
   PluginPolicy,
   SettingsEnvOverride,
 } from '@shared/types';
+
+const CONTROL_POLICY_META = getSettingMeta('agent.control-policy');
+const PLUGIN_POLICY_META = getSettingMeta('agent.plugin-policy');
+const LEASE_TTL_META = getSettingMeta('agent.lease-ttl');
+const CONTROL_PILL_META = getSettingMeta('agent.control-pill');
+const ENV_OVERRIDES_META = getSettingMeta('agent.env-approval-overrides');
 
 const CONTROL_LABELS: Record<ControlPolicy, string> = {
   ask: '保护人工接管，交还前拒绝 AI 抢回（默认）',
@@ -125,7 +132,7 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
       <div className={cn(cardSurfaceClass, 'flex flex-col gap-4')}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">控制权与插件审批策略</span>
+            <span className="text-sm font-medium">AI 接管与插件确认规则</span>
             <span className="text-xs text-muted-foreground">仅可在界面修改，CLI 与外部 Agent 只能只读查看。</span>
           </div>
           <Button
@@ -140,8 +147,12 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium">人工接管保护策略</span>
+          <div
+            data-setting-id={CONTROL_POLICY_META.id}
+            tabIndex={-1}
+            className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+          >
+            <span className="text-xs font-medium">{CONTROL_POLICY_META.title}</span>
             <Select
               value={settings.controlPolicy}
               onValueChange={(value) => void save({ controlPolicy: value as ControlPolicy })}
@@ -157,13 +168,15 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
                 ))}
               </SelectContent>
             </Select>
-            <span className="text-[11px] text-muted-foreground">
-              Agent 空间空闲时人工可直接操作；仅在人工点「接管 / 暂停 AI」后，按此策略决定 AI 能否抢回控制权。
-            </span>
+            <span className="text-[11px] text-muted-foreground">{CONTROL_POLICY_META.description}</span>
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium">插件能力确认</span>
+          <div
+            data-setting-id={PLUGIN_POLICY_META.id}
+            tabIndex={-1}
+            className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+          >
+            <span className="text-xs font-medium">{PLUGIN_POLICY_META.title}</span>
             <Select
               value={settings.pluginPolicy}
               onValueChange={(value) => void save({ pluginPolicy: value as PluginPolicy })}
@@ -179,16 +192,18 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
                 ))}
               </SelectContent>
             </Select>
-            <span className="text-[11px] text-muted-foreground">
-              仅管理需确认层能力（写入/代理/导航/事件订阅）；禁止层能力永远不可开启。
-            </span>
+            <span className="text-[11px] text-muted-foreground">{PLUGIN_POLICY_META.description}</span>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 border-t border-border pt-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
+          <div
+            data-setting-id={LEASE_TTL_META.id}
+            tabIndex={-1}
+            className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+          >
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium">Agent Lease 默认租约时长</span>
+              <span className="text-xs font-medium">{LEASE_TTL_META.title}</span>
               {leaseLocked && leaseOverride && (
                 <Badge variant="warning" className="font-mono text-[10px]">
                   由 {leaseOverride.envVar} 接管（只读）
@@ -227,8 +242,17 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
                 {formatSettingValue('leaseTtlMs', settings.leaseTtlMs)} 将在移除该环境变量重启后生效。
               </span>
             ) : (
-              <span className="text-[11px] text-muted-foreground">单次持权默认到期时长（长任务会自动续租）。</span>
+              <span className="text-[11px] text-muted-foreground">{LEASE_TTL_META.description}</span>
             )}
+            <details className="text-[11px] text-muted-foreground">
+              <summary className="cursor-pointer select-none hover:text-foreground">
+                技术说明（CLI --lease / 租约）
+              </summary>
+              <p className="mt-1 leading-relaxed">
+                命令行单次调用可通过 <code className="font-mono">--lease</code> 参数指定时长；若设置了启动环境变量{' '}
+                <code className="font-mono">WARREN_LEASE_TTL_MS</code>，则优先生效。
+              </p>
+            </details>
             {leaseInvalid && leaseOverride && (
               <output
                 data-slot="env-override-invalid-leaseTtlMs"
@@ -243,15 +267,17 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-3 pt-1">
+          <div
+            data-setting-id={CONTROL_PILL_META.id}
+            tabIndex={-1}
+            className={cn(settingTargetClass, 'flex items-center justify-between gap-3 pt-1')}
+          >
             <div className="flex flex-col gap-0.5">
-              <span className="text-xs font-medium">底部控制权胶囊与「接管」按钮</span>
-              <span className="text-[11px] text-muted-foreground">
-                Agent 控制中在页面底部悬浮显示当前调用方与一键接管按钮。
-              </span>
+              <span className="text-xs font-medium">{CONTROL_PILL_META.title}</span>
+              <span className="text-[11px] text-muted-foreground">{CONTROL_PILL_META.description}</span>
             </div>
             <Switch
-              aria-label="底部控制权胶囊"
+              aria-label={CONTROL_PILL_META.title}
               checked={settings.showControlPill ?? true}
               onCheckedChange={(checked) => void save({ showControlPill: checked })}
             />
@@ -259,10 +285,16 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
         </div>
       </div>
 
-      <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')}>
+      <div
+        data-setting-id={ENV_OVERRIDES_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+      >
         <div className="flex flex-col gap-0.5">
-          <span className="text-sm font-medium">环境级控制权例外覆盖（{environments.length}）</span>
-          <span className="text-xs text-muted-foreground">优先级高于全局策略，适合对测试账号环境设为自动放行。</span>
+          <span className="text-sm font-medium">
+            {ENV_OVERRIDES_META.title}（{environments.length}）
+          </span>
+          <span className="text-xs text-muted-foreground">{ENV_OVERRIDES_META.description}</span>
         </div>
         {environments.length === 0 ? (
           <p className="text-xs text-muted-foreground">当前还没有可配置的环境。</p>

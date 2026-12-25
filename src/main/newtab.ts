@@ -6,7 +6,7 @@
  */
 
 /** 环境名是用户输入，插进 HTML 之前必须转义。 */
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => {
     switch (char) {
       case '&':

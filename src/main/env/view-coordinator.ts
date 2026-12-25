@@ -23,6 +23,7 @@ import {
   shouldSwitchSpaceForDevTools,
 } from '../ui/layer-order.ts';
 import { isDockedDevToolsMode } from '../../shared/devtools-layout.ts';
+import { validateNavigationUrl } from '../../shared/validation.ts';
 import { placeWindowOnItsDisplay, shouldEmulateRenderFocus } from '../ui/window-visibility.ts';
 import type {
   BrowserShortcut,
@@ -588,7 +589,8 @@ export class EnvViewCoordinator {
     space: SpaceId = this.#deps.getLifecycle().activeSpaceOf(id),
   ): TabListItem {
     const tabs = this.#requireTabs(id, space);
-    const target = url ?? newTabUrl(id);
+    const target =
+      url === undefined ? newTabUrl(id) : url === '' ? '' : validateNavigationUrl(url, { allowViewSource: true });
     const tab = tabs.create({
       url: target,
       activate: options.activate ?? true,

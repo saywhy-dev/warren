@@ -60,6 +60,7 @@ export async function openEnvironmentContextMenu(
   }
 
   const isPinned = env.isPinned ?? Boolean(actions.pinnedEnvIds?.includes(env.id));
+  const isHumanTakeover = env.controlSummary?.state === 'human-takeover' || env.owner === 'human';
   const items: NativeMenuItem[] = [
     { label: `${env.name} (${statusLabel[env.status] ?? env.status})`, enabled: false },
     { type: 'separator' },
@@ -74,8 +75,8 @@ export async function openEnvironmentContextMenu(
       : []),
     ...(actions.onClearCache ? [{ id: 'clear-cache', label: '清理 HTTP 缓存' }] : []),
     { type: 'separator' },
-    { id: 'takeover', label: '接管 Agent Space', enabled: env.owner !== 'human' },
-    { id: 'release', label: '交还 Agent Space', enabled: env.owner === 'human' },
+    { id: 'takeover', label: '接管 Agent Space', enabled: !isHumanTakeover },
+    { id: 'release', label: '交还 Agent Space', enabled: isHumanTakeover },
     { type: 'separator' },
     { id: 'copy:cli', label: '复制 CLI 寻址' },
     { id: 'copy:url', label: '复制当前 URL', enabled: Boolean(env.currentUrl) },

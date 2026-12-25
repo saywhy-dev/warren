@@ -224,6 +224,33 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     takeover: vi.fn(async (_id: string, _space?: SpaceId, _options?: { expectedKey?: Partial<PageKey> }) => ({})),
     release: vi.fn(async () => {}),
     finishAgentSession: vi.fn(async () => {}),
+    runOnboardingDemo: vi.fn(async (options?: { envId?: string }) => {
+      const envId = options?.envId ?? 'warren-demo';
+      return {
+        envId,
+        personUrl: `warren://demo/?role=person&env=${encodeURIComponent(envId)}`,
+        agentUrl: `warren://demo/?role=agent&env=${encodeURIComponent(envId)}`,
+      };
+    }),
+    cleanupOnboardingDemo: vi.fn(async (id?: string) => ({ removed: true, envId: id ?? 'warren-demo' })),
+    approveAgentControl: vi.fn(async () => ({ approved: true })),
+    rejectAgentControl: vi.fn(async () => ({ rejected: true })),
+    agentConnectionDiagnostics: vi.fn(async (envId?: string) => {
+      const target = envId ?? 'warren-demo';
+      return {
+        cliEntryPath: '/mock/bin/warren.mjs',
+        socketPath: '/tmp/warren/envd.sock',
+        socketListening: false,
+        appVersion: '0.3.5',
+        skillsInstalledCount: 0,
+        sampleCommands: [
+          'node "/mock/bin/warren.mjs" env list',
+          `node "/mock/bin/warren.mjs" browser open ${target} warren://demo?role=agent --read`,
+          `node "/mock/bin/warren.mjs" browser snapshot ${target} -i`,
+          `node "/mock/bin/warren.mjs" env finish ${target}`,
+        ],
+      };
+    }),
     events: vi.fn(async () => []),
     snapshot: vi.fn(async (_id: string, _space: SpaceId, _options?: SnapshotRequestOptions) => ({
       url: 'about:blank',

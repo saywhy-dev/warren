@@ -12,7 +12,13 @@ import {
 import { makeEvent, type EnvironmentPatch } from './domain/environment.ts';
 import type { ReclaimTrigger } from './domain/reclaim-policy.ts';
 import type { RawEnvProcessInfo, RawShellProcessInfo } from './domain/memory.ts';
-import { LeaseCoordinator, type LeaseHandle } from './env/lease-coordinator.ts';
+import { ONBOARDING_DEMO_ENV_ID, ONBOARDING_DEMO_ENV_NAME, demoUrl } from './demo-page.ts';
+import {
+  LeaseCoordinator,
+  type FinishSessionResult,
+  type LeaseHandle,
+  type ReleaseLeaseResult,
+} from './env/lease-coordinator.ts';
 import { EnvLifecycle, SPACE_IDS, type HibernateGuardResult } from './env/lifecycle.ts';
 import { EnvSessionFactory } from './env/session-factory.ts';
 import { EnvViewCoordinator } from './env/view-coordinator.ts';
@@ -21,8 +27,10 @@ import type { Store } from './store.ts';
 import { newTabUrl, type TabListItem } from './tabs.ts';
 import type { ConsoleEntry, NetworkEntry } from './telemetry.ts';
 import type { WindowLayerManager } from './ui/layer-manager.ts';
+import { validateNavigationUrl, validateNewEnvironmentId } from '../shared/validation.ts';
 import type {
   BrowserShortcut,
+  ControlSummary,
   CookieSummary,
   Creator,
   DevToolsDockMode,
@@ -97,6 +105,7 @@ export class EnvironmentManager {
   #startupEnv: StartupEnvSnapshot;
   #resolvedSettings: ResolvedEffectiveSettings;
   #inFlightCommands = new Map<string, number>();
+  #demoEnvIds = new Set<string>();
   #reconfigStats = { lifecycle: 0, capacity: 0, lease: 0, views: 0 };
   #sessions: EnvSessionFactory;
   #leases: LeaseCoordinator;
@@ -173,6 +182,7 @@ export class EnvironmentManager {
       ensureRenderFocus: (id, space) => this.#views.ensureRenderFocus(id, space),
       hasBackgroundHost: () => this.#views.hasBackgroundHost(),
       onLeaseStateChanged: (id, active) => this.#lifecycle.setLeaseActive(id, active),
+      hasInFlightCommand: (id) => (this.#inFlightCommands.get(id) ?? 0) > 0,
       leaseTtlMs: () => this.#resolvedSettings.effectiveLeaseTtlMs,
     });
 
@@ -224,7 +234,9 @@ export class EnvironmentManager {
       destroyAllDevTools: () => this.#views.destroyAllDevTools(),
       onChange,
       onSweep: () => {
-        if (this.#leases.pruneExpiredLeases() > 0) this.#onChange();
+        const pruned = this.#leases.pruneExpiredLeases();
+        const inactiveChanged = this.#leases.checkInactiveTransitions();
+        if (pruned > 0 || inactiveChanged) this.#onChange();
       },
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
     });
@@ -355,7 +367,8 @@ export class EnvironmentManager {
     options?: { activate?: boolean; openedBy?: 'human' | 'agent' | 'popup' },
     space?: SpaceId,
   ): TabListItem {
-    return this.#views.newTab(id, url, options, space);
+    const safeUrl = url !== undefined && url !== '' ? validateNavigationUrl(url) : url;
+    return this.#views.newTab(id, safeUrl, options, space);
   }
   muteTab(id: string, space: SpaceId, ref: TabRef, muted: boolean): TabListItem {
     return this.#views.muteTab(id, space, ref, muted);
@@ -388,6 +401,10 @@ export class EnvironmentManager {
     return this.#views.navState(id, space);
   }
   humanNavigate(id: string, action: NavigationAction, space?: SpaceId): NavigationState {
+    if (action.kind === 'goto') {
+      const safeUrl = validateNavigationUrl(action.url);
+      return this.#views.humanNavigate(id, { ...action, url: safeUrl }, space);
+    }
     return this.#views.humanNavigate(id, action, space);
   }
 
@@ -590,7 +607,7 @@ export class EnvironmentManager {
     return this.#lifecycle.isDormant(id);
   }
   shutdown(): void {
-    this.#leases.destroyShield();
+    this.#leases.dispose();
     this.#lifecycle.shutdown();
   }
   hasRunningEnvironments(): boolean {
@@ -658,11 +675,165 @@ export class EnvironmentManager {
   ): LeaseHandle {
     return this.#leases.acquire(id, owner, label, space, existingLeaseId);
   }
-  release(id: string, leaseId: string, actor: 'agent' | 'human' = 'agent', options?: { keepSession?: boolean }): void {
-    this.#leases.release(id, leaseId, actor, options);
+  async acquireWithApproval(
+    id: string,
+    label?: string,
+    space: SpaceId = 'agent',
+    existingLeaseId?: string,
+    options: { waitForApproval?: boolean; approvalTimeoutMs?: number; action?: string } = {},
+  ): Promise<LeaseHandle> {
+    try {
+      return this.#leases.acquire(id, 'agent', label, space, existingLeaseId);
+    } catch (error) {
+      const err = error as Error & { code?: string; reason?: string };
+      const shouldWait =
+        Boolean(options.waitForApproval) &&
+        space === 'agent' &&
+        err.code === 'ENV_BUSY' &&
+        err.reason === 'user_takeover' &&
+        this.#leases.controlMode(id) === 'ask';
+      if (!shouldWait) throw error;
+      await this.#leases.waitForControlApproval(
+        id,
+        { label, action: options.action ?? '申请控制 Agent 空间' },
+        options.approvalTimeoutMs,
+      );
+      return this.#leases.acquire(id, 'agent', label, space, existingLeaseId);
+    }
   }
-  finishAgentSession(id: string, actor: 'agent' | 'human' = 'agent'): { finished: boolean } {
-    return this.#leases.finishAgentSession(id, actor);
+  release(
+    id: string,
+    leaseId: string,
+    actor: 'agent' | 'human' = 'agent',
+    options?: { keepSession?: boolean; sessionId?: string },
+  ): ReleaseLeaseResult {
+    return this.#leases.release(id, leaseId, actor, options);
+  }
+  finishAgentSession(
+    id: string,
+    actor: 'agent' | 'human' = 'agent',
+    options?: { sessionId?: string; leaseId?: string },
+  ): FinishSessionResult {
+    return this.#leases.finishAgentSession(id, actor, options);
+  }
+  controlSummary(id: string): ControlSummary {
+    return this.#leases.controlSummary(id);
+  }
+  approveAgentControl(id: string): { approved: boolean } {
+    return this.#leases.approveAgentControl(id);
+  }
+  rejectAgentControl(id: string): { rejected: boolean } {
+    return this.#leases.rejectAgentControl(id);
+  }
+  /**
+   * 运行离线双空间协作演示：
+   * - Person 打开 `warren://demo?role=person`；
+   * - Agent 通过与外部 CLI 完全同源的 `LeaseCoordinator.acquire` + `BrowserController`
+   *   在 Agent Space 打开 `warren://demo?role=agent` 完成可见无害标记，并释放瞬时写锁保留托管会话。
+   */
+  async runOnboardingDemo(options: { envId?: string } = {}): Promise<{
+    envId: string;
+    personUrl: string;
+    agentUrl: string;
+    sessionId?: string;
+  }> {
+    const envId = options.envId?.trim() ? validateNewEnvironmentId(options.envId.trim()) : ONBOARDING_DEMO_ENV_ID;
+    const existing = this.get(envId);
+    let createdFresh = false;
+    if (existing) {
+      const isDemo =
+        this.#demoEnvIds.has(envId) || (envId === ONBOARDING_DEMO_ENV_ID && existing.name === ONBOARDING_DEMO_ENV_NAME);
+      if (!isDemo) {
+        throw Object.assign(new Error(`环境 ${envId} 不是协作演示环境，请改用其他演示标识`), {
+          code: 'BAD_REQUEST',
+        });
+      }
+      this.#demoEnvIds.add(envId);
+    } else {
+      this.create({
+        id: envId,
+        name: ONBOARDING_DEMO_ENV_NAME,
+        headed: true,
+        createdBy: 'human',
+      });
+      this.#demoEnvIds.add(envId);
+      createdFresh = true;
+    }
+
+    const personUrl = demoUrl(envId, 'person');
+    const agentUrl = demoUrl(envId, 'agent');
+    try {
+      if (this.isDormant(envId)) {
+        this.wake(envId);
+      } else if (!this.#lifecycle.isRunning(envId)) {
+        await this.start(envId);
+      }
+
+      this.#views.select(envId, 'person');
+      this.#views.humanNavigate(envId, { kind: 'goto', url: personUrl }, 'person');
+
+      const lease = await this.acquireWithApproval(envId, 'Warren 协作示例', 'agent', undefined, {
+        waitForApproval: true,
+        action: '运行协作沙盘示例',
+      });
+      try {
+        await this.withInputContext(envId, 'agent', undefined, async () => {
+          const controller = this.controllerFor(envId, undefined, 'agent');
+          await controller.navigate(agentUrl);
+          this.#leases.recordAgentActivity(envId, '打开协作示例页', { tone: 'info' });
+          await controller.fill({ kind: 'selector', selector: '#demo-task-note' }, '示例：已由 Agent 自动整理');
+          this.#leases.recordAgentActivity(envId, '填写任务备注', { tone: 'info' });
+          await controller.check({ kind: 'selector', selector: '#demo-step-check' });
+          await controller.click({ kind: 'selector', selector: '#demo-mark-done' });
+          this.#leases.recordAgentActivity(envId, '标记示例任务完成', { tone: 'success' });
+        });
+      } finally {
+        this.#leases.release(envId, lease.leaseId, 'agent', {
+          keepSession: true,
+          ...(lease.sessionId ? { sessionId: lease.sessionId } : {}),
+        });
+      }
+
+      return {
+        envId,
+        personUrl,
+        agentUrl,
+        ...(lease.sessionId ? { sessionId: lease.sessionId } : {}),
+      };
+    } catch (error) {
+      if (createdFresh) {
+        try {
+          this.stop(envId);
+        } catch {
+          // 半启动环境可能尚未进入 running
+        }
+        try {
+          await this.remove(envId);
+        } catch {
+          // 回滚清理失败不覆盖原始错误
+        }
+        this.#demoEnvIds.delete(envId);
+      }
+      throw error;
+    }
+  }
+  /** 安全清理演示环境：仅允许删除带演示标记的环境，绝不误删用户环境。 */
+  async cleanupOnboardingDemo(envId = ONBOARDING_DEMO_ENV_ID): Promise<{ removed: boolean; envId: string }> {
+    const targetId = envId.trim() || ONBOARDING_DEMO_ENV_ID;
+    const existing = this.get(targetId);
+    if (!existing) {
+      this.#demoEnvIds.delete(targetId);
+      return { removed: false, envId: targetId };
+    }
+    const isDemo =
+      this.#demoEnvIds.has(targetId) ||
+      (targetId === ONBOARDING_DEMO_ENV_ID && existing.name === ONBOARDING_DEMO_ENV_NAME);
+    if (!isDemo) {
+      throw Object.assign(new Error(`拒绝清理非演示环境 ${targetId}`), { code: 'BAD_REQUEST' });
+    }
+    await this.remove(targetId);
+    this.#demoEnvIds.delete(targetId);
+    return { removed: true, envId: targetId };
   }
   takeover(id: string, label = 'human', space: SpaceId = 'agent'): LeaseHandle {
     return this.#leases.takeover(id, label, space);
@@ -847,11 +1018,12 @@ export class EnvironmentManager {
       runtime,
       isPinned: this.#lifecycle.isPinned(env.id),
       editDirtiness: this.#lifecycle.editDirtinessOf(env.id),
-      owner: lease ? lease.owner : 'none',
+      owner: lease ? lease.owner : this.#leases.isHumanTakeover(env.id) ? 'human' : 'none',
       leaseId: lease?.leaseId,
       leaseLabel: lease?.label ?? agentSession?.label,
       leaseExpiresAt: lease?.expiresAt,
       ...(agentSession ? { agentSession } : {}),
+      controlSummary: this.#leases.controlSummary(env.id),
       currentUrl: active?.url || env.currentUrl,
       title: active?.title || env.title,
       error: active?.error,

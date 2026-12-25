@@ -9,7 +9,10 @@ import { formatIdleSeconds, formatMemoryKb } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { environmentActions } from '@/state/environment-store';
 import { cardSurfaceClass } from '@/theme/surface';
+import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { EnvMemoryProtectionReason, MemoryEnvAttribution, MemorySnapshot, ProcessCategory } from '@shared/types';
+
+const ATTRIBUTION_META = getSettingMeta('memory.attribution');
 
 const PROTECTION_LABELS: Record<EnvMemoryProtectionReason, string> = {
   selected: '当前查看',
@@ -44,7 +47,12 @@ export function MemoryAttributionTabs({ snapshot, pinnedSet, busyAction, onToggl
   };
 
   return (
-    <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')}>
+    <div
+      data-setting-id={ATTRIBUTION_META.id}
+      tabIndex={-1}
+      className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+    >
+      <span className="sr-only">{ATTRIBUTION_META.title}</span>
       <Tabs
         value={detailTab}
         onValueChange={(value) => setDetailTab(value as 'environments' | 'plugins' | 'processes')}

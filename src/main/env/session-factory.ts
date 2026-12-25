@@ -17,6 +17,7 @@ import { chromeUserAgent } from '../domain/user-agent.ts';
 import { addExtension, listExtensions, removeExtension } from '../extensions.ts';
 import { NetInterceptor } from '../net/interceptor.ts';
 import { EnvironmentNetOps, type NetInterceptable } from '../net/ops.ts';
+import { demoPage } from '../demo-page.ts';
 import { newTabPage } from '../newtab.ts';
 import { redactUrl } from '../browser/redact.ts';
 import type { Store } from '../store.ts';
@@ -98,14 +99,29 @@ export class EnvSessionFactory {
      */
     created.protocol.handle('warren', (request) => {
       const url = new URL(request.url);
-      if (url.hostname !== 'newtab') return new Response('not found', { status: 404 });
-      return new Response(newTabPage(this.#store.get(id)), {
-        headers: {
-          'content-type': 'text/html; charset=utf-8',
-          'x-content-type-options': 'nosniff',
-          'cache-control': 'no-store',
-        },
-      });
+      if (url.hostname === 'newtab') {
+        return new Response(newTabPage(this.#store.get(id)), {
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'no-store',
+          },
+        });
+      }
+      if (url.hostname === 'demo') {
+        const role = url.searchParams.get('role') === 'agent' ? 'agent' : 'person';
+        const note = url.searchParams.get('note') ?? undefined;
+        const checked = url.searchParams.get('checked') === '1';
+        const done = url.searchParams.get('done') === '1' || checked;
+        return new Response(demoPage({ role, environment: this.#store.get(id), note, checked, done }), {
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'no-store',
+          },
+        });
+      }
+      return new Response('not found', { status: 404 });
     });
     this.#sessions.set(id, created);
     return created;

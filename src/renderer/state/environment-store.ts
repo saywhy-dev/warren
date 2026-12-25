@@ -12,6 +12,13 @@ export interface PendingDirtyHibernate {
   reconfirmReason?: 'edited-during-confirm';
 }
 
+export interface OnboardingDemoResult {
+  envId: string;
+  personUrl: string;
+  agentUrl: string;
+  sessionId?: string;
+}
+
 export interface EnvironmentSnapshot {
   environments: Environment[];
   groups: Group[];
@@ -22,6 +29,10 @@ export interface EnvironmentSnapshot {
   error?: string;
   /** 手动休眠命中未提交编辑（或 unknown）时挂起的知情确认目标。 */
   pendingDirtyHibernate?: PendingDirtyHibernate;
+  /** 最近一次在当前会话完成的本地协作示例结果（对应环境删除后自动清理）。 */
+  activeDemoResult?: OnboardingDemoResult;
+  /** 最近一次启动协作示例失败时的用户可读错误（确保从 empty-workspace 切到 stopped 仍可见）。 */
+  demoError?: string;
 }
 
 let state: EnvironmentSnapshot = {
@@ -32,6 +43,8 @@ let state: EnvironmentSnapshot = {
   ready: false,
   error: undefined,
   pendingDirtyHibernate: undefined,
+  activeDemoResult: undefined,
+  demoError: undefined,
 };
 
 let started = false;
@@ -53,6 +66,8 @@ export function resetEnvironmentStoreForTests(): void {
     ready: false,
     error: undefined,
     pendingDirtyHibernate: undefined,
+    activeDemoResult: undefined,
+    demoError: undefined,
   };
   emit();
 }
@@ -84,6 +99,10 @@ export async function refreshEnvironments(): Promise<void> {
     ]);
     if (seq !== refreshSeq) return;
     const nextSelected = selectedId ?? environments[0]?.id;
+    const nextDemoResult =
+      state.activeDemoResult && environments.some((env) => env.id === state.activeDemoResult?.envId)
+        ? state.activeDemoResult
+        : undefined;
     state = {
       ...state,
       environments,
@@ -92,6 +111,7 @@ export async function refreshEnvironments(): Promise<void> {
       selected: nextSelected,
       ready: true,
       error: undefined,
+      activeDemoResult: nextDemoResult,
     };
     emit();
   } catch (error) {
@@ -248,6 +268,114 @@ export const environmentActions = {
     runAction(() => window.envApi.takeover(id, space, options), '接管失败'),
   release: (id: string, space: SpaceId = 'agent') => runAction(() => window.envApi.release(id, space), '交还失败'),
   finishAgentSession: (id: string) => runAction(() => window.envApi.finishAgentSession(id), '结束 AI 托管失败'),
+  approveAgentControl: async (id: string): Promise<boolean> => {
+    try {
+      if (typeof window.envApi.approveAgentControl !== 'function') {
+        toast.error('当前版本暂不支持批准控制权操作');
+        return false;
+      }
+      const res = await window.envApi.approveAgentControl(id);
+      await refreshEnvironments();
+      if (res.approved) {
+        toast.success('已批准 Agent 接管控制权');
+        return true;
+      }
+      toast.info('当前没有待批准的控制请求');
+      return false;
+    } catch (error) {
+      toast.error('批准控制权失败', {
+        description: formatUiError(error, '批准控制权失败'),
+      });
+      return false;
+    }
+  },
+  rejectAgentControl: async (id: string): Promise<boolean> => {
+    try {
+      if (typeof window.envApi.rejectAgentControl !== 'function') {
+        toast.error('当前版本暂不支持拒绝控制权操作');
+        return false;
+      }
+      const res = await window.envApi.rejectAgentControl(id);
+      await refreshEnvironments();
+      if (res.rejected) {
+        toast.success('已拒绝此次 Agent 控制请求');
+        return true;
+      }
+      toast.info('当前没有待拒绝的控制请求');
+      return false;
+    } catch (error) {
+      toast.error('拒绝控制权失败', {
+        description: formatUiError(error, '拒绝控制权失败'),
+      });
+      return false;
+    }
+  },
+  runOnboardingDemo: async (options?: {
+    envId?: string;
+  }): Promise<{ ok: true; result: OnboardingDemoResult } | { ok: false; error: string }> => {
+    if (state.demoError) {
+      state = { ...state, demoError: undefined };
+      emit();
+    }
+    try {
+      const result = await window.envApi.runOnboardingDemo(options);
+      await window.envApi.select(result.envId).catch((err) => {
+        console.warn('[environment-store] 选中协作示例环境失败:', formatUiError(err));
+      });
+      state = { ...state, activeDemoResult: result, selected: result.envId, demoError: undefined };
+      emit();
+      await refreshEnvironments();
+      if (state.selected !== result.envId && state.environments.some((env) => env.id === result.envId)) {
+        state = { ...state, selected: result.envId, activeDemoResult: result, demoError: undefined };
+        emit();
+      }
+      return { ok: true, result };
+    } catch (error) {
+      const message = formatUiError(error, '创建并启动协作示例失败');
+      state = { ...state, demoError: message };
+      emit();
+      toast.error('创建并启动协作示例失败', {
+        description: message,
+      });
+      return { ok: false, error: message };
+    }
+  },
+  clearDemoError: () => {
+    if (state.demoError) {
+      state = { ...state, demoError: undefined };
+      emit();
+    }
+  },
+  clearDemoBanner: () => {
+    if (state.activeDemoResult) {
+      state = { ...state, activeDemoResult: undefined };
+      emit();
+    }
+  },
+  cleanupDemo: async (envId: string): Promise<boolean> => {
+    const isTrackedDemo = state.activeDemoResult?.envId === envId || envId === 'warren-demo';
+    if (!isTrackedDemo) {
+      toast.error('仅允许清理本地协作示例环境，已拦截误删风险');
+      return false;
+    }
+    let removed = true;
+    const ok = await runAction(async () => {
+      if (typeof window.envApi.cleanupOnboardingDemo === 'function') {
+        const res = await window.envApi.cleanupOnboardingDemo(envId);
+        removed = res.removed;
+        return;
+      }
+      await window.envApi.remove(envId);
+    }, '清理示例环境失败');
+    if (ok) {
+      state = { ...state, activeDemoResult: undefined, demoError: undefined };
+      emit();
+      await refreshEnvironments();
+      if (removed) toast.success('已清理本地协作示例环境');
+      else toast.info('本地协作示例环境已不存在');
+    }
+    return ok && removed;
+  },
   renameGroup: (id: string, name: string) => runAction(() => window.envApi.groupRename(id, name), '重命名分组失败'),
   removeGroup: (id: string) => runAction(() => window.envApi.groupRemove(id), '删除分组失败'),
   toggleGroup: (id: string, collapsed: boolean) =>

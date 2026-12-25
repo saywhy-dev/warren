@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PanelResizer } from '@/components/ui/panel-resizer';
 import { Icon } from '@/components/icons';
+import { controlStateLabel, formatAgentRecoverHint, formatInactiveDuration } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { DevToolsResizeHandle } from './devtools-resize-handle';
 import { EnvironmentAddressBar } from './environment-address-bar';
@@ -10,6 +12,8 @@ import { EnvironmentInspector } from './environment-inspector';
 import { InspectorResizeHandle } from './inspector-resize-handle';
 import { SplitStagePane } from './split-stage-pane';
 import {
+  AgentConnectionDiagnosticsCard,
+  getAgentExpectedKey,
   PanelExclusivityNoticeBar,
   SimulatedViewportBackdrop,
   StageEmptyPlaceholder,
@@ -21,7 +25,7 @@ import type {
   PluginRailPage,
   PluginStatusBadge,
 } from '@/lib/plugin-sdk-types';
-import { environmentActions, useEnvironmentState } from '@/state/environment-store';
+import { environmentActions, useEnvironmentState, type OnboardingDemoResult } from '@/state/environment-store';
 import { syncSnapshotDocumentVersion, useTelemetryState } from '@/state/telemetry-store';
 import {
   openPluginPage,
@@ -88,6 +92,9 @@ interface Props {
   agentStageRef?: RefObject<HTMLDivElement | null>;
   spaceLayoutMode?: SpaceLayoutMode;
   stageReplaced?: boolean;
+  ready?: boolean;
+  environmentCount?: number;
+  demoResult?: OnboardingDemoResult;
   loadError?: string;
   onRetryLoad?: () => void;
   maxRightInspectorWidth?: number;
@@ -104,6 +111,12 @@ interface Props {
   onTabReopen: (id: string, space: SpaceId) => void;
   onTakeover?: (id: string, options?: { expectedKey?: Partial<PageKey> }) => void;
   onRelease?: (id: string) => void;
+  onFinishSession?: (id: string) => void;
+  onApproveControl?: (id: string) => void;
+  onRejectControl?: (id: string) => void;
+  onSelectSpace?: (id: string, space: SpaceId) => void;
+  onCleanupDemo?: (id: string) => void;
+  onDismissDemo?: () => void;
   isPinned?: boolean;
   onTogglePin?: (id: string, pinned: boolean, name?: string) => void;
   nav?: NavigationState | null;
@@ -182,6 +195,9 @@ export function EnvironmentStage({
   agentStageRef,
   spaceLayoutMode = 'single',
   stageReplaced = false,
+  ready,
+  environmentCount,
+  demoResult,
   loadError,
   onRetryLoad,
   maxRightInspectorWidth,
@@ -198,6 +214,12 @@ export function EnvironmentStage({
   onTabReopen,
   onTakeover,
   onRelease,
+  onFinishSession,
+  onApproveControl,
+  onRejectControl,
+  onSelectSpace,
+  onCleanupDemo,
+  onDismissDemo,
   isPinned,
   onTogglePin,
   nav,
@@ -207,9 +229,13 @@ export function EnvironmentStage({
   pluginStatusBadges = [],
   pluginRailPages = [],
 }: Props) {
-  const { error: storeLoadError } = useEnvironmentState();
+  const { error: storeLoadError, environments: storeEnvironments, activeDemoResult } = useEnvironmentState();
   const telemetry = useTelemetryState();
+  const effectiveReady = ready ?? true;
+  const effectiveEnvCount = environmentCount ?? storeEnvironments.length;
+  const effectiveDemoResult = demoResult ?? activeDemoResult;
   const effectiveLoadError = loadError ?? storeLoadError;
+  const [demoDiagnosticsOpen, setDemoDiagnosticsOpen] = useState(false);
   const handleRetryLoad = useCallback(() => {
     if (onRetryLoad) {
       onRetryLoad();
@@ -228,10 +254,12 @@ export function EnvironmentStage({
   const activeSpaceId: SpaceId = splitActive ? 'person' : rawActiveSpaceId;
   const activeSpace = (current?.spaces ?? []).find((space) => space.id === activeSpaceId);
   const agentSpace = (current?.spaces ?? []).find((space) => space.id === 'agent');
-  // 双面态右侧分屏面板头已提供「交还给 Agent」按钮，隐藏顶部重复接管条
-  const humanTakenOver = Boolean(
-    running && !splitActive && rawActiveSpaceId === 'agent' && agentSpace?.owner === 'human',
+  const isHumanTakeover = Boolean(
+    current &&
+    (current.controlSummary?.state === 'human-takeover' || current.owner === 'human' || agentSpace?.owner === 'human'),
   );
+  // 双面态右侧分屏面板头已提供「交还给 Agent」按钮，隐藏顶部重复接管条
+  const humanTakenOver = Boolean(running && !splitActive && rawActiveSpaceId === 'agent' && isHumanTakeover);
   const tabs = activeSpace?.tabs ?? (activeSpaceId === rawActiveSpaceId ? current?.tabs : undefined) ?? [];
   const activeTabId =
     activeSpace?.activeTabId ?? (activeSpaceId === rawActiveSpaceId ? current?.activeTabId : undefined);
@@ -250,6 +278,7 @@ export function EnvironmentStage({
       : undefined;
   const locked =
     activeSpaceId === 'agent' &&
+    !isHumanTakeover &&
     (activeSpace?.owner === 'agent' || Boolean(activeSpace?.agentSession?.active ?? current?.agentSession?.active));
   const canNavigate = Boolean(running) && !locked;
   const canStartOnSubmit = Boolean(current && !running);
@@ -1077,35 +1106,90 @@ export function EnvironmentStage({
       ? computeSimulatedPageBounds(splitPageRect, viewportPreset)
       : undefined;
 
+  const controlSummary = current?.controlSummary;
+  const showDemoBanner = Boolean(current && effectiveDemoResult && effectiveDemoResult.envId === current.id);
+  const showControlBar = Boolean(
+    current && running && !splitActive && !humanTakenOver && controlSummary && controlSummary.state !== 'idle',
+  );
+  const handleStageTakeover = () => {
+    if (!current) return;
+    const expectedKey = getAgentExpectedKey(current);
+    const options = expectedKey ? { expectedKey } : undefined;
+    if (onTakeover) {
+      onTakeover(current.id, options);
+      return;
+    }
+    void environmentActions.takeover(current.id, 'agent', options).then((ok) => {
+      if (ok && rawActiveSpaceId !== 'agent') {
+        if (onSelectSpace) onSelectSpace(current.id, 'agent');
+        else void environmentActions.selectSpace(current.id, 'agent');
+      }
+    });
+  };
+  const handleStageFinishSession = () => {
+    if (!current) return;
+    if (onFinishSession) {
+      onFinishSession(current.id);
+      return;
+    }
+    void environmentActions.finishAgentSession(current.id);
+  };
+  const handleStageRelease = () => {
+    if (!current) return;
+    if (onRelease) {
+      onRelease(current.id);
+      return;
+    }
+    void window.envApi.release(current.id, 'agent').catch((err) => {
+      console.warn('[warren] release agent space failed:', err instanceof Error ? err.message : String(err));
+    });
+  };
+  const handleStageApproveControl = () => {
+    if (!current) return;
+    if (onApproveControl) {
+      onApproveControl(current.id);
+      return;
+    }
+    void environmentActions.approveAgentControl(current.id);
+  };
+  const handleStageRejectControl = () => {
+    if (!current) return;
+    if (onRejectControl) {
+      onRejectControl(current.id);
+      return;
+    }
+    void environmentActions.rejectAgentControl(current.id);
+  };
+
   return (
     <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
-      <EnvironmentAddressBar
-        envId={current?.id}
-        spaceId={activeSpaceId}
-        url={currentUrl}
-        loading={nav?.loading ?? false}
-        editable={Boolean(canNavigate)}
-        canStartOnSubmit={canStartOnSubmit}
-        running={Boolean(running)}
-        canGoBack={nav?.canGoBack ?? false}
-        canGoForward={nav?.canGoForward ?? false}
-        inspectorOpen={inspectorOpen}
-        devToolsOpen={devToolsState.open}
-        devToolsDock={devToolsState.dock}
-        zoomFactor={zoomFactor}
-        viewportPreset={viewportPreset}
-        hasActiveDownload={hasActiveDownload}
-        focusToken={addressFocusToken}
-        pluginPopovers={pluginPopovers}
-        pluginStatusBadges={pluginStatusBadges}
-        pluginInspectorTabs={pluginTabs}
-        pluginRailPages={pluginRailPages}
-        activePluginPopoverKey={activePopoverKey}
-        onToggleInspector={toggleInspector}
-        onToggleDevTools={toggleDevTools}
-        onChangeDevToolsDock={changeDevToolsDock}
-        onResetZoom={() => {
-          if (current) {
+      {current && (
+        <EnvironmentAddressBar
+          envId={current.id}
+          spaceId={activeSpaceId}
+          url={currentUrl}
+          loading={nav?.loading ?? false}
+          editable={Boolean(canNavigate)}
+          canStartOnSubmit={canStartOnSubmit}
+          running={Boolean(running)}
+          canGoBack={nav?.canGoBack ?? false}
+          canGoForward={nav?.canGoForward ?? false}
+          inspectorOpen={inspectorOpen}
+          devToolsOpen={devToolsState.open}
+          devToolsDock={devToolsState.dock}
+          zoomFactor={zoomFactor}
+          viewportPreset={viewportPreset}
+          hasActiveDownload={hasActiveDownload}
+          focusToken={addressFocusToken}
+          pluginPopovers={pluginPopovers}
+          pluginStatusBadges={pluginStatusBadges}
+          pluginInspectorTabs={pluginTabs}
+          pluginRailPages={pluginRailPages}
+          activePluginPopoverKey={activePopoverKey}
+          onToggleInspector={toggleInspector}
+          onToggleDevTools={toggleDevTools}
+          onChangeDevToolsDock={changeDevToolsDock}
+          onResetZoom={() => {
             void window.envApi
               .setZoom(current.id, activeSpaceId, 'reset')
               .then(({ factor }) =>
@@ -1115,56 +1199,256 @@ export function EnvironmentStage({
                     : prev,
                 ),
               );
+          }}
+          onOpenFind={openFindPopover}
+          onViewportPresetChanged={(preset) =>
+            setPagePrefs((prev) =>
+              prev && prev.envId === current.id && prev.spaceId === activeSpaceId ? { ...prev, preset } : prev,
+            )
           }
-        }}
-        onOpenFind={openFindPopover}
-        onViewportPresetChanged={(preset) =>
-          setPagePrefs((prev) =>
-            prev && current && prev.envId === current.id && prev.spaceId === activeSpaceId ? { ...prev, preset } : prev,
-          )
-        }
-        onNavigate={onNavigate}
-        onStartAndNavigate={(targetUrl) => {
-          if (current) onStartAndNavigate(current.id, activeSpaceId, targetUrl);
-        }}
-        onOpenPluginPopover={(pluginId, surfaceId, anchorRect) =>
-          openPluginPopover(pluginId, surfaceId, anchorRect, { toggle: true })
-        }
-        onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
-        onOpenPluginSurface={openPluginSurface}
-        registerPluginAnchor={registerPluginAnchor}
-      />
+          onNavigate={onNavigate}
+          onStartAndNavigate={(targetUrl) => {
+            onStartAndNavigate(current.id, activeSpaceId, targetUrl);
+          }}
+          onOpenPluginPopover={(pluginId, surfaceId, anchorRect) =>
+            openPluginPopover(pluginId, surfaceId, anchorRect, { toggle: true })
+          }
+          onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
+          onOpenPluginSurface={openPluginSurface}
+          registerPluginAnchor={registerPluginAnchor}
+        />
+      )}
+
+      {showDemoBanner && current && (
+        <div
+          data-slot="onboarding-demo-banner"
+          className="flex shrink-0 flex-col gap-2 border-b border-accent-strong/25 bg-accent-soft/60 px-3 py-2 text-xs text-foreground"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <Badge variant="info" className="shrink-0">
+                本地内置演示
+              </Badge>
+              <span className="min-w-0 text-[12px] leading-snug text-foreground">
+                “我的空间”与“Agent 空间”已在本地沙盘完成一次示例标记，可点击切到 Agent 查看、体验接管或结束托管
+              </span>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {activeSpaceId !== 'agent' && !splitActive && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  data-slot="demo-open-agent-space"
+                  onClick={() => {
+                    if (onSelectSpace) onSelectSpace(current.id, 'agent');
+                    else void environmentActions.selectSpace(current.id, 'agent');
+                  }}
+                >
+                  <Icon name="Robot" className="size-3" />
+                  切到 Agent 查看
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="outline"
+                data-slot="demo-connect-agent"
+                onClick={() => setDemoDiagnosticsOpen((open) => !open)}
+              >
+                <Icon name="Code" className="size-3" />
+                连接已有 Agent
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                data-slot="demo-cleanup-button"
+                onClick={() => {
+                  if (onCleanupDemo) onCleanupDemo(current.id);
+                  else void environmentActions.cleanupDemo(current.id);
+                }}
+              >
+                <Icon name="Trash" className="size-3" />
+                清理示例环境
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="收起示例引导"
+                onClick={() => {
+                  setDemoDiagnosticsOpen(false);
+                  if (onDismissDemo) onDismissDemo();
+                  else environmentActions.clearDemoBanner();
+                }}
+              >
+                <Icon name="X" />
+              </Button>
+            </div>
+          </div>
+          {demoDiagnosticsOpen && (
+            <AgentConnectionDiagnosticsCard
+              envId={current.id}
+              demoCompleted
+              onClose={() => setDemoDiagnosticsOpen(false)}
+              className="max-w-full"
+            />
+          )}
+        </div>
+      )}
 
       {humanTakenOver && current && (
         <div
           data-slot="human-takeover-bar"
-          className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-success/30 bg-success-soft/60 px-3 text-xs text-foreground"
+          className="flex min-h-7 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-success/30 bg-success-soft/60 px-3 py-1 text-xs text-foreground"
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate">
             <span className="size-1.5 shrink-0 rounded-full bg-[var(--success)]" aria-hidden />
             <span className="truncate font-medium">你正在接管 Agent 空间</span>
-            <span className="hidden truncate text-muted-foreground sm:inline">· 可直接操作当前页面</span>
+            <span className="hidden truncate text-muted-foreground sm:inline">
+              · {controlSummary ? formatAgentRecoverHint(controlSummary.canAgentRecover) : '可直接操作当前页面'}
+            </span>
           </span>
           <Button
             size="xs"
             variant="outline"
             data-slot="human-takeover-release"
             className="h-5 shrink-0 rounded-full border-success/40 bg-background/80 px-2.5 text-[11px] whitespace-nowrap hover:bg-background"
-            onClick={() => {
-              if (onRelease) onRelease(current.id);
-              else {
-                void window.envApi.release(current.id, 'agent').catch((err) => {
-                  console.warn(
-                    '[warren] release agent space failed:',
-                    err instanceof Error ? err.message : String(err),
-                  );
-                });
-              }
-            }}
+            onClick={handleStageRelease}
           >
             <Icon name="Release" className="size-3" />
             交还给 Agent
           </Button>
+        </div>
+      )}
+
+      {showControlBar && controlSummary && current && (
+        <div
+          data-slot="agent-control-bar"
+          data-control-state={controlSummary.state}
+          className={cn(
+            'flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1 text-xs',
+            controlSummary.state === 'inactive-warning' || controlSummary.state === 'awaiting-approval'
+              ? 'border-warning/35 bg-warning-soft/70 text-warning-text'
+              : controlSummary.state === 'human-takeover'
+                ? 'border-success/30 bg-success-soft/60 text-success-text'
+                : 'border-accent-strong/25 bg-accent-soft/55 text-foreground',
+          )}
+        >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <Icon
+              name={
+                controlSummary.state === 'inactive-warning' || controlSummary.state === 'awaiting-approval'
+                  ? 'AlertTriangle'
+                  : controlSummary.state === 'human-takeover'
+                    ? 'User'
+                    : 'Robot'
+              }
+              className="size-3.5 shrink-0"
+            />
+            <span className="shrink-0 font-semibold">{controlStateLabel(controlSummary.state)}</span>
+            {controlSummary.state === 'acting' && (
+              <span className="truncate text-foreground/85">
+                ·{' '}
+                {[controlSummary.callerLabel, controlSummary.currentOrLastAction].filter(Boolean).join('：') ||
+                  '正在执行步骤'}
+              </span>
+            )}
+            {controlSummary.state === 'awaiting-approval' && (
+              <span className="truncate">
+                ·{' '}
+                {[controlSummary.callerLabel, controlSummary.currentOrLastAction].filter(Boolean).join(' · ') ||
+                  '等待你确认首次控制权'}
+              </span>
+            )}
+            {controlSummary.state === 'locked-standby' && (
+              <span className="truncate text-muted-foreground">
+                ·{' '}
+                {controlSummary.callerLabel
+                  ? `${controlSummary.callerLabel} 持锁待命，当前无在途动作`
+                  : '已持有写锁，当前无在途动作'}
+              </span>
+            )}
+            {controlSummary.state === 'waiting-next-step' && (
+              <span className="truncate text-muted-foreground">
+                ·{' '}
+                {controlSummary.currentOrLastAction
+                  ? `上次操作：${controlSummary.currentOrLastAction}`
+                  : '已释放瞬时写锁，保留托管会话'}
+                {controlSummary.inactiveMs !== undefined
+                  ? `（${formatInactiveDuration(controlSummary.inactiveMs)}）`
+                  : ''}
+              </span>
+            )}
+            {controlSummary.state === 'inactive-warning' && (
+              <span className="truncate">
+                · 长时间无新动作（{formatInactiveDuration(controlSummary.inactiveMs)}）
+                {controlSummary.currentOrLastAction ? ` · 上次操作：${controlSummary.currentOrLastAction}` : ''}
+                {' · 调用方可能仍在长耗时推理，也可能已异常退出'}
+              </span>
+            )}
+            {controlSummary.state === 'human-takeover' && (
+              <span className="truncate text-foreground/85">
+                · {formatAgentRecoverHint(controlSummary.canAgentRecover)}
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {controlSummary.state === 'human-takeover' ? (
+              <Button
+                size="xs"
+                variant="outline"
+                data-slot="agent-control-release"
+                className="h-5 rounded-full px-2.5 text-[11px] whitespace-nowrap"
+                onClick={handleStageRelease}
+              >
+                <Icon name="Release" className="size-3" />
+                交还给 Agent
+              </Button>
+            ) : controlSummary.state === 'awaiting-approval' ? (
+              <>
+                <Button
+                  size="xs"
+                  variant="default"
+                  data-slot="agent-control-approve-control"
+                  className="h-5 rounded-full px-2.5 text-[11px] whitespace-nowrap"
+                  onClick={handleStageApproveControl}
+                >
+                  <Icon name="Check" className="size-3" />
+                  批准接管
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-slot="agent-control-reject-control"
+                  className="h-5 rounded-full px-2.5 text-[11px] whitespace-nowrap"
+                  onClick={handleStageRejectControl}
+                >
+                  <Icon name="X" className="size-3" />
+                  拒绝
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  data-slot="agent-control-takeover"
+                  className="h-5 rounded-full px-2.5 text-[11px] whitespace-nowrap"
+                  onClick={handleStageTakeover}
+                >
+                  <Icon name="Grab" className="size-3" />
+                  由我接管页面
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-slot="agent-control-finish"
+                  className="h-5 rounded-full px-2.5 text-[11px] whitespace-nowrap"
+                  onClick={handleStageFinishSession}
+                >
+                  仅结束本次托管
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -1203,6 +1487,9 @@ export function EnvironmentStage({
               onTabCreate={onTabCreate}
               onTakeover={onTakeover}
               onRelease={onRelease}
+              onFinishSession={onFinishSession}
+              onApproveControl={onApproveControl}
+              onRejectControl={onRejectControl}
             />
           ) : (
             <div
@@ -1220,6 +1507,9 @@ export function EnvironmentStage({
                   locked={locked}
                   activeSpaceId={activeSpaceId}
                   isPinned={isPinned}
+                  ready={effectiveReady}
+                  environmentCount={effectiveEnvCount}
+                  demoResult={effectiveDemoResult}
                   loadError={effectiveLoadError}
                   onRetryLoad={handleRetryLoad}
                   onStart={onStart}

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PluginSurfaceHost } from '@/app/plugin-surfaces';
 import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Icon, type IconName } from '@/components/icons';
+import { Badge } from '@/components/ui/badge';
 import { Button, IconButton } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -12,9 +13,17 @@ import { BrowserPanel } from '@/features/settings/browser-panel';
 import { DiagnosticsPanel } from '@/features/settings/diagnostics-panel';
 import { GeneralPanel } from '@/features/settings/general-panel';
 import { MemoryPanel } from '@/features/settings/memory-panel';
+import {
+  BUILTIN_SECTION_TITLES,
+  getSettingMeta,
+  searchSettingsControls,
+  settingTargetClass,
+  type SettingAdvancedGroup,
+} from '@/features/settings/settings-registry';
 import type { PluginSettingsSection } from '@/lib/plugin-sdk-types';
-import { isImeEvent } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
 import { setSettingsQuery, useNavigationState, type SettingsSection } from '@/state/navigation-store';
+import { cardSurfaceClass } from '@/theme/surface';
 import type { Environment, InstalledPlugin } from '@shared/types';
 
 export type { SettingsSection };
@@ -22,12 +31,31 @@ export type { SettingsSection };
 const SECTION_TRIGGER_CLASS =
   'min-h-8 h-auto! flex-none justify-start gap-2 px-3 py-1.5 text-left text-[13px] data-active:bg-surface-selected! data-active:hover:bg-surface-selected! dark:data-active:bg-control-hover! dark:data-active:hover:bg-control-hover! [&>svg]:text-muted-foreground hover:[&>svg]:text-foreground data-active:[&>svg]:text-foreground';
 
+const HIGHLIGHT_DURATION_MS = 2400;
+
+const FOCUSABLE_SELECTOR = [
+  'button:not([disabled]):not([aria-disabled="true"])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[role="radio"]:not([aria-disabled="true"])',
+  '[role="switch"]:not([aria-disabled="true"])',
+  '[role="combobox"]:not([aria-disabled="true"])',
+  'a[href]',
+  'summary',
+].join(', ');
+
+const PLUGINS_META = getSettingMeta('plugins.manager');
+
 interface SectionRenderContext {
   active: boolean;
   onChanged: () => void;
   plugins: InstalledPlugin[];
   pluginErrors: Array<{ pluginId: string; message: string }>;
   environments: Environment[];
+  expandPaletteNonce: number | null;
+  expandMemoryNonce: number | null;
+  onEnvOverridesChange: (hasAny: boolean) => void;
 }
 
 interface SectionDescriptor {
@@ -36,7 +64,6 @@ interface SectionDescriptor {
   title: string;
   subtitle: string;
   icon: IconName;
-  keywords: string;
   pluginSection?: PluginSettingsSection;
   render: (ctx: SectionRenderContext) => ReactNode;
 }
@@ -45,38 +72,35 @@ const BUILTIN_SECTIONS: SectionDescriptor[] = [
   {
     id: 'general',
     group: '界面与浏览',
-    title: '通用与外观',
-    subtitle: '切换深浅模式与可配置配色皮肤、调整顶栏密度与页面圆角、管理数据根目录。',
+    title: BUILTIN_SECTION_TITLES.general,
+    subtitle: '切换深浅模式与配色皮肤、调整顶栏密度与视图圆角、检查更新与管理数据目录。',
     icon: 'Sliders',
-    keywords:
-      '通用 外观 主题 皮肤 配色 色板 深色 浅色 跟随系统 紧凑 顶栏 圆角 数据目录 theme skin palette dark light system compact warren_home',
-    render: () => <GeneralPanel />,
+    render: ({ expandPaletteNonce, onEnvOverridesChange }) => (
+      <GeneralPanel expandPaletteNonce={expandPaletteNonce} onEnvOverridesChange={onEnvOverridesChange} />
+    ),
   },
   {
     id: 'browser',
     group: '界面与浏览',
-    title: '浏览器与 DevTools',
+    title: BUILTIN_SECTION_TITLES.browser,
     subtitle: '设置开发者工具默认停靠方式、默认视口以及按域偏好与地址历史。',
     icon: 'Code',
-    keywords: '浏览器 devtools 开发者工具 停靠 右侧 底部 独立 视口 缩放 按域 历史 dock viewport',
     render: ({ active }) => <BrowserPanel active={active} />,
   },
   {
     id: 'memory',
     group: '界面与浏览',
-    title: '性能与内存',
-    subtitle: '实时监控进程内存归因、按环境或标签精准休眠、配置水位守卫与后台降频策略。',
+    title: BUILTIN_SECTION_TITLES.memory,
+    subtitle: '查看按进程去重的内存占用、按环境或标签休眠、配置自动回收与并发上限。',
     icon: 'Zap',
-    keywords: '性能 内存 进程 监控 休眠 缓存 水位 降频 惰性 memory ram cpu pid hibernate sleep cache throttle',
-    render: ({ active }) => <MemoryPanel active={active} />,
+    render: ({ active, expandMemoryNonce }) => <MemoryPanel active={active} expandAdvancedNonce={expandMemoryNonce} />,
   },
   {
     id: 'agent',
     group: '自动化与安全',
-    title: 'Agent 与审批',
-    subtitle: '配置控制权审批门控、Lease 租约时长、页面防误触提示与内置 Skill 安装。',
+    title: BUILTIN_SECTION_TITLES.agent,
+    subtitle: '配置允许 AI 何时接管页面、单次控制权保留时长、舞台控制胶囊与 Skill 同步。',
     icon: 'Robot',
-    keywords: 'agent 审批 控制权 租约 lease ttl 胶囊 skill claude codex cursor opencode cli',
     render: ({ environments }) => (
       <div className="flex flex-col gap-5">
         <ApprovalPanel environments={environments} />
@@ -87,26 +111,57 @@ const BUILTIN_SECTIONS: SectionDescriptor[] = [
   {
     id: 'plugins',
     group: '扩展与维护',
-    title: '插件管理',
-    subtitle: '安装、启停、重载插件，批准 confirm 权限矩阵，检索插件子进程日志。',
+    title: BUILTIN_SECTION_TITLES.plugins,
+    subtitle: '安装、启停、重载插件，批准待确认权限，检索插件运行日志。',
     icon: 'Plug',
-    keywords: '插件 管理 权限 日志 安装 vm host sandbox plugin',
     render: ({ onChanged, plugins, pluginErrors }) => (
-      <PluginsPanel onChanged={onChanged} plugins={plugins} pluginErrors={pluginErrors} />
+      <div data-setting-id={PLUGINS_META.id} tabIndex={-1} className={settingTargetClass}>
+        <span className="sr-only">{PLUGINS_META.title}</span>
+        <PluginsPanel onChanged={onChanged} plugins={plugins} pluginErrors={pluginErrors} />
+      </div>
     ),
   },
   {
     id: 'diagnostics',
     group: '扩展与维护',
-    title: '诊断与关于',
+    title: BUILTIN_SECTION_TITLES.diagnostics,
     subtitle: '执行全局健康自检（Doctor）、导出脱敏报告、查看运行时与数据目录。',
     icon: 'Activity',
-    keywords: '诊断 自检 doctor 关于 版本 sqlite wal rpc socket 清理 报告',
     render: ({ active }) => <DiagnosticsPanel active={active} />,
   },
 ];
 
 const GROUP_ORDER: Array<SectionDescriptor['group']> = ['界面与浏览', '自动化与安全', '扩展与维护'];
+
+interface SearchOriginSnapshot {
+  prevSection: SettingsSection;
+  prevScrollTop: number;
+  prevFocusSettingId: string | null;
+}
+
+interface PendingJump {
+  kind: 'control' | 'plugin';
+  id: string;
+  section: SettingsSection;
+  intentId: number;
+}
+
+interface UnifiedSearchResult {
+  key: string;
+  kind: 'control' | 'plugin';
+  id: string;
+  section: SettingsSection;
+  sectionTitle: string;
+  title: string;
+  description: string;
+  advancedGroup?: SettingAdvancedGroup;
+}
+
+function findBySettingId(root: HTMLElement | null, id: string): HTMLElement | null {
+  if (!root) return null;
+  const escaped = id.replace(/["\\]/g, '\\$&');
+  return root.querySelector<HTMLElement>(`[data-setting-id="${escaped}"]`);
+}
 
 interface Props {
   section: SettingsSection;
@@ -130,28 +185,71 @@ export function SettingsPage({
   environments = [],
 }: Props) {
   const { settingsQuery } = useNavigationState();
+  const pageRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const prevSnapshotRef = useRef<SearchOriginSnapshot | null>(null);
+  const jumpIntentSeqRef = useRef(0);
+  const highlightTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const highlightedElRef = useRef<HTMLElement | null>(null);
+
+  const [hasEnvOverrides, setHasEnvOverrides] = useState(false);
+  const [activeResultIndex, setActiveResultIndex] = useState(0);
+  const [pendingJump, setPendingJump] = useState<PendingJump | null>(null);
+  const [restoreOriginState, setRestoreOriginState] = useState<{
+    scrollTop: number;
+    focusSettingId: string | null;
+    restoreTarget: 'search' | 'origin';
+    nonce: number;
+  } | null>(null);
+  const [paletteExpandNonce, setPaletteExpandNonce] = useState<number | null>(null);
+  const [memoryExpandNonce, setMemoryExpandNonce] = useState<number | null>(null);
+  const expandCounterRef = useRef(0);
+  const restoreCounterRef = useRef(0);
+
+  const clearHighlightDom = useCallback(() => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (highlightedElRef.current) {
+      highlightedElRef.current.removeAttribute('data-highlighted');
+      highlightedElRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isImeEvent(event) || event.key !== 'Escape' || event.defaultPrevented) return;
-      // 子对话框、下拉选择或弹出菜单打开时，把 Esc 留给子浮层消费，避免整页设置被误关
-      if (
-        document.querySelector(
-          '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"][data-open], [data-popup-open]',
-        )
-      ) {
-        return;
-      }
-      if (settingsQuery.trim()) {
-        setSettingsQuery('');
-        return;
-      }
-      onClose?.();
+    return () => {
+      clearHighlightDom();
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsQuery, onClose]);
+  }, [clearHighlightDom]);
+
+  // 冷启动停留在非「通用与外观」分区时也主动查询环境变量接管状态，确保搜索可直接命中 general.env-overrides
+  useEffect(() => {
+    let cancelled = false;
+    const readEnvOverrides = window.envApi.settingsEnvOverrides;
+    if (typeof readEnvOverrides !== 'function') return;
+    void readEnvOverrides()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setHasEnvOverrides(list.length > 0);
+        }
+      })
+      .catch((error) => {
+        console.warn(
+          '[settings-page] 初始化环境变量接管状态失败:',
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const allSections = useMemo<SectionDescriptor[]>(() => {
     const dynamic: SectionDescriptor[] = pluginSections.map((pluginSection) => ({
@@ -160,7 +258,6 @@ export function SettingsPage({
       title: pluginSection.title,
       subtitle: pluginSection.description || `扩展「${pluginSection.pluginId}」专属配置`,
       icon: 'Plug',
-      keywords: `${pluginSection.pluginId} ${pluginSection.title} ${pluginSection.description ?? ''} 插件 扩展`,
       pluginSection,
       render: () => (
         <PluginSurfaceHost
@@ -177,21 +274,61 @@ export function SettingsPage({
     return list;
   }, [pluginSections]);
 
-  const filteredSections = useMemo(() => {
-    const q = settingsQuery.trim().toLowerCase();
-    if (!q) return allSections;
-    return allSections.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.subtitle.toLowerCase().includes(q) ||
-        item.keywords.toLowerCase().includes(q) ||
-        item.group.toLowerCase().includes(q),
-    );
-  }, [allSections, settingsQuery]);
+  const effectiveSection = allSections.some((item) => item.id === section) ? section : (allSections[0]?.id ?? section);
 
-  const effectiveSection = filteredSections.some((item) => item.id === section)
-    ? section
-    : (filteredSections[0]?.id ?? section);
+  const trimmedQuery = settingsQuery.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
+
+  const availableOptionalIds = useMemo(() => {
+    const set = new Set<string>();
+    if (hasEnvOverrides) set.add('general.env-overrides');
+    return set;
+  }, [hasEnvOverrides]);
+
+  const unifiedResults = useMemo<UnifiedSearchResult[]>(() => {
+    if (!trimmedQuery) return [];
+    const controlMatches = searchSettingsControls(trimmedQuery, { availableOptionalIds }).map<UnifiedSearchResult>(
+      ({ item, sectionTitle }) => ({
+        key: `control:${item.id}`,
+        kind: 'control',
+        id: item.id,
+        section: item.section,
+        sectionTitle,
+        title: item.title,
+        description: item.description,
+        advancedGroup: item.advancedGroup,
+      }),
+    );
+
+    const pluginMatches: UnifiedSearchResult[] = [];
+    for (const pluginSection of pluginSections) {
+      const desc = pluginSection.description || `扩展「${pluginSection.pluginId}」专属配置`;
+      const hay = `${pluginSection.pluginId} ${pluginSection.title} ${desc} 插件 扩展`.toLowerCase();
+      if (hay.includes(normalizedQuery)) {
+        const secId: SettingsSection = `plugin:${pluginSection.pluginId}:${pluginSection.id}`;
+        pluginMatches.push({
+          key: `plugin:${secId}`,
+          kind: 'plugin',
+          id: secId,
+          section: secId,
+          sectionTitle: BUILTIN_SECTION_TITLES.plugins,
+          title: pluginSection.title,
+          description: desc,
+        });
+      }
+    }
+
+    return [...controlMatches, ...pluginMatches];
+  }, [trimmedQuery, normalizedQuery, availableOptionalIds, pluginSections]);
+
+  const filteredSections = useMemo(() => {
+    if (!trimmedQuery) return allSections;
+    const matchedSectionIds = new Set(unifiedResults.map((entry) => entry.section));
+    return allSections.filter((item) => matchedSectionIds.has(item.id));
+  }, [allSections, trimmedQuery, unifiedResults]);
+
+  const clampedActiveIndex =
+    unifiedResults.length === 0 ? -1 : Math.min(Math.max(activeResultIndex, 0), unifiedResults.length - 1);
 
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set([effectiveSection]),
@@ -202,11 +339,194 @@ export function SettingsPage({
     setVisitedSections(next);
   }
 
+  const captureOriginIfNeeded = useCallback(() => {
+    if (prevSnapshotRef.current) return;
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusedSetting = activeEl?.closest<HTMLElement>('[data-setting-id]')?.getAttribute('data-setting-id') ?? null;
+    prevSnapshotRef.current = {
+      prevSection: effectiveSection,
+      prevScrollTop: scrollContainerRef.current?.scrollTop ?? 0,
+      prevFocusSettingId: focusedSetting,
+    };
+  }, [effectiveSection]);
+
+  const clearSearch = useCallback(
+    (restoreTarget: 'search' | 'origin' = 'origin') => {
+      jumpIntentSeqRef.current += 1;
+      clearHighlightDom();
+      setPendingJump(null);
+      setActiveResultIndex(0);
+      setSettingsQuery('');
+
+      const origin = prevSnapshotRef.current;
+      prevSnapshotRef.current = null;
+      if (origin) {
+        if (origin.prevSection !== effectiveSection) {
+          onSectionChange(origin.prevSection);
+        }
+        restoreCounterRef.current += 1;
+        setRestoreOriginState({
+          scrollTop: origin.prevScrollTop,
+          focusSettingId: origin.prevFocusSettingId,
+          restoreTarget,
+          nonce: restoreCounterRef.current,
+        });
+      } else if (restoreTarget === 'search') {
+        searchRef.current?.focus();
+      }
+    },
+    [clearHighlightDom, effectiveSection, onSectionChange],
+  );
+
+  const selectSearchResult = useCallback(
+    (entry: UnifiedSearchResult) => {
+      jumpIntentSeqRef.current += 1;
+      const intentId = jumpIntentSeqRef.current;
+      clearHighlightDom();
+
+      if (entry.advancedGroup === 'custom-palette') {
+        expandCounterRef.current += 1;
+        setPaletteExpandNonce(expandCounterRef.current);
+      } else if (entry.advancedGroup === 'memory-advanced') {
+        expandCounterRef.current += 1;
+        setMemoryExpandNonce(expandCounterRef.current);
+      }
+
+      setRestoreOriginState(null);
+      setPendingJump({
+        kind: entry.kind,
+        id: entry.id,
+        section: entry.section,
+        intentId,
+      });
+
+      if (entry.section !== effectiveSection) {
+        onSectionChange(entry.section);
+      }
+    },
+    [clearHighlightDom, effectiveSection, onSectionChange],
+  );
+
+  useEffect(() => {
+    if (!pendingJump || pendingJump.section !== effectiveSection) return;
+    if (pendingJump.intentId !== jumpIntentSeqRef.current) return;
+
+    const applyFocusAndHighlight = (attempt: number) => {
+      if (pendingJump.intentId !== jumpIntentSeqRef.current) return;
+      if (pendingJump.kind === 'plugin') {
+        const panel = pageRef.current?.querySelector<HTMLElement>('[data-slot="settings-plugin-panel"]');
+        panel?.scrollIntoView?.({ block: 'start' });
+        panel?.focus({ preventScroll: true });
+        return;
+      }
+
+      const target = findBySettingId(pageRef.current, pendingJump.id);
+      if (!target) {
+        if (attempt < 4) {
+          rafRef.current = requestAnimationFrame(() => applyFocusAndHighlight(attempt + 1));
+        }
+        return;
+      }
+
+      if (highlightedElRef.current && highlightedElRef.current !== target) {
+        highlightedElRef.current.removeAttribute('data-highlighted');
+      }
+      target.setAttribute('data-highlighted', 'true');
+      highlightedElRef.current = target;
+      target.scrollIntoView?.({ block: 'center' });
+
+      const focusTarget = target.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      if (focusTarget) {
+        const candidates = [...target.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)];
+        let focused = false;
+        for (const candidate of candidates) {
+          if (candidate.hasAttribute('disabled') || candidate.hasAttribute('data-disabled')) continue;
+          candidate.focus({ preventScroll: true });
+          if (document.activeElement === candidate) {
+            focused = true;
+            break;
+          }
+        }
+        if (!focused) {
+          target.focus({ preventScroll: true });
+        }
+      } else {
+        target.focus({ preventScroll: true });
+      }
+
+      highlightTimerRef.current = window.setTimeout(() => {
+        if (pendingJump.intentId === jumpIntentSeqRef.current && highlightedElRef.current === target) {
+          target.removeAttribute('data-highlighted');
+          highlightedElRef.current = null;
+        }
+      }, HIGHLIGHT_DURATION_MS);
+    };
+
+    applyFocusAndHighlight(0);
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [pendingJump, effectiveSection]);
+
+  useEffect(() => {
+    if (!restoreOriginState) return;
+    const scroller = scrollContainerRef.current;
+    if (scroller) {
+      scroller.scrollTop = restoreOriginState.scrollTop;
+    }
+    if (restoreOriginState.restoreTarget === 'origin' && restoreOriginState.focusSettingId) {
+      const originTarget = findBySettingId(pageRef.current, restoreOriginState.focusSettingId);
+      if (originTarget) {
+        originTarget.focus({ preventScroll: true });
+        return;
+      }
+    }
+    searchRef.current?.focus();
+  }, [restoreOriginState, effectiveSection]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeEvent(event) || event.key !== 'Escape' || event.defaultPrevented) return;
+      // 子对话框、下拉选择或弹出菜单打开时，把 Esc 留给子浮层消费；排除页内常驻搜索结果列表
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-slot="select-content"][data-open], [role="listbox"][data-open]:not([data-inline-results="true"]), [role="menu"][data-open], [data-popup-open]',
+        )
+      ) {
+        return;
+      }
+      if (settingsQuery.trim()) {
+        event.preventDefault();
+        clearSearch('origin');
+        return;
+      }
+      onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsQuery, onClose, clearSearch]);
+
+  const handleEnvOverridesChange = useCallback((hasAny: boolean) => {
+    setHasEnvOverrides(hasAny);
+  }, []);
+
   const activeDescriptor = allSections.find((item) => item.id === effectiveSection);
-  const baseRenderCtx = { onChanged, plugins, pluginErrors, environments };
+  const baseRenderCtx = {
+    onChanged,
+    plugins,
+    pluginErrors,
+    environments,
+    expandPaletteNonce: paletteExpandNonce,
+    expandMemoryNonce: memoryExpandNonce,
+    onEnvOverridesChange: handleEnvOverridesChange,
+  };
+  const noSearchMatches = Boolean(trimmedQuery) && unifiedResults.length === 0;
 
   return (
-    <div data-slot="settings-page" className="flex h-full min-h-0 flex-col bg-canvas">
+    <div ref={pageRef} data-slot="settings-page" className="flex h-full min-h-0 flex-col bg-canvas">
       <Tabs
         orientation="vertical"
         value={effectiveSection}
@@ -236,13 +556,41 @@ export function SettingsPage({
                 ref={searchRef}
                 size="md"
                 value={settingsQuery}
-                onChange={(event) => setSettingsQuery(event.target.value)}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  if (next.trim() && !trimmedQuery) {
+                    captureOriginIfNeeded();
+                  }
+                  if (!next.trim()) {
+                    clearSearch('search');
+                    return;
+                  }
+                  setSettingsQuery(next);
+                  setActiveResultIndex(0);
+                }}
                 onKeyDown={(event) => {
                   if (isImeEvent(event)) return;
                   if (event.key === 'Escape' && settingsQuery) {
                     event.preventDefault();
                     event.stopPropagation();
-                    setSettingsQuery('');
+                    clearSearch('origin');
+                    return;
+                  }
+                  if (!trimmedQuery || unifiedResults.length === 0) return;
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setActiveResultIndex((prev) => (prev + 1) % unifiedResults.length);
+                    return;
+                  }
+                  if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    setActiveResultIndex((prev) => (prev - 1 + unifiedResults.length) % unifiedResults.length);
+                    return;
+                  }
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    const picked = unifiedResults[clampedActiveIndex >= 0 ? clampedActiveIndex : 0];
+                    if (picked) selectSearchResult(picked);
                   }
                 }}
                 placeholder="搜索设置…"
@@ -254,19 +602,20 @@ export function SettingsPage({
                   variant="ghost"
                   size="icon-xs"
                   aria-label="清空搜索"
-                  onClick={() => {
-                    setSettingsQuery('');
-                    searchRef.current?.focus();
-                  }}
+                  onClick={() => clearSearch('search')}
                   className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full"
                 >
                   <Icon name="X" className="size-3" />
                 </IconButton>
               )}
             </div>
-            {settingsQuery.trim() && (
-              <p className="mt-0.5 px-1 text-[11px] text-muted-foreground">匹配 {filteredSections.length} 项</p>
-            )}
+            <p
+              aria-live="polite"
+              data-slot="settings-search-count"
+              className={trimmedQuery ? 'mt-0.5 px-1 text-[11px] text-muted-foreground' : 'sr-only'}
+            >
+              {trimmedQuery ? `匹配 ${unifiedResults.length} 项` : ''}
+            </p>
           </div>
           <TabsList
             variant="pill"
@@ -302,23 +651,73 @@ export function SettingsPage({
                 </div>
               );
             })}
-            {filteredSections.length === 0 && (
-              <p className="px-3 py-4 text-xs text-muted-foreground">没有匹配的设置分区</p>
-            )}
+            {noSearchMatches && <p className="px-3 py-4 text-xs text-muted-foreground">没有匹配的设置项</p>}
           </TabsList>
         </div>
 
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-8 py-6">
-          {filteredSections.length === 0 ? (
-            <div className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 py-8">
-              <p className="text-sm font-medium">没有找到包含「{settingsQuery}」的设置项</p>
-              <p className="text-xs text-muted-foreground">试试主题、DevTools、内存、审批或插件关键字。</p>
-              <Button size="sm" variant="outline" onClick={() => setSettingsQuery('')}>
-                清除搜索
-              </Button>
-            </div>
-          ) : (
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        <div ref={scrollContainerRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-8 py-6">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+            {trimmedQuery && (
+              <div className={cn(cardSurfaceClass, 'flex flex-col gap-2 p-3')}>
+                {noSearchMatches ? (
+                  <div className="flex flex-col items-start gap-2 py-2">
+                    <p className="text-sm font-medium">没有找到包含「{trimmedQuery}」的设置项</p>
+                    <p className="text-xs text-muted-foreground">
+                      试试搜索「更新」「控制权」「租约」「休眠」「自定义色板」「DevTools」或「插件」。
+                    </p>
+                    <Button size="sm" variant="outline" onClick={() => clearSearch('search')}>
+                      清空搜索
+                    </Button>
+                  </div>
+                ) : (
+                  <div
+                    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- 复合搜索结果需展示标题/分区徽章/后果说明，原生 select 无法承载富内容
+                    role="listbox"
+                    data-inline-results="true"
+                    data-slot="settings-search-results"
+                    aria-label="匹配的设置项"
+                    className="flex max-h-64 flex-col gap-1 overflow-y-auto"
+                  >
+                    {unifiedResults.map((entry, index) => {
+                      const active = index === clampedActiveIndex;
+                      return (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- listbox 子项需保留 button 交互与富内容排版
+                          role="option"
+                          aria-selected={active}
+                          data-slot="settings-search-result"
+                          data-result-id={entry.id}
+                          data-active-result={active ? 'true' : undefined}
+                          onMouseEnter={() => setActiveResultIndex(index)}
+                          onClick={() => selectSearchResult(entry)}
+                          className={cn(
+                            'flex w-full flex-col gap-0.5 rounded-[var(--radius-md)] px-3 py-2 text-left outline-none transition-colors',
+                            active ? 'bg-surface-selected text-foreground' : 'hover:bg-surface-hover',
+                          )}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-medium">{entry.title}</span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {entry.sectionTitle}
+                            </Badge>
+                            {entry.advancedGroup && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                高级
+                              </Badge>
+                            )}
+                          </div>
+                          <span className="line-clamp-1 text-[11px] text-muted-foreground">{entry.description}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className={cn('flex flex-col gap-4', noSearchMatches && 'hidden')}>
               {activeDescriptor && (
                 <div className="flex flex-col gap-1 border-b border-border pb-3">
                   <div className="flex items-center gap-2">
@@ -337,12 +736,20 @@ export function SettingsPage({
                 const shouldRenderBody = isActive || keepMounted;
                 return (
                   <TabsContent key={item.id} value={item.id} keepMounted={keepMounted}>
-                    {shouldRenderBody ? item.render({ ...baseRenderCtx, active: isActive }) : null}
+                    {shouldRenderBody ? (
+                      item.pluginSection ? (
+                        <div data-slot="settings-plugin-panel" tabIndex={-1} className="outline-none">
+                          {item.render({ ...baseRenderCtx, active: isActive })}
+                        </div>
+                      ) : (
+                        item.render({ ...baseRenderCtx, active: isActive })
+                      )
+                    ) : null}
                   </TabsContent>
                 );
               })}
             </div>
-          )}
+          </div>
         </div>
       </Tabs>
     </div>

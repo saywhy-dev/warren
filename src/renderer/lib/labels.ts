@@ -1,4 +1,4 @@
-import type { ControlOwner, SettingsEnvOverride } from '@shared/types';
+import type { AgentControlState, ControlOwner, ControlSummary, SettingsEnvOverride } from '@shared/types';
 import type { StatusDotTone } from '@/components/ui/status-dot';
 
 /** 休眠恢复边界的统一诚实说明文案。 */
@@ -11,6 +11,40 @@ export const ownerLabel: Record<ControlOwner, string> = {
   agent: 'AI 操作中',
   human: '人工接管中',
 };
+
+/** 细分 Agent 控制态的中文展示（F18 单源映射）。 */
+export const controlStateLabels: Record<AgentControlState, string> = {
+  'awaiting-approval': '等待批准',
+  acting: '操作中',
+  'locked-standby': '已锁定待命',
+  'waiting-next-step': '等待下一步',
+  'inactive-warning': '长时间无活动',
+  'human-takeover': '人工接管中',
+  idle: '空闲',
+};
+
+export function controlStateLabel(state: AgentControlState): string {
+  return controlStateLabels[state];
+}
+
+/** 格式化无新活动经过的时长。 */
+export function formatInactiveDuration(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 1000) return '刚刚';
+  if (ms < 60_000) return `${Math.floor(ms / 1000)} 秒前`;
+  if (ms < 3_600_000) return `${Math.floor(ms / 60_000)} 分钟前`;
+  return `${Math.floor(ms / 3_600_000)} 小时前`;
+}
+
+/** 人工接管或托管状态下，说明 Agent 后续恢复写入的前置条件。 */
+export function formatAgentRecoverHint(canAgentRecover: ControlSummary['canAgentRecover']): string {
+  if (canAgentRecover === 'blocked-by-takeover') {
+    return '已人工接管；Agent 无法继续写入，需交还或重新批准后才可继续';
+  }
+  if (canAgentRecover === 'needs-approval') {
+    return 'Agent 后续恢复操作前需重新获得你的批准';
+  }
+  return '当前为自动允许策略，Agent 下次请求将自动恢复控制';
+}
 
 /** 环境运行状态的中文展示。 */
 export const statusLabel: Record<string, string> = {

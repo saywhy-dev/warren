@@ -122,10 +122,24 @@ export async function runEnvCommand({ args, flags, asJson, call, acquire }) {
       print(await call('env.renew', { id, leaseId: flags.lease }), asJson);
       return 0;
     case 'release':
-      print(await call('env.release', { id, leaseId: flags.lease }), asJson);
+      print(
+        await call('env.release', {
+          id,
+          leaseId: flags.lease,
+          ...(typeof flags.session === 'string' && flags.session ? { sessionId: flags.session } : {}),
+        }),
+        asJson,
+      );
       return 0;
     case 'finish':
-      print(await call('env.finish', { id }), asJson);
+      print(
+        await call('env.finish', {
+          id,
+          ...(typeof flags.session === 'string' && flags.session ? { sessionId: flags.session } : {}),
+          ...(typeof flags.lease === 'string' && flags.lease ? { leaseId: flags.lease } : {}),
+        }),
+        asJson,
+      );
       return 0;
     case 'takeover':
       print(await call('env.takeover', { id }), asJson);

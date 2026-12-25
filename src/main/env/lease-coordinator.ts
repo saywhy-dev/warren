@@ -15,9 +15,12 @@ import type {
 import { normalizeDockAnchor, normalizeShieldSteps, redactShieldText } from '../ui/input-shield-view.ts';
 import type { TabManager } from '../tabs.ts';
 import type {
+  AgentControlState,
   AgentSessionState,
+  ControlEndedSummary,
   ControlOwner,
   ControlPolicy,
+  ControlSummary,
   Environment,
   EnvironmentConfig,
   PluginBusEventType,
@@ -28,6 +31,18 @@ import type {
 
 const DEFAULT_LEASE_TTL_MS = 60_000;
 const MAX_LEASE_TTL_MS = 10 * 60_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+/** Agent 托管会话处于等待下一步且无新动作的提醒阈值（仅标记提醒，绝不强拆会话）。 */
+export const LONG_INACTIVE_MS = 5 * 60_000;
+
+interface PendingApprovalEntry {
+  label?: string;
+  action?: string;
+  startedAt: number;
+  resolve?: () => void;
+  reject?: (error: Error) => void;
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 /**
  * Lease TTL 单一解析入口（委托 `resolveEffectiveSettings`，禁止散读 `process.env`）。
@@ -44,6 +59,18 @@ export interface LeaseHandle {
   label?: string;
   leaseId: string;
   expiresAt: number;
+  /** 仅 `owner === 'agent'` 时附带所属托管会话代际 ID。 */
+  sessionId?: string;
+}
+
+export interface FinishSessionResult {
+  finished: boolean;
+  ignoredReason?: 'session-superseded' | 'active-lease-conflict';
+}
+
+export interface ReleaseLeaseResult {
+  released: boolean;
+  ignoredReason?: 'session-superseded';
 }
 
 export type TabManagerLike = Pick<
@@ -94,6 +121,10 @@ export interface LeaseCoordinatorDeps {
   /** 是否启用了独立的永久隐藏宿主窗（`BackgroundHostWindow`）：启用后后台/被浮层让开的视图挂载到隐藏宿主窗，不再触发 `ENV_NOT_VISIBLE`。 */
   hasBackgroundHost?: () => boolean;
   onLeaseStateChanged?: (id: string, active: boolean) => void;
+  /** 是否有真实在途动作/命令（区分 `acting` 与显式空锁 `locked-standby`）。 */
+  hasInFlightCommand?: (id: string) => boolean;
+  /** 自定义长时间无活动提醒阈值（默认 5 分钟，供受控时钟测试）。 */
+  longInactiveMs?: number;
   leaseTtlMs?: () => number;
   now?: () => number;
 }
@@ -111,8 +142,19 @@ export class LeaseCoordinator {
   #leases = new Map<string, LeaseHandle>();
   /** 上层 Agent 空间托管会话态（与底层瞬时写锁解耦，AI 首次写入进入，仅显式结束或人工干预退出）。 */
   #agentSessions = new Map<string, AgentSessionState>();
+  /** 等待人工批准的请求元信息与可等待句柄（供 `controlSummary` 派生 `'awaiting-approval'` 并闭环批准/拒绝）。 */
+  #pendingApprovals = new Map<string, PendingApprovalEntry>();
+  /** 最近一次人工接管标记，直到人工释放/结束或新 Agent 按 auto 策略合法接管前保持 `'human-takeover'`。 */
+  #humanTakeovers = new Set<string>();
+  /** 最近一次托管结束摘要（供 UI 展示正常结束 / 人工结束 / 人工接管）。 */
+  #lastEndedSummaries = new Map<string, ControlEndedSummary>();
+  /** 记录已推送过 `inactive-warning` 态的 `sessionId`，避免重复触发无意义广播。 */
+  #reportedInactiveSessions = new Set<string>();
   /** 每个环境当前 Agent 托管会话的最近 5 条操作步骤（脱敏后推送给原生灵动岛）。 */
   #recentSteps = new Map<string, ShieldStepItem[]>();
+  /** 独立于环境休眠开关的轻量单一定时器：按最近租约到期或 5min 失活提醒截止点精确调度。 */
+  #watchTimer?: ReturnType<typeof setTimeout>;
+  #watchDeadline?: number;
   /** 全局单实例透明护盾，同一时刻仅挂载到当前可见的 Agent Space，消除多环境 N 份 WebGL 视图内存开销。 */
   #sharedShield?: ShieldLike;
   #shieldOwnerEnvId?: string;
@@ -171,6 +213,207 @@ export class LeaseCoordinator {
     return session?.active ? { ...session } : undefined;
   }
 
+  /** 纯只读查询环境是否仍处于人工接管锁定态（跨 60s 租约 TTL 持久保留）。 */
+  isHumanTakeover(id: string): boolean {
+    return this.#humanTakeovers.has(id);
+  }
+
+  /** 设置或清除等待人工审批状态（清除时取消旧的定时器与等待句柄，避免悬垂）。 */
+  setAwaitingApproval(id: string, info: { label?: string; action?: string } | null): void {
+    if (!info) {
+      if (this.#clearPendingApproval(id, 'APPROVAL_REJECTED', `环境 ${id} 的审批请求已取消`)) {
+        this.#deps.onChange();
+      }
+      return;
+    }
+    this.#clearPendingApproval(id, 'APPROVAL_REJECTED', `环境 ${id} 的旧审批请求已被新请求取代`);
+    this.#pendingApprovals.set(id, {
+      label: info.label ? redactShieldText(info.label, 56) : undefined,
+      action: info.action ? redactShieldText(info.action, 56) : undefined,
+      startedAt: this.#now(),
+    });
+    this.#deps.onChange();
+  }
+
+  /** 挂起等待人工批准控制权；批准则 resolve，拒绝/接管/结束或超时则以对应错误码 reject。 */
+  waitForControlApproval(
+    id: string,
+    info: { label?: string; action?: string } = {},
+    timeoutMs = 60_000,
+  ): Promise<void> {
+    this.#clearPendingApproval(id, 'APPROVAL_REJECTED', `环境 ${id} 的旧审批请求已被新请求取代`);
+    return new Promise<void>((resolve, reject) => {
+      const entry: PendingApprovalEntry = {
+        label: info.label ? redactShieldText(info.label, 56) : undefined,
+        action: info.action ? redactShieldText(info.action, 56) : undefined,
+        startedAt: this.#now(),
+        resolve,
+        reject,
+      };
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        entry.timer = setTimeout(
+          () => {
+            if (this.#pendingApprovals.get(id) !== entry) return;
+            this.#pendingApprovals.delete(id);
+            this.#deps.recordEvent('control.approvalTimeout', `control approval timed out for ${id}`, 'system', id);
+            entry.reject?.(
+              Object.assign(new Error(`等待人工批准环境 ${id} 控制权超时`), {
+                code: 'APPROVAL_TIMEOUT',
+              }),
+            );
+            this.#deps.onChange();
+          },
+          Math.min(Math.floor(timeoutMs), MAX_TIMEOUT_MS),
+        );
+        entry.timer.unref?.();
+      }
+      this.#pendingApprovals.set(id, entry);
+      this.#deps.onChange();
+    });
+  }
+
+  /** 人工批准等待中的 Agent 控制权请求，并同步解除残留人工接管与 human 租约。 */
+  approveAgentControl(id: string): { approved: boolean } {
+    const pending = this.#pendingApprovals.get(id);
+    if (!pending) return { approved: false };
+    this.#pendingApprovals.delete(id);
+    if (pending.timer) clearTimeout(pending.timer);
+    const clearedTakeover = this.#humanTakeovers.delete(id);
+    const current = this.#leases.get(id);
+    let clearedHumanLease = false;
+    if (current && current.space === 'agent' && current.owner === 'human') {
+      this.#leases.delete(id);
+      clearedHumanLease = true;
+      this.#deps.emitBusEvent('lease.changed', id, {
+        owner: 'none',
+        space: current.space,
+      });
+    }
+    if (clearedTakeover || clearedHumanLease) {
+      this.#deps.onLeaseStateChanged?.(id, false);
+      this.syncShield(id);
+      this.#scheduleWatch();
+    }
+    this.#deps.recordEvent('control.approved', `human approved control for ${id}`, 'human', id);
+    pending.resolve?.();
+    this.#deps.onChange();
+    return { approved: true };
+  }
+
+  /** 人工拒绝等待中的 Agent 控制权请求。 */
+  rejectAgentControl(id: string): { rejected: boolean } {
+    const pending = this.#pendingApprovals.get(id);
+    if (!pending) return { rejected: false };
+    this.#pendingApprovals.delete(id);
+    if (pending.timer) clearTimeout(pending.timer);
+    this.#deps.recordEvent('control.rejected', `human rejected control for ${id}`, 'human', id);
+    pending.reject?.(
+      Object.assign(new Error(`人工拒绝了环境 ${id} 的控制权申请`), {
+        code: 'APPROVAL_REJECTED',
+      }),
+    );
+    this.#deps.onChange();
+    return { rejected: true };
+  }
+
+  /** 由独立定时器或 `onSweep` 调用：检查跨过长时间无活动阈值的托管会话并触发一次 UI 刷新（绝不强拆会话）。 */
+  checkInactiveTransitions(): boolean {
+    const now = this.#now();
+    const threshold = this.#longInactiveMs();
+    let changed = false;
+    for (const [id, session] of this.#agentSessions) {
+      if (!session.active || !session.sessionId) continue;
+      const lease = this.#leases.get(id);
+      const hasLiveAgentLease = Boolean(lease && lease.owner === 'agent' && lease.expiresAt > now);
+      if (hasLiveAgentLease) continue;
+      if (now - session.lastActivityAt >= threshold && !this.#reportedInactiveSessions.has(session.sessionId)) {
+        this.#reportedInactiveSessions.add(session.sessionId);
+        changed = true;
+      }
+    }
+    if (changed) this.#deps.onChange();
+    this.#scheduleWatch();
+    return changed;
+  }
+
+  /**
+   * 控制权与托管会话细分摘要（唯一单源派生，绝不伪造动作或强杀长任务）。
+   */
+  controlSummary(id: string): ControlSummary {
+    const now = this.#now();
+    const lease = this.liveLease(id);
+    const session = this.#agentSessions.get(id);
+    const lastEndedSummary = this.#lastEndedSummaries.get(id);
+    const pendingApproval = this.#pendingApprovals.get(id);
+
+    if (pendingApproval) {
+      return {
+        state: 'awaiting-approval',
+        writeOwner: lease?.owner ?? 'none',
+        ...(pendingApproval.label ? { callerLabel: pendingApproval.label } : {}),
+        ...(pendingApproval.action ? { currentOrLastAction: pendingApproval.action } : {}),
+        startedAt: pendingApproval.startedAt,
+        ...(lastEndedSummary ? { lastEndedSummary: { ...lastEndedSummary } } : {}),
+        canAgentRecover: 'needs-approval',
+      };
+    }
+
+    if (lease?.owner === 'human' || this.#humanTakeovers.has(id)) {
+      return {
+        state: 'human-takeover',
+        writeOwner: lease ? lease.owner : 'none',
+        callerLabel: lease?.label ?? 'human',
+        ...(lastEndedSummary ? { lastEndedSummary: { ...lastEndedSummary } } : {}),
+        canAgentRecover: this.#controlMode(id) === 'auto' ? 'auto' : 'blocked-by-takeover',
+      };
+    }
+
+    if (lease?.owner === 'agent') {
+      const hasInFlight = Boolean(this.#deps.hasInFlightCommand?.(id));
+      const state: AgentControlState = hasInFlight ? 'acting' : 'locked-standby';
+      const inactiveMs = session ? Math.max(0, now - session.lastActivityAt) : 0;
+      const callerLabel = lease.label ?? session?.label;
+      return {
+        state,
+        ...((session?.sessionId ?? lease.sessionId) ? { sessionId: session?.sessionId ?? lease.sessionId } : {}),
+        writeOwner: 'agent',
+        ...(callerLabel ? { callerLabel } : {}),
+        ...(session?.lastAction ? { currentOrLastAction: session.lastAction } : {}),
+        ...(session?.startedAt !== undefined ? { startedAt: session.startedAt } : {}),
+        ...(session?.lastActivityAt !== undefined ? { lastActivityAt: session.lastActivityAt } : {}),
+        inactiveMs,
+        isLongInactive: false,
+        ...(lastEndedSummary ? { lastEndedSummary: { ...lastEndedSummary } } : {}),
+        canAgentRecover: 'auto',
+      };
+    }
+
+    if (session?.active) {
+      const inactiveMs = Math.max(0, now - session.lastActivityAt);
+      const isLongInactive = inactiveMs >= this.#longInactiveMs();
+      return {
+        state: isLongInactive ? 'inactive-warning' : 'waiting-next-step',
+        ...(session.sessionId ? { sessionId: session.sessionId } : {}),
+        writeOwner: 'none',
+        callerLabel: session.label,
+        ...(session.lastAction ? { currentOrLastAction: session.lastAction } : {}),
+        startedAt: session.startedAt,
+        lastActivityAt: session.lastActivityAt,
+        inactiveMs,
+        isLongInactive,
+        ...(lastEndedSummary ? { lastEndedSummary: { ...lastEndedSummary } } : {}),
+        canAgentRecover: 'auto',
+      };
+    }
+
+    return {
+      state: 'idle',
+      writeOwner: 'none',
+      ...(lastEndedSummary ? { lastEndedSummary: { ...lastEndedSummary } } : {}),
+      canAgentRecover: 'auto',
+    };
+  }
+
   /** Agent 是否正处于托管操作态（持有效写锁 或 上层托管会话活跃）。 */
   isAgentOperating(id: string): boolean {
     return this.isAgentControlling(id) || Boolean(this.#agentSessions.get(id)?.active);
@@ -185,7 +428,9 @@ export class LeaseCoordinator {
     const now = this.#now();
     session.lastActivityAt = now;
     session.lastAction = safeLabel;
+    if (session.sessionId) this.#reportedInactiveSessions.delete(session.sessionId);
     this.#appendStep(id, safeLabel, options.tone ?? 'info', options.detail, now);
+    this.#scheduleWatch();
     this.#pushSession(id);
   }
 
@@ -195,6 +440,7 @@ export class LeaseCoordinator {
     if (!session?.active) return;
     const now = this.#now();
     session.lastActivityAt = now;
+    if (session.sessionId) this.#reportedInactiveSessions.delete(session.sessionId);
     if (actionText) {
       const safeAction = redactShieldText(actionText, 56);
       if (safeAction) {
@@ -202,14 +448,54 @@ export class LeaseCoordinator {
         this.#appendStep(id, safeAction, 'info', undefined, now);
       }
     }
+    this.#scheduleWatch();
     this.#pushSession(id);
   }
 
-  /** 显式结束 Agent 空间托管会话态（AI 调 `env.finish` 或人点「结束」），同时清理残留 Agent 写锁并撤除蒙层。 */
-  finishAgentSession(id: string, actor: 'agent' | 'human' = 'agent'): { finished: boolean } {
-    const hadSession = this.#agentSessions.delete(id);
-    this.#recentSteps.delete(id);
+  /**
+   * 显式结束 Agent 空间托管会话态（AI 调 `env.finish` 或人点「结束」），同时清理残留 Agent 写锁并撤除蒙层。
+   * - 携带 `options.sessionId` 时严格校验会话代际：无会话、已被人工接管或已是新会话则安全忽略（绝不误杀新会话）；
+   * - `actor === 'agent'` 且未传 `sessionId` 时，若存在活跃 Agent 写锁且未传匹配 `leaseId`，拒绝盲目强关。
+   */
+  finishAgentSession(
+    id: string,
+    actor: 'agent' | 'human' = 'agent',
+    options: { sessionId?: string; leaseId?: string } = {},
+  ): FinishSessionResult {
+    const now = this.#now();
+    const session = this.#agentSessions.get(id);
     const current = this.#leases.get(id);
+    const liveAgentLease =
+      current && current.space === 'agent' && current.owner === 'agent' && current.expiresAt > now
+        ? current
+        : undefined;
+    const liveHumanLease =
+      current && current.space === 'agent' && current.owner === 'human' && current.expiresAt > now
+        ? current
+        : undefined;
+
+    if (options.sessionId !== undefined) {
+      if (
+        this.#humanTakeovers.has(id) ||
+        liveHumanLease ||
+        !session?.active ||
+        session.sessionId !== options.sessionId
+      ) {
+        return { finished: false, ignoredReason: 'session-superseded' };
+      }
+    } else if (actor === 'agent' && liveAgentLease && options.leaseId !== liveAgentLease.leaseId) {
+      return { finished: false, ignoredReason: 'active-lease-conflict' };
+    }
+
+    const hadSession = this.#agentSessions.delete(id);
+    if (session?.sessionId) this.#reportedInactiveSessions.delete(session.sessionId);
+    this.#recentSteps.delete(id);
+    const clearedPendingApproval = this.#clearPendingApproval(
+      id,
+      'APPROVAL_REJECTED',
+      '托管会话已结束，审批请求已取消',
+    );
+    const clearedHumanTakeover = actor === 'human' ? this.#humanTakeovers.delete(id) : false;
     let releasedAgentLease = false;
     if (current && current.space === 'agent' && current.owner === 'agent') {
       this.#leases.delete(id);
@@ -219,17 +505,26 @@ export class LeaseCoordinator {
         space: current.space,
       });
     }
-    if (!hadSession && !releasedAgentLease) {
+    if (!hadSession && !releasedAgentLease && !clearedHumanTakeover && !clearedPendingApproval) {
       return { finished: false };
+    }
+    if (hadSession || releasedAgentLease) {
+      this.#lastEndedSummaries.set(id, {
+        reason: actor === 'human' ? 'human-ended' : 'finished',
+        ...((session?.label ?? current?.label) ? { label: session?.label ?? current?.label } : {}),
+        ...(session?.lastAction ? { lastAction: session.lastAction } : {}),
+        at: now,
+      });
     }
     this.#deps.onLeaseStateChanged?.(id, false);
     this.#deps.recordEvent('agent.session.finished', `${actor} 结束了 ${id} 的 Agent 托管操作`, actor, id);
     this.syncShield(id);
+    this.#scheduleWatch();
     this.#deps.onChange();
     return { finished: true };
   }
 
-  /** 显式清理所有已过期租约并同步护盾/降频状态（由定时清扫或写路径调用，不放在读路径里）。 */
+  /** 显式清理所有已过期租约并同步护盾/降频状态（由独立定时器、定时清扫或写路径调用，不放在读路径里）。 */
   pruneExpiredLeases(): number {
     const now = this.#now();
     let pruned = 0;
@@ -246,6 +541,7 @@ export class LeaseCoordinator {
         pruned += 1;
       }
     }
+    this.#scheduleWatch();
     return pruned;
   }
 
@@ -282,7 +578,13 @@ export class LeaseCoordinator {
   spaceOwner(id: string, space: SpaceId): ControlOwner {
     if (space === 'person') return 'human';
     const lease = this.#leases.get(id);
-    return lease && lease.expiresAt > this.#now() && lease.space === 'agent' ? lease.owner : 'none';
+    if (lease && lease.expiresAt > this.#now() && lease.space === 'agent') return lease.owner;
+    return this.#humanTakeovers.has(id) ? 'human' : 'none';
+  }
+
+  /** 读取当前环境生效的控制权策略（环境级 > 全局）。 */
+  controlMode(id: string): 'ask' | 'auto' {
+    return this.#controlMode(id);
   }
 
   /**
@@ -344,8 +646,13 @@ export class LeaseCoordinator {
   }
 
   clearEnv(id: string): void {
+    const prevSession = this.#agentSessions.get(id);
+    if (prevSession?.sessionId) this.#reportedInactiveSessions.delete(prevSession.sessionId);
     this.#leases.delete(id);
     this.#agentSessions.delete(id);
+    this.#clearPendingApproval(id, 'APPROVAL_REJECTED', `环境 ${id} 已清理，审批请求已取消`);
+    this.#humanTakeovers.delete(id);
+    this.#lastEndedSummaries.delete(id);
     this.#recentSteps.delete(id);
     this.#deps.onLeaseStateChanged?.(id, false);
     if (this.#sharedShield && this.#shieldOwnerEnvId === id) {
@@ -353,6 +660,20 @@ export class LeaseCoordinator {
       this.#shieldOwnerEnvId = undefined;
       this.#shieldDetachedAt = this.#now();
     }
+    this.#scheduleWatch();
+  }
+
+  /** 销毁协作者：清理独立定时器、全部挂起审批句柄以及共享输入护盾视图。 */
+  dispose(): void {
+    if (this.#watchTimer) {
+      clearTimeout(this.#watchTimer);
+      this.#watchTimer = undefined;
+      this.#watchDeadline = undefined;
+    }
+    for (const id of [...this.#pendingApprovals.keys()]) {
+      this.#clearPendingApproval(id, 'APPROVAL_REJECTED', `应用正在退出，环境 ${id} 的审批请求已取消`);
+    }
+    this.destroyShield();
   }
 
   /** 回收长时间脱离屏幕的闲置输入护盾视图（`idleMs = 0` 立即回收未挂载护盾）。 */
@@ -499,6 +820,7 @@ export class LeaseCoordinator {
         current.expiresAt = renewLease(env, current.leaseId, ttl, now).leaseExpiresAt ?? now + ttl;
         if (label) current.label = label;
         this.syncShield(id, { createIfMissing: owner === 'agent' });
+        this.#scheduleWatch();
         this.#deps.onChange();
         return current;
       }
@@ -507,6 +829,21 @@ export class LeaseCoordinator {
         throw this.#activeLeaseBusyError(id, current, now, 'acquire');
       }
       this.#deps.recordEvent('control.autoTakeover', `agent 按审批策略从 ${current.owner} 接管 ${id}`, 'agent', id);
+    } else if (owner === 'agent' && this.#humanTakeovers.has(id)) {
+      // 跨 60s 租约 TTL 持久锁定：ask 策略下绝不允许 Agent 在人工接管 60s 后静默抢回控制权
+      if (this.#controlMode(id) !== 'auto') {
+        const persistentLease: LeaseHandle = {
+          environmentId: id,
+          space: 'agent',
+          owner: 'human',
+          label: current?.label ?? 'human',
+          leaseId: current?.leaseId ?? '',
+          expiresAt: current?.expiresAt ?? now,
+        };
+        throw this.#activeLeaseBusyError(id, persistentLease, now, 'acquire', { persistentTakeover: true });
+      }
+      this.#deps.recordEvent('control.autoTakeover', `agent 按审批策略从 human 接管 ${id}`, 'agent', id);
+      this.#humanTakeovers.delete(id);
     }
     const acquired = acquireLease(
       { ...env, owner: 'none', leaseId: undefined, leaseExpiresAt: undefined },
@@ -525,18 +862,27 @@ export class LeaseCoordinator {
     };
     this.#leases.set(id, lease);
     if (owner === 'agent') {
+      this.#humanTakeovers.delete(id);
+      this.#clearPendingApproval(id);
       const existingSession = this.#agentSessions.get(id);
       const safeLabel = label ? redactShieldText(label, 56) : undefined;
       if (existingSession?.active) {
+        if (!existingSession.sessionId) {
+          existingSession.sessionId = crypto.randomUUID();
+        }
+        this.#reportedInactiveSessions.delete(existingSession.sessionId);
         existingSession.phase = 'acting';
         existingSession.lastActivityAt = now;
         existingSession.actionCount += 1;
         if (safeLabel) {
           existingSession.label = safeLabel;
         }
+        lease.sessionId = existingSession.sessionId;
       } else {
+        const sessionId = crypto.randomUUID();
         this.#recentSteps.delete(id);
         this.#agentSessions.set(id, {
+          sessionId,
           active: true,
           phase: 'acting',
           label: safeLabel || 'Agent',
@@ -544,8 +890,11 @@ export class LeaseCoordinator {
           lastActivityAt: now,
           actionCount: 1,
         });
+        lease.sessionId = sessionId;
       }
     } else {
+      const prevSession = this.#agentSessions.get(id);
+      if (prevSession?.sessionId) this.#reportedInactiveSessions.delete(prevSession.sessionId);
       this.#agentSessions.delete(id);
       this.#recentSteps.delete(id);
     }
@@ -558,6 +907,7 @@ export class LeaseCoordinator {
       ...(label ? { label } : {}),
     });
     this.syncShield(id, { createIfMissing: owner === 'agent' });
+    this.#scheduleWatch();
     this.#deps.onChange();
     return lease;
   }
@@ -566,10 +916,44 @@ export class LeaseCoordinator {
     id: string,
     leaseId: string,
     actor: 'agent' | 'human' = 'agent',
-    options: { keepSession?: boolean } = {},
-  ): void {
+    options: { keepSession?: boolean; sessionId?: string } = {},
+  ): ReleaseLeaseResult {
     const current = this.#leases.get(id);
-    if (!current) return;
+    const session = this.#agentSessions.get(id);
+    const now = this.#now();
+
+    if (options.sessionId !== undefined) {
+      const liveHumanLease =
+        current && current.space === 'agent' && current.owner === 'human' && current.expiresAt > now;
+      if (
+        this.#humanTakeovers.has(id) ||
+        liveHumanLease ||
+        !session?.active ||
+        session.sessionId !== options.sessionId
+      ) {
+        return { released: false, ignoredReason: 'session-superseded' };
+      }
+    }
+
+    if (
+      !current ||
+      (actor === 'human' && this.#humanTakeovers.has(id) && current.owner === 'human' && current.expiresAt <= now)
+    ) {
+      if (actor === 'human' && this.#humanTakeovers.delete(id)) {
+        if (current) this.#leases.delete(id);
+        this.#deps.onLeaseStateChanged?.(id, false);
+        this.#deps.recordEvent('control.released', `${actor} released ${id}`, actor, id);
+        this.#deps.emitBusEvent('lease.changed', id, {
+          owner: 'none',
+          space: current?.space ?? 'agent',
+        });
+        this.syncShield(id);
+        this.#scheduleWatch();
+        this.#deps.onChange();
+        return { released: true };
+      }
+      return { released: false };
+    }
     const baseEnv = this.#deps.getEnvironment(id) ?? {
       id,
       name: id,
@@ -584,7 +968,6 @@ export class LeaseCoordinator {
       activeSpaceId: 'person' as const,
       spaces: [],
     };
-    const now = this.#now();
     releaseLease(
       {
         ...baseEnv,
@@ -596,14 +979,26 @@ export class LeaseCoordinator {
       now,
     );
     this.#leases.delete(id);
+    if (actor === 'human' && current.owner === 'human') {
+      this.#humanTakeovers.delete(id);
+    }
     const keepSession = Boolean(options.keepSession && current.owner === 'agent' && actor === 'agent');
-    const session = this.#agentSessions.get(id);
     if (keepSession && session?.active) {
       session.phase = 'thinking';
       session.lastActivityAt = now;
+      if (session.sessionId) this.#reportedInactiveSessions.delete(session.sessionId);
     } else {
+      if (session?.sessionId) this.#reportedInactiveSessions.delete(session.sessionId);
       this.#agentSessions.delete(id);
       this.#recentSteps.delete(id);
+      if (session || current.owner === 'agent') {
+        this.#lastEndedSummaries.set(id, {
+          reason: actor === 'human' ? 'human-ended' : 'finished',
+          ...((session?.label ?? current.label) ? { label: session?.label ?? current.label } : {}),
+          ...(session?.lastAction ? { lastAction: session.lastAction } : {}),
+          at: now,
+        });
+      }
     }
     this.#deps.onLeaseStateChanged?.(id, Boolean(keepSession && session?.active));
     this.#deps.recordEvent('control.released', `${actor} released ${id}`, actor, id);
@@ -612,17 +1007,29 @@ export class LeaseCoordinator {
       space: current.space,
     });
     this.syncShield(id);
+    this.#scheduleWatch();
     this.#deps.onChange();
+    return { released: true };
   }
 
   takeover(id: string, label = 'human', space: SpaceId = 'agent'): LeaseHandle {
     if (space !== 'agent') {
       throw Object.assign(new Error('只有 Agent Space 需要接管'), { code: 'BAD_REQUEST' });
     }
+    const now = this.#now();
+    const prevSession = this.#agentSessions.get(id);
+    const current = this.#leases.get(id);
+    if (prevSession?.sessionId) this.#reportedInactiveSessions.delete(prevSession.sessionId);
     const hadSession = this.#agentSessions.delete(id);
     this.#recentSteps.delete(id);
-    const current = this.#leases.get(id);
+    this.#clearPendingApproval(id, 'APPROVAL_REJECTED', `人工已接管环境 ${id}，审批请求已取消`);
     if (current || hadSession) {
+      this.#lastEndedSummaries.set(id, {
+        reason: 'human-takeover',
+        ...((prevSession?.label ?? current?.label) ? { label: prevSession?.label ?? current?.label } : {}),
+        ...(prevSession?.lastAction ? { lastAction: prevSession.lastAction } : {}),
+        at: now,
+      });
       if (current) this.#leases.delete(id);
       this.#deps.recordEvent(
         'control.takeover',
@@ -633,6 +1040,7 @@ export class LeaseCoordinator {
       // 立刻撤掉遮罩，别让人接管完还得再点一次
       this.syncShield(id);
     }
+    this.#humanTakeovers.add(id);
     const lease = this.acquire(id, 'human', label, space);
     if (this.#deps.getSelectedId() === id && !this.#deps.isSpaceSplit?.(id)) {
       this.#deps.selectSpaceView(id, space);
@@ -659,6 +1067,7 @@ export class LeaseCoordinator {
     lease.expiresAt = renewLease(env, leaseId, ttl, now).leaseExpiresAt ?? now + ttl;
     this.#deps.touch(id);
     this.syncShield(id, { createIfMissing: lease.owner === 'agent' });
+    this.#scheduleWatch();
     this.#deps.onChange();
     return lease;
   }
@@ -873,15 +1282,82 @@ export class LeaseCoordinator {
     return Math.max(1, Math.ceil((expiresAt - now) / 1000));
   }
 
+  #clearPendingApproval(id: string, rejectCode?: 'APPROVAL_REJECTED', message?: string): boolean {
+    const pending = this.#pendingApprovals.get(id);
+    if (!pending) return false;
+    this.#pendingApprovals.delete(id);
+    if (pending.timer) clearTimeout(pending.timer);
+    if (rejectCode && pending.reject) {
+      pending.reject(Object.assign(new Error(message ?? `环境 ${id} 的审批请求已取消`), { code: rejectCode }));
+    }
+    return true;
+  }
+
+  #scheduleWatch(): void {
+    const now = this.#now();
+    const threshold = this.#longInactiveMs();
+    let earliest: number | undefined;
+    const consider = (deadline: number) => {
+      if (!Number.isFinite(deadline)) return;
+      if (earliest === undefined || deadline < earliest) earliest = deadline;
+    };
+    for (const lease of this.#leases.values()) {
+      if (lease.expiresAt > now) consider(lease.expiresAt);
+    }
+    for (const [id, session] of this.#agentSessions) {
+      if (!session.active || !session.sessionId || this.#reportedInactiveSessions.has(session.sessionId)) continue;
+      const lease = this.#leases.get(id);
+      const hasLiveAgentLease = Boolean(lease && lease.owner === 'agent' && lease.expiresAt > now);
+      if (hasLiveAgentLease) continue;
+      const inactiveAt = session.lastActivityAt + threshold;
+      if (inactiveAt > now) consider(inactiveAt);
+    }
+    if (earliest === undefined) {
+      if (this.#watchTimer) {
+        clearTimeout(this.#watchTimer);
+        this.#watchTimer = undefined;
+        this.#watchDeadline = undefined;
+      }
+      return;
+    }
+    if (this.#watchTimer && this.#watchDeadline === earliest) return;
+    if (this.#watchTimer) clearTimeout(this.#watchTimer);
+    this.#watchDeadline = earliest;
+    const delay = Math.max(1, Math.min(earliest - now, MAX_TIMEOUT_MS));
+    this.#watchTimer = setTimeout(() => this.#onWatchTimer(), delay);
+    this.#watchTimer.unref?.();
+  }
+
+  #onWatchTimer(): void {
+    this.#watchTimer = undefined;
+    this.#watchDeadline = undefined;
+    const pruned = this.pruneExpiredLeases();
+    this.checkInactiveTransitions();
+    if (pruned > 0) this.#deps.onChange();
+    this.#scheduleWatch();
+  }
+
   #activeLeaseBusyError(
     id: string,
     lease: LeaseHandle,
     now: number,
     context: 'acquire' | 'assertHumanAgentWritable',
+    options: { persistentTakeover?: boolean } = {},
   ): Error {
     const remainingSec = this.#remainingSeconds(lease.expiresAt, now);
     if (lease.owner === 'human') {
       const holderLabel = lease.label || 'human';
+      if (options.persistentTakeover) {
+        return Object.assign(new Error(`环境 ${id} 正处于人工接管中（标签：${holderLabel}，等待人工交还）`), {
+          code: 'ENV_BUSY',
+          reason: 'user_takeover',
+          details: {
+            hint: `当前环境已由人工接管（标签：${holderLabel}）。请停止写入并等待用户在桌面端交还控制权，切勿强抢。`,
+            remedy: 'warren env list',
+            data: { holderOwner: 'human', holderLabel, persistentTakeover: true, context },
+          },
+        });
+      }
       return Object.assign(new Error(`环境 ${id} 正处于人工接管中（标签：${holderLabel}，剩余 ${remainingSec}s）`), {
         code: 'ENV_BUSY',
         reason: 'user_takeover',
@@ -993,6 +1469,12 @@ export class LeaseCoordinator {
 
   #now(): number {
     return this.#deps.now ? this.#deps.now() : Date.now();
+  }
+
+  #longInactiveMs(): number {
+    const custom = this.#deps.longInactiveMs;
+    if (typeof custom === 'number' && Number.isFinite(custom) && custom > 0) return custom;
+    return LONG_INACTIVE_MS;
   }
 
   #ttl(): number {

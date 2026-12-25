@@ -157,6 +157,28 @@ export interface EnvApi {
   release(id: string, space?: SpaceId): Promise<void>;
   /** 人工或界面显式结束 Agent 空间托管会话态并撤除蒙层。 */
   finishAgentSession(id: string): Promise<void>;
+  /** 运行离线双空间协作演示（`warren://demo`，零外网资源、走标准 LeaseCoordinator + BrowserController 通道）。 */
+  runOnboardingDemo(options?: { envId?: string }): Promise<{
+    envId: string;
+    personUrl: string;
+    agentUrl: string;
+    sessionId?: string;
+  }>;
+  /** 安全清理内置离线演示环境（拒绝非演示环境 ID）。 */
+  cleanupOnboardingDemo(id?: string): Promise<{ removed: boolean; envId?: string }>;
+  /** 批准等待人工确认的 Agent 控制权申请。 */
+  approveAgentControl(id: string): Promise<{ approved: boolean }>;
+  /** 拒绝等待人工确认的 Agent 控制权申请。 */
+  rejectAgentControl(id: string): Promise<{ rejected: boolean }>;
+  /** 读取本地 CLI 路径、Socket 监听状态、版本、已安装 Skill 数与代入环境 ID 的 F01 示例命令。 */
+  agentConnectionDiagnostics(envId?: string): Promise<{
+    cliEntryPath: string;
+    socketPath: string;
+    socketListening: boolean;
+    appVersion: string;
+    skillsInstalledCount: number;
+    sampleCommands: string[];
+  }>;
   events(id?: string): Promise<EventRecord[]>;
   snapshot(id: string, space: SpaceId, options?: SnapshotRequestOptions): Promise<VersionedSnapshotResult>;
   console(id: string): Promise<ConsoleEntry[]>;

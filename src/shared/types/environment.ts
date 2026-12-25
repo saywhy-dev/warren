@@ -101,12 +101,45 @@ export interface Group {
 
 export type AgentSessionPhase = 'acting' | 'thinking';
 
+export type AgentControlState =
+  | 'awaiting-approval'
+  | 'acting'
+  | 'locked-standby'
+  | 'waiting-next-step'
+  | 'inactive-warning'
+  | 'human-takeover'
+  | 'idle';
+
+export interface ControlEndedSummary {
+  readonly reason: 'finished' | 'human-ended' | 'human-takeover';
+  readonly label?: string;
+  readonly lastAction?: string;
+  readonly at: number;
+}
+
+/** 由 `LeaseCoordinator` 与 `EnvironmentManager.#decorate` 单源派生的控制权细分摘要。 */
+export interface ControlSummary {
+  readonly state: AgentControlState;
+  readonly sessionId?: string;
+  readonly writeOwner: ControlOwner;
+  readonly callerLabel?: string;
+  readonly currentOrLastAction?: string;
+  readonly startedAt?: number;
+  readonly lastActivityAt?: number;
+  readonly inactiveMs?: number;
+  readonly isLongInactive?: boolean;
+  readonly lastEndedSummary?: ControlEndedSummary;
+  readonly canAgentRecover: 'auto' | 'needs-approval' | 'blocked-by-takeover';
+}
+
 /**
  * Agent Space 的显式托管会话态（与底层瞬时写锁 Lease 正交解耦）：
  * - AI 首次发起 Agent 写操作时自动进入，单条命令结束释放写锁时保持常驻并切为 `thinking`；
  * - 仅当 AI 主动调用 `env.finish` / 显式 `env.release`，或人手动点击「结束」/「接管」时退出。
  */
 export interface AgentSessionState {
+  /** 唯一托管会话代际 ID（运行时由 LeaseCoordinator 始终生成并填充，防迟到 finish/release 误关新会话）。 */
+  sessionId?: string;
   active: boolean;
   phase: AgentSessionPhase;
   label: string;
@@ -138,6 +171,8 @@ export interface Environment {
   leaseExpiresAt?: number;
   /** Agent Space 托管运行会话态（存在即表示 AI 正在持续托管，蒙层常驻） */
   agentSession?: AgentSessionState;
+  /** 控制权与托管会话细分摘要（唯一单源投影）。 */
+  controlSummary?: ControlSummary;
   error?: string;
   /** 所属分组；undefined = 未分组 */
   groupId?: string;

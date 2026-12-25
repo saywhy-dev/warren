@@ -8,8 +8,14 @@ import { cn } from '@/lib/utils';
 import { setSettingsSection } from '@/state/navigation-store';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { cardSurfaceClass } from '@/theme/surface';
+import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { DevToolsDockMode, DomainPref, ViewportPresetId } from '@shared/types';
-import { URL_HISTORY_LIMIT } from '@shared/validation';
+
+const DOCK_META = getSettingMeta('browser.devtools-dock');
+const VIEWPORT_META = getSettingMeta('browser.devtools-viewport');
+const MEMORY_SHORTCUT_META = getSettingMeta('browser.memory-shortcut');
+const DOMAIN_PREFS_META = getSettingMeta('browser.domain-prefs');
+const URL_HISTORY_META = getSettingMeta('browser.url-history');
 
 const DOCK_LABELS: Record<DevToolsDockMode, string> = {
   right: '右侧停靠（默认）',
@@ -103,8 +109,8 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
     <div className="flex flex-col gap-5">
       <div className={cn(cardSurfaceClass, 'flex flex-col gap-4')}>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium">DevTools 默认停靠位</span>
+          <div data-setting-id={DOCK_META.id} tabIndex={-1} className={cn(settingTargetClass, 'flex flex-col gap-1.5')}>
+            <span className="text-xs font-medium">{DOCK_META.title}</span>
             <Select
               value={settings.devtoolsDefaultDock ?? 'right'}
               onValueChange={(value) => void save({ devtoolsDefaultDock: value as DevToolsDockMode })}
@@ -120,11 +126,15 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
                 ))}
               </SelectContent>
             </Select>
-            <span className="text-[11px] text-muted-foreground">新打开开发者工具时默认采用的停靠方式。</span>
+            <span className="text-[11px] text-muted-foreground">{DOCK_META.description}</span>
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium">新站点默认视口预设</span>
+          <div
+            data-setting-id={VIEWPORT_META.id}
+            tabIndex={-1}
+            className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+          >
+            <span className="text-xs font-medium">{VIEWPORT_META.title}</span>
             <Select
               value={settings.devtoolsDefaultViewport ?? 'auto'}
               onValueChange={(value) => void save({ devtoolsDefaultViewport: value as ViewportPresetId })}
@@ -140,16 +150,21 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
                 ))}
               </SelectContent>
             </Select>
-            <span className="text-[11px] text-muted-foreground">站点尚未配置专属视口预设时作为默认值。</span>
+            <span className="text-[11px] text-muted-foreground">{VIEWPORT_META.description}</span>
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-t border-border pt-3 text-xs">
+        <div
+          data-setting-id={MEMORY_SHORTCUT_META.id}
+          tabIndex={-1}
+          className={cn(
+            settingTargetClass,
+            'flex items-center justify-between gap-3 border-t border-border pt-3 text-xs',
+          )}
+        >
           <div className="flex flex-col gap-0.5">
-            <span className="font-medium">并发环境上限与自动休眠策略</span>
-            <span className="text-[11px] text-muted-foreground">
-              已收拢至「性能与内存」统一配置，避免多处策略分散冲突。
-            </span>
+            <span className="font-medium">{MEMORY_SHORTCUT_META.title}</span>
+            <span className="text-[11px] text-muted-foreground">{MEMORY_SHORTCUT_META.description}</span>
           </div>
           <Button size="sm" variant="outline" onClick={() => setSettingsSection('memory')}>
             前往性能与内存
@@ -157,11 +172,17 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
         </div>
       </div>
 
-      <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')}>
+      <div
+        data-setting-id={DOMAIN_PREFS_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">按域浏览偏好（{domainPrefs.length}）</span>
-            <span className="text-xs text-muted-foreground">按环境 + Origin 记住页面缩放比例与响应式视口预设。</span>
+            <span className="text-sm font-medium">
+              {DOMAIN_PREFS_META.title}（{domainPrefs.length}）
+            </span>
+            <span className="text-xs text-muted-foreground">{DOMAIN_PREFS_META.description}</span>
           </div>
         </div>
         {domainPrefs.length === 0 ? (
@@ -192,12 +213,14 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
         )}
       </div>
 
-      <div className={cn(cardSurfaceClass, 'flex items-center justify-between gap-4')}>
+      <div
+        data-setting-id={URL_HISTORY_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex items-center justify-between gap-4')}
+      >
         <div className="flex flex-col gap-0.5">
-          <span className="text-sm font-medium">地址栏输入历史</span>
-          <span className="text-xs text-muted-foreground">
-            跨环境地址联想最多保留最近 {URL_HISTORY_LIMIT} 条非隐私记录。
-          </span>
+          <span className="text-sm font-medium">{URL_HISTORY_META.title}</span>
+          <span className="text-xs text-muted-foreground">{URL_HISTORY_META.description}</span>
         </div>
         <Button size="sm" variant="outline" disabled={clearingHistory} onClick={() => void clearHistory()}>
           <Icon name="Trash" /> {clearingHistory ? '清理中…' : '清理全部历史'}
