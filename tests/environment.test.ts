@@ -306,8 +306,20 @@ test('sanitizeAppSettingsPatch 与 activeSettingsEnvOverrides 白名单校验与
   });
   assert.deepEqual(overrides, [
     { setting: 'maxRunning', envVar: 'WARREN_MAX_RUNNING', rawValue: '4', effectiveValue: 4 },
-    { setting: 'idleHibernateMinutes', envVar: 'WARREN_IDLE_MS', rawValue: '300000', effectiveValue: 5 },
-    { setting: 'leaseTtlMs', envVar: 'WARREN_LEASE_TTL_MS', rawValue: '120000', effectiveValue: 120_000 },
+    {
+      setting: 'idleHibernateMinutes',
+      envVar: 'WARREN_IDLE_MS',
+      rawValue: '300000',
+      effectiveValue: 5,
+      effectiveMs: 300_000,
+    },
+    {
+      setting: 'leaseTtlMs',
+      envVar: 'WARREN_LEASE_TTL_MS',
+      rawValue: '120000',
+      effectiveValue: 120_000,
+      effectiveMs: 120_000,
+    },
   ]);
   assert.deepEqual(activeSettingsEnvOverrides({}), []);
 });

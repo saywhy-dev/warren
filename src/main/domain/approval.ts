@@ -21,6 +21,7 @@ import type {
   ViewportPresetId,
 } from '../../shared/types';
 import { isUpdateInterval } from '../updates/compare.ts';
+import { resolveEffectiveSettings, type StartupEnvSnapshot } from './effective-settings.ts';
 
 export const DEFAULT_APP_SETTINGS: Required<AppSettings> = {
   controlPolicy: 'ask',
@@ -255,44 +256,16 @@ export function sanitizeAppSettingsPatch(raw: unknown): Partial<AppSettings> {
 
 /**
  * 列出当前被 `WARREN_*` 环境变量启动接管的设置字段与生效值。
- * 与 `EnvironmentManager.applySettings({ respectEnvOverrides: true })` 保持同源语义。
+ * 直接委托 `resolveEffectiveSettings` 单一解析源派生（包含非法回退告警与毫秒精度）。
  */
-export function activeSettingsEnvOverrides(env: NodeJS.ProcessEnv = process.env): SettingsEnvOverride[] {
-  const overrides: SettingsEnvOverride[] = [];
-  if (env.WARREN_MAX_RUNNING !== undefined) {
-    const parsed = Number(env.WARREN_MAX_RUNNING);
-    const effectiveValue =
-      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_APP_SETTINGS.maxRunning;
-    overrides.push({
-      setting: 'maxRunning',
-      envVar: 'WARREN_MAX_RUNNING',
-      rawValue: env.WARREN_MAX_RUNNING,
-      effectiveValue,
-    });
-  }
-  if (env.WARREN_IDLE_MS !== undefined) {
-    const parsed = Number(env.WARREN_IDLE_MS);
-    const ms =
-      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_APP_SETTINGS.idleHibernateMinutes * 60_000;
-    overrides.push({
-      setting: 'idleHibernateMinutes',
-      envVar: 'WARREN_IDLE_MS',
-      rawValue: env.WARREN_IDLE_MS,
-      effectiveValue: Math.round(ms / 60_000),
-    });
-  }
-  if (env.WARREN_LEASE_TTL_MS !== undefined) {
-    const parsed = Number(env.WARREN_LEASE_TTL_MS);
-    const effectiveValue =
-      Number.isFinite(parsed) && parsed >= 30_000
-        ? Math.min(Math.floor(parsed), 600_000)
-        : DEFAULT_APP_SETTINGS.leaseTtlMs;
-    overrides.push({
-      setting: 'leaseTtlMs',
-      envVar: 'WARREN_LEASE_TTL_MS',
-      rawValue: env.WARREN_LEASE_TTL_MS,
-      effectiveValue,
-    });
-  }
-  return overrides;
+export function activeSettingsEnvOverrides(
+  env: NodeJS.ProcessEnv | StartupEnvSnapshot = process.env,
+  stored: AppSettings = DEFAULT_APP_SETTINGS,
+): SettingsEnvOverride[] {
+  const snapshot: StartupEnvSnapshot = {
+    ...(env.WARREN_MAX_RUNNING !== undefined ? { WARREN_MAX_RUNNING: env.WARREN_MAX_RUNNING } : {}),
+    ...(env.WARREN_IDLE_MS !== undefined ? { WARREN_IDLE_MS: env.WARREN_IDLE_MS } : {}),
+    ...(env.WARREN_LEASE_TTL_MS !== undefined ? { WARREN_LEASE_TTL_MS: env.WARREN_LEASE_TTL_MS } : {}),
+  };
+  return resolveEffectiveSettings(stored, snapshot).overrides;
 }

@@ -84,7 +84,10 @@ export function MemoryPanel({ active = true }: MemoryPanelProps = {}) {
     };
   }, [active]);
 
-  const overriddenKeys = useMemo(() => new Set(envOverrides.map((ov) => ov.setting)), [envOverrides]);
+  const overriddenKeys = useMemo(
+    () => new Set(envOverrides.filter((ov) => !ov.isInvalid).map((ov) => ov.setting)),
+    [envOverrides],
+  );
 
   const saveSettings = async (
     patch: Partial<AppSettings>,

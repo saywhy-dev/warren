@@ -81,6 +81,14 @@ export function resolveErrorDetails(error: unknown, ctx: RemedyContext = {}): Er
       hint ??= `环境 ${env} 的 Agent Space 当前正被其他调用方或人工接管锁定，可加 --wait 等待释放`;
       remedy ??= `warren env acquire ${env} --wait=10000`;
       break;
+    case 'ENV_HAS_UNSAVED_EDITS':
+      hint ??= `环境 ${env} 存在未保存编辑，休眠会重新加载页面并丢失未提交内容`;
+      remedy ??= `warren env hibernate ${env} --discard-unsaved`;
+      break;
+    case 'CAPACITY_BLOCKED':
+      hint ??= '已达并发运行上限且现有槽位全部受保护（选中/固定/持权/未保存编辑），无法继续启动或唤醒';
+      remedy ??= `warren env list`;
+      break;
     case 'ENV_NOT_VISIBLE':
       hint ??= '页面视图当前被应用内浮层或设置页遮挡，切回环境工作台后再试';
       remedy ??= `warren env list`;
@@ -151,6 +159,8 @@ export function sampleBuiltInRemedies(): string[] {
     'NOT_ACTIONABLE',
     'TARGET_NOT_FILLABLE',
     'ENV_BUSY',
+    'ENV_HAS_UNSAVED_EDITS',
+    'CAPACITY_BLOCKED',
     'ENV_NOT_VISIBLE',
     'TAB_NOT_VISIBLE',
     'TAB_GONE',

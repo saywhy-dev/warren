@@ -135,7 +135,7 @@ export function MemoryAttributionTabs({ snapshot, pinnedSet, busyAction, onToggl
                               title={
                                 env.protectedReason
                                   ? `受保护（${PROTECTION_LABELS[env.protectedReason]}），无法休眠`
-                                  : '休眠此环境释放渲染进程（保留登录态与标签）'
+                                  : '休眠释放内存；保留登录状态与标签网址，唤醒时页面会重新加载，未提交的表单内容与页面临时状态可能丢失'
                               }
                               onClick={() =>
                                 void onRunAction(`hibernate:${env.id}`, async () => {

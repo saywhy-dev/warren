@@ -34,6 +34,12 @@ import type {
 } from '../shared/types.ts';
 import { installSkill, refreshSkills, skillStatus } from './agent-integration.ts';
 import { activeSettingsEnvOverrides, sanitizeAppSettingsPatch } from './domain/approval.ts';
+import {
+  captureStartupEnvSnapshot,
+  diffEffectiveSettings,
+  resolveEffectiveSettings,
+  type StartupEnvSnapshot,
+} from './domain/effective-settings.ts';
 import { makeEvent } from './domain/environment.ts';
 import { matchesExpectedPageKey } from './env/target-resolver.ts';
 import type { EnvironmentManager } from './environments.ts';
@@ -58,6 +64,7 @@ export interface IpcRoutesDeps {
   getMemoryMonitor?: () => MemoryMonitor | undefined;
   getAppUpdate?: () => AppUpdate | undefined;
   store: Store;
+  startupEnv?: StartupEnvSnapshot;
   homeDir: string;
   coreDir: string;
   skillSourceDir: () => string;
@@ -112,6 +119,15 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     });
   };
 
+  const startupEnv = deps.startupEnv ?? captureStartupEnvSnapshot(process.env);
+
+  // 零载荷编辑脏状态监听：仅校验 sender 为受管环境标签 WebContents，绝不读取任何载荷参数
+  ipcMain.on('page:edit-dirty', (event) => {
+    const sender = event?.sender;
+    if (!sender || sender.isDestroyed() || typeof sender.id !== 'number') return;
+    deps.getManager().markWebContentsEdited(sender.id);
+  });
+
   handleShell('env:list', () => deps.getManager().list());
   handleCoreShell('env:create', (input: CreateEnvironmentInput) => {
     const groupId = typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : undefined;
@@ -130,7 +146,12 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   });
   handleShell('env:start', (id: string) => deps.getManager().start(id));
   handleCoreShell('env:stop', (id: string) => deps.getManager().stop(id));
-  handleShell('env:hibernate', (id: string) => ({ ok: deps.getManager().hibernate(id, 'manual') }));
+  handleShell('env:hibernate', (id: string, options?: { discardUnsaved?: boolean; confirmToken?: string }) =>
+    deps.getManager().hibernateWithGuard(id, 'manual', {
+      discardUnsaved: options?.discardUnsaved === true,
+      ...(typeof options?.confirmToken === 'string' ? { confirmToken: options.confirmToken } : {}),
+    }),
+  );
   handleShell('env:hibernateBackground', () => {
     const hibernated = deps.getManager().hibernateBackground('manual-batch');
     return { hibernated, count: hibernated.length };
@@ -155,31 +176,41 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
 
   // 审批策略只有界面 IPC 能写；RPC 侧故意只暴露只读 settings.get
   handleShell('settings:get', () => deps.store.appSettings());
-  handleShell('settings:envOverrides', () => activeSettingsEnvOverrides());
+  handleShell('settings:envOverrides', () => activeSettingsEnvOverrides(startupEnv, deps.store.appSettings()));
   handle('settings:set', (patch: Partial<AppSettings>) => {
     const prev = deps.store.appSettings();
     const sanitized = sanitizeAppSettingsPatch(patch);
     const next = Object.keys(sanitized).length > 0 ? deps.store.setAppSettings(sanitized) : prev;
+    const prevResolved = resolveEffectiveSettings(prev, startupEnv);
+    const nextResolved = resolveEffectiveSettings(next, startupEnv);
+    const diff = diffEffectiveSettings(prevResolved, nextResolved);
     const mgr = deps.getManager();
-    mgr.applySettings(next);
-    deps.getMemoryMonitor?.()?.configure({ softLimitMb: next.memorySoftLimitMb });
-    if (sanitized.updateInterval !== undefined && sanitized.updateInterval !== prev.updateInterval) {
+    mgr.applySettings(next, {
+      respectEnvOverrides: true,
+      lruEvictActionExplicit: sanitized.lruEvictAction !== undefined,
+    });
+    if (diff.memorySoftLimitChanged) {
+      deps.getMemoryMonitor?.()?.configure({ softLimitMb: next.memorySoftLimitMb });
+    }
+    if (diff.updateIntervalChanged) {
       deps.rescheduleUpdateTimer?.();
     }
-    nativeTheme.themeSource = next.theme ?? 'dark';
-    const scheme: 'dark' | 'light' =
-      next.theme === 'light'
-        ? 'light'
-        : next.theme === 'dark'
-          ? 'dark'
-          : nativeTheme.shouldUseDarkColors
+    if (diff.themeOrSkinChanged) {
+      nativeTheme.themeSource = next.theme ?? 'dark';
+      const scheme: 'dark' | 'light' =
+        next.theme === 'light'
+          ? 'light'
+          : next.theme === 'dark'
             ? 'dark'
-            : 'light';
-    mgr.setShieldTheme(scheme);
-    const mainWin = deps.getWindow();
-    if (mainWin && !mainWin.isDestroyed()) {
-      const frameBg = resolveSkinPalette(next.skin ?? DEFAULT_SKIN_ID, scheme, next.skinOverrides).frame;
-      mainWin.setBackgroundColor(frameBg);
+            : nativeTheme.shouldUseDarkColors
+              ? 'dark'
+              : 'light';
+      mgr.setShieldTheme(scheme);
+      const mainWin = deps.getWindow();
+      if (mainWin && !mainWin.isDestroyed()) {
+        const frameBg = resolveSkinPalette(next.skin ?? DEFAULT_SKIN_ID, scheme, next.skinOverrides).frame;
+        mainWin.setBackgroundColor(frameBg);
+      }
     }
     deps.store.record(makeEvent('settings.updated', `应用设置更新: ${JSON.stringify(sanitized)}`, 'human'));
     deps.broadcastEnvDelta('settings');

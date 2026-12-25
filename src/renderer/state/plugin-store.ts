@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { loadPluginApps } from '@/lib/plugin-runtime';
+import { formatUiError } from '@/lib/labels';
 import { emptyRegistry, type PluginRegistry } from '@/lib/plugin-sdk-types';
 import { applyThemePreference, type ApplyThemeOptions } from '@/lib/theme';
 import { DEVTOOLS_BOTTOM_SIZE, DEVTOOLS_RIGHT_SIZE } from '@shared/devtools-layout';
@@ -49,7 +50,23 @@ let state: PluginStoreSnapshot = {
 let started = false;
 let themeCleanup: () => void = () => {};
 let refreshSeq = 0;
+let settingsSeq = 0;
 const listeners = new Set<() => void>();
+
+export function resetPluginStoreForTests(): void {
+  refreshSeq += 1;
+  settingsSeq += 1;
+  started = false;
+  themeCleanup();
+  themeCleanup = () => {};
+  state = {
+    plugins: [],
+    settings: DEFAULT_SETTINGS,
+    registry: emptyRegistry(),
+    loaded: false,
+  };
+  emit();
+}
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -73,7 +90,9 @@ function syncTheme(settings: AppSettings, options?: ApplyThemeOptions): void {
 
 export async function refreshSettingsOnly(): Promise<void> {
   if (typeof window === 'undefined' || !window.envApi) return;
+  const reqSettingsSeq = ++settingsSeq;
   const settings = await window.envApi.settings();
+  if (reqSettingsSeq !== settingsSeq) return;
   syncTheme(settings);
   state = { ...state, settings };
   emit();
@@ -82,6 +101,7 @@ export async function refreshSettingsOnly(): Promise<void> {
 export async function refreshPluginsAndSettings(reloadPlugins = true): Promise<void> {
   if (typeof window === 'undefined' || !window.envApi) return;
   const seq = ++refreshSeq;
+  const reqSettingsSeq = ++settingsSeq;
   try {
     const [plugins, settings] = await Promise.all([
       reloadPlugins ? window.envApi.plugins() : Promise.resolve(state.plugins),
@@ -90,10 +110,11 @@ export async function refreshPluginsAndSettings(reloadPlugins = true): Promise<v
     if (!Array.isArray(plugins) || !settings) return;
     const registry = reloadPlugins ? await loadPluginApps(plugins) : state.registry;
     if (seq !== refreshSeq) return;
-    syncTheme(settings);
+    const nextSettings = reqSettingsSeq === settingsSeq ? settings : state.settings;
+    if (reqSettingsSeq === settingsSeq) syncTheme(nextSettings);
     state = {
       plugins,
-      settings,
+      settings: nextSettings,
       registry,
       loaded: true,
     };
@@ -125,19 +146,41 @@ export function usePluginState(): PluginStoreSnapshot {
 }
 
 async function commitSettings(patch: Partial<AppSettings>, themeOptions?: ApplyThemeOptions): Promise<AppSettings> {
+  const reqSettingsSeq = ++settingsSeq;
   const next = await window.envApi.setSettings(patch);
-  const shouldAnimate =
-    themeOptions?.animate ??
-    (patch.theme !== undefined || patch.skin !== undefined || patch.skinOverrides !== undefined);
-  syncTheme(next, { ...themeOptions, animate: shouldAnimate });
-  state = { ...state, settings: next };
-  emit();
+  if (reqSettingsSeq === settingsSeq) {
+    const shouldAnimate =
+      themeOptions?.animate ??
+      (patch.theme !== undefined || patch.skin !== undefined || patch.skinOverrides !== undefined);
+    syncTheme(next, { ...themeOptions, animate: shouldAnimate });
+    state = { ...state, settings: next };
+    emit();
+  }
   return next;
+}
+
+async function setEnvPinned(envId: string, pinned: boolean, envName?: string): Promise<boolean> {
+  const label = envName || envId;
+  try {
+    const baseSettings = state.loaded ? state.settings : await window.envApi.settings();
+    const nextPinned = new Set(baseSettings.pinnedEnvIds ?? []);
+    if (pinned) nextPinned.add(envId);
+    else nextPinned.delete(envId);
+    await commitSettings({ pinnedEnvIds: [...nextPinned] }, { animate: false });
+    toast.success(pinned ? `已固定「${label}」（免自动休眠与 LRU 回收）` : `已取消固定「${label}」`);
+    return true;
+  } catch (error) {
+    toast.error(pinned ? '固定环境失败' : '取消固定环境失败', {
+      description: formatUiError(error),
+    });
+    return false;
+  }
 }
 
 export const pluginActions = {
   updateSettings: commitSettings,
   setSettings: commitSettings,
+  setEnvPinned,
   refreshAll: () => refreshPluginsAndSettings(true),
   runAction: async (pluginId: string, command: string, environmentId: string): Promise<boolean> => {
     try {

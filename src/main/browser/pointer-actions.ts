@@ -333,6 +333,7 @@ export async function dropFiles(
         }`,
         sessionId,
       );
+      ctx.onEditDirty?.();
       return { ok: true, files: list, ...ctx.pending.receiptSince(since) };
     },
   });

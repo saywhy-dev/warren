@@ -58,6 +58,7 @@ interface Props {
   environments: Environment[];
   groups: Group[];
   selected?: string;
+  pinnedEnvIds?: readonly string[];
   /** 首屏数据是否已从主进程拉回；false 时展示轻量占位而非误报「还没有环境」。 */
   ready?: boolean;
   /** 当前右侧舞台路由，用于高亮底部全局导航 Dock。 */
@@ -68,6 +69,7 @@ interface Props {
   onStart: (id: string) => void;
   onStop: (id: string) => void;
   onHibernate?: (id: string) => void;
+  onTogglePin?: (id: string, pinned: boolean, name?: string) => void;
   onClearCache?: (id: string) => void;
   onRemove: (id: string) => void;
   onTakeover: (id: string) => void;
@@ -147,6 +149,7 @@ export function EnvironmentSidebar({
   environments,
   groups,
   selected,
+  pinnedEnvIds,
   ready = true,
   activeRoute = 'environments',
   railPages = [],
@@ -155,6 +158,7 @@ export function EnvironmentSidebar({
   onStart,
   onStop,
   onHibernate,
+  onTogglePin,
   onClearCache,
   onRemove,
   onTakeover,
@@ -520,9 +524,11 @@ export function EnvironmentSidebar({
                         onStop={onStop}
                         onContextMenu={(event, target) =>
                           void openEnvironmentContextMenu(event, target, groups, pluginActions, {
+                            pinnedEnvIds,
                             onStart,
                             onStop,
                             onHibernate,
+                            onTogglePin,
                             onClearCache,
                             onRemove,
                             onTakeover,

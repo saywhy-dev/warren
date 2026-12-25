@@ -1,5 +1,33 @@
 import type { ApprovalMode, ControlOwner, Creator, EnvironmentStatus, SpaceId, ViewportPresetId } from './common.ts';
 
+/** 标签或环境的内存编辑脏状态（零内容采集：只表达是否可能存在未提交编辑）。 */
+export type EditDirtiness = 'clean' | 'edited' | 'unknown';
+
+/** 显式运行体生命周期阶段（与标签加载状态、控制权正交解耦）。 */
+export type EnvRunPhase =
+  | 'stopped'
+  | 'queued'
+  | 'starting'
+  | 'ready'
+  | 'hibernating'
+  | 'dormant'
+  | 'waking'
+  | 'stopping'
+  | 'failed'
+  | 'removed';
+
+export interface EnvironmentRuntimeDetail {
+  readonly phase: EnvRunPhase;
+  readonly runId: string | null;
+  readonly revision: number;
+  readonly since: string;
+  /** 若失败或来自休眠，标明回退基态以便重试不丢休眠现场。 */
+  readonly fallbackBase?: 'stopped' | 'dormant';
+  readonly failureStage?: 'quota' | 'session' | 'proxy' | 'views' | 'restore';
+  readonly reason?: string;
+  readonly retryable: boolean;
+}
+
 /**
  * 一个标签的运行态。
  *
@@ -38,6 +66,8 @@ export interface TabState {
   error?: string;
   /** 主框架文档代际版本，导航提交、reload 或标签重建时递增（向后兼容旧 fixture）。 */
   documentVersion?: number;
+  /** 标签当前内存编辑脏状态（仅枚举跃迁，零输入内容采集）。 */
+  editDirtiness?: EditDirtiness;
   createdAt: string;
 }
 
@@ -121,6 +151,12 @@ export interface Environment {
   activeSpaceId: SpaceId;
   /** 两个 Space 的运行态；环境未启动时为空数组 */
   spaces: EnvironmentSpace[];
+  /** 运行体显式阶段与代际详情（供工作台精准渲染状态与失败重试）。 */
+  runtime?: EnvironmentRuntimeDetail;
+  /** 环境聚合的内存编辑脏状态。 */
+  editDirtiness?: EditDirtiness;
+  /** 是否已固定（免自动休眠/回收）。 */
+  isPinned?: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -398,3 +398,36 @@ test('env.hibernate / env.wake 显式命令', async () => {
   await dispatchRpc(deps, 'env.wake', { id: ENV });
   assert.ok(manager.calls.includes(`wake:${ENV}`));
 });
+
+test('dispatchRpc 命令跟踪仅涵盖按环境 ID 操作的端点（排除 plugin.* / group.*，包含 extension.*）', async () => {
+  const tracked: string[] = [];
+  const manager = {
+    ...makeManager({ lease: { leaseId: LEASE_ID, expiresAt: Date.now() + 60_000 } }),
+    beginCommand: (id: string) => tracked.push(`begin:${id}`),
+    endCommand: (id: string) => tracked.push(`end:${id}`),
+    extensionAdd: async (id: string, dir: string) => ({ id, dir }),
+    extensionRemove: async () => ({ removed: true }),
+    renameGroup: (id: string, name: string) => ({ id, name }),
+  };
+  const plugins = {
+    logs: (id: string) => [{ pluginId: id }],
+    readSkill: (id: string) => ({ id, markdown: '' }),
+  };
+  const deps = makeDeps(manager as never, { plugins: plugins as never });
+
+  // 非环境 ID 端点绝不得误记入 inFlightCommands
+  await dispatchRpc(deps, 'plugin.logs', { id: 'com.example.plugin' });
+  await dispatchRpc(deps, 'plugin.readSkill', { id: 'com.example.plugin' });
+  await dispatchRpc(deps, 'group.rename', { id: 'grp-1', name: 'Renamed' });
+  assert.deepEqual(tracked, []);
+
+  // extension.add / extension.remove / browser.click 必须成对跟踪
+  await dispatchRpc(deps, 'extension.add', { id: ENV, dir: '/tmp/ext' });
+  await dispatchRpc(deps, 'extension.remove', { id: ENV, name: 'ext' });
+  await dispatchRpc(deps, 'browser.click', {
+    id: ENV,
+    leaseId: LEASE_ID,
+    target: { kind: 'css', selector: '#go' },
+  });
+  assert.deepEqual(tracked, [`begin:${ENV}`, `end:${ENV}`, `begin:${ENV}`, `end:${ENV}`, `begin:${ENV}`, `end:${ENV}`]);
+});

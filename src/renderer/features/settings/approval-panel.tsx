@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Icon } from '@/components/icons';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { formatUiError } from '@/lib/labels';
+import { formatEnvOverrideEffective, formatSettingValue, formatUiError } from '@/lib/labels';
 import { cn } from '@/lib/utils';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { cardSurfaceClass } from '@/theme/surface';
@@ -76,16 +77,18 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
   }, []);
 
   const leaseOverride = envOverrides.find((ov) => ov.setting === 'leaseTtlMs');
+  const leaseLocked = Boolean(leaseOverride && !leaseOverride.isInvalid);
+  const leaseInvalid = Boolean(leaseOverride?.isInvalid);
 
   const isDefaultPolicy =
     settings.controlPolicy === DEFAULT_APPROVAL_POLICY.controlPolicy &&
     settings.pluginPolicy === DEFAULT_APPROVAL_POLICY.pluginPolicy &&
     (settings.showControlPill ?? true) === DEFAULT_APPROVAL_POLICY.showControlPill &&
-    (leaseOverride !== undefined || (settings.leaseTtlMs ?? 60_000) === DEFAULT_APPROVAL_POLICY.leaseTtlMs);
+    (leaseLocked || (settings.leaseTtlMs ?? 60_000) === DEFAULT_APPROVAL_POLICY.leaseTtlMs);
 
   const save = async (patch: Partial<AppSettings>, notice = '审批与控制策略已更新') => {
     const cleanPatch: Partial<AppSettings> = { ...patch };
-    if (leaseOverride) delete cleanPatch.leaseTtlMs;
+    if (leaseLocked) delete cleanPatch.leaseTtlMs;
     if (Object.keys(cleanPatch).length === 0) return;
 
     try {
@@ -113,7 +116,9 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
     }
   };
 
-  const effectiveLeaseTtl = String(leaseOverride ? leaseOverride.effectiveValue : (settings.leaseTtlMs ?? 60_000));
+  const effectiveLeaseTtl = String(
+    leaseLocked && leaseOverride ? leaseOverride.effectiveValue : (settings.leaseTtlMs ?? 60_000),
+  );
 
   return (
     <div className="flex flex-col gap-5">
@@ -184,20 +189,28 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-medium">Agent Lease 默认租约时长</span>
-              {leaseOverride && (
+              {leaseLocked && leaseOverride && (
                 <Badge variant="warning" className="font-mono text-[10px]">
                   由 {leaseOverride.envVar} 接管（只读）
                 </Badge>
               )}
+              {leaseInvalid && (
+                <Badge variant="warning" className="text-[10px]">
+                  环境变量非法（已忽略）
+                </Badge>
+              )}
             </div>
             <Select
-              disabled={Boolean(leaseOverride)}
+              disabled={leaseLocked}
               value={effectiveLeaseTtl}
               onValueChange={(value) => void save({ leaseTtlMs: Number(value) })}
             >
-              <SelectTrigger>
+              <SelectTrigger data-slot="approval-lease-ttl">
                 <SelectValue>
-                  {(value) => LEASE_TTL_LABELS[String(value)] ?? `${Math.round(Number(value) / 1000)} 秒`}
+                  {(value) => {
+                    if (leaseLocked && leaseOverride) return formatEnvOverrideEffective(leaseOverride);
+                    return LEASE_TTL_LABELS[String(value)] ?? `${Math.round(Number(value) / 1000)} 秒`;
+                  }}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -208,11 +221,26 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
                 ))}
               </SelectContent>
             </Select>
-            <span className="text-[11px] text-muted-foreground">
-              {leaseOverride
-                ? `当前由环境变量 ${leaseOverride.envVar}=${leaseOverride.rawValue} 接管，界面修改不会覆盖该项。`
-                : '单次持权默认到期时长（长任务会自动续租）。'}
-            </span>
+            {leaseLocked && leaseOverride ? (
+              <span className="text-[11px] text-muted-foreground">
+                已由启动环境变量 {leaseOverride.envVar}={leaseOverride.rawValue} 锁定；已保存的用户值{' '}
+                {formatSettingValue('leaseTtlMs', settings.leaseTtlMs)} 将在移除该环境变量重启后生效。
+              </span>
+            ) : (
+              <span className="text-[11px] text-muted-foreground">单次持权默认到期时长（长任务会自动续租）。</span>
+            )}
+            {leaseInvalid && leaseOverride && (
+              <output
+                data-slot="env-override-invalid-leaseTtlMs"
+                className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
+              >
+                <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  非法环境变量 {leaseOverride.envVar}={leaseOverride.rawValue || '""'} 已被忽略
+                  {leaseOverride.invalidReason ? `（${leaseOverride.invalidReason}）` : ''}；当前仍按用户设置值生效。
+                </span>
+              </output>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-3 pt-1">

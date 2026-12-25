@@ -7,9 +7,11 @@ import type { Environment, Group, NativeMenuItem, OverlayFormValues } from '@sha
 import { GROUP_NAME_MAX } from '@shared/validation';
 
 export interface EnvMenuActions {
+  pinnedEnvIds?: readonly string[];
   onStart: (id: string) => void;
   onStop: (id: string) => void;
   onHibernate?: (id: string) => void;
+  onTogglePin?: (id: string, pinned: boolean, name?: string) => void;
   onClearCache?: (id: string) => void;
   onRemove: (id: string) => void;
   onTakeover: (id: string) => void;
@@ -57,13 +59,19 @@ export async function openEnvironmentContextMenu(
     moveSubmenu.push({ id: 'move:__ungrouped__', label: '移出分组' });
   }
 
+  const isPinned = env.isPinned ?? Boolean(actions.pinnedEnvIds?.includes(env.id));
   const items: NativeMenuItem[] = [
     { label: `${env.name} (${statusLabel[env.status] ?? env.status})`, enabled: false },
     { type: 'separator' },
     env.status === 'running'
       ? { id: 'stop', label: '停止' }
       : { id: 'start', label: env.status === 'dormant' ? '唤醒' : '启动' },
-    ...(env.status === 'running' && actions.onHibernate ? [{ id: 'hibernate', label: '休眠（保留登录态）' }] : []),
+    ...(env.status === 'running' && actions.onHibernate
+      ? [{ id: 'hibernate', label: '休眠（保留登录状态，唤醒将重载）' }]
+      : []),
+    ...(actions.onTogglePin
+      ? [{ id: 'toggle-pin', label: isPinned ? '取消固定（允许自动休眠）' : '固定环境（免自动休眠）' }]
+      : []),
     ...(actions.onClearCache ? [{ id: 'clear-cache', label: '清理 HTTP 缓存' }] : []),
     { type: 'separator' },
     { id: 'takeover', label: '接管 Agent Space', enabled: env.owner !== 'human' },
@@ -98,6 +106,7 @@ export async function openEnvironmentContextMenu(
   if (picked === 'start') actions.onStart(env.id);
   else if (picked === 'stop') actions.onStop(env.id);
   else if (picked === 'hibernate') actions.onHibernate?.(env.id);
+  else if (picked === 'toggle-pin') actions.onTogglePin?.(env.id, !isPinned, env.name);
   else if (picked === 'clear-cache') actions.onClearCache?.(env.id);
   else if (picked === 'takeover') actions.onTakeover(env.id);
   else if (picked === 'release') actions.onRelease(env.id);

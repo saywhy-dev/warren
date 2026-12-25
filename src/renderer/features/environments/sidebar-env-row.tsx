@@ -168,7 +168,10 @@ export function SidebarEnvRow({
                 {egressLabel(env.proxy)}
               </span>
               {env.status === 'dormant' && (
-                <span className="shrink-0 text-warning-text" title="已休眠，登录态与标签已保留">
+                <span
+                  className="shrink-0 text-warning-text"
+                  title="已休眠；保留登录状态与标签网址，唤醒时页面会重新加载，未提交的表单内容与页面临时状态可能丢失"
+                >
                   已休眠
                 </span>
               )}
@@ -234,7 +237,7 @@ export function SidebarEnvRow({
             <ListRowActionButton
               size="icon-sm"
               tone="success"
-              title={env.status === 'dormant' ? '唤醒环境（保留登录态）' : '启动环境'}
+              title={env.status === 'dormant' ? '唤醒环境（保留登录状态与标签网址，页面会重新加载）' : '启动环境'}
               aria-label={env.status === 'dormant' ? '唤醒' : '启动'}
               onClick={() => onStart(env.id)}
             >

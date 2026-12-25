@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { usageOf } from '../commands.mjs';
 import {
+  formatCliError,
   formatDoctorLine,
   formatEnvLine,
   formatEventLine,
@@ -42,9 +43,48 @@ export async function runEnvCommand({ args, flags, asJson, call, acquire }) {
     case 'stop':
       print(await call('env.stop', { id }), asJson);
       return 0;
-    case 'hibernate':
-      print(await call('env.hibernate', flags.idle ? { idle: true } : { id }), asJson);
-      return 0;
+    case 'hibernate': {
+      const discardUnsaved = flags['discard-unsaved'] === true || flags['discard-unsaved'] === 'true';
+      if (flags.idle && discardUnsaved) {
+        console.error(
+          '用法: warren env hibernate <name> [--discard-unsaved] | warren env hibernate --idle（批量休眠始终跳过含未保存编辑的环境）',
+        );
+        return 1;
+      }
+      const params = flags.idle ? { idle: true } : discardUnsaved ? { id, discardUnsaved: true } : { id };
+      try {
+        print(await call('env.hibernate', params), asJson);
+        return 0;
+      } catch (error) {
+        const errObj = error instanceof Error ? error : new Error(String(error));
+        const code = errObj.code;
+        if (code === 'ENV_HAS_UNSAVED_EDITS' || /ENV_HAS_UNSAVED_EDITS/.test(errObj.message)) {
+          const existing = errObj.details && typeof errObj.details === 'object' ? errObj.details : {};
+          const existingHint = typeof existing.hint === 'string' ? existing.hint : '';
+          const existingRemedy = typeof existing.remedy === 'string' ? existing.remedy : '';
+          const targetLabel = id || '<name>';
+          const enriched = Object.assign(new Error(errObj.message), {
+            code: code ?? 'ENV_HAS_UNSAVED_EDITS',
+            reason: errObj.reason,
+            expiredAt: errObj.expiredAt,
+            details: {
+              ...existing,
+              hint: existingHint.includes('--discard-unsaved')
+                ? existingHint
+                : existingHint
+                  ? `${existingHint}；休眠唤醒会重载页面并可能丢失未提交内容，确认放弃请显式传 --discard-unsaved。`
+                  : '目标环境含未提交编辑或编辑状态未知；休眠释放浏览器进程并保留登录存储与标签网址，唤醒会重新加载页面并可能丢失未提交内容。确认放弃请显式传 --discard-unsaved。',
+              remedy: existingRemedy.includes('--discard-unsaved')
+                ? existingRemedy
+                : `warren env hibernate ${targetLabel} --discard-unsaved`,
+            },
+          });
+          formatCliError(enriched, asJson);
+          return 1;
+        }
+        throw error;
+      }
+    }
     case 'clear-cache':
       print(await call('env.clearCache', id ? { id } : {}), asJson);
       return 0;

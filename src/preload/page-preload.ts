@@ -13,7 +13,7 @@
  * `Page.addScriptToEvaluateOnNewDocument` —— 那是自动化痕迹，得不偿失。
  * 实测：注入发生在 `document.readyState === 'loading'`，早于页面自己的脚本。
  */
-import { contextBridge } from 'electron';
+import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.executeInMainWorld({
   func: () => {
@@ -57,3 +57,59 @@ contextBridge.executeInMainWorld({
     });
   },
 });
+
+// ---------------------------------------------------------------------------
+// F06 隔离零载荷编辑脏状态探针：
+// - 仅运行于隔离 preload 上下文，绝不向主世界 window 挂任何变量或属性；
+// - 仅监听编辑跃迁事件并发送无参数 ipcRenderer.send('page:edit-dirty')，
+//   绝不读取或传输元素的 name / id / value / 按键字符或 HTML。
+// ---------------------------------------------------------------------------
+(() => {
+  const EDIT_REPORT_THROTTLE_MS = 250;
+  let lastReportedAt = -EDIT_REPORT_THROTTLE_MS;
+  const EDIT_EVENTS: ReadonlyArray<'input' | 'change' | 'paste' | 'drop' | 'compositionend'> = [
+    'input',
+    'change',
+    'paste',
+    'drop',
+    'compositionend',
+  ];
+  const NON_EDITABLE_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'image']);
+
+  function isEditableTarget(node: EventTarget | null): boolean {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof HTMLInputElement !== 'undefined' && node instanceof HTMLInputElement) {
+      if (node.disabled || node.readOnly) return false;
+      return !NON_EDITABLE_INPUT_TYPES.has(node.type);
+    }
+    if (typeof HTMLTextAreaElement !== 'undefined' && node instanceof HTMLTextAreaElement) {
+      return !node.disabled && !node.readOnly;
+    }
+    if (typeof HTMLSelectElement !== 'undefined' && node instanceof HTMLSelectElement) {
+      return !node.disabled;
+    }
+    if (typeof HTMLElement !== 'undefined' && node instanceof HTMLElement && node.isContentEditable) {
+      return node.getAttribute('aria-disabled') !== 'true';
+    }
+    return false;
+  }
+
+  function onEditEvent(event: Event): void {
+    const target = typeof event.composedPath === 'function' ? (event.composedPath()[0] ?? event.target) : event.target;
+    if (!isEditableTarget(target)) return;
+    // 节流允许同一文档后续继续编辑时再次上报零载荷信号，推进主进程单调 editSeq
+    const now =
+      typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+    if (now - lastReportedAt < EDIT_REPORT_THROTTLE_MS) return;
+    lastReportedAt = now;
+    try {
+      ipcRenderer.send('page:edit-dirty');
+    } catch {
+      // 文档卸载或上下文销毁时静默忽略，不影响被控页
+    }
+  }
+
+  for (const type of EDIT_EVENTS) {
+    window.addEventListener(type, onEditEvent, { capture: true, passive: true });
+  }
+})();

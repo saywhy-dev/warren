@@ -4,6 +4,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Kbd } from '@/components/ui/kbd';
 import { Spinner } from '@/components/ui/spinner';
 import { WarrenMark } from '@/components/warren-mark';
+import { HONEST_HIBERNATE_SUMMARY } from '@/lib/labels';
 import { cn } from '@/lib/utils';
 import { retryLoadEnvironments, useEnvironmentState } from '@/state/environment-store';
 import { redactProxyUrl } from '@shared/redact';
@@ -55,19 +56,23 @@ export function StageEmptyPlaceholder({
   running,
   locked,
   activeSpaceId,
+  isPinned = false,
   loadError,
   onRetryLoad,
   onStart,
   onTabCreate,
+  onTogglePin,
 }: {
   current?: Environment;
   running: boolean;
   locked: boolean;
   activeSpaceId: SpaceId;
+  isPinned?: boolean;
   loadError?: string;
   onRetryLoad?: () => void;
   onStart: (id: string) => void;
   onTabCreate: (id: string, space: SpaceId) => void;
+  onTogglePin?: (id: string, pinned: boolean, name?: string) => void;
 }) {
   const { error: storeError } = useEnvironmentState();
   const effectiveLoadError = !current ? (loadError ?? storeError) : undefined;
@@ -119,9 +124,7 @@ export function StageEmptyPlaceholder({
           </EmptyDescription>
         ) : (
           <div className="mt-1 flex flex-col items-center gap-2">
-            {isDormant && (
-              <EmptyDescription>渲染进程已释放，登录态、Cookie 与标签页完整保留，点击即可秒级唤醒。</EmptyDescription>
-            )}
+            {isDormant && <EmptyDescription>{HONEST_HIBERNATE_SUMMARY}</EmptyDescription>}
             {isError && current.error && (
               <p className="max-w-[460px] rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
                 {current.error}
@@ -193,6 +196,18 @@ export function StageEmptyPlaceholder({
               <Icon name="Pencil" />
               编辑配置
             </Button>
+            {onTogglePin && (
+              <Button
+                variant={isPinned ? 'secondary' : 'outline'}
+                data-slot="stage-pin-button"
+                aria-pressed={isPinned}
+                title={isPinned ? '取消固定（允许自动休眠与 LRU 回收）' : '固定环境（免自动休眠与 LRU 回收）'}
+                onClick={() => onTogglePin(current.id, !isPinned, current.name)}
+              >
+                <Icon name="Lock" />
+                {isPinned ? '已固定（免自动休眠）' : '固定环境'}
+              </Button>
+            )}
           </div>
           {!isStarting && (
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">

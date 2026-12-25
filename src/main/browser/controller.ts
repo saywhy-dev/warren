@@ -3,7 +3,7 @@
  * 并保留页面生命周期与高层操控公开方法；`ops/*` 与原始坐标键鼠接口直接经由 `.page` 上下文调用。
  */
 import type { WebContents } from 'electron';
-import {
+import type {
   ActionSideEffects,
   AxNode,
   ClickOptions,
@@ -87,6 +87,7 @@ interface Ctx {
   downloadById: (id: string) => { item: Electron.DownloadItem; url: string; filename: string; path: string } | null;
   record: (type: string, message: string) => void;
   onVisualAction?: (action: VisualActionEvent) => void;
+  onEditDirty?: () => void;
 }
 
 export class BrowserController {
@@ -119,6 +120,7 @@ export class BrowserController {
       downloadById: ctx?.downloadById ?? (() => null),
       record: ctx?.record ?? (() => {}),
       onVisualAction: ctx?.onVisualAction,
+      onEditDirty: ctx?.onEditDirty,
     };
     wc.on('did-start-navigation', ((_event: unknown, _url: string, _inPlace: boolean, isMainFrame: boolean) => {
       if (!isMainFrame) return;
@@ -169,6 +171,7 @@ export class BrowserController {
         return out;
       },
       onVisualAction: this.#ctx.onVisualAction,
+      onEditDirty: this.#ctx.onEditDirty,
     };
     return this.#pageCtx;
   }

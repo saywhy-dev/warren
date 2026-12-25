@@ -116,14 +116,32 @@ export const envRpcEndpoints: RpcDomainTable = {
   'env.hibernate': {
     kind: 'change',
     summary: '休眠单个环境或全部可安全回收的后台环境以释放渲染进程内存',
-    params: ['id?', 'idle?'],
+    params: ['id?', 'idle?', 'discardUnsaved?'],
     gate: 'none',
     handler: (ctx) => {
       if (ctx.params.idle === true) {
         const hibernated = ctx.deps.manager.hibernateBackground('cli-idle');
         return { ok: true, hibernated };
       }
-      return { ok: ctx.deps.manager.hibernate(ctx.str('id'), 'manual') };
+      const id = ctx.str('id');
+      const discardUnsaved = ctx.params.discardUnsaved === true;
+      if (typeof ctx.deps.manager.hibernateWithGuard === 'function') {
+        const res = ctx.deps.manager.hibernateWithGuard(id, 'manual', { discardUnsaved });
+        if (!res.ok && res.blockedReason === 'unsaved-edits') {
+          const count = res.dirtyTabCount ?? 1;
+          throw new RpcError(
+            'ENV_HAS_UNSAVED_EDITS',
+            `环境 ${id} 存在 ${count} 个可能包含未保存编辑的标签，休眠会重新加载页面并丢失未提交内容`,
+            {
+              hint: `请确认是否放弃未保存编辑；若确认继续休眠，请追加 --discard-unsaved`,
+              remedy: `warren env hibernate ${id} --discard-unsaved`,
+              data: { dirtyTabCount: count },
+            },
+          );
+        }
+        return res;
+      }
+      return { ok: ctx.deps.manager.hibernate(id, 'manual') };
     },
   },
   'env.clearCache': {
@@ -175,7 +193,6 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '归还控制权（keepSession=true 时仅释放底层写锁，保持 Agent 托管蒙层常驻）',
     params: ['id', 'leaseId', 'keepSession?'],
     gate: 'none',
-    wake: true,
     handler: (ctx) => {
       ctx.deps.manager.release(ctx.str('id'), ctx.str('leaseId'), 'agent', {
         keepSession: typeof ctx.params.keepSession === 'boolean' ? ctx.params.keepSession : undefined,
@@ -188,7 +205,6 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '显式结束 Agent Space 托管操作会话并撤除蒙层',
     params: ['id'],
     gate: 'none',
-    wake: true,
     handler: (ctx) => {
       const result = ctx.deps.manager.finishAgentSession(ctx.str('id'), 'agent');
       return { ok: true, ...result };
@@ -242,7 +258,6 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '移动环境到指定分组或移出分组',
     params: ['id', 'groupId?'],
     gate: 'none',
-    wake: true,
     handler: (ctx) => ctx.deps.manager.moveToGroup(ctx.str('id'), groupIdParam(ctx)),
   },
   'env.reorder': {

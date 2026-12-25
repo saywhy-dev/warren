@@ -3,10 +3,17 @@ import type { BrowserController } from './browser/controller.ts';
 import type { CookieFilter, CookieInput } from './browser/cookies.ts';
 import { wireDownloads } from './browser/downloads.ts';
 import { readUrlsConcurrently, type BatchReadOptions, type BatchReadResult } from './browser/ops/batch-reader.ts';
+import {
+  captureStartupEnvSnapshot,
+  diffEffectiveSettings,
+  resolveEffectiveSettings,
+  type StartupEnvSnapshot,
+} from './domain/effective-settings.ts';
 import { makeEvent, type EnvironmentPatch } from './domain/environment.ts';
+import type { ReclaimTrigger } from './domain/reclaim-policy.ts';
 import type { RawEnvProcessInfo, RawShellProcessInfo } from './domain/memory.ts';
 import { LeaseCoordinator, type LeaseHandle } from './env/lease-coordinator.ts';
-import { EnvLifecycle, SPACE_IDS } from './env/lifecycle.ts';
+import { EnvLifecycle, SPACE_IDS, type HibernateGuardResult } from './env/lifecycle.ts';
 import { EnvSessionFactory } from './env/session-factory.ts';
 import { EnvViewCoordinator } from './env/view-coordinator.ts';
 import { InputShield, type ShieldTheme } from './input-shield.ts';
@@ -20,8 +27,10 @@ import type {
   Creator,
   DevToolsDockMode,
   DownloadItemInfo,
+  EnvRunPhase,
   Environment,
   EnvironmentSpace,
+  EnvironmentStatus,
   EnvironmentThumbnailItem,
   FindInPageResult,
   Group,
@@ -31,6 +40,7 @@ import type {
   PluginBusEventType,
   PreviewRequest,
   AppSettings,
+  ResolvedEffectiveSettings,
   ShieldDockAnchor,
   SnapshotRequestOptions,
   SpaceId,
@@ -46,6 +56,8 @@ export type { LeaseHandle };
 
 export interface EnvironmentManagerOptions {
   layers?: WindowLayerManager;
+  startupEnv?: StartupEnvSnapshot;
+  monoNow?: () => number;
   onTargetUrl?: (payload: { envId: string; url: string }) => void;
   onFindResult?: (result: FindInPageResult) => void;
   onDownloadsChanged?: () => void;
@@ -56,11 +68,36 @@ function spaceLabel(space: SpaceId): string {
   return space === 'person' ? '我的空间' : 'Agent 空间';
 }
 
+function deriveEnvironmentStatus(phase: EnvRunPhase): EnvironmentStatus {
+  switch (phase) {
+    case 'starting':
+    case 'waking':
+    case 'queued':
+      return 'starting';
+    case 'ready':
+    case 'hibernating':
+    case 'stopping':
+      return 'running';
+    case 'dormant':
+      return 'dormant';
+    case 'failed':
+      return 'error';
+    case 'stopped':
+    case 'removed':
+    default:
+      return 'stopped';
+  }
+}
+
 export class EnvironmentManager {
   #store: Store;
   #window: BrowserWindow;
   #onChange: () => void;
   #options: EnvironmentManagerOptions;
+  #startupEnv: StartupEnvSnapshot;
+  #resolvedSettings: ResolvedEffectiveSettings;
+  #inFlightCommands = new Map<string, number>();
+  #reconfigStats = { lifecycle: 0, capacity: 0, lease: 0, views: 0 };
   #sessions: EnvSessionFactory;
   #leases: LeaseCoordinator;
   #views: EnvViewCoordinator;
@@ -71,6 +108,8 @@ export class EnvironmentManager {
     this.#window = window;
     this.#onChange = onChange;
     this.#options = options;
+    this.#startupEnv = options.startupEnv ?? captureStartupEnvSnapshot(process.env);
+    this.#resolvedSettings = resolveEffectiveSettings(this.#store.appSettings(), this.#startupEnv);
 
     this.#sessions = new EnvSessionFactory({
       store,
@@ -134,10 +173,20 @@ export class EnvironmentManager {
       ensureRenderFocus: (id, space) => this.#views.ensureRenderFocus(id, space),
       hasBackgroundHost: () => this.#views.hasBackgroundHost(),
       onLeaseStateChanged: (id, active) => this.#lifecycle.setLeaseActive(id, active),
+      leaseTtlMs: () => this.#resolvedSettings.effectiveLeaseTtlMs,
     });
 
     this.#lifecycle = new EnvLifecycle({
       store,
+      startupEnv: this.#startupEnv,
+      maxRunning: this.#resolvedSettings.effectiveMaxRunning,
+      idleMs: this.#resolvedSettings.effectiveIdleMs,
+      tabSleepMs: (this.#resolvedSettings.effective.tabSleepMinutes ?? 0) * 60_000,
+      lazyRestoreTabs: this.#resolvedSettings.effective.lazyRestoreTabs,
+      throttleBackgroundTabs: this.#resolvedSettings.effective.throttleBackgroundTabs,
+      lruEvictAction: this.#resolvedSettings.effective.lruEvictAction,
+      pinnedEnvIds: this.#resolvedSettings.effective.pinnedEnvIds,
+      monoNow: options.monoNow,
       prepareSession: (id, config) => this.#sessions.prepareSession(id, config),
       prepareWakeSession: (id, config) => this.#sessions.prepareWakeSession(id, config),
       syncSessionNetwork: (id, config) => this.#sessions.syncSessionNetwork(id, config).then(() => undefined),
@@ -163,7 +212,9 @@ export class EnvironmentManager {
       selectEnv: (id) => this.#views.select(id),
       clearSelectedIf: (id) => this.#views.clearSelectedIf(id),
       getSelectedId: () => this.#views.selected,
-      hasLiveLease: (id) => this.#leases.hasLiveLease(id),
+      hasLiveLease: (id) => Boolean(this.#leases.liveLease(id)),
+      hasManagedSession: (id) => Boolean(this.#leases.agentSession(id)?.active),
+      inFlightCommands: (id) => this.#inFlightCommands.get(id) ?? 0,
       clearLeaseAndShield: (id) => {
         this.#leases.clearEnv(id);
         this.#views.clearEnvPresets(id);
@@ -449,14 +500,52 @@ export class EnvironmentManager {
   stop(id: string): void {
     this.#lifecycle.stop(id);
   }
-  hibernate(id: string, reason = 'manual'): boolean {
-    return this.#lifecycle.hibernate(id, reason);
+  hibernate(id: string, reason = 'manual', options?: { discardUnsaved?: boolean; trigger?: ReclaimTrigger }): boolean {
+    return this.#lifecycle.hibernate(id, reason, options);
+  }
+  hibernateWithGuard(
+    id: string,
+    reason = 'manual',
+    options: { discardUnsaved?: boolean; confirmToken?: string } = {},
+  ): HibernateGuardResult {
+    return this.#lifecycle.hibernateWithGuard(id, reason, options);
   }
   hibernateBackground(reason = 'manual-batch'): string[] {
     return this.#lifecycle.hibernateBackground(reason);
   }
   wake(id: string): boolean {
     return this.#lifecycle.wake(id);
+  }
+  /** 零载荷：按 webContents.id 标记所属受管标签存在未提交编辑（忽略非受管发送方）。 */
+  markWebContentsEdited(wcId: number): boolean {
+    for (const [, spaces] of this.#lifecycle.allSpacesEntries()) {
+      for (const space of SPACE_IDS) {
+        if (spaces[space].markEditedByWebContentsId(wcId)) return true;
+      }
+    }
+    return false;
+  }
+  /** 标记指定环境标签存在未提交编辑（供自动化写入 / 秘密填充调用）。 */
+  markTabEdited(id: string, space: SpaceId, ref?: TabRef): boolean {
+    const manager = this.#lifecycle.spaceManager(id, space);
+    if (!manager) return false;
+    const tabId = ref !== undefined ? manager.resolveRef(ref) : manager.activeId;
+    if (!tabId) return false;
+    return manager.markEdited(tabId);
+  }
+  beginCommand(id: string): void {
+    this.#inFlightCommands.set(id, (this.#inFlightCommands.get(id) ?? 0) + 1);
+  }
+  endCommand(id: string): void {
+    const next = (this.#inFlightCommands.get(id) ?? 0) - 1;
+    if (next <= 0) this.#inFlightCommands.delete(id);
+    else this.#inFlightCommands.set(id, next);
+  }
+  reconfigureStats(): Readonly<{ lifecycle: number; capacity: number; lease: number; views: number }> {
+    return { ...this.#reconfigStats };
+  }
+  resolvedSettings(): ResolvedEffectiveSettings {
+    return this.#resolvedSettings;
   }
   async clearCache(id: string): Promise<{ ok: boolean }> {
     const ok = await this.#sessions.clearCache(id);
@@ -474,13 +563,11 @@ export class EnvironmentManager {
   }
   memoryInputs(): { environments: RawEnvProcessInfo[]; shellProcesses: RawShellProcessInfo[] } {
     this.#leases.pruneExpiredLeases();
-    const now = Date.now();
     const environments: RawEnvProcessInfo[] = this.#store.list().map((env) => {
       const spaces = this.#lifecycle.spacesFor(env.id);
-      const status = spaces ? 'running' : this.#lifecycle.isDormant(env.id) ? 'dormant' : 'stopped';
+      const status = deriveEnvironmentStatus(this.#lifecycle.phaseOf(env.id));
       const tabs = spaces ? SPACE_IDS.flatMap((space) => spaces[space].tabProcessMetrics()) : [];
-      const lastAt = this.#lifecycle.lastActiveAt(env.id);
-      const idleSeconds = spaces && lastAt > 0 ? Math.max(0, Math.round((now - lastAt) / 1000)) : 0;
+      const idleSeconds = this.#lifecycle.idleSecondsOf(env.id);
       return {
         id: env.id,
         name: env.name,
@@ -596,10 +683,12 @@ export class EnvironmentManager {
     return this.#leases.clearBackgroundInput(id, space);
   }
   withInputContext<T>(id: string, space: SpaceId, tab: TabRef | undefined, fn: () => Promise<T>): Promise<T> {
-    return this.#leases.withInputContext(id, space, tab, fn);
+    this.beginCommand(id);
+    return this.#leases.withInputContext(id, space, tab, fn).finally(() => this.endCommand(id));
   }
   withScreenshotContext<T>(id: string, space: SpaceId = 'agent', fn: () => Promise<T>): Promise<T> {
-    return this.#leases.withScreenshotContext(id, space, fn);
+    this.beginCommand(id);
+    return this.#leases.withScreenshotContext(id, space, fn).finally(() => this.endCommand(id));
   }
   assertWritable(id: string, leaseId?: string, space: SpaceId = 'agent'): LeaseHandle {
     return this.#leases.assertWritable(id, leaseId, space);
@@ -625,31 +714,79 @@ export class EnvironmentManager {
     this.#leases.setShieldDockAnchor(anchor);
   }
 
-  /** 将最新应用级设置同步到各运行期协作者，使设置修改即刻生效。 */
-  applySettings(settings: AppSettings, options: { respectEnvOverrides?: boolean } = {}): void {
-    const useEnv = Boolean(options.respectEnvOverrides);
-    this.#lifecycle.setLimits({
-      maxRunning: useEnv && process.env.WARREN_MAX_RUNNING !== undefined ? undefined : settings.maxRunning,
-      idleMinutes: useEnv && process.env.WARREN_IDLE_MS !== undefined ? undefined : settings.idleHibernateMinutes,
-      tabSleepMinutes: settings.tabSleepMinutes,
-      lazyRestoreTabs: settings.lazyRestoreTabs,
-      throttleBackgroundTabs: settings.throttleBackgroundTabs,
-      lruEvictAction: settings.lruEvictAction,
-      pinnedEnvIds: settings.pinnedEnvIds,
-    });
-    if (!useEnv || process.env.WARREN_LEASE_TTL_MS === undefined) {
-      this.#leases.setLeaseTtlMs(settings.leaseTtlMs);
+  /** 按有效值差异精确同步运行期协作者；仅改主题/皮肤等无关字段时零重配调度与租约。 */
+  applySettings(
+    settings: AppSettings,
+    options: { respectEnvOverrides?: boolean; force?: boolean; lruEvictActionExplicit?: boolean } = {},
+  ): void {
+    const useEnv = options.respectEnvOverrides !== false;
+    const prevResolved = this.#resolvedSettings;
+    const nextResolved = resolveEffectiveSettings(settings, useEnv ? this.#startupEnv : {});
+    const diff = diffEffectiveSettings(prevResolved, nextResolved);
+    const prev = prevResolved.effective;
+    const next = nextResolved.effective;
+    this.#resolvedSettings = nextResolved;
+
+    const lifecyclePatchChanged =
+      diff.maxRunningChanged ||
+      diff.idleMsChanged ||
+      diff.pinnedChanged ||
+      Boolean(options.lruEvictActionExplicit) ||
+      prev.tabSleepMinutes !== next.tabSleepMinutes ||
+      prev.lazyRestoreTabs !== next.lazyRestoreTabs ||
+      prev.throttleBackgroundTabs !== next.throttleBackgroundTabs ||
+      prev.lruEvictAction !== next.lruEvictAction;
+
+    if (options.force || lifecyclePatchChanged) {
+      this.#reconfigStats.lifecycle += 1;
+      if (options.force || diff.maxRunningChanged) this.#reconfigStats.capacity += 1;
+      this.#lifecycle.setLimits({
+        ...(options.force || diff.maxRunningChanged ? { maxRunning: nextResolved.effectiveMaxRunning } : {}),
+        ...(options.force || diff.idleMsChanged ? { idleMs: nextResolved.effectiveIdleMs } : {}),
+        ...(options.force || prev.tabSleepMinutes !== next.tabSleepMinutes
+          ? { tabSleepMinutes: next.tabSleepMinutes }
+          : {}),
+        ...(options.force || prev.lazyRestoreTabs !== next.lazyRestoreTabs
+          ? { lazyRestoreTabs: next.lazyRestoreTabs }
+          : {}),
+        ...(options.force || prev.throttleBackgroundTabs !== next.throttleBackgroundTabs
+          ? { throttleBackgroundTabs: next.throttleBackgroundTabs }
+          : {}),
+        ...(options.force || options.lruEvictActionExplicit || prev.lruEvictAction !== next.lruEvictAction
+          ? { lruEvictAction: next.lruEvictAction }
+          : {}),
+        ...(options.force || diff.pinnedChanged ? { pinnedEnvIds: next.pinnedEnvIds } : {}),
+      });
     }
-    if (settings.showControlPill !== undefined) {
-      this.#leases.setShowControlPill(settings.showControlPill);
+
+    if (options.force || diff.leaseTtlMsChanged || diff.approvalChanged) {
+      this.#reconfigStats.lease += 1;
+      if (options.force || diff.leaseTtlMsChanged) {
+        this.#leases.setLeaseTtlMs(nextResolved.effectiveLeaseTtlMs);
+      }
     }
-    this.#views.setDefaultPreferences({
-      dock: settings.devtoolsDefaultDock,
-      defaultViewport: settings.devtoolsDefaultViewport,
-      pageBorderRadius: settings.pageBorderRadius,
-      devtoolsRightSize: settings.devtoolsRightSize,
-      devtoolsBottomSize: settings.devtoolsBottomSize,
-    });
+    if (options.force || prev.showControlPill !== next.showControlPill) {
+      if (next.showControlPill !== undefined) {
+        this.#leases.setShowControlPill(next.showControlPill);
+      }
+    }
+
+    const viewsChanged =
+      prev.devtoolsDefaultDock !== next.devtoolsDefaultDock ||
+      prev.devtoolsDefaultViewport !== next.devtoolsDefaultViewport ||
+      prev.pageBorderRadius !== next.pageBorderRadius ||
+      prev.devtoolsRightSize !== next.devtoolsRightSize ||
+      prev.devtoolsBottomSize !== next.devtoolsBottomSize;
+    if (options.force || viewsChanged) {
+      this.#reconfigStats.views += 1;
+      this.#views.setDefaultPreferences({
+        dock: next.devtoolsDefaultDock,
+        defaultViewport: next.devtoolsDefaultViewport,
+        pageBorderRadius: next.pageBorderRadius,
+        devtoolsRightSize: next.devtoolsRightSize,
+        devtoolsBottomSize: next.devtoolsBottomSize,
+      });
+    }
   }
 
   /** 在环境独立 Session 下以离屏隐藏并发池读取多条 URL（不干扰当前 Tab）。 */
@@ -700,12 +837,16 @@ export class EnvironmentManager {
     const lease = this.#leases.liveLease(env.id);
     const agentSession = this.#leases.agentSession(env.id);
     const spaces = this.#lifecycle.spacesFor(env.id);
+    const runtime = this.#lifecycle.runtimeOf(env.id);
     const activeSpaceId = spaces?.active ?? 'person';
     const tabs = spaces?.[activeSpaceId];
     const active = tabs?.activeState?.() ?? tabs?.active()?.state;
     return {
       ...env,
-      status: spaces ? 'running' : this.#lifecycle.isDormant(env.id) ? 'dormant' : 'stopped',
+      status: deriveEnvironmentStatus(runtime.phase),
+      runtime,
+      isPinned: this.#lifecycle.isPinned(env.id),
+      editDirtiness: this.#lifecycle.editDirtinessOf(env.id),
       owner: lease ? lease.owner : 'none',
       leaseId: lease?.leaseId,
       leaseLabel: lease?.label ?? agentSession?.label,

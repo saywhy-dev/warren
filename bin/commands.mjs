@@ -163,6 +163,7 @@ export const BOOLEAN_FLAGS = new Set([
   'clear',
   'links',
   'idle',
+  'discard-unsaved',
   'purge-data',
 ]);
 
@@ -174,7 +175,9 @@ const GROUP_DETAIL_LINES = {
   env: [
     'warren env list',
     'warren env create <name> [--group=<分组ID>] [--proxy=URL] [--start-url=URL] [--headed=false]',
-    'warren env start|stop|hibernate|wake|remove|select <name>   # hibernate --idle 一键休眠全部后台环境',
+    'warren env start|stop|hibernate|wake|remove|select <name>',
+    'warren env hibernate <name> [--discard-unsaved]   # 休眠释放浏览器进程，保留登录存储与标签网址；唤醒时页面会重新加载，未提交内容可能丢失（含未保存编辑时默认拒绝，传 --discard-unsaved 确认放弃）',
+    'warren env hibernate --idle                       # 批量休眠全部可安全回收的后台环境（自动跳过含未保存编辑的环境；唤醒时页面会重新加载，未提交内容可能丢失）',
     'warren env clear-cache [name]            # 清理 HTTP 磁盘缓存（保留登录态）',
     'warren env update <name> [--name=新名字] [--proxy=URL] [--trusted-ca=PEM|none] [--start-url=URL] [--headed=false]',
     'warren env acquire <name> [--wait=5000]   # 取控制权（--wait=ms 轮询）',
@@ -393,7 +396,18 @@ const GLOBAL_FLAGS = new Set([
 const SKILL_FLAGS = new Set(['skill', 'full', 'base-only', 'plugin', 'json', 'help', 'h']);
 
 const GROUP_FLAGS = {
-  env: new Set(['id', 'name', 'group', 'proxy', 'start-url', 'headed', 'idle', 'trusted-ca', 'ports']),
+  env: new Set([
+    'id',
+    'name',
+    'group',
+    'proxy',
+    'start-url',
+    'headed',
+    'idle',
+    'discard-unsaved',
+    'trusted-ca',
+    'ports',
+  ]),
   group: new Set(['expand']),
   tab: new Set(['background', 'agent-only']),
   browser: new Set([

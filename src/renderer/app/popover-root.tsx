@@ -10,6 +10,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { formatBytes, formatMemoryKb } from '@/lib/format';
+import { formatUiError } from '@/lib/labels';
 import { useStandaloneThemeSync } from '@/lib/theme';
 import { cn, isImeEvent } from '@/lib/utils';
 import { usePluginState } from '@/state/plugin-store';
@@ -470,9 +471,24 @@ function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover']
   );
 }
 
+interface QuickDirtyConfirm {
+  envId: string;
+  envName: string;
+  dirtyTabCount: number;
+  confirmToken?: string;
+  reconfirmReason?: 'edited-during-confirm';
+}
+
+interface QuickNotice {
+  tone: 'info' | 'success' | 'error';
+  text: string;
+}
+
 export function MemoryQuickView() {
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
   const [busy, setBusy] = useState(false);
+  const [dirtyConfirm, setDirtyConfirm] = useState<QuickDirtyConfirm | null>(null);
+  const [notice, setNotice] = useState<QuickNotice | null>(null);
 
   const pull = () => {
     void window.envApi
@@ -509,9 +525,64 @@ export function MemoryQuickView() {
 
   const runQuick = async (fn: () => Promise<unknown>) => {
     setBusy(true);
+    setNotice(null);
     try {
       await fn();
       pull();
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatUiError(error, '操作未能完成，请稍后重试') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHibernate = async (
+    envId: string,
+    envName: string,
+    options?: { discardUnsaved?: boolean; confirmToken?: string },
+  ) => {
+    const isDiscard = options?.discardUnsaved === true;
+    const requestOptions = isDiscard
+      ? options.confirmToken
+        ? { discardUnsaved: true, confirmToken: options.confirmToken }
+        : { discardUnsaved: true }
+      : undefined;
+
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = requestOptions
+        ? await window.envApi.hibernate(envId, requestOptions)
+        : await window.envApi.hibernate(envId);
+      if (res.ok) {
+        setDirtyConfirm((prev) => (prev?.envId === envId ? null : prev));
+        setNotice({ tone: 'success', text: `已休眠「${envName}」；唤醒时页面会重新加载` });
+        pull();
+        return;
+      }
+      if (res.blockedReason === 'unsaved-edits') {
+        setDirtyConfirm((prev) => ({
+          envId,
+          envName,
+          dirtyTabCount:
+            res.dirtyTabCount && res.dirtyTabCount > 0
+              ? res.dirtyTabCount
+              : prev?.envId === envId
+                ? prev.dirtyTabCount
+                : 1,
+          confirmToken: res.confirmToken,
+          reconfirmReason: isDiscard ? 'edited-during-confirm' : undefined,
+        }));
+        return;
+      }
+      setDirtyConfirm((prev) => (prev?.envId === envId ? null : prev));
+      if (res.blockedReason === 'capacity') {
+        setNotice({ tone: 'error', text: formatUiError('CAPACITY_BLOCKED') });
+      } else {
+        setNotice({ tone: 'info', text: `「${envName}」当前受保护（查看中、已固定或 Agent 持有），暂无法休眠` });
+      }
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatUiError(error, '休眠环境失败') });
     } finally {
       setBusy(false);
     }
@@ -555,6 +626,65 @@ export function MemoryQuickView() {
           )}
         </div>
 
+        {dirtyConfirm && (
+          <div
+            data-slot="memory-quick-dirty-confirm"
+            role="alert"
+            className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft p-2.5 text-[11px] text-warning-text"
+          >
+            <div className="flex items-start gap-1.5">
+              <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
+              <span className="leading-snug">
+                {dirtyConfirm.reconfirmReason === 'edited-during-confirm'
+                  ? `确认期间页面产生了新的未保存编辑，请再次确认是否放弃（涉及 ${dirtyConfirm.dirtyTabCount} 个标签）。`
+                  : `「${dirtyConfirm.envName}」有未保存编辑（涉及 ${dirtyConfirm.dirtyTabCount} 个标签），休眠后页面重新加载可能丢失草稿。`}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-1.5">
+              <Button
+                size="xs"
+                variant="secondary"
+                data-slot="memory-quick-dirty-cancel"
+                disabled={busy}
+                onClick={() => setDirtyConfirm(null)}
+              >
+                取消
+              </Button>
+              <Button
+                size="xs"
+                variant="destructive"
+                data-slot="memory-quick-dirty-confirm-btn"
+                disabled={busy}
+                onClick={() =>
+                  void handleHibernate(dirtyConfirm.envId, dirtyConfirm.envName, {
+                    discardUnsaved: true,
+                    confirmToken: dirtyConfirm.confirmToken,
+                  })
+                }
+              >
+                放弃并休眠
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {notice && (
+          <output
+            data-slot="memory-quick-notice"
+            data-tone={notice.tone}
+            className={cn(
+              'rounded-[var(--radius-sm)] border px-2 py-1.5 text-[11px] leading-snug',
+              notice.tone === 'error'
+                ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                : notice.tone === 'success'
+                  ? 'border-success/40 bg-success-soft text-success-text'
+                  : 'border-border bg-canvas text-muted-foreground',
+            )}
+          >
+            {notice.text}
+          </output>
+        )}
+
         <div className="flex flex-col gap-1">
           <span className="text-[11px] font-medium text-muted-foreground">高占用运行中环境（Top 3）</span>
           {topEnvs.length === 0 ? (
@@ -576,7 +706,7 @@ export function MemoryQuickView() {
                   variant="ghost"
                   disabled={busy || Boolean(env.protectedReason)}
                   title={env.protectedReason ? '当前受保护，无法休眠' : '休眠释放内存'}
-                  onClick={() => void runQuick(() => window.envApi.hibernate(env.id))}
+                  onClick={() => void handleHibernate(env.id, env.name)}
                 >
                   休眠
                 </Button>

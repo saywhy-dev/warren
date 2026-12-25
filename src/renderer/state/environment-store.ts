@@ -3,6 +3,15 @@ import { toast } from 'sonner';
 import { formatUiError } from '@/lib/labels';
 import type { Environment, EventRecord, Group, NavigationAction, PageKey, SpaceId, TabRef } from '@shared/types';
 
+export interface PendingDirtyHibernate {
+  envId: string;
+  envName: string;
+  dirtyTabCount: number;
+  dirtiness: 'edited' | 'unknown';
+  confirmToken?: string;
+  reconfirmReason?: 'edited-during-confirm';
+}
+
 export interface EnvironmentSnapshot {
   environments: Environment[];
   groups: Group[];
@@ -11,6 +20,8 @@ export interface EnvironmentSnapshot {
   ready: boolean;
   /** 首屏或列表拉取失败时的用户可读错误，成功刷新后自动清空。 */
   error?: string;
+  /** 手动休眠命中未提交编辑（或 unknown）时挂起的知情确认目标。 */
+  pendingDirtyHibernate?: PendingDirtyHibernate;
 }
 
 let state: EnvironmentSnapshot = {
@@ -20,12 +31,31 @@ let state: EnvironmentSnapshot = {
   selected: undefined,
   ready: false,
   error: undefined,
+  pendingDirtyHibernate: undefined,
 };
 
 let started = false;
 let refreshing = false;
 let pendingRefresh = false;
+let refreshSeq = 0;
 const listeners = new Set<() => void>();
+
+export function resetEnvironmentStoreForTests(): void {
+  refreshSeq += 1;
+  started = false;
+  refreshing = false;
+  pendingRefresh = false;
+  state = {
+    environments: [],
+    groups: [],
+    events: [],
+    selected: undefined,
+    ready: false,
+    error: undefined,
+    pendingDirtyHibernate: undefined,
+  };
+  emit();
+}
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -44,6 +74,7 @@ export async function refreshEnvironments(): Promise<void> {
     return;
   }
   refreshing = true;
+  const seq = ++refreshSeq;
   try {
     const [environments, groups, selectedId, events] = await Promise.all([
       window.envApi.list(),
@@ -51,8 +82,10 @@ export async function refreshEnvironments(): Promise<void> {
       window.envApi.selected(),
       window.envApi.events(),
     ]);
+    if (seq !== refreshSeq) return;
     const nextSelected = selectedId ?? environments[0]?.id;
     state = {
+      ...state,
       environments,
       groups,
       events,
@@ -62,6 +95,7 @@ export async function refreshEnvironments(): Promise<void> {
     };
     emit();
   } catch (error) {
+    if (seq !== refreshSeq) return;
     console.error('[environment-store] 刷新环境列表失败:', error);
     state = {
       ...state,
@@ -70,10 +104,12 @@ export async function refreshEnvironments(): Promise<void> {
     };
     emit();
   } finally {
-    refreshing = false;
-    if (pendingRefresh) {
-      pendingRefresh = false;
-      void refreshEnvironments();
+    if (seq === refreshSeq) {
+      refreshing = false;
+      if (pendingRefresh) {
+        pendingRefresh = false;
+        void refreshEnvironments();
+      }
     }
   }
 }
@@ -120,18 +156,75 @@ async function runAction(action: () => Promise<unknown>, failureMessage: string)
   }
 }
 
+function countDirtyTabs(env?: Environment): number {
+  if (!env) return 1;
+  const tabs = env.spaces.length > 0 ? env.spaces.flatMap((space) => space.tabs) : (env.tabs ?? []);
+  const dirtyCount = tabs.filter((tab) => tab.editDirtiness === 'edited' || tab.editDirtiness === 'unknown').length;
+  return dirtyCount > 0 ? dirtyCount : 1;
+}
+
+function setPendingDirtyHibernate(next?: PendingDirtyHibernate): void {
+  state = { ...state, pendingDirtyHibernate: next };
+  emit();
+}
+
 export const environmentActions = {
   retryLoad: () => retryLoadEnvironments(),
+  dismissDirtyHibernate: () => {
+    if (state.pendingDirtyHibernate) setPendingDirtyHibernate(undefined);
+  },
   select: (id: string) => runAction(() => window.envApi.select(id), '切换环境失败'),
   selectSpace: (id: string, space: SpaceId) => runAction(() => window.envApi.spaceSelect(id, space), '切换空间失败'),
   start: (id: string) => runAction(() => window.envApi.start(id), '启动失败'),
   stop: (id: string) => runAction(() => window.envApi.stop(id), '停止失败'),
-  hibernate: (id: string) =>
-    runAction(async () => {
-      const res = await window.envApi.hibernate(id);
-      if (res.ok) toast.success(`环境 ${id} 已休眠，登录态与标签已保留`);
-      else toast.info(`环境 ${id} 当前受保护（正在查看或由 Agent 持有），暂无法休眠`);
-    }, '休眠环境失败'),
+  hibernate: async (id: string, options?: { discardUnsaved?: boolean; confirmToken?: string }): Promise<boolean> => {
+    const env = state.environments.find((item) => item.id === id);
+    const isDiscard = options?.discardUnsaved === true;
+    const requestOptions = isDiscard
+      ? options.confirmToken
+        ? { discardUnsaved: true, confirmToken: options.confirmToken }
+        : { discardUnsaved: true }
+      : undefined;
+
+    try {
+      const res = requestOptions
+        ? await window.envApi.hibernate(id, requestOptions)
+        : await window.envApi.hibernate(id);
+      if (res.ok) {
+        if (state.pendingDirtyHibernate?.envId === id) setPendingDirtyHibernate(undefined);
+        toast.success(`环境 ${env?.name ?? id} 已休眠；保留登录状态与标签网址，唤醒时页面会重新加载`);
+        return true;
+      }
+      if (res.blockedReason === 'unsaved-edits') {
+        const prev = state.pendingDirtyHibernate?.envId === id ? state.pendingDirtyHibernate : undefined;
+        setPendingDirtyHibernate({
+          envId: id,
+          envName: env?.name ?? prev?.envName ?? id,
+          dirtyTabCount:
+            res.dirtyTabCount && res.dirtyTabCount > 0
+              ? res.dirtyTabCount
+              : (prev?.dirtyTabCount ?? countDirtyTabs(env)),
+          dirtiness:
+            env?.editDirtiness === 'unknown' || (isDiscard && prev?.dirtiness === 'unknown') ? 'unknown' : 'edited',
+          confirmToken: res.confirmToken,
+          reconfirmReason: isDiscard ? 'edited-during-confirm' : undefined,
+        });
+        return false;
+      }
+      if (state.pendingDirtyHibernate?.envId === id) setPendingDirtyHibernate(undefined);
+      if (res.blockedReason === 'capacity') {
+        toast.error(formatUiError('CAPACITY_BLOCKED'));
+      } else {
+        toast.info(`环境 ${env?.name ?? id} 当前受保护（正在查看、已固定或由 Agent 持有），暂无法休眠`);
+      }
+      return false;
+    } catch (error) {
+      toast.error('休眠环境失败', {
+        description: formatUiError(error, '休眠环境失败'),
+      });
+      return false;
+    }
+  },
   hibernateBackground: () =>
     runAction(async () => {
       const res = await window.envApi.hibernateBackground();

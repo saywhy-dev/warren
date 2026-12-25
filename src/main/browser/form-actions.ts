@@ -243,7 +243,10 @@ export async function fill(
         const maybeNodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch(() => 0);
         if (maybeNodeId) {
           const gridResult = await tryFillGridCell(ctx, backendNodeId, maybeNodeId, value, since, sessionId);
-          if (gridResult) return gridResult;
+          if (gridResult) {
+            ctx.onEditDirty?.();
+            return gridResult;
+          }
         }
       }
       await checkActionable(ctx, backendNodeId, requiredStates('fill'), sessionId);
@@ -415,6 +418,7 @@ export async function fill(
         await ctx.sendInput('Input.dispatchKeyEvent', enterUp!);
       }
 
+      ctx.onEditDirty?.();
       return {
         ok: true,
         ...(warning ? { warning } : {}),
@@ -537,6 +541,7 @@ export async function selectOption(
             },
           );
         }
+        ctx.onEditDirty?.();
         return { selected: res.selected, kind: 'native', ...ctx.pending.receiptSince(since) };
       }
 
@@ -630,6 +635,7 @@ export async function selectOption(
           if (wants.length > 1) await new Promise((r) => setTimeout(r, 100));
         }
 
+        if (selectedAll.length > 0) ctx.onEditDirty?.();
         return { selected: selectedAll, kind: 'aria', ...ctx.pending.receiptSince(since) };
       }
 
@@ -747,6 +753,7 @@ export async function setChecked(
       if (Boolean(afterChecked) !== wantChecked) {
         throw richErr('NOT_ACTIONABLE', `点击后勾选状态未变为 ${wantChecked}`);
       }
+      ctx.onEditDirty?.();
       return { ok: true, checked: wantChecked, changed: true, ...ctx.pending.receiptSince(since) };
     },
   });
@@ -833,6 +840,7 @@ export async function setInputFiles(
       const { backendNodeId, sessionId } = await resolveTarget(ctx, target);
       const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
       await ctx.sendOn(sessionId, 'DOM.setFileInputFiles', { nodeId, files: list });
+      ctx.onEditDirty?.();
       return { ok: true, files: list, ...ctx.pending.receiptSince(since) };
     },
   });

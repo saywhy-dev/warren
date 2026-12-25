@@ -73,6 +73,41 @@ let pullSeq = 0;
 let snapshotRequestSeq = 0;
 const listeners = new Set<() => void>();
 
+export function resetTelemetryStoreForTests(): void {
+  if (timer) {
+    clearInterval(timer);
+    timer = undefined;
+  }
+  started = false;
+  pullSeq += 1;
+  snapshotRequestSeq += 1;
+  target = {
+    envId: undefined,
+    running: false,
+    space: 'person',
+    activeTabId: undefined,
+    documentVersion: undefined,
+    inspectorOpen: false,
+    inspectorTab: 'events',
+  };
+  state = {
+    envId: undefined,
+    space: 'person',
+    activeTabId: undefined,
+    documentVersion: undefined,
+    logs: [],
+    requests: [],
+    rules: [],
+    hits: [],
+    nav: undefined,
+    snapshot: undefined,
+    snapshotLoading: false,
+    snapshotError: undefined,
+    cookies: undefined,
+  };
+  emit();
+}
+
 function snapshotTargetKey(
   envId: string | undefined,
   space: SpaceId,

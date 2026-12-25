@@ -113,6 +113,13 @@ function buildContext(deps: DispatchDeps, method: string, params: Record<string,
   };
 }
 
+const ENV_SCOPED_COMMAND_PREFIXES = ['browser.', 'net.', 'flow.', 'evidence.', 'tab.', 'extension.', 'exec.'];
+
+function isEnvScopedCommand(method: string): boolean {
+  if (ENV_SCOPED_COMMAND_PREFIXES.some((prefix) => method.startsWith(prefix))) return true;
+  return method === 'debug.point' || method === 'debug.sendInput';
+}
+
 export async function dispatchRpc(
   deps: DispatchDeps,
   method: string,
@@ -121,26 +128,41 @@ export async function dispatchRpc(
   const endpoint = RPC_REGISTRY[method];
   if (!endpoint) throw new RpcError('METHOD_NOT_FOUND', `unknown method: ${method}`);
 
-  if (endpoint.wake && typeof params.id === 'string' && deps.manager.isDormant(params.id)) {
-    deps.manager.wake(params.id);
+  const targetEnvId = typeof params.id === 'string' && params.id ? params.id : undefined;
+  const shouldTrackCommand = Boolean(targetEnvId && isEnvScopedCommand(method));
+  const trackMgr = deps.manager as {
+    beginCommand?: (id: string) => void;
+    endCommand?: (id: string) => void;
+  };
+  if (shouldTrackCommand && targetEnvId && typeof trackMgr.beginCommand === 'function') {
+    trackMgr.beginCommand(targetEnvId);
   }
-
-  const ctx = buildContext(deps, method, params);
-  switch (endpoint.gate) {
-    case 'write':
-    case 'dialog':
-      ctx.assertWritable();
-      return endpoint.handler(ctx);
-    case 'input': {
-      const id = ctx.assertWritable();
-      return ctx.runWithInput(id, () => endpoint.handler(ctx));
+  try {
+    if (endpoint.wake && targetEnvId && deps.manager.isDormant(targetEnvId)) {
+      deps.manager.wake(targetEnvId);
     }
-    case 'tab':
-      if (ctx.space === 'agent') ctx.assertWritable();
-      return endpoint.handler(ctx);
-    case 'read':
-    case 'none':
-    case 'custom':
-      return endpoint.handler(ctx);
+
+    const ctx = buildContext(deps, method, params);
+    switch (endpoint.gate) {
+      case 'write':
+      case 'dialog':
+        ctx.assertWritable();
+        return await endpoint.handler(ctx);
+      case 'input': {
+        const id = ctx.assertWritable();
+        return await ctx.runWithInput(id, () => endpoint.handler(ctx));
+      }
+      case 'tab':
+        if (ctx.space === 'agent') ctx.assertWritable();
+        return await endpoint.handler(ctx);
+      case 'read':
+      case 'none':
+      case 'custom':
+        return await endpoint.handler(ctx);
+    }
+  } finally {
+    if (shouldTrackCommand && targetEnvId && typeof trackMgr.endCommand === 'function') {
+      trackMgr.endCommand(targetEnvId);
+    }
   }
 }

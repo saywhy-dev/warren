@@ -304,7 +304,11 @@ export class MemoryMonitor {
     const toHibernate = pickPressureHibernations(snap, this.#softLimitMb);
     const hibernated: string[] = [];
     for (const id of toHibernate) {
-      if (manager.hibernate(id, `内存水位超出 ${Math.round((this.#softLimitMb / 1024) * 10) / 10} GB`)) {
+      if (
+        manager.hibernate(id, `内存水位超出 ${Math.round((this.#softLimitMb / 1024) * 10) / 10} GB`, {
+          trigger: 'memory-pressure',
+        })
+      ) {
         hibernated.push(id);
       }
     }

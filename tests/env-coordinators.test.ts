@@ -6,7 +6,7 @@ import { createEnvironmentConfig, toEnvironment } from '../src/main/domain/envir
 import { LeaseCoordinator, type ShieldLike, type TabManagerLike } from '../src/main/env/lease-coordinator.ts';
 import { EnvLifecycle, type EnvironmentSpaces } from '../src/main/env/lifecycle.ts';
 import type { RunningSnapshot, RememberedTab } from '../src/main/store.ts';
-import type { Tab, TabManager } from '../src/main/tabs.ts';
+import { isCrossOriginSubframeUrl, type Tab, type TabManager } from '../src/main/tabs.ts';
 import type {
   ControlPolicy,
   EnvironmentConfig,
@@ -511,10 +511,16 @@ function makeFakeStore(configs: EnvironmentConfig[], snapshot: RunningSnapshot =
   };
 }
 
-function makeLifecycleTabManager(space: SpaceId, onEmpty: () => void) {
+function makeLifecycleTabManager(
+  space: SpaceId,
+  onEmpty: () => void,
+  options: { failCreateOnIndex?: () => number | undefined } = {},
+) {
   let list: TabState[] = [];
   let activeId: string | undefined;
   let seq = 0;
+  let createCount = 0;
+  const editSeqs = new Map<string, number>();
   const destroyed = { value: false };
   const detached = { value: false };
 
@@ -541,6 +547,11 @@ function makeLifecycleTabManager(space: SpaceId, onEmpty: () => void) {
       return list.map((item) => ({ ...item, active: item.id === activeId }));
     },
     create(opts: { url?: string; activate?: boolean } = {}) {
+      createCount += 1;
+      const failIdx = options.failCreateOnIndex?.();
+      if (failIdx !== undefined && createCount === failIdx) {
+        throw new Error(`boom creating tab #${createCount}`);
+      }
       seq += 1;
       const id = `${space}-tab-${seq}`;
       const tabState = makeTabState(id, space, opts.url ?? 'warren://newtab');
@@ -552,6 +563,25 @@ function makeLifecycleTabManager(space: SpaceId, onEmpty: () => void) {
         state: tabState,
         webContents: undefined,
       } as unknown as Tab;
+    },
+    editSeqOf(tabId: string) {
+      return editSeqs.get(tabId) ?? 0;
+    },
+    markEdited(tabId: string) {
+      const target = list.find((item) => item.id === tabId);
+      if (!target) return false;
+      target.editDirtiness = 'edited';
+      editSeqs.set(tabId, (editSeqs.get(tabId) ?? 0) + 1);
+      return true;
+    },
+    markEditUnknown(tabId: string) {
+      const target = list.find((item) => item.id === tabId);
+      if (!target) return false;
+      if ((target.editDirtiness ?? 'clean') === 'clean') {
+        target.editDirtiness = 'unknown';
+        editSeqs.set(tabId, (editSeqs.get(tabId) ?? 0) + 1);
+      }
+      return true;
     },
     detach() {
       detached.value = true;
@@ -597,8 +627,15 @@ test('EnvLifecycle：start / LRU 回收 / hibernate / wake / sweepIdle / stop', 
   let lifecycle: EnvLifecycle;
   lifecycle = new EnvLifecycle({
     store,
-    prepareSession: async () => ({ session: {} as Session, trustedCa: undefined }),
+    // 模拟非零启动耗时（10s prepare + 5s waitForInitialLoad = 15s），硬验证闲置计时从进入 ready 时刻起算
+    prepareSession: async () => {
+      now += 10_000;
+      return { session: {} as Session, trustedCa: undefined };
+    },
     prepareWakeSession: () => ({ session: {} as Session, trustedCa: undefined }),
+    waitForInitialLoad: async () => {
+      now += 5_000;
+    },
     clearStorageData: async (id) => {
       clearedStorage.push(id);
     },
@@ -651,18 +688,32 @@ test('EnvLifecycle：start / LRU 回收 / hibernate / wake / sweepIdle / stop', 
     now: () => now,
   });
 
-  // 启动 a 和 b，其中 a 被选中保护、b 最近活跃于 t=100_000
+  // 启动 a 和 b（不手补 touch）：a 被选中保护；b 启动耗时 15s，基准必须是 ready 时刻而非 start 入口
   await lifecycle.start('a');
-  lifecycle.touch('a');
   selectedId = 'a';
   now += 1_000;
+  const bStartEntry = now;
   await lifecycle.start('b');
-  lifecycle.touch('b');
+  assert.equal(lifecycle.lastActiveMonoMs('b'), bStartEntry + 15_000, '闲置基准必须是进入 ready 的时刻');
 
-  // 启动第 3 个环境 c，达到 maxRunning=2：a 被选中不能回收，因此 b 默认优先休眠（保留登录态）
+  // 精确卡在 ready + 59_999ms（距 start 入口已 74_999ms > 60s）仍不得误休眠
+  now += 59_999;
+  lifecycle.sweepIdle();
+  assert.equal(lifecycle.isRunning('b'), true);
+  assert.equal(lifecycle.isDormant('b'), false);
+
+  // 精确到达 ready + 60_000ms 时由 sweepIdle 到点休眠（而非依赖 LRU）
+  now += 1;
+  lifecycle.sweepIdle();
+  assert.equal(lifecycle.isRunning('b'), false);
+  assert.equal(lifecycle.isDormant('b'), true);
+
+  // 唤醒 b 后再启动第 3 个环境 c，触发 maxRunning=2 的 LRU 休眠 b
+  assert.equal(lifecycle.wake('b'), true);
   now += 1_000;
+  const cStartEntry = now;
   await lifecycle.start('c');
-  lifecycle.touch('c');
+  assert.equal(lifecycle.lastActiveMonoMs('c'), cStartEntry + 15_000);
   assert.equal(lifecycle.isRunning('a'), true);
   assert.equal(lifecycle.isRunning('b'), false);
   assert.equal(lifecycle.isDormant('b'), true);
@@ -671,11 +722,23 @@ test('EnvLifecycle：start / LRU 回收 / hibernate / wake / sweepIdle / stop', 
     busEvents
       .filter((e) => e.type === 'env.status')
       .map((e) => `${e.environmentId}:${e.payload.status}:${e.payload.reason}`),
-    ['a:running:start', 'b:running:start', 'b:dormant:LRU 并发上限 2', 'c:running:start'],
+    [
+      'a:running:start',
+      'b:running:start',
+      'b:dormant:闲置 60s',
+      'b:running:wake',
+      'b:dormant:LRU 并发上限 2',
+      'c:running:start',
+    ],
   );
 
-  // c 正在忙碌（netBusy）时，sweepIdle 不休眠它
-  now += 70_000;
+  // 精确卡 c 在 ready + 59_999ms 不休眠
+  now += 59_999;
+  lifecycle.sweepIdle();
+  assert.equal(lifecycle.isRunning('c'), true);
+
+  // 精确到达 ready + 60_000ms，但 c 正在忙碌（netBusy）时绝不休眠
+  now += 1;
   netBusyId = 'c';
   lifecycle.sweepIdle();
   assert.equal(lifecycle.isRunning('c'), true);
@@ -1188,4 +1251,378 @@ test('LeaseCoordinator：双面同屏模式下护盾固定覆盖右侧 Agent 槽
   coordinator.takeover('alpha', 'human', 'agent');
   assert.equal(shield?.attached, false);
   assert.equal(selectSpaceViewCalls, 0);
+});
+
+// ── W2 P0/P1/P2 生命周期竞态、快照保护、confirmToken 与跨源子帧单测 ─────
+
+test('EnvLifecycle [P0 #48.1]：wake 与 start 恢复第 2 个标签抛错时绝不抹除 dormant 快照且 runtime 自洽', async () => {
+  const store = makeFakeStore([createEnvironmentConfig({ id: 'snap', storagePath: '/tmp/snap', headed: false })]);
+  let failOnSecondTab = false;
+  const tabManagers = new Map<string, ReturnType<typeof makeLifecycleTabManager>>();
+  let lifecycle!: EnvLifecycle;
+  lifecycle = new EnvLifecycle({
+    store,
+    prepareSession: async () => ({ session: {} as Session, trustedCa: undefined }),
+    prepareWakeSession: () => ({ session: {} as Session, trustedCa: undefined }),
+    waitForInitialLoad: async () => {},
+    clearStorageData: async () => {},
+    dropNet: () => {},
+    ensureDirectory: async () => {},
+    removeDirectory: async () => {},
+    wireDownloads: () => {},
+    attachSessionTelemetry: () => {},
+    detachNet: () => {},
+    detachTelemetry: () => {},
+    isNetBusy: () => false,
+    createSpaceManager: (id, space) => {
+      const tm = makeLifecycleTabManager(space, () => lifecycle.onSpaceEmpty(id, space), {
+        failCreateOnIndex: () => (failOnSecondTab && space === 'person' ? 2 : undefined),
+      });
+      tabManagers.set(`${id}:${space}`, tm);
+      return tm as unknown as TabManager;
+    },
+    newTabUrl: (id) => `warren://newtab/?env=${id}`,
+    decorate: (env) => env,
+    selectEnv: () => {},
+    clearSelectedIf: () => {},
+    getSelectedId: () => undefined,
+    hasLiveLease: () => false,
+    clearLeaseAndShield: () => {},
+    closeEnvDevTools: () => {},
+    destroyAllDevTools: () => {},
+    onChange: () => {},
+    emitBusEvent: () => {},
+    maxRunning: 2,
+    idleMs: 0,
+  });
+
+  // 构造含 2 个标签的运行态并休眠为 dormant
+  await lifecycle.start('snap');
+  store.saveTabs('snap', [
+    { space: 'person', url: 'https://one.test/', active: true },
+    { space: 'person', url: 'https://two.test/', active: false },
+  ]);
+  const snapTabs = tabManagers.get('snap:person')!;
+  snapTabs.destroy();
+  snapTabs.create({ url: 'https://one.test/', activate: true });
+  snapTabs.create({ url: 'https://two.test/', activate: false });
+  assert.equal(lifecycle.hibernate('snap', 'manual'), true);
+  assert.deepEqual(
+    store.tabsFor('snap').map((t) => t.url),
+    ['https://one.test/', 'https://two.test/'],
+  );
+
+  // ① wake(snap) 在建第 2 个标签时抛错：快照毫发无损，runtime 状态自洽为 failed + fallbackBase: dormant
+  failOnSecondTab = true;
+  assert.throws(() => lifecycle.wake('snap'), /boom creating tab #2/);
+  assert.equal(lifecycle.isDormant('snap'), true);
+  assert.equal(lifecycle.isRunning('snap'), false);
+  const wakeFailedRuntime = lifecycle.runtimeOf('snap');
+  assert.equal(wakeFailedRuntime.phase, 'failed');
+  assert.equal(wakeFailedRuntime.fallbackBase, 'dormant');
+  assert.equal(wakeFailedRuntime.failureStage, 'restore');
+  assert.equal(wakeFailedRuntime.retryable, true);
+  assert.equal(wakeFailedRuntime.runId, null);
+  assert.deepEqual(
+    store.tabsFor('snap').map((t) => t.url),
+    ['https://one.test/', 'https://two.test/'],
+    'wake 失败不得抹除 dormant 标签快照',
+  );
+
+  // 修复故障后再次 wake 完整恢复 2 个标签
+  failOnSecondTab = false;
+  assert.equal(lifecycle.wake('snap'), true);
+  assert.deepEqual(
+    tabManagers
+      .get('snap:person')!
+      .list()
+      .map((t) => t.url),
+    ['https://one.test/', 'https://two.test/'],
+  );
+
+  // ② 再次休眠，模拟 start(snap) 在建第 2 个标签时抛错：快照仍毫发无损
+  assert.equal(lifecycle.hibernate('snap', 'manual'), true);
+  failOnSecondTab = true;
+  await assert.rejects(() => lifecycle.start('snap'), /boom creating tab #2/);
+  assert.equal(lifecycle.isDormant('snap'), true);
+  assert.equal(lifecycle.isRunning('snap'), false);
+  assert.deepEqual(
+    store.tabsFor('snap').map((t) => t.url),
+    ['https://one.test/', 'https://two.test/'],
+    'start 恢复 dormant 失败不得抹除标签快照',
+  );
+
+  // 修复故障后再次 start 完整恢复原 2 个标签
+  failOnSecondTab = false;
+  await lifecycle.start('snap');
+  assert.equal(lifecycle.isRunning('snap'), true);
+  assert.equal(lifecycle.isDormant('snap'), false);
+  assert.deepEqual(
+    tabManagers
+      .get('snap:person')!
+      .list()
+      .map((t) => t.url),
+    ['https://one.test/', 'https://two.test/'],
+  );
+  lifecycle.shutdown();
+});
+
+test('EnvLifecycle [P0 #48.2/#48.3]：stop/remove 打断在途 start、wake 互斥与 promoteToResident 失败清理', async () => {
+  const configs = ['a', 'b', 'd', 'p'].map((id) =>
+    createEnvironmentConfig({ id, storagePath: `/tmp/race-${id}`, headed: false }),
+  );
+  const store = makeFakeStore(configs);
+  let selectedId: string | undefined;
+  const order: string[] = [];
+  const detachedNet: string[] = [];
+  let releasePrepareB!: () => void;
+  let prepareBStarted!: () => void;
+  let blockPrepareB = false;
+  let blockPrepareD = false;
+  let releasePrepareD!: () => void;
+  let prepareDStarted!: () => void;
+  let stealSlotDuringLoadP = false;
+  const createdManagers: Array<ReturnType<typeof makeLifecycleTabManager>> = [];
+  let lifecycle!: EnvLifecycle;
+
+  lifecycle = new EnvLifecycle({
+    store,
+    prepareSession: async (id) => {
+      if (id === 'b' && blockPrepareB) {
+        order.push('prepareB:start');
+        prepareBStarted();
+        await new Promise<void>((r) => {
+          releasePrepareB = r;
+        });
+        order.push('prepareB:end');
+      }
+      if (id === 'd' && blockPrepareD) {
+        prepareDStarted();
+        await new Promise<void>((r) => {
+          releasePrepareD = r;
+        });
+      }
+      return { session: {} as Session, trustedCa: undefined };
+    },
+    prepareWakeSession: () => ({ session: {} as Session, trustedCa: undefined }),
+    waitForInitialLoad: async () => {
+      if (stealSlotDuringLoadP) {
+        stealSlotDuringLoadP = false;
+        const runId = lifecycle.capacity.activeRunIdOf('p');
+        if (runId) lifecycle.capacity.releaseSlot('p', runId, 'stopped');
+      }
+    },
+    clearStorageData: async (id) => {
+      order.push(`clearStorage:${id}`);
+    },
+    dropNet: () => {},
+    ensureDirectory: async () => {},
+    removeDirectory: async (dir) => {
+      order.push(`removeDir:${dir}`);
+    },
+    wireDownloads: () => {},
+    attachSessionTelemetry: () => {},
+    detachNet: (id) => {
+      detachedNet.push(id);
+    },
+    detachTelemetry: () => {},
+    isNetBusy: () => false,
+    createSpaceManager: (id, space) => {
+      const tm = makeLifecycleTabManager(space, () => lifecycle.onSpaceEmpty(id, space));
+      createdManagers.push(tm);
+      return tm as unknown as TabManager;
+    },
+    newTabUrl: (id) => `warren://newtab/?env=${id}`,
+    decorate: (env) => env,
+    selectEnv: (id) => {
+      selectedId = id;
+    },
+    clearSelectedIf: (id) => {
+      if (selectedId === id) selectedId = undefined;
+    },
+    getSelectedId: () => selectedId,
+    hasLiveLease: () => false,
+    clearLeaseAndShield: () => {},
+    closeEnvDevTools: () => {},
+    destroyAllDevTools: () => {},
+    onChange: () => {},
+    emitBusEvent: () => {},
+    maxRunning: 1,
+    idleMs: 0,
+  });
+
+  // ① 排队中的 start('b') 被 stop('b') 立即取消，紧随其后的新 start('b') 不会复用到旧 Promise
+  await lifecycle.start('a');
+  selectedId = 'a';
+  const oldStartB = lifecycle.start('b');
+  lifecycle.stop('b');
+  lifecycle.stop('a');
+  const newStartB = lifecycle.start('b');
+  assert.notEqual(newStartB, oldStartB, 'stop 后新 start 必须创建独立新 Promise');
+  await oldStartB;
+  await newStartB;
+  assert.equal(lifecycle.isRunning('b'), true, '旧等待者中止不得把新 start 落成 stopped');
+
+  // ② prepareSession 异步阶段被 stop('b') 打断时显式 detachNet 防泄漏
+  lifecycle.stop('b');
+  detachedNet.length = 0;
+  blockPrepareB = true;
+  const bPrepareReady = new Promise<void>((r) => {
+    prepareBStarted = r;
+  });
+  const inflightStopB = lifecycle.start('b');
+  await bPrepareReady;
+  lifecycle.stop('b');
+  releasePrepareB();
+  await inflightStopB;
+  assert.ok(detachedNet.includes('b'), 'prepareSession 中止时必须执行 detachNet 防止泄漏');
+
+  // ③ prepareSession 异步阶段被 remove('b') 打断：必须等 inflight 收敛后才 clearStorageData / removeDir
+  order.length = 0;
+  const bRemoveReady = new Promise<void>((r) => {
+    prepareBStarted = r;
+  });
+  const inflightRemoveB = lifecycle.start('b');
+  await bRemoveReady;
+  const removeTask = lifecycle.remove('b');
+  await Promise.resolve();
+  assert.equal(order.includes('clearStorage:b'), false, 'inflight 未收敛前不得清理 storage');
+  releasePrepareB();
+  await Promise.all([removeTask, inflightRemoveB.catch(() => {})]);
+  assert.ok(order.indexOf('prepareB:end') < order.indexOf('clearStorage:b'));
+  assert.ok(order.indexOf('clearStorage:b') < order.indexOf('removeDir:/tmp/race-b'));
+
+  // ④ dormant 环境 d 正在异步 start 中时调 wake('d') 必须返回 false，不并发重复 materialize
+  await lifecycle.start('d');
+  assert.equal(lifecycle.hibernate('d', 'manual'), true);
+  blockPrepareD = true;
+  const dPrepareReady = new Promise<void>((r) => {
+    prepareDStarted = r;
+  });
+  const startDTask = lifecycle.start('d');
+  await dPrepareReady;
+  assert.equal(lifecycle.wake('d'), false, 'start 进行中 wake 必须互斥拒绝');
+  releasePrepareD();
+  await startDTask;
+  assert.equal(lifecycle.isRunning('d'), true);
+  lifecycle.stop('d');
+
+  // ⑤ promoteToResident 返回 false 时必须立即销毁刚建出的视图，不留幽灵活体视图
+  const beforeCount = createdManagers.length;
+  stealSlotDuringLoadP = true;
+  await lifecycle.start('p');
+  assert.equal(lifecycle.isRunning('p'), false, 'promoteToResident 失败后不得留在 #spaces');
+  assert.ok(createdManagers.length > beforeCount);
+  assert.equal(createdManagers.at(-1)?.destroyed.value, true, '刚建出的视图必须立即销毁');
+  lifecycle.shutdown();
+});
+
+test('EnvLifecycle [P1 #48.1/#48.4]：confirmToken 代际校验与 restoreRunning 优先级排序', async () => {
+  const configs = ['other1', 'other2', 'pin1', 'sel1'].map((id) =>
+    createEnvironmentConfig({ id, storagePath: `/tmp/tok-${id}`, headed: false }),
+  );
+  const store = makeFakeStore(configs);
+  const startOrder: string[] = [];
+  let selectedId: string | undefined;
+  const tabManagers = new Map<string, ReturnType<typeof makeLifecycleTabManager>>();
+  let lifecycle!: EnvLifecycle;
+  lifecycle = new EnvLifecycle({
+    store,
+    prepareSession: async (id) => {
+      startOrder.push(id);
+      return { session: {} as Session, trustedCa: undefined };
+    },
+    prepareWakeSession: () => ({ session: {} as Session, trustedCa: undefined }),
+    waitForInitialLoad: async () => {},
+    clearStorageData: async () => {},
+    dropNet: () => {},
+    ensureDirectory: async () => {},
+    removeDirectory: async () => {},
+    wireDownloads: () => {},
+    attachSessionTelemetry: () => {},
+    detachNet: () => {},
+    detachTelemetry: () => {},
+    isNetBusy: () => false,
+    createSpaceManager: (id, space) => {
+      const tm = makeLifecycleTabManager(space, () => lifecycle.onSpaceEmpty(id, space));
+      tabManagers.set(`${id}:${space}`, tm);
+      return tm as unknown as TabManager;
+    },
+    newTabUrl: (id) => `warren://newtab/?env=${id}`,
+    decorate: (env) => env,
+    selectEnv: (id) => {
+      selectedId = id;
+    },
+    clearSelectedIf: (id) => {
+      if (selectedId === id) selectedId = undefined;
+    },
+    getSelectedId: () => selectedId,
+    hasLiveLease: () => false,
+    clearLeaseAndShield: () => {},
+    closeEnvDevTools: () => {},
+    destroyAllDevTools: () => {},
+    onChange: () => {},
+    emitBusEvent: () => {},
+    maxRunning: 2,
+    idleMs: 0,
+    pinnedEnvIds: ['pin1'],
+  });
+
+  // ① restoreRunning 必须按 selected → pinned → others 顺序恢复，并在 maxRunning=2 时保住 sel1 与 pin1
+  const restored = await lifecycle.restoreRunning(['other1', 'other2', 'pin1', 'sel1'], 'sel1');
+  assert.deepEqual(startOrder.slice(0, 2), ['sel1', 'pin1']);
+  assert.deepEqual(restored, ['sel1', 'pin1']);
+  assert.equal(lifecycle.isRunning('sel1'), true);
+  assert.equal(lifecycle.isRunning('pin1'), true);
+  assert.equal(lifecycle.isRunning('other1'), false);
+  assert.equal(lifecycle.isRunning('other2'), false);
+  assert.equal(selectedId, 'sel1');
+
+  // ② confirmToken 校验：弹窗期间继续编辑导致 editSeq 递增后，旧令牌必须被再次拦截
+  selectedId = undefined;
+  const pinTabs = tabManagers.get('pin1:person')!;
+  pinTabs.markEdited(pinTabs.activeId!);
+  const blocked1 = lifecycle.hibernateWithGuard('pin1', 'manual');
+  assert.equal(blocked1.ok, false);
+  assert.equal(blocked1.blockedReason, 'unsaved-edits');
+  assert.equal(blocked1.dirtyTabCount, 1);
+  assert.ok(blocked1.confirmToken && blocked1.confirmToken.startsWith('pin1:'));
+
+  // 弹窗打开期间继续编辑，editSeq 递增
+  pinTabs.markEdited(pinTabs.activeId!);
+  const blocked2 = lifecycle.hibernateWithGuard('pin1', 'manual', {
+    discardUnsaved: true,
+    confirmToken: blocked1.confirmToken,
+  });
+  assert.equal(blocked2.ok, false);
+  assert.equal(blocked2.blockedReason, 'unsaved-edits');
+  assert.ok(blocked2.confirmToken && blocked2.confirmToken !== blocked1.confirmToken);
+
+  // 传入最新 confirmToken 才成功休眠
+  assert.deepEqual(
+    lifecycle.hibernateWithGuard('pin1', 'manual', {
+      discardUnsaved: true,
+      confirmToken: blocked2.confirmToken,
+    }),
+    { ok: true },
+  );
+  assert.equal(lifecycle.isDormant('pin1'), true);
+
+  // 不传 confirmToken 的纯后端/CLI 显式 discardUnsaved: true 保持兼容
+  const selTabs = tabManagers.get('sel1:person')!;
+  selTabs.markEdited(selTabs.activeId!);
+  assert.deepEqual(lifecycle.hibernateWithGuard('sel1', 'manual', { discardUnsaved: true }), { ok: true });
+  assert.equal(lifecycle.isDormant('sel1'), true);
+  lifecycle.shutdown();
+});
+
+test('isCrossOriginSubframeUrl [P1 #48.2]：精确识别同源/继承源与跨源/opaque 子帧', () => {
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/a', 'https://app.test/frame'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/a', 'about:blank'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/a', 'about:srcdoc'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/a', 'javascript:void(0)'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/a', 'https://other.test/embed'), true);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/a', 'data:text/html,<input>'), true);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/a', 'http://app.test/frame'), true);
+  assert.equal(isCrossOriginSubframeUrl('', 'https://other.test/embed'), true);
 });

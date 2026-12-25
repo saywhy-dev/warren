@@ -6,6 +6,7 @@ import { PanelResizer } from '@/components/ui/panel-resizer';
 import { SidebarProvider } from '@/components/ui/sidebar';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { DirtyHibernateDialog } from '@/features/environments/dirty-hibernate-dialog';
 import { EnvironmentFleetWall } from '@/features/environments/environment-fleet-wall';
 import { EnvironmentSidebar } from '@/features/environments/environment-sidebar';
 import { EnvironmentStage } from '@/features/environments/environment-stage';
@@ -85,6 +86,7 @@ export function App() {
     selected,
     ready: environmentsReady,
     error: environmentsError,
+    pendingDirtyHibernate,
   } = useEnvironmentState();
   const { plugins, settings, registry } = usePluginState();
   const { route, settingsSection, requestedPage, inspectorOpen, inspectorTab, inspectorDock } = useNavigationState();
@@ -103,6 +105,7 @@ export function App() {
   const [rightInspectorWidth, setRightInspectorWidth] = useState<number>(0);
   const [sidebarSearchFocusToken, setSidebarSearchFocusToken] = useState(0);
   const [inspectorMaximized, setInspectorMaximized] = useState(false);
+  const [dirtyDialogBusy, setDirtyDialogBusy] = useState(false);
   const [spaceLayoutMode, setSpaceLayoutMode] = useState<SpaceLayoutMode>('single');
   const [stageWidth, setStageWidth] = useState(0);
   const [devToolsDocked, setDevToolsDocked] = useState(false);
@@ -713,6 +716,7 @@ export function App() {
               environments={environments}
               groups={groups}
               selected={selected}
+              pinnedEnvIds={settings.pinnedEnvIds}
               ready={environmentsReady}
               activeRoute={effectiveRoute}
               railPages={registry.railPages}
@@ -724,6 +728,7 @@ export function App() {
               onStart={(id) => void environmentActions.start(id)}
               onStop={(id) => void environmentActions.stop(id)}
               onHibernate={(id) => void environmentActions.hibernate(id)}
+              onTogglePin={(id, pinned, name) => void pluginActions.setEnvPinned(id, pinned, name)}
               onClearCache={(id) => void environmentActions.clearCache(id)}
               onRemove={(id) => void environmentActions.remove(id)}
               onTakeover={(id) => void environmentActions.takeover(id)}
@@ -902,6 +907,10 @@ export function App() {
                   onTabReopen={(id, space) => void environmentActions.tabReopen(id, space)}
                   onTakeover={(id, options) => void environmentActions.takeover(id, 'agent', options)}
                   onRelease={(id) => void environmentActions.release(id)}
+                  isPinned={
+                    current ? (current.isPinned ?? Boolean(settings.pinnedEnvIds?.includes(current.id))) : false
+                  }
+                  onTogglePin={(id, pinned, name) => void pluginActions.setEnvPinned(id, pinned, name)}
                   nav={nav}
                   onNavigate={navigate}
                   pluginTabs={registry.inspectorTabs}
@@ -916,12 +925,15 @@ export function App() {
                   <EnvironmentFleetWall
                     environments={environments}
                     selected={selected}
+                    pinnedEnvIds={settings.pinnedEnvIds}
+                    onTogglePin={(id, pinned, name) => pluginActions.setEnvPinned(id, pinned, name)}
                     onOpenEnvironment={(id) => {
                       openEnvironments();
                       selectEnvFromView(id);
                     }}
                     onStart={(id) => void environmentActions.start(id)}
-                    onHibernate={(id) => void environmentActions.hibernate(id)}
+                    onHibernate={(id, options) => void environmentActions.hibernate(id, options)}
+                    delegateDirtyConfirm
                     onTakeover={(id, options) => void environmentActions.takeover(id, 'agent', options)}
                     onRelease={(id) => void environmentActions.release(id)}
                     onClose={openEnvironments}
@@ -974,6 +986,32 @@ export function App() {
           </div>
         </div>
       </SidebarProvider>
+
+      <DirtyHibernateDialog
+        target={pendingDirtyHibernate ?? null}
+        busy={dirtyDialogBusy}
+        onCancel={() => environmentActions.dismissDirtyHibernate()}
+        onPin={async (target) => {
+          setDirtyDialogBusy(true);
+          try {
+            const ok = await pluginActions.setEnvPinned(target.envId, true, target.envName);
+            if (ok) environmentActions.dismissDirtyHibernate();
+          } finally {
+            setDirtyDialogBusy(false);
+          }
+        }}
+        onDiscardAndHibernate={async (target) => {
+          setDirtyDialogBusy(true);
+          try {
+            await environmentActions.hibernate(target.envId, {
+              discardUnsaved: true,
+              confirmToken: target.confirmToken,
+            });
+          } finally {
+            setDirtyDialogBusy(false);
+          }
+        }}
+      />
 
       <Toaster position="top-center" offset={{ top: 6 }} />
     </TooltipProvider>

@@ -1,5 +1,9 @@
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+import { resetEnvironmentStoreForTests } from '@/state/environment-store';
+import { resetNavigationStoreForTests } from '@/state/navigation-store';
+import { resetPluginStoreForTests } from '@/state/plugin-store';
+import { resetTelemetryStoreForTests } from '@/state/telemetry-store';
 import type {
   AppSettings,
   CreateEnvironmentInput,
@@ -198,7 +202,9 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     create: vi.fn(async (input: CreateEnvironmentInput) => EMPTY_ENV(input.id)),
     start: vi.fn(async (id) => ({ ...EMPTY_ENV(id), status: 'running' as const })),
     stop: vi.fn(async () => {}),
-    hibernate: vi.fn(async () => ({ ok: true })),
+    hibernate: vi.fn(async (_id: string, _options?: { discardUnsaved?: boolean; confirmToken?: string }) => ({
+      ok: true,
+    })),
     hibernateBackground: vi.fn(async () => ({ hibernated: [], count: 0 })),
     wake: vi.fn(async () => ({ ok: true })),
     clearEnvCache: vi.fn(async () => ({ ok: true })),
@@ -439,5 +445,9 @@ installMockEnvApi();
 
 afterEach(() => {
   cleanup();
+  resetEnvironmentStoreForTests();
+  resetNavigationStoreForTests();
+  resetPluginStoreForTests();
+  resetTelemetryStoreForTests();
   installMockEnvApi();
 });

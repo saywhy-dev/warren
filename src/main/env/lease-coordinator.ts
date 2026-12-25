@@ -1,4 +1,5 @@
-import { controlModeFor } from '../domain/approval.ts';
+import { controlModeFor, DEFAULT_APP_SETTINGS } from '../domain/approval.ts';
+import { resolveEffectiveSettings, type StartupEnvSnapshot } from '../domain/effective-settings.ts';
 import { acquireLease, diagnoseLease, releaseLease, renewLease, type LeaseDenial } from '../domain/environment.ts';
 import type {
   InputShield,
@@ -29,13 +30,11 @@ const DEFAULT_LEASE_TTL_MS = 60_000;
 const MAX_LEASE_TTL_MS = 10 * 60_000;
 
 /**
- * Lease TTL 可由 `WARREN_LEASE_TTL_MS` 调整（30s..10m）。
- * 长脚本仍应以 `env renew` / CLI 续租器为主；这个开关只是给不同环境调参。
+ * Lease TTL 单一解析入口（委托 `resolveEffectiveSettings`，禁止散读 `process.env`）。
  */
-export function leaseTtlMs(): number {
-  const raw = Number(process.env.WARREN_LEASE_TTL_MS);
-  if (!Number.isFinite(raw) || raw < 30_000) return DEFAULT_LEASE_TTL_MS;
-  return Math.min(Math.floor(raw), MAX_LEASE_TTL_MS);
+export function leaseTtlMs(startupEnv?: StartupEnvSnapshot): number {
+  if (!startupEnv) return DEFAULT_LEASE_TTL_MS;
+  return resolveEffectiveSettings(DEFAULT_APP_SETTINGS, startupEnv).effectiveLeaseTtlMs;
 }
 
 export interface LeaseHandle {

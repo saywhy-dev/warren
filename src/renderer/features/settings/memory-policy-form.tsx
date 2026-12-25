@@ -7,7 +7,13 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { formatLimitMb } from '@/lib/format';
-import { formatUiError } from '@/lib/labels';
+import {
+  formatEnvOverrideEffective,
+  formatEnvOverrideShort,
+  formatSettingValue,
+  formatUiError,
+  HONEST_HIBERNATE_SUMMARY,
+} from '@/lib/labels';
 import { cn } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import type { AppSettings, LruEvictAction, SettingsEnvOverride } from '@shared/types';
@@ -104,7 +110,12 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const maxRunningOverride = envOverrides.find((ov) => ov.setting === 'maxRunning');
+  const maxRunningLocked = Boolean(maxRunningOverride && !maxRunningOverride.isInvalid);
+  const maxRunningInvalid = Boolean(maxRunningOverride?.isInvalid);
+
   const idleHibernateOverride = envOverrides.find((ov) => ov.setting === 'idleHibernateMinutes');
+  const idleHibernateLocked = Boolean(idleHibernateOverride && !idleHibernateOverride.isInvalid);
+  const idleHibernateInvalid = Boolean(idleHibernateOverride?.isInvalid);
 
   const activePreset = POLICY_PRESETS.find((preset) => matchesPreset(settings, preset));
   const isDefaultBalanced = matchesPreset(settings, BALANCED_PRESET);
@@ -114,8 +125,8 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
     notice?: string,
   ): Promise<{ ok: true } | { ok: false; error?: unknown }> => {
     const cleanPatch: Partial<AppSettings> = { ...patch };
-    if (maxRunningOverride) delete cleanPatch.maxRunning;
-    if (idleHibernateOverride) delete cleanPatch.idleHibernateMinutes;
+    if (maxRunningLocked) delete cleanPatch.maxRunning;
+    if (idleHibernateLocked) delete cleanPatch.idleHibernateMinutes;
     if (Object.keys(cleanPatch).length === 0) return { ok: true };
     try {
       const result = await onSave(cleanPatch, notice);
@@ -138,7 +149,8 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
         <div className="flex flex-col gap-0.5">
           <span className="text-sm font-medium">自动内存治理策略</span>
           <span className="text-xs text-muted-foreground">
-            默认选择一档预设即可稳定运行；所有自动回收绝不中断当前查看、Agent 持权或已固定环境。
+            默认选择一档预设即可稳定运行；所有自动回收绝不中断当前查看、Agent 持权、已固定或存在未保存编辑的环境。
+            休眠会{HONEST_HIBERNATE_SUMMARY}
           </span>
         </div>
         <Button
@@ -203,8 +215,13 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
           </span>
           <span className="font-mono text-[11px] text-subtle-foreground">
             软顶 {formatLimitMb(settings.memorySoftLimitMb ?? 6144)} · 并发{' '}
-            {maxRunningOverride ? maxRunningOverride.effectiveValue : (settings.maxRunning ?? 8)} · 闲置{' '}
-            {idleHibernateOverride ? idleHibernateOverride.effectiveValue : (settings.idleHibernateMinutes ?? 10)}m
+            {maxRunningLocked && maxRunningOverride
+              ? formatEnvOverrideShort(maxRunningOverride)
+              : (settings.maxRunning ?? 8)}{' '}
+            · 闲置{' '}
+            {idleHibernateLocked && idleHibernateOverride
+              ? formatEnvOverrideShort(idleHibernateOverride)
+              : `${settings.idleHibernateMinutes ?? 10}m`}
           </span>
         </button>
 
@@ -236,18 +253,27 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
               <div className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-medium">并发运行环境上限</span>
-                  {maxRunningOverride && (
+                  {maxRunningLocked && maxRunningOverride && (
                     <Badge variant="warning" className="font-mono text-[10px]">
                       由 {maxRunningOverride.envVar} 接管（只读）
                     </Badge>
                   )}
+                  {maxRunningInvalid && (
+                    <Badge variant="warning" className="text-[10px]">
+                      环境变量非法（已忽略）
+                    </Badge>
+                  )}
                 </div>
                 <Select
-                  disabled={Boolean(maxRunningOverride)}
-                  value={String(maxRunningOverride ? maxRunningOverride.effectiveValue : (settings.maxRunning ?? 8))}
+                  disabled={maxRunningLocked}
+                  value={String(
+                    maxRunningLocked && maxRunningOverride
+                      ? maxRunningOverride.effectiveValue
+                      : (settings.maxRunning ?? 8),
+                  )}
                   onValueChange={(value) => saveSafe({ maxRunning: Number(value) })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger data-slot="memory-max-running">
                     <SelectValue>
                       {(value) => (String(value) === '0' ? '不限制' : `最多 ${String(value)} 个环境`)}
                     </SelectValue>
@@ -260,34 +286,66 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                     ))}
                   </SelectContent>
                 </Select>
-                <span className="text-[11px] text-muted-foreground">
-                  {maxRunningOverride
-                    ? `当前由环境变量 ${maxRunningOverride.envVar}=${maxRunningOverride.rawValue} 接管，界面修改不会覆盖该项。`
-                    : '同时运行的环境超过上限时按最久未使用顺序回收。'}
-                </span>
+                {maxRunningLocked && maxRunningOverride ? (
+                  <span data-slot="env-override-lock-maxRunning" className="text-[11px] text-muted-foreground">
+                    已由启动环境变量 {maxRunningOverride.envVar}={maxRunningOverride.rawValue} 锁定；已保存的用户值{' '}
+                    {formatSettingValue('maxRunning', settings.maxRunning)} 将在移除该环境变量重启后生效。
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">
+                    同时运行的环境超过上限时按最久未使用顺序回收。
+                  </span>
+                )}
+                {maxRunningInvalid && maxRunningOverride && (
+                  <output
+                    data-slot="env-override-invalid-maxRunning"
+                    className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
+                  >
+                    <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                      非法环境变量 {maxRunningOverride.envVar}={maxRunningOverride.rawValue || '""'} 已被忽略
+                      {maxRunningOverride.invalidReason ? `（${maxRunningOverride.invalidReason}）` : ''}
+                      ；当前仍按用户设置值生效。
+                    </span>
+                  </output>
+                )}
               </div>
 
               <div className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-medium">后台环境闲置休眠</span>
-                  {idleHibernateOverride && (
+                  {idleHibernateLocked && idleHibernateOverride && (
                     <Badge variant="warning" className="font-mono text-[10px]">
                       由 {idleHibernateOverride.envVar} 接管（只读）
                     </Badge>
                   )}
+                  {idleHibernateInvalid && (
+                    <Badge variant="warning" className="text-[10px]">
+                      环境变量非法（已忽略）
+                    </Badge>
+                  )}
                 </div>
                 <Select
-                  disabled={Boolean(idleHibernateOverride)}
-                  value={String(
-                    idleHibernateOverride
-                      ? idleHibernateOverride.effectiveValue
-                      : (settings.idleHibernateMinutes ?? 10),
-                  )}
+                  disabled={idleHibernateLocked}
+                  value={
+                    idleHibernateLocked && idleHibernateOverride
+                      ? idleHibernateOverride.effectiveMs !== undefined &&
+                        idleHibernateOverride.effectiveMs > 0 &&
+                        idleHibernateOverride.effectiveMs % 60_000 !== 0
+                        ? `ms:${idleHibernateOverride.effectiveMs}`
+                        : String(idleHibernateOverride.effectiveValue)
+                      : String(settings.idleHibernateMinutes ?? 10)
+                  }
                   onValueChange={(value) => saveSafe({ idleHibernateMinutes: Number(value) })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger data-slot="memory-idle-hibernate">
                     <SelectValue>
-                      {(value) => (String(value) === '0' ? '关闭自动休眠' : `${String(value)} 分钟`)}
+                      {(value) => {
+                        if (idleHibernateLocked && idleHibernateOverride) {
+                          return formatEnvOverrideEffective(idleHibernateOverride);
+                        }
+                        return String(value) === '0' ? '关闭自动休眠' : `${String(value)} 分钟`;
+                      }}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -298,11 +356,34 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                     ))}
                   </SelectContent>
                 </Select>
-                <span className="text-[11px] text-muted-foreground">
-                  {idleHibernateOverride
-                    ? `当前由环境变量 ${idleHibernateOverride.envVar}=${idleHibernateOverride.rawValue} 接管，界面修改不会覆盖该项。`
-                    : '休眠释放渲染进程并保留 Cookie、代理与标签，再次点击或 CLI 调用时秒级透明唤醒。'}
-                </span>
+                {idleHibernateLocked && idleHibernateOverride ? (
+                  <span
+                    data-slot="env-override-lock-idleHibernateMinutes"
+                    className="text-[11px] text-muted-foreground"
+                  >
+                    已由启动环境变量 {idleHibernateOverride.envVar}={idleHibernateOverride.rawValue} 锁定（当前生效：
+                    {formatEnvOverrideEffective(idleHibernateOverride)}）；已保存的用户值{' '}
+                    {formatSettingValue('idleHibernateMinutes', settings.idleHibernateMinutes)}{' '}
+                    将在移除该环境变量重启后生效。
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">
+                    休眠会释放浏览器内存，{HONEST_HIBERNATE_SUMMARY}
+                  </span>
+                )}
+                {idleHibernateInvalid && idleHibernateOverride && (
+                  <output
+                    data-slot="env-override-invalid-idleHibernateMinutes"
+                    className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
+                  >
+                    <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                      非法环境变量 {idleHibernateOverride.envVar}={idleHibernateOverride.rawValue || '""'} 已被忽略
+                      {idleHibernateOverride.invalidReason ? `（${idleHibernateOverride.invalidReason}）` : ''}
+                      ；当前仍按用户设置值生效。
+                    </span>
+                  </output>
+                )}
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -338,12 +419,16 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
                   <SelectTrigger>
                     <SelectValue>
                       {(value) =>
-                        value === 'stop' ? '直接停止环境' : '优先休眠（推荐：保留登录态与标签，点击透明唤醒）'
+                        value === 'stop'
+                          ? '直接停止环境'
+                          : '优先休眠（推荐：保留登录状态与标签网址，唤醒时页面会重新加载）'
                       }
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="hibernate">优先休眠（推荐：保留登录态与标签，点击透明唤醒）</SelectItem>
+                    <SelectItem value="hibernate">
+                      优先休眠（推荐：保留登录状态与标签网址，唤醒时页面会重新加载）
+                    </SelectItem>
                     <SelectItem value="stop">直接停止环境</SelectItem>
                   </SelectContent>
                 </Select>

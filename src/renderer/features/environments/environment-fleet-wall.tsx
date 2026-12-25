@@ -7,8 +7,10 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Input } from '@/components/ui/input';
 import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { formatLocalTime } from '@/lib/format';
-import { ownerLabel, statusLabel } from '@/lib/labels';
+import { HONEST_HIBERNATE_SUMMARY, ownerLabel, statusLabel } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
+import type { PendingDirtyHibernate } from '@/state/environment-store';
+import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { redactProxyUrl, redactUrl } from '@shared/redact';
 import type {
   Environment,
@@ -19,6 +21,7 @@ import type {
   TabState,
   TargetAbsentReason,
 } from '@shared/types';
+import { DirtyHibernateDialog } from './dirty-hibernate-dialog';
 
 type FleetFilter = 'all' | 'running' | 'agent' | 'inactive';
 
@@ -27,9 +30,13 @@ const REFRESH_INTERVAL_MS = 8_000;
 interface Props {
   environments: Environment[];
   selected?: string;
+  pinnedEnvIds?: readonly string[];
+  onTogglePin?: (id: string, pinned: boolean, name?: string) => void | Promise<boolean | void>;
   onOpenEnvironment: (id: string) => void;
   onStart: (id: string) => void;
-  onHibernate: (id: string) => void;
+  onHibernate: (id: string, options?: { discardUnsaved?: boolean; confirmToken?: string }) => void;
+  /** 由上层统一调用主进程预检获取 `confirmToken` 并托管脏页确认弹窗（避免双弹窗与令牌丢失）。 */
+  delegateDirtyConfirm?: boolean;
   onTakeover: (id: string, options?: { expectedKey?: Partial<PageKey> }) => void;
   onRelease: (id: string) => void;
   onClose: () => void;
@@ -159,6 +166,12 @@ function shouldClearOnFailure(item: EnvironmentThumbnailItem): boolean {
   return Boolean(item.targetAbsentReason) || item.error === 'TARGET_CHANGED';
 }
 
+function countDirtyTabs(env: Environment): number {
+  const tabs = env.spaces.length > 0 ? env.spaces.flatMap((space) => space.tabs) : (env.tabs ?? []);
+  const dirtyCount = tabs.filter((tab) => tab.editDirtiness === 'edited' || tab.editDirtiness === 'unknown').length;
+  return dirtyCount > 0 ? dirtyCount : 1;
+}
+
 /**
  * 实时巡检墙（⌘E）：
  * - 仅复用主进程 `captureThumbnails`（`wc.capturePage(undefined, { stayHidden: true })`）按需抓拍；
@@ -169,20 +182,58 @@ function shouldClearOnFailure(item: EnvironmentThumbnailItem): boolean {
 export function EnvironmentFleetWall({
   environments,
   selected,
+  pinnedEnvIds,
+  onTogglePin,
   onOpenEnvironment,
   onStart,
   onHibernate,
+  delegateDirtyConfirm = false,
   onTakeover,
   onRelease,
   onClose,
 }: Props) {
+  const { settings } = usePluginState();
   const [filter, setFilter] = useState<FleetFilter>('all');
   const [query, setQuery] = useState('');
   const [thumbnails, setThumbnails] = useState<Record<string, EnvironmentThumbnailItem>>({});
   const [refreshing, setRefreshing] = useState(false);
+  const [dirtyTarget, setDirtyTarget] = useState<PendingDirtyHibernate | null>(null);
+  const [dirtyBusy, setDirtyBusy] = useState(false);
   const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
   const requestSeqRef = useRef(0);
+
+  const effectivePinnedSet = useMemo(
+    () => new Set(pinnedEnvIds ?? settings.pinnedEnvIds ?? []),
+    [pinnedEnvIds, settings.pinnedEnvIds],
+  );
+
+  const handleTogglePin = useCallback(
+    (env: Environment, currentlyPinned: boolean) => {
+      if (onTogglePin) {
+        void onTogglePin(env.id, !currentlyPinned, env.name);
+        return;
+      }
+      void pluginActions.setEnvPinned(env.id, !currentlyPinned, env.name);
+    },
+    [onTogglePin],
+  );
+
+  const handleHibernateClick = useCallback(
+    (env: Environment) => {
+      if (!delegateDirtyConfirm && (env.editDirtiness === 'edited' || env.editDirtiness === 'unknown')) {
+        setDirtyTarget({
+          envId: env.id,
+          envName: env.name,
+          dirtyTabCount: countDirtyTabs(env),
+          dirtiness: env.editDirtiness,
+        });
+        return;
+      }
+      onHibernate(env.id);
+    },
+    [delegateDirtyConfirm, onHibernate],
+  );
 
   const runningEnvs = useMemo(() => environments.filter((env) => env.status === 'running'), [environments]);
   const agentActiveCount = useMemo(() => environments.filter(isAgentOperating).length, [environments]);
@@ -680,6 +731,7 @@ export function EnvironmentFleetWall({
               })();
               const thumb = thumbMatchesKey ? rawThumb : undefined;
               const isSelected = env.id === selected;
+              const isPinned = env.isPinned ?? effectivePinnedSet.has(env.id);
               const safeDisplay = formatSafeCardDisplay(cardTarget, running);
               const safeProxy = redactProxyUrl(env.proxy) || '直连';
               const staleCount = thumb?.consecutiveFailures ?? 0;
@@ -740,7 +792,7 @@ export function EnvironmentFleetWall({
                           hasError={Boolean(env.error)}
                           size="md"
                         />
-                        <span className="max-w-full truncate text-xs text-muted-foreground">
+                        <span className="max-w-full text-xs leading-snug text-muted-foreground">
                           {running
                             ? cardTarget.space === 'agent' && cardTarget.absentReason
                               ? absentLabel(cardTarget.absentReason)
@@ -748,7 +800,7 @@ export function EnvironmentFleetWall({
                                 ? '暂未捕获到画面'
                                 : '等待实时画面…'
                             : env.status === 'dormant'
-                              ? '已休眠 · 登录态已保留'
+                              ? '已休眠 · 保留登录状态与标签网址，唤醒时页面会重新加载'
                               : (statusLabel[env.status] ?? env.status)}
                         </span>
                       </div>
@@ -811,6 +863,16 @@ export function EnvironmentFleetWall({
                       >
                         {env.name}
                       </button>
+                      {isPinned && (
+                        <Badge
+                          variant="secondary"
+                          data-slot="fleet-card-pinned"
+                          className="shrink-0 gap-1 text-[length:var(--font-size-micro)]"
+                        >
+                          <Icon name="Lock" className="size-3" />
+                          已固定
+                        </Badge>
+                      )}
                       <span
                         data-slot="fleet-card-proxy"
                         title={safeProxy}
@@ -828,8 +890,8 @@ export function EnvironmentFleetWall({
                       {safeDisplay.text}
                     </p>
 
-                    <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                      <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1">
                         {running ? (
                           <>
                             {showAgentTakeover && (
@@ -884,7 +946,8 @@ export function EnvironmentFleetWall({
                               variant="ghost"
                               data-slot="fleet-hibernate-button"
                               disabled={agentActive}
-                              onClick={() => onHibernate(env.id)}
+                              title={`休眠：${HONEST_HIBERNATE_SUMMARY}`}
+                              onClick={() => handleHibernateClick(env)}
                             >
                               休眠
                             </Button>
@@ -900,6 +963,17 @@ export function EnvironmentFleetWall({
                             {env.status === 'dormant' ? '唤醒' : '启动'}
                           </Button>
                         )}
+                        <Button
+                          size="xs"
+                          variant={isPinned ? 'secondary' : 'ghost'}
+                          data-slot="fleet-pin-button"
+                          aria-pressed={isPinned}
+                          title={isPinned ? '取消固定（允许自动休眠与 LRU 回收）' : '固定环境（免自动休眠与 LRU 回收）'}
+                          onClick={() => handleTogglePin(env, isPinned)}
+                        >
+                          <Icon name="Lock" className="size-3" />
+                          {isPinned ? '已固定' : '固定'}
+                        </Button>
                       </div>
                       <Button size="xs" variant="ghost" onClick={() => void handleOpenCardTarget(env, cardTarget)}>
                         进入
@@ -912,6 +986,32 @@ export function EnvironmentFleetWall({
           </div>
         )}
       </div>
+
+      <DirtyHibernateDialog
+        target={dirtyTarget}
+        busy={dirtyBusy}
+        onCancel={() => setDirtyTarget(null)}
+        onPin={async (target) => {
+          setDirtyBusy(true);
+          try {
+            const ok = onTogglePin
+              ? await onTogglePin(target.envId, true, target.envName)
+              : await pluginActions.setEnvPinned(target.envId, true, target.envName);
+            if (ok !== false) setDirtyTarget(null);
+          } finally {
+            setDirtyBusy(false);
+          }
+        }}
+        onDiscardAndHibernate={(target) => {
+          setDirtyTarget(null);
+          onHibernate(
+            target.envId,
+            target.confirmToken
+              ? { discardUnsaved: true, confirmToken: target.confirmToken }
+              : { discardUnsaved: true },
+          );
+        }}
+      />
     </section>
   );
 }

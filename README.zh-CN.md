@@ -190,7 +190,7 @@
       <br />
       <strong>性能与实时内存治理面板</strong>
       <br />
-      <sub>按 PID 去重实时归因环境页面、插件进程、壳层与 GPU 内存占用，支持单环境固定 / 休眠 / 唤醒、空闲标签释放、缓存清理与自动化内存水位策略。</sub>
+      <sub>按 PID 去重实时归因环境页面、插件进程、壳层与 GPU 内存占用，支持单环境固定 / 休眠 / 唤醒、空闲标签释放、缓存清理与自动化内存水位策略。休眠释放浏览器进程，保留登录 Cookie / 会话存储与标签网址；唤醒时页面会重新加载，未提交的表单内容与页面临时 JS 状态可能丢失；有未提交编辑风险的页面会自动跳过后台休眠，CLI 手动休眠需显式传 <code>--discard-unsaved</code>。</sub>
     </td>
   </tr>
 </table>
@@ -327,7 +327,7 @@ npm run make
 
 | 命令组 | 主要子命令 | 用途 |
 |---|---|---|
-| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | 环境生命周期、代理与 CA 变更、租约控制与排障体检 |
+| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | 环境生命周期、休眠/唤醒（保留登录 Cookie / 会话存储与标签网址，唤醒会重新加载页面并可能丢失未提交内容；后台休眠自动跳过脏页，CLI 手动休眠需显式传 `--discard-unsaved`）、代理与 CA 变更、租约控制与排障体检 |
 | `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | 侧栏环境分组与双空间内标签页管理 |
 | `browser` | `open`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `fill`, `type`, `press`, `select`, `drag`, `drop`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | 隔离世界 CDP 操控、可操作性等待、a11y 结构读取与性能遥测 |
 | `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | 顺序互斥批处理（非原子，失败不回滚；附逐步状态摘要与 Delta Receipt，重试前先 `snapshot`/`read` 核对当前页）；受限 `node:vm` 编排脚本 |

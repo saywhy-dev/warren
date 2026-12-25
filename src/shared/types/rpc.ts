@@ -26,7 +26,15 @@ import type {
   PluginSignal,
   PluginSkillDocument,
 } from './plugin.ts';
-import type { AgentSkillStatus, AppSettings, AppUpdateStatus, SystemDiagnosticsReport } from './settings.ts';
+import type {
+  AgentSkillStatus,
+  AppSettings,
+  AppUpdateStatus,
+  SettingsEnvOverride,
+  SystemDiagnosticsReport,
+} from './settings.ts';
+
+export type { SettingsEnvOverride };
 import type { MemorySnapshot } from './memory.ts';
 import type {
   BrowserShortcut,
@@ -92,17 +100,6 @@ export interface RpcResponse {
 // preload 暴露给渲染层的 IPC 面
 // ---------------------------------------------------------------------------
 
-export interface SettingsEnvOverride {
-  /** 被环境变量接管的 AppSettings 字段名。 */
-  setting: 'maxRunning' | 'idleHibernateMinutes' | 'leaseTtlMs';
-  /** 接管该字段的环境变量名。 */
-  envVar: 'WARREN_MAX_RUNNING' | 'WARREN_IDLE_MS' | 'WARREN_LEASE_TTL_MS';
-  /** 环境变量原始字符串值。 */
-  rawValue: string;
-  /** 实际生效值（与对应 AppSettings 字段单位一致）。 */
-  effectiveValue: number;
-}
-
 export interface PluginUninstallOptions {
   /** 为 true 时一并删除插件数据目录、KV/设置表与插件日志；默认 false 仅卸载代码并撤销密钥与授权。 */
   purgeData?: boolean;
@@ -119,7 +116,10 @@ export interface EnvApi {
   start(id: string): Promise<Environment>;
   stop(id: string): Promise<void>;
   /** 休眠指定运行中环境（释放渲染进程，保留 Cookie / Session 与标签快照）。 */
-  hibernate(id: string): Promise<{ ok: boolean }>;
+  hibernate(
+    id: string,
+    options?: { discardUnsaved?: boolean; confirmToken?: string },
+  ): Promise<{ ok: boolean; blockedReason?: string; dirtyTabCount?: number; confirmToken?: string }>;
   /** 一键休眠所有可回收的后台运行中环境（不碰当前选中、Agent 持权或已 Pin 环境）。 */
   hibernateBackground(): Promise<{ hibernated: string[]; count: number }>;
   /** 从休眠态唤醒指定环境。 */

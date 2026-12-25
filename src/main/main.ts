@@ -18,6 +18,7 @@ import { refreshSkills } from './agent-integration';
 import { APP_PROTOCOL_SCHEME, appShellUrl, registerAppProtocol } from './app-protocol.ts';
 import { BROWSER_MENU_SHORTCUTS, browserShortcut } from './browser-shortcuts';
 import { closeDatabases } from './db';
+import { captureStartupEnvSnapshot } from './domain/effective-settings.ts';
 import { makeEvent } from './domain/environment';
 import { EnvironmentManager } from './environments';
 import { isOpenableExternalUrl } from './external-url';
@@ -438,6 +439,7 @@ app.whenReady().then(async () => {
     getPlugins: () => plugins,
   });
 
+  const startupEnv = captureStartupEnvSnapshot(process.env);
   const initialSettings = store.appSettings();
   // 同步 Electron nativeTheme，确保 macOS 原生右键菜单、对话框与窗口外观始终跟随应用明暗模式
   nativeTheme.themeSource = initialSettings.theme ?? 'dark';
@@ -512,6 +514,7 @@ app.whenReady().then(async () => {
     },
     {
       layers,
+      startupEnv,
       onTargetUrl: (payload) => {
         if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
           window.webContents.send('browser:targetUrl', payload);
@@ -532,7 +535,7 @@ app.whenReady().then(async () => {
       onBusEvent: (event) => plugins?.dispatchEvent(event),
     },
   );
-  manager.applySettings(initialSettings, { respectEnvOverrides: true });
+  manager.applySettings(initialSettings, { respectEnvOverrides: true, force: true });
   manager.setShieldTheme(resolveNativeScheme(initialSettings.theme));
   nativeTheme.on('updated', () => {
     const currentSettings = store.appSettings();
@@ -604,6 +607,7 @@ app.whenReady().then(async () => {
     getMemoryMonitor: () => memoryMonitor,
     getAppUpdate: () => appUpdate,
     store,
+    startupEnv,
     homeDir: paths.home,
     coreDir,
     skillSourceDir,

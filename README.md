@@ -190,7 +190,7 @@ When an agent drives `Agent Space`, Warren's native `shield` layer (`InputShield
       <br />
       <strong>Performance &amp; Real-Time Memory Governance</strong>
       <br />
-      <sub>PID-deduplicated memory attribution across environments, plugins, shell, and GPU processes with one-click hibernate/wake, tab sleep, cache cleanup, and automated pressure policies.</sub>
+      <sub>PID-deduplicated memory attribution across environments, plugins, shell, and GPU processes with one-click hibernate/wake, tab sleep, cache cleanup, and automated pressure policies. Hibernating frees browser processes while preserving login cookies/session storage and tab URLs; waking reloads pages, so unsaved form inputs and temporary JS state may be lost. Pages with unsaved-edit risk are automatically skipped during background hibernate, and manual CLI hibernate requires explicit <code>--discard-unsaved</code>.</sub>
     </td>
   </tr>
 </table>
@@ -327,7 +327,7 @@ npm run make
 
 | Group | Key Subcommands | Purpose |
 |---|---|---|
-| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | Environment lifecycle, proxy/CA updates, leases, diagnostics |
+| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | Environment lifecycle, hibernate/wake (preserves login cookies/session storage and tab URLs; waking reloads pages and may lose unsaved form inputs/temporary JS state; background hibernate skips dirty pages and manual CLI hibernate requires `--discard-unsaved`), proxy/CA updates, leases, diagnostics |
 | `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | Sidebar grouping and per-space tab management |
 | `browser` | `open`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `fill`, `type`, `press`, `select`, `drag`, `drop`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | Isolated-world CDP control, actionability checks, a11y trees, telemetry |
 | `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | Sequential exclusive batch (non-atomic; failures do not roll back—re-read with `snapshot`/`read` before resuming remaining steps) with step summary & Delta Receipts; `node:vm` scripts |

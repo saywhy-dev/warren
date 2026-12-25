@@ -2,12 +2,13 @@ import electron, { type BrowserWindow, type Session, type WebContents, type WebC
 import type { X509Certificate } from 'node:crypto';
 import path from 'node:path';
 import { TabList, closeAgentOnlySet, closeSet } from './domain/tabs.ts';
+import { tabReclaimDecision } from './domain/reclaim-policy.ts';
 import { leafSignedByCa } from './domain/trusted-ca.ts';
 import { browserShortcut } from './browser-shortcuts.ts';
 import type { BrowserController } from './browser/controller.ts';
 import type { BackgroundHostLike } from './ui/background-host.ts';
 import type { WindowLayerManager } from './ui/layer-manager.ts';
-import type { SpaceId, TabRef, TabState, ViewportRect } from '../shared/types.ts';
+import type { EditDirtiness, EnvRunPhase, SpaceId, TabRef, TabState, ViewportRect } from '../shared/types.ts';
 
 const PAGE_PRELOAD_PATH = path.join(
   typeof __dirname === 'string' ? __dirname : import.meta.dirname,
@@ -59,6 +60,25 @@ type CreateWindowOptions = Electron.BrowserWindowConstructorOptions & {
   webPreferences?: Electron.WebPreferences;
 };
 
+/**
+ * 判断子帧 URL 与主框架 URL 是否跨源。
+ * `about:blank` / `about:srcdoc` / `javascript:` 继承宿主同源；opaque origin（`'null'`）或解析失败时保守视为跨源。
+ */
+export function isCrossOriginSubframeUrl(mainUrl: string, frameUrl: string): boolean {
+  if (!frameUrl || frameUrl === 'about:blank' || frameUrl === 'about:srcdoc' || frameUrl.startsWith('javascript:')) {
+    return false;
+  }
+  if (!mainUrl) return true;
+  try {
+    const mainOrigin = new URL(mainUrl).origin;
+    const frameOrigin = new URL(frameUrl).origin;
+    if (frameOrigin === 'null' || mainOrigin === 'null') return true;
+    return mainOrigin !== frameOrigin;
+  } catch {
+    return true;
+  }
+}
+
 interface TabOptions {
   session: Session;
   space: SpaceId;
@@ -72,6 +92,8 @@ interface TabOptions {
   url?: string;
   /** 初始主框架文档代际版本（默认 1；从休眠重建时延续单调递增）。 */
   documentVersion?: number;
+  /** 初始编辑代际序号（默认 0；从休眠重建时延续单调递增）。 */
+  editSeq?: number;
 }
 
 /**
@@ -87,6 +109,8 @@ export class Tab {
   #createdAt = new Date().toISOString();
   #error?: string;
   #documentVersion: number;
+  #editDirtiness: EditDirtiness = 'clean';
+  #editSeq: number;
 
   constructor(id: string, options: TabOptions) {
     this.id = id;
@@ -94,6 +118,7 @@ export class Tab {
     this.shortRef = options.shortRef;
     this.openedBy = options.openedBy;
     this.#documentVersion = options.documentVersion ?? 1;
+    this.#editSeq = options.editSeq ?? 0;
     // 传了 guest 就必须复用；自己新建会阻塞 opener 的同步 window.open
     // （见 docs/TAB-MODULE-PLAN.md §10 坑 2/3）
     const WebContentsViewCtor = electron.WebContentsView;
@@ -149,6 +174,33 @@ export class Tab {
     return this.#documentVersion;
   }
 
+  get editDirtiness(): EditDirtiness {
+    return this.#editDirtiness;
+  }
+
+  get editSeq(): number {
+    return this.#editSeq;
+  }
+
+  /** 标记当前文档存在未提交编辑（零载荷单向跃迁并递增编辑代际序号）。 */
+  markEdited(): void {
+    this.#editDirtiness = 'edited';
+    this.#editSeq += 1;
+  }
+
+  /** 若当前为 clean 且无法确认无编辑（如探针异常或跨源子帧），升为 unknown 保守保护并递增编辑代际序号。 */
+  markEditUnknown(): void {
+    if (this.#editDirtiness === 'clean') {
+      this.#editDirtiness = 'unknown';
+      this.#editSeq += 1;
+    }
+  }
+
+  /** 主框架完成新文档导航时重置为 clean（保持 editSeq 单调递增，避免代际撞车）。 */
+  resetEditDirtiness(): void {
+    this.#editDirtiness = 'clean';
+  }
+
   /** 推进当前标签主框架文档代际版本（严格单调递增）。 */
   bumpDocumentVersion(): number {
     this.#documentVersion += 1;
@@ -170,6 +222,7 @@ export class Tab {
       muted: live?.isAudioMuted() ?? false,
       error: this.#error,
       documentVersion: this.#documentVersion,
+      editDirtiness: this.#editDirtiness,
       createdAt: this.#createdAt,
     };
   }
@@ -291,6 +344,8 @@ export class TabManager {
   #tabLastActive = new Map<string, number>();
   /** 每个标签的主框架文档代际版本（跨休眠/重建保持严格单调递增）。 */
   #documentVersions = new Map<string, number>();
+  /** 每个标签的单调编辑代际序号（跨休眠/重建保持严格单调递增，供 confirmToken 校验）。 */
+  #editSeqs = new Map<string, number>();
   /** 全局设置是否允许后台标签降频。 */
   #throttlingAllowed = true;
   /** 当前环境是否被 Agent 持有活跃租约（持权期禁止降频，保障后台脚本定时器稳定）。 */
@@ -451,6 +506,7 @@ export class TabManager {
       muted: false,
       sleeping: true,
       documentVersion: 1,
+      editDirtiness: 'clean',
       createdAt: new Date().toISOString(),
     };
     this.#documentVersions.set(id, 1);
@@ -478,6 +534,7 @@ export class TabManager {
       trustedCa: this.#options.trustedCa,
       url: state.url,
       documentVersion: nextVersion,
+      editSeq: this.#editSeqs.get(id) ?? 0,
     });
     this.#tabs.set(id, tab);
     this.#wire(tab);
@@ -492,9 +549,64 @@ export class TabManager {
     return tab;
   }
 
+  /** 返回指定标签的单调活跃时间戳；缺失则返回 null（不以纪元 0 替代）。 */
+  tabLastActiveMonoMs(id: string): number | null {
+    const value = this.#tabLastActive.get(id);
+    return value !== undefined && Number.isFinite(value) ? value : null;
+  }
+
+  /** 读取标签内存编辑脏状态（零内容采集）。 */
+  editDirtinessOf(id: string): EditDirtiness {
+    return this.#tabs.get(id)?.editDirtiness ?? this.#list.get(id)?.editDirtiness ?? 'clean';
+  }
+
+  /** 读取标签单调编辑代际序号（零内容采集）。 */
+  editSeqOf(id: string): number {
+    return this.#tabs.get(id)?.editSeq ?? this.#editSeqs.get(id) ?? 0;
+  }
+
+  /** 标记指定标签存在未提交编辑并递增单调 editSeq。 */
+  markEdited(tabId: string): boolean {
+    const tab = this.#tabs.get(tabId);
+    if (!tab) return false;
+    const changed = tab.editDirtiness !== 'edited';
+    tab.markEdited();
+    this.#editSeqs.set(tabId, tab.editSeq);
+    if (changed) {
+      this.#list.update(tabId, { editDirtiness: 'edited' });
+      this.#notify();
+    }
+    return true;
+  }
+
+  /** 将指定标签编辑状态保守标记为 unknown（仅从 clean 升级）。 */
+  markEditUnknown(tabId: string): boolean {
+    const tab = this.#tabs.get(tabId);
+    if (!tab) return false;
+    const changed = tab.editDirtiness === 'clean';
+    tab.markEditUnknown();
+    this.#editSeqs.set(tabId, tab.editSeq);
+    if (changed) {
+      this.#list.update(tabId, { editDirtiness: tab.editDirtiness });
+      this.#notify();
+    }
+    return true;
+  }
+
+  /** 按 WebContents id 反查受管标签并标记编辑脏状态（零载荷 IPC 入口）。 */
+  markEditedByWebContentsId(wcId: number): boolean {
+    for (const tab of this.#tabs.values()) {
+      const wc = tab.webContents;
+      if (wc && !wc.isDestroyed() && wc.id === wcId) {
+        return this.markEdited(tab.id);
+      }
+    }
+    return false;
+  }
+
   /**
    * 休眠指定标签：销毁其 WebContentsView 与渲染进程，在标签条保留 URL / 标题 / 图标。
-   * 正在加载、发声或打开 DevTools 的标签受保护不可休眠；
+   * 正在加载、发声、含未保存/未知编辑或打开 DevTools 的标签受保护不可休眠；
    * 正在屏幕显示的激活标签也绝不休眠（仅当 Space 完全隐藏且显式传入 `allowActive: true` 时可休眠其激活标签）。
    */
   sleep(ref: TabRef, options: { allowActive?: boolean } = {}): boolean {
@@ -507,7 +619,8 @@ export class TabManager {
     const tab = this.#tabs.get(id);
     if (!tab) return false;
     const state = tab.state;
-    if (state.audible || state.loading) return false;
+    const editDirtiness = tab.editDirtiness ?? this.#list.get(id)?.editDirtiness ?? 'clean';
+    if (state.audible || state.loading || editDirtiness === 'edited' || editDirtiness === 'unknown') return false;
     const wc = tab.webContents;
     if (wc && !wc.isDestroyed() && wc.isDevToolsOpened()) return false;
 
@@ -521,6 +634,7 @@ export class TabManager {
       muted: state.muted,
       error: undefined,
       sleeping: true,
+      editDirtiness: 'clean',
     });
 
     // 先从 #tabs 摘除再 destroy：防止 wc.on('destroyed') 误把休眠占位标签整条删掉
@@ -534,28 +648,102 @@ export class TabManager {
     return true;
   }
 
-  /** 休眠超过指定闲置时长的后台标签，返回本次成功休眠个数。 */
-  sleepIdle(idleMs: number, now = this.#now(), options: { includeActiveIfHidden?: boolean } = {}): number {
+  /** 休眠超过指定闲置时长的后台标签（统一经 `tabReclaimDecision` 判定并在销毁前复核）。 */
+  sleepIdle(
+    idleMs: number,
+    now = this.#now(),
+    options: {
+      includeActiveIfHidden?: boolean;
+      envPhase?: EnvRunPhase;
+      isEnvSelected?: boolean;
+      isEnvPinned?: boolean;
+      hasActiveLease?: boolean;
+      hasManagedSession?: boolean;
+      inFlightCommands?: number;
+      hasActiveNetSession?: boolean;
+    } = {},
+  ): number {
     if (idleMs <= 0) return 0;
     const allowActive = Boolean(options.includeActiveIfHidden) && !this.#visible && this.#attached === undefined;
     let slept = 0;
     for (const id of [...this.#tabs.keys()]) {
-      if (id === this.#list.activeId && !allowActive) continue;
-      const last = this.#tabLastActive.get(id) ?? 0;
-      if (now - last >= idleMs && this.sleep(id, { allowActive })) {
+      const tab = this.#tabs.get(id);
+      if (!tab) continue;
+      const isActive = id === this.#list.activeId;
+      if (isActive && !allowActive) continue;
+      const state = tab.state;
+      const decision = tabReclaimDecision(
+        {
+          envId: this.#options.envId,
+          tabId: id,
+          envPhase: options.envPhase ?? 'ready',
+          isEnvSelected: options.isEnvSelected ?? false,
+          isEnvPinned: options.isEnvPinned ?? false,
+          isActiveTab: isActive && !allowActive,
+          isVisibleInUi: isActive && (this.#visible || this.#attached !== undefined),
+          hasActiveLease: options.hasActiveLease ?? this.#leaseActive,
+          hasManagedSession: options.hasManagedSession ?? false,
+          inFlightCommands: options.inFlightCommands ?? 0,
+          isAudible: state.audible,
+          isLoading: state.loading,
+          hasActiveNetSession: options.hasActiveNetSession ?? false,
+          editDirtiness: tab.editDirtiness,
+          lastActiveMonoMs: this.tabLastActiveMonoMs(id),
+          idleThresholdMs: idleMs,
+        },
+        now,
+      );
+      if (decision.allowed && this.sleep(id, { allowActive })) {
         slept += 1;
       }
     }
     return slept;
   }
 
-  /** 立即休眠当前 Space 内全部可安全释放的非激活标签（隐藏 Space 在允许时连同其激活标签一并休眠）。 */
-  sleepAllInactive(options: { includeActiveIfHidden?: boolean } = {}): number {
+  /** 立即休眠当前 Space 内全部可安全释放的非激活标签（统一经 `tabReclaimDecision` 判定）。 */
+  sleepAllInactive(
+    options: {
+      includeActiveIfHidden?: boolean;
+      envPhase?: EnvRunPhase;
+      isEnvSelected?: boolean;
+      isEnvPinned?: boolean;
+      hasActiveLease?: boolean;
+      hasManagedSession?: boolean;
+      inFlightCommands?: number;
+      hasActiveNetSession?: boolean;
+    } = {},
+  ): number {
     const allowActive = Boolean(options.includeActiveIfHidden) && !this.#visible && this.#attached === undefined;
+    const now = this.#now();
     let slept = 0;
     for (const id of [...this.#tabs.keys()]) {
-      if (id === this.#list.activeId && !allowActive) continue;
-      if (this.sleep(id, { allowActive })) slept += 1;
+      const tab = this.#tabs.get(id);
+      if (!tab) continue;
+      const isActive = id === this.#list.activeId;
+      if (isActive && !allowActive) continue;
+      const state = tab.state;
+      const decision = tabReclaimDecision(
+        {
+          envId: this.#options.envId,
+          tabId: id,
+          envPhase: options.envPhase ?? 'ready',
+          isEnvSelected: options.isEnvSelected ?? false,
+          isEnvPinned: options.isEnvPinned ?? false,
+          isActiveTab: isActive && !allowActive,
+          isVisibleInUi: isActive && (this.#visible || this.#attached !== undefined),
+          hasActiveLease: options.hasActiveLease ?? this.#leaseActive,
+          hasManagedSession: options.hasManagedSession ?? false,
+          inFlightCommands: options.inFlightCommands ?? 0,
+          isAudible: state.audible,
+          isLoading: state.loading,
+          hasActiveNetSession: options.hasActiveNetSession ?? false,
+          editDirtiness: tab.editDirtiness,
+          lastActiveMonoMs: this.tabLastActiveMonoMs(id),
+          idleThresholdMs: 0,
+        },
+        now,
+      );
+      if (decision.allowed && this.sleep(id, { allowActive })) slept += 1;
     }
     return slept;
   }
@@ -887,6 +1075,7 @@ export class TabManager {
     for (const item of [...this.#list.list]) this.#remove(item.id, true, { silent: true });
     this.#tabLastActive.clear();
     this.#documentVersions.clear();
+    this.#editSeqs.clear();
     this.#favicons.clear();
   }
 
@@ -936,11 +1125,12 @@ export class TabManager {
     });
     wc.on('did-navigate', (_event, url) => {
       const documentVersion = this.#bumpDocumentVersion(id, tab);
+      tab.resetEditDirtiness();
       this.#options.onEvent('browser.navigated', `标签 ${this.#list.indexOf(id) + 1} → ${url}`);
       this.#options.onUrlVisited?.(url);
       this.#options.onOriginZoomNeeded?.(tab, url);
       // 换了页面，上一个页面的图标就不是这个标签的了（和 Chrome 一致）
-      sync({ url, favicon: undefined, documentVersion });
+      sync({ url, favicon: undefined, documentVersion, editDirtiness: 'clean' });
     });
     wc.on('context-menu', (_event, params) => {
       this.#options.onContextMenu?.(tab, params);
@@ -956,6 +1146,14 @@ export class TabManager {
       const documentVersion = this.#bumpDocumentVersion(id, tab);
       this.#options.onUrlVisited?.(url);
       sync({ url, documentVersion });
+    });
+    // 跨源子帧挂载或导航时主框架同源探针无法覆盖其编辑状态，保守标记 unknown（若已 edited 则保持 edited）
+    wc.on('did-frame-navigate', (_event, url, _httpResponseCode, _httpStatusText, isMainFrame) => {
+      if (isMainFrame) return;
+      const mainUrl = wc.isDestroyed() ? '' : wc.getURL();
+      if (isCrossOriginSubframeUrl(mainUrl, url)) {
+        this.markEditUnknown(id);
+      }
     });
     wc.on('page-favicon-updated', (_event, favicons) => {
       const url = favicons[0];
@@ -1078,6 +1276,7 @@ export class TabManager {
     this.#tabs.delete(id);
     this.#tabLastActive.delete(id);
     this.#documentVersions.delete(id);
+    this.#editSeqs.delete(id);
     this.#controllers.get(id)?.detach();
     this.#controllers.delete(id);
     if (tab) this.#options.onTabDestroyed(id);

@@ -167,7 +167,8 @@ export interface ViewCoordinatorDeps {
     | 'onSpaceEmpty'
     | 'maxRunning'
     | 'isTabThrottlingEnabled'
-  >;
+  > &
+    Partial<Pick<EnvLifecycle, 'monoNow'>>;
   getLeases: () => Pick<
     LeaseCoordinator,
     | 'syncShield'
@@ -431,6 +432,7 @@ export class EnvViewCoordinator {
       session: ses,
       trustedCa,
       throttleBackgroundTabs: this.#deps.getLifecycle().isTabThrottlingEnabled?.() ?? true,
+      now: () => this.#deps.getLifecycle().monoNow?.() ?? performance.now(),
       onChanged: () => {
         this.#deps.onChange();
         this.#deps.getLifecycle().rememberTabs(id);
@@ -513,6 +515,9 @@ export class EnvViewCoordinator {
           },
           onVisualAction: (action: Parameters<LeaseCoordinator['showVisualAction']>[1]) => {
             if (space === 'agent') this.#deps.getLeases().showVisualAction(id, action);
+          },
+          onEditDirty: () => {
+            this.#deps.getLifecycle().spaceManager(id, space)?.markEdited(tabId);
           },
         };
         let controller: BrowserController;

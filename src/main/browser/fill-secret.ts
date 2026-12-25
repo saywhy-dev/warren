@@ -124,5 +124,15 @@ export async function fillSecretInto(
     controller.assertNoDialog?.();
     assertSecretDomain(context, pinnedOptions);
     await controller.fill(resolvedTarget, value, { isSecret: true });
+    if (
+      typeof (manager as { markTabEdited?: (id: string, space: SpaceId, ref?: TabRef) => boolean }).markTabEdited ===
+      'function'
+    ) {
+      (manager as { markTabEdited: (id: string, space: SpaceId, ref?: TabRef) => boolean }).markTabEdited(
+        environmentId,
+        space,
+        tab,
+      );
+    }
   });
 }

@@ -17,7 +17,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { formatUiError } from '@/lib/labels';
+import { formatEnvOverrideEffective, formatSettingValue, formatUiError } from '@/lib/labels';
 import { applyThemePreference, useResolvedTheme, type ApplyThemeOptions } from '@/lib/theme';
 import { cn, copyText } from '@/lib/utils';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
@@ -48,23 +48,10 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; hint: string
   { value: 'system', label: '跟随系统', hint: '随系统深浅外观自动切换' },
 ];
 
-const ENV_OVERRIDE_META: Record<
-  SettingsEnvOverride['setting'],
-  { label: string; formatEffective: (value: number) => string }
-> = {
-  maxRunning: {
-    label: '并发运行环境上限',
-    formatEffective: (value) => (value === 0 ? '不限制' : `${value} 个环境`),
-  },
-  idleHibernateMinutes: {
-    label: '后台环境闲置休眠',
-    formatEffective: (value) => (value === 0 ? '关闭自动休眠' : `${value} 分钟`),
-  },
-  leaseTtlMs: {
-    label: 'Agent Lease 默认租约时长',
-    formatEffective: (value) =>
-      value >= 60_000 ? `${Math.round(value / 60_000)} 分钟` : `${Math.round(value / 1000)} 秒`,
-  },
+const ENV_OVERRIDE_LABEL: Record<SettingsEnvOverride['setting'], string> = {
+  maxRunning: '并发运行环境上限',
+  idleHibernateMinutes: '后台环境闲置休眠',
+  leaseTtlMs: 'Agent Lease 默认租约时长',
 };
 
 const COLOR_DEBOUNCE_MS = 300;
@@ -675,27 +662,46 @@ export function GeneralPanel() {
           title={
             <span className="inline-flex items-center gap-2">
               <span>环境变量接管项</span>
-              <Badge variant="warning">只读 · 启动参数优先生效</Badge>
+              <Badge variant="warning">
+                {envOverrides.some((ov) => !ov.isInvalid) ? '只读 · 启动参数优先生效' : '存在非法环境变量（已忽略）'}
+              </Badge>
             </span>
           }
-          description="以下设置正由进程启动环境变量（WARREN_*）接管，运行时优先生效且不会被界面保存覆盖。"
+          description={
+            envOverrides.some((ov) => !ov.isInvalid)
+              ? '有效启动环境变量（WARREN_*）会锁定对应设置项并优先生效；非法变量将被忽略并保留用户设置值。'
+              : '以下启动环境变量格式非法，已被忽略；当前仍按已保存的用户设置值生效。'
+          }
         >
           <ItemGroup data-slot="settings-env-overrides">
             {envOverrides.map((ov) => {
-              const meta = ENV_OVERRIDE_META[ov.setting];
+              const label = ENV_OVERRIDE_LABEL[ov.setting];
+              const storedText = formatSettingValue(ov.setting, settings[ov.setting]);
+              const effectiveText = formatEnvOverrideEffective(ov);
+              const rawDisplay = ov.rawValue || '""';
               return (
-                <Item key={ov.setting} size="compact">
+                <Item key={ov.setting} size="compact" data-invalid={ov.isInvalid ? 'true' : undefined}>
                   <ItemContent>
                     <ItemTitle>
-                      <span>{meta.label}</span>
+                      <span>{label}</span>
                       <Badge variant="outline" className="font-mono text-[10px]">
-                        {ov.envVar}={ov.rawValue}
+                        {ov.envVar}={rawDisplay}
                       </Badge>
                     </ItemTitle>
-                    <ItemDescription>当前生效值：{meta.formatEffective(ov.effectiveValue)}（只读）</ItemDescription>
+                    {ov.isInvalid ? (
+                      <ItemDescription className="text-warning-text">
+                        非法环境变量已被忽略{ov.invalidReason ? `：${ov.invalidReason}` : ''}
+                        ；当前仍按已保存的用户值 {storedText} 生效。
+                      </ItemDescription>
+                    ) : (
+                      <ItemDescription>
+                        当前生效值：{effectiveText}（已由启动环境变量 {ov.envVar}={rawDisplay} 锁定；已保存的用户值{' '}
+                        {storedText} 将在移除该环境变量重启后生效）
+                      </ItemDescription>
+                    )}
                   </ItemContent>
                   <ItemActions>
-                    <Badge variant="secondary">已接管</Badge>
+                    <Badge variant={ov.isInvalid ? 'warning' : 'secondary'}>{ov.isInvalid ? '已忽略' : '已接管'}</Badge>
                   </ItemActions>
                 </Item>
               );

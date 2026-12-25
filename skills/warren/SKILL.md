@@ -61,7 +61,7 @@ warren exec --capabilities --detailed
   - 环境异常跑 `warren env doctor <env>`；页面报错看 `warren browser console <env>` 与 `warren browser network <env>`；页面性能/无障碍/React 树/仿真/导出可直接用 `warren browser vitals|a11y|react|set|webmcp|pdf <env>`，留证与对比用 `warren evidence capture <env>`、`warren browser diff <env>` 与 `warren shot diff`。
   - 轻量级单条请求 Mock/拦截/延迟/改头与 HAR 录放直接用内置 `warren net`（`rule add/remove`、`hits`、`body`、`passthrough`、`record`、`replay`）；需要完整 HTTPS 抓包分析、多规则组与改参重放时再用 Whistle 插件。
   - 常规操作期间会自动关联录制只读 GET 接口，可用 `warren flow steps <env>` 查看 `s3r1` 引用并用 `warren flow save <name> --env=<env> --output=s3r1 --param=q=shoes` 零模板固化复跑，跨回合站点坑用 `notes` 沉淀。
-- **性能休眠与内存治理**：多环境长期运行可按需用 `warren system memory` 查按 PID 去重后的内存归因、`warren env hibernate <env>`（或 `--idle` 一键休眠空闲环境）与 `warren env wake <env>` 省内存、`warren env clear-cache [env]` 仅清 HTTP 磁盘缓存（保留登录态）、`warren system reclaim` 回收隐藏浮层进程。
+- **性能休眠与内存治理**：多环境长期运行可按需用 `warren system memory` 查按 PID 去重后的内存归因、`warren env hibernate <env>`（或 `--idle` 一键休眠空闲环境）与 `warren env wake <env>` 省内存、`warren env clear-cache [env]` 仅清 HTTP 磁盘缓存（保留登录态）、`warren system reclaim` 回收隐藏浮层进程。休眠释放浏览器进程，保留登录 Cookie / 会话存储与标签网址；唤醒时页面会重新加载，未提交的表单内容与页面临时 JS 状态可能丢失；有未提交编辑风险的页面会自动跳过后台休眠，CLI 手动休眠含未保存编辑的环境默认拒绝（`ENV_HAS_UNSAVED_EDITS`），需显式传 `--discard-unsaved` 确认放弃。
 
 ## exec 里有什么
 
@@ -95,6 +95,7 @@ warren browser detect-login <env>
 | `SPACE_FORBIDDEN` | Agent 请求或越权操作 `Person Space` | 去掉 `space: "person"`，仅操作 Agent Space |
 | `PATH_DENIED` | 路径越界（系统/数据目录），或凭据域名不在已配置的白名单 | 传安全绝对路径；核对站点域，或用账号插件 `update` 补齐允许域名 |
 | `ENV_NOT_VISIBLE` | 主窗切到设置/插件全屏页或开着浮层让出了视图 | 关闭浮层或切回环境页（非后台运行问题） |
+| `ENV_HAS_UNSAVED_EDITS` | 休眠目标环境含未提交编辑或编辑状态未知 | 确认可放弃未提交表单内容与页面临时 JS 状态后再显式传 `--discard-unsaved`，或先完成提交/保存 |
 | `TAB_GONE` | 固定或显式指定的标签已关闭（禁止静默切页） | 运行 `warren tab list <env>` 选择新标签或取消 `--tab` |
 | `DIALOG_OPEN` | 页面存在未处理的原生弹窗（`alert`/`confirm`；Electron 原生不支持 `window.prompt`） | 先 `browser dialog <env> accept` 或 `dismiss` |
 | `FLOW_AUTH_EXPIRED` / `FLOW_UNKNOWN_FIELD` | Flow 鉴权过期或过滤字段不存在 | 重新登录目标站点，或按报错列出的可用字段修正 `--where` |

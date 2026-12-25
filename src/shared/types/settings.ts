@@ -63,6 +63,63 @@ export interface AppSettings {
   updateInterval?: UpdateInterval;
 }
 
+/** 被环境变量接管的设置项元信息（只读展示，支持非法覆盖回退告警与毫秒精度）。 */
+export interface SettingsEnvOverride {
+  /** 被环境变量接管的 AppSettings 字段名。 */
+  setting: 'maxRunning' | 'idleHibernateMinutes' | 'leaseTtlMs';
+  /** 接管该字段的环境变量名。 */
+  envVar: 'WARREN_MAX_RUNNING' | 'WARREN_IDLE_MS' | 'WARREN_LEASE_TTL_MS';
+  /** 环境变量原始字符串值。 */
+  rawValue: string;
+  /** 实际生效值（与对应 AppSettings 字段单位一致）。 */
+  effectiveValue: number;
+  /** 环境变量值非法而回退至存储/默认值时为 true。 */
+  isInvalid?: boolean;
+  /** 环境变量值非法时的中文原因说明。 */
+  invalidReason?: string;
+  /** 毫秒精度生效值（供 UI 展示如 `WARREN_IDLE_MS=45000`）。 */
+  effectiveMs?: number;
+}
+
+/** 单项配置的来源层级：默认 / SQLite 已存 / 启动环境变量覆盖。 */
+export type SettingSource = 'default' | 'stored' | 'env-override';
+
+export type EffectiveSettingEnvVar = SettingsEnvOverride['envVar'];
+
+export interface EffectiveSettingEntry<T> {
+  readonly storedValue: T;
+  readonly effectiveValue: T;
+  readonly source: SettingSource;
+  readonly envVarName?: EffectiveSettingEnvVar;
+  readonly rawEnvValue?: string;
+  /** 若环境变量格式非法，说明回退至存储值的原因，不静默篡改用户存储值。 */
+  readonly invalidReason?: string;
+  readonly isInvalid?: boolean;
+  /** 毫秒级运行时精度（如 `WARREN_IDLE_MS=45000`）。 */
+  readonly effectiveMs?: number;
+}
+
+export interface EffectiveSettingsEntries {
+  readonly maxRunning: EffectiveSettingEntry<number>;
+  readonly idleHibernateMinutes: EffectiveSettingEntry<number>;
+  readonly idleMs: EffectiveSettingEntry<number>;
+  readonly leaseTtlMs: EffectiveSettingEntry<number>;
+}
+
+/** 存储值、生效值与启动环境变量覆盖明细的单一解析快照。 */
+export interface ResolvedEffectiveSettings {
+  readonly stored: AppSettings;
+  readonly effective: AppSettings;
+  /** 运行时毫秒级闲置休眠阈值（0 = 关闭；保留非整分钟毫秒精度，如 45_000）。 */
+  readonly effectiveIdleMs: number;
+  /** 运行时并发运行环境上限（0 = 不限制；允许环境变量传入 > 32 的正整数）。 */
+  readonly effectiveMaxRunning: number;
+  /** 运行时默认租约时长（毫秒，区间 [30_000, 600_000]）。 */
+  readonly effectiveLeaseTtlMs: number;
+  readonly entries: EffectiveSettingsEntries;
+  readonly overrides: SettingsEnvOverride[];
+}
+
 export interface SystemDiagnosticCheck {
   id: string;
   label: string;

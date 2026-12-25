@@ -78,6 +78,8 @@ export interface PageContext {
   consumeHealedRefs?: () => RefHealNotice[];
   /** 可选：上报 AI 动作在主 frame 视口内的坐标与控件框，供透明遮罩渲染轨迹动画（绝不携带输入明文）。 */
   onVisualAction?: (action: VisualActionEvent) => void;
+  /** 可选：自动化表单写入成功后标记目标标签存在未提交编辑（零载荷）。 */
+  onEditDirty?: () => void;
 }
 
 export interface AxFrame {

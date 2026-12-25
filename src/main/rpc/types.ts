@@ -1,7 +1,7 @@
 /**
  * RPC 协议注册表共享类型与入参上下文。
  */
-import type { TabRef, SpaceId } from '../../shared/types.ts';
+import type { RpcErrorDetails, SpaceId, TabRef } from '../../shared/types.ts';
 import type { BrowserController } from '../browser/controller.ts';
 import type { EnvironmentManager } from '../environments.ts';
 import type { MemoryMonitor } from '../memory-monitor.ts';
@@ -10,9 +10,11 @@ import type { Store } from '../store.ts';
 
 export class RpcError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  details?: RpcErrorDetails;
+  constructor(code: string, message: string, details?: RpcErrorDetails) {
     super(message);
     this.code = code;
+    if (details) this.details = details;
   }
 }
 

@@ -71,6 +71,21 @@ const surfaceSubscribers = new Set<SurfaceRequestHandlers>();
 let pendingPopoverRequest: PluginPopoverRequest | undefined;
 let pendingInspectorRequest: PluginInspectorRequest | undefined;
 
+export function resetNavigationStoreForTests(): void {
+  pendingPopoverRequest = undefined;
+  pendingInspectorRequest = undefined;
+  state = {
+    route: 'environments',
+    settingsSection: 'general',
+    settingsQuery: '',
+    requestedPage: undefined,
+    inspectorOpen: false,
+    inspectorTab: readInitialInspectorTab(),
+    inspectorDock: readInitialInspectorDock(),
+  };
+  emit();
+}
+
 function emit(): void {
   for (const listener of listeners) listener();
 }

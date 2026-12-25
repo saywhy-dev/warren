@@ -104,6 +104,8 @@ interface Props {
   onTabReopen: (id: string, space: SpaceId) => void;
   onTakeover?: (id: string, options?: { expectedKey?: Partial<PageKey> }) => void;
   onRelease?: (id: string) => void;
+  isPinned?: boolean;
+  onTogglePin?: (id: string, pinned: boolean, name?: string) => void;
   nav?: NavigationState | null;
   onNavigate: (action: NavigationAction) => void;
   pluginTabs?: PluginInspectorTab[];
@@ -196,6 +198,8 @@ export function EnvironmentStage({
   onTabReopen,
   onTakeover,
   onRelease,
+  isPinned,
+  onTogglePin,
   nav,
   onNavigate,
   pluginTabs = [],
@@ -1215,10 +1219,12 @@ export function EnvironmentStage({
                   running={Boolean(running)}
                   locked={locked}
                   activeSpaceId={activeSpaceId}
+                  isPinned={isPinned}
                   loadError={effectiveLoadError}
                   onRetryLoad={handleRetryLoad}
                   onStart={onStart}
                   onTabCreate={onTabCreate}
+                  onTogglePin={onTogglePin}
                 />
               )}
               {simLayout?.emulated && (
