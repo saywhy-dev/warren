@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,18 +7,40 @@ const DEFAULT_WATCHDOG_MS = 90_000;
 const MAX_SUBMIT_BODY_BYTES = 64 * 1024;
 const MAX_DELAY_MS = 15_000;
 
-function canonicalizePath(targetPath) {
+function tryLstat(targetPath) {
+  try {
+    return lstatSync(targetPath);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
+    throw err;
+  }
+}
+
+function canonicalizePath(targetPath, seen = new Set()) {
   const resolved = path.resolve(targetPath);
   const missingSegments = [];
   let cursor = resolved;
-  while (!existsSync(cursor)) {
+  while (true) {
+    const stat = tryLstat(cursor);
+    if (stat) {
+      if (stat.isSymbolicLink() && !existsSync(cursor)) {
+        if (seen.has(cursor)) {
+          throw new Error(`检测到循环符号链接：${cursor}`);
+        }
+        seen.add(cursor);
+        const linkTarget = path.resolve(path.dirname(cursor), readlinkSync(cursor));
+        return canonicalizePath(path.join(linkTarget, ...missingSegments), seen);
+      }
+      if (existsSync(cursor)) {
+        return path.join(realpathSync(cursor), ...missingSegments);
+      }
+    }
     const parent = path.dirname(cursor);
     if (parent === cursor) break;
     missingSegments.unshift(path.basename(cursor));
     cursor = parent;
   }
-  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
-  return path.join(realBase, ...missingSegments);
+  return path.join(cursor, ...missingSegments);
 }
 
 function isSameOrInside(candidate, base) {
