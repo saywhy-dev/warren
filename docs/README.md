@@ -5,12 +5,13 @@
 ## 接手 / 想知道「现在到哪了」
 
 1. **`HANDOFF.md`** —— 会话交接：决策、当前状态、踩过的坑、接手起点。**先读这份。**
-2. **`CODE-ARCHITECTURE-QUALITY-PLAN-2026-11-27.md`** —— **全仓库零 Shim 代码质量与架构质量改造记录**（Wave 0–4 已落地验收）：P0 安全边界与竞争态止血、全仓死代码/SHIM 清理、3 个 SCC 解环与单源契约、大模块垂直拆分、`tsc -p tsconfig.check.json` / `npm run check` 与配套文档对齐。
-3. **`WARREN-2.0-ARCHITECTURE-PLAN.md`** —— **Warren 2.0 全面重构架构总蓝图**（2026-11-26，已落地）：叠层根治、停靠式 DevTools、核心解耦与插件 2.0、UI/设置中心重构、Agent CLI v2。
-4. **`SHELL-LAYOUT-INTERACTION-PLAN-2026-11-26.md`** / **`SHELL-VISUAL-INTERACTION-REFINEMENT-PLAN-2026-11-26.md`** —— **外壳布局、微立体视觉与 AI 操作蒙层改造计划**（2026-11-26，已落地验收）。
-5. **`PLUGIN-ECOSYSTEM-2.0-PLAN.md`** —— **插件生态 2.0：业务插件深度重构与插件 Skill 自动注入计划**（2026-11-26，已落地验收）。
-6. `REMAINING-PLAN-2026-10-16.md` —— 剩余工作施工计划 + 逐项实测记录（批次 A–G，都已落地）。
-7. `FULL-REGRESSION-2026-10-15.md` —— 全量回归指南；当前日常 UI 回归已迁入无头 `tests/ui/`（Vitest + happy-dom），全量真机回归按 `scripts/regress/run-all.sh --allow-full` 显式触发。
+2. **`WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md`** —— **60 → 90+ 可信协作与交付系统重构总计划**（2026-12-25，**待实施总纲**）：完整覆盖全项目深度评审 25 项发现（10 P1 + 15 P2）与架构交界问题，定义观察目标 `PageKey` 契约、代际容量账本与单一保护函数、结构化 `CommandReceipt`、离线预打包官方插件与零外部 Node 依赖 CLI 分发、W0–W5 施工波次及 G1–G6 / X1–X5 定量判分标准。
+3. **`CODE-ARCHITECTURE-QUALITY-PLAN-2026-11-27.md`** —— **全仓库零 Shim 代码质量与架构质量改造记录**（Wave 0–4 已落地验收）：P0 安全边界与竞争态止血、全仓死代码/SHIM 清理、3 个 SCC 解环与单源契约、大模块垂直拆分、`tsc -p tsconfig.check.json` / `npm run check` 与配套文档对齐。
+4. **`WARREN-2.0-ARCHITECTURE-PLAN.md`** —— **Warren 2.0 全面重构架构总蓝图**（2026-11-26，已落地）：叠层根治、停靠式 DevTools、核心解耦与插件 2.0、UI/设置中心重构、Agent CLI v2。
+5. **`SHELL-LAYOUT-INTERACTION-PLAN-2026-11-26.md`** / **`SHELL-VISUAL-INTERACTION-REFINEMENT-PLAN-2026-11-26.md`** —— **外壳布局、微立体视觉与 AI 操作蒙层改造计划**（2026-11-26，已落地验收）。
+6. **`PLUGIN-ECOSYSTEM-2.0-PLAN.md`** —— **插件生态 2.0：业务插件深度重构与插件 Skill 自动注入计划**（2026-11-26，已落地验收）。
+7. `REMAINING-PLAN-2026-10-16.md` —— 剩余工作施工计划 + 逐项实测记录（批次 A–G，都已落地）。
+8. `FULL-REGRESSION-2026-10-15.md` —— 全量回归指南；当前日常 UI 回归已迁入无头 `tests/ui/`（Vitest + happy-dom），全量真机回归按 `scripts/regress/run-all.sh --allow-full` 显式触发。
 
 ## 要改东西
 
