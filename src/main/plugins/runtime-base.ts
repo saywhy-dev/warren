@@ -6,6 +6,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { PluginDisposeReason, PluginRpcCaller } from '../../shared/types.ts';
 import { buildSandboxEnv, forkWorkerProcess, type WorkerProcess } from './worker-process.ts';
 
@@ -469,7 +470,9 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
     const dir = this.#ownedBootstrapDir;
     this.#ownedBootstrapDir = undefined;
     if (!dir) return;
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    await rm(dir, { recursive: true, force: true }).catch((error) => {
+      ignoreExpectedCleanupError(error, 'enoent', { context: 'runtime-base.cleanupOwnedBootstrap' });
+    });
   }
 
   async start(): Promise<void> {

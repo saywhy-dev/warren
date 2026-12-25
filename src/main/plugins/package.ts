@@ -379,43 +379,54 @@ function normalizeStyles(raw: unknown, errors: string[]): string[] | undefined {
   return styles.length ? styles : undefined;
 }
 
-/** 校验一个完整 package.json。 */
-export function validatePluginPackage(raw: unknown): PackageValidation {
-  const errors: string[] = [];
-  const pkg = objectAt(raw);
-  if (!pkg) return { ok: false, errors: ['package.json 不是对象'], downgraded: [] };
+function readStringField(record: Record<string, unknown>, key: string): string {
+  return typeof record[key] === 'string' ? (record[key] as string) : '';
+}
 
-  const packageName = typeof pkg.name === 'string' ? pkg.name.trim() : '';
+function validateBaseMetadata(
+  pkg: Record<string, unknown>,
+  warren: Record<string, unknown>,
+  errors: string[],
+): { packageName: string; version: string; id: string; name: string; description?: string } {
+  const packageName = readStringField(pkg, 'name').trim();
   if (!PACKAGE_NAME_RE.test(packageName)) {
     errors.push(`package.json#name 非法: ${JSON.stringify(packageName)}`);
   }
 
-  const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+  const version = readStringField(pkg, 'version').trim();
   if (!semver.valid(version)) {
     errors.push(`package.json#version 非法: ${JSON.stringify(version)}`);
   }
 
-  const warren = objectAt(pkg.warren);
-  if (!warren) return { ok: false, errors: [...errors, '缺少 package.json#warren'], downgraded: [] };
+  const id = readStringField(warren, 'id');
+  if (!PLUGIN_ID_RE.test(id) || id.includes('..')) {
+    errors.push(`warren.id 非法: ${JSON.stringify(id)}`);
+  }
 
-  const str = (key: string): string => (typeof warren[key] === 'string' ? (warren[key] as string) : '');
-  const id = str('id');
-  if (!PLUGIN_ID_RE.test(id) || id.includes('..')) errors.push(`warren.id 非法: ${JSON.stringify(id)}`);
-
-  const apiVersion = str('apiVersion');
+  const apiVersion = readStringField(warren, 'apiVersion');
   if (apiVersion !== PLUGIN_API_VERSION) {
     errors.push(`warren.apiVersion 必须是 ${PLUGIN_API_VERSION}，收到 ${JSON.stringify(apiVersion)}`);
   }
 
-  const name = str('name');
+  const name = readStringField(warren, 'name');
   if (!name) errors.push('warren.name 不能为空');
 
+  const descRaw = typeof pkg.description === 'string' ? pkg.description.trim() : '';
+  return { packageName, version, id, name, description: descRaw || undefined };
+}
+
+function validateRuntimeAndEntries(
+  warren: Record<string, unknown>,
+  errors: string[],
+): { runtime?: PluginRuntime; server?: string; host?: string; app?: string; icon?: string } {
   const runtimeRaw = warren.runtime;
   const runtime: PluginRuntime | undefined = runtimeRaw === 'sandbox' || runtimeRaw === 'host' ? runtimeRaw : undefined;
-  if (!runtime) errors.push(`warren.runtime 只能是 sandbox 或 host，收到 ${JSON.stringify(runtimeRaw)}`);
+  if (!runtime) {
+    errors.push(`warren.runtime 只能是 sandbox 或 host，收到 ${JSON.stringify(runtimeRaw)}`);
+  }
 
-  const server = str('server');
-  const host = str('host');
+  const server = readStringField(warren, 'server');
+  const host = readStringField(warren, 'host');
   if (runtime === 'sandbox' && !isSafeRelativePath(server)) {
     errors.push(`runtime=sandbox 时 warren.server 必须是包内相对路径: ${JSON.stringify(server)}`);
   }
@@ -425,20 +436,28 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
   if (runtime === 'sandbox' && host) errors.push('runtime=sandbox 不应声明 warren.host');
   if (runtime === 'host' && server) errors.push('runtime=host 不应声明 warren.server');
 
-  const app = str('app');
+  const app = readStringField(warren, 'app');
   if (app && !isSafeRelativePath(app)) errors.push(`warren.app 必须是包内相对路径: ${JSON.stringify(app)}`);
 
-  const styles = normalizeStyles(warren.styles, errors);
-
-  const icon = str('icon');
+  const icon = readStringField(warren, 'icon');
   if (icon && !isSafeRelativePath(icon)) errors.push(`warren.icon 必须是包内相对路径: ${JSON.stringify(icon)}`);
 
-  const skill = normalizeSkill(warren.skill, errors);
+  return {
+    runtime,
+    server: runtime === 'sandbox' ? server : undefined,
+    host: runtime === 'host' ? host : undefined,
+    app: app || undefined,
+    icon: icon || undefined,
+  };
+}
 
-  const enginesRaw = warren.engines;
+function validateEnginesAndPermissions(
+  warren: Record<string, unknown>,
+  errors: string[],
+): { engines?: { warren?: string }; permissions: Permission[]; downgraded: Permission[] } {
   let engines: { warren?: string } | undefined;
-  if (enginesRaw !== undefined) {
-    const value = objectAt(enginesRaw);
+  if (warren.engines !== undefined) {
+    const value = objectAt(warren.engines);
     if (!value) {
       errors.push('warren.engines 必须是对象');
     } else if (value.warren !== undefined && typeof value.warren !== 'string') {
@@ -467,8 +486,11 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
     }
     permissions.push(item);
   }
+  return { engines, permissions, downgraded };
+}
 
-  const contributesRaw = objectAt(warren.contributes) ?? {};
+function validateContributes(rawContributes: unknown, permissions: Permission[], errors: string[]): PluginContributes {
+  const contributesRaw = objectAt(rawContributes) ?? {};
   const contributes: PluginContributes = {
     commands: normalizeCommands(contributesRaw.commands, errors),
     settings: normalizeSettings(contributesRaw.settings, errors),
@@ -485,26 +507,50 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
   if (contributes.settings.length && !permissions.includes('storage.write')) {
     errors.push('声明了 settings 就必须声明 storage.write 权限');
   }
+  return contributes;
+}
 
-  if (errors.length || !runtime) return { ok: false, errors, downgraded };
+/** 校验一个完整 package.json。 */
+export function validatePluginPackage(raw: unknown): PackageValidation {
+  const errors: string[] = [];
+  const pkg = objectAt(raw);
+  if (!pkg) return { ok: false, errors: ['package.json 不是对象'], downgraded: [] };
+
+  const warren = objectAt(pkg.warren);
+  if (!warren) {
+    const packageName = readStringField(pkg, 'name').trim();
+    if (!PACKAGE_NAME_RE.test(packageName)) errors.push(`package.json#name 非法: ${JSON.stringify(packageName)}`);
+    const version = readStringField(pkg, 'version').trim();
+    if (!semver.valid(version)) errors.push(`package.json#version 非法: ${JSON.stringify(version)}`);
+    return { ok: false, errors: [...errors, '缺少 package.json#warren'], downgraded: [] };
+  }
+
+  const meta = validateBaseMetadata(pkg, warren, errors);
+  const entry = validateRuntimeAndEntries(warren, errors);
+  const styles = normalizeStyles(warren.styles, errors);
+  const skill = normalizeSkill(warren.skill, errors);
+  const { engines, permissions, downgraded } = validateEnginesAndPermissions(warren, errors);
+  const contributes = validateContributes(warren.contributes, permissions, errors);
+
+  if (errors.length || !entry.runtime) return { ok: false, errors, downgraded };
 
   return {
     ok: true,
     errors: [],
     downgraded,
     package: {
-      id,
-      packageName,
-      name,
-      version,
+      id: meta.id,
+      packageName: meta.packageName,
+      name: meta.name,
+      version: meta.version,
       apiVersion: PLUGIN_API_VERSION,
-      runtime,
-      description: typeof pkg.description === 'string' && pkg.description.trim() ? pkg.description.trim() : undefined,
-      server: runtime === 'sandbox' ? server : undefined,
-      host: runtime === 'host' ? host : undefined,
-      app: app || undefined,
+      runtime: entry.runtime,
+      description: meta.description,
+      server: entry.server,
+      host: entry.host,
+      app: entry.app,
       ...(styles ? { styles } : {}),
-      icon: icon || undefined,
+      icon: entry.icon,
       skill,
       engines,
       permissions,

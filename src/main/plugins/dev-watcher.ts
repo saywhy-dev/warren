@@ -9,6 +9,7 @@
  */
 import chokidar, { type FSWatcher } from 'chokidar';
 import path from 'node:path';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 export interface DevWatchMeta {
   appEntry?: string;
@@ -127,7 +128,9 @@ export class PluginDevWatcher {
     });
 
     if (this.#closed || this.#watchGen.get(pluginId) !== gen) {
-      await watcher.close().catch(() => undefined);
+      await watcher.close().catch((error) => {
+        ignoreExpectedCleanupError(error, 'already-closed', { context: `devWatcher.abort:${pluginId}` });
+      });
       return;
     }
 
@@ -204,7 +207,9 @@ export class PluginDevWatcher {
       entry.timer = undefined;
     }
     entry.pendingPaths.clear();
-    await entry.watcher.close().catch(() => undefined);
+    await entry.watcher.close().catch((error) => {
+      ignoreExpectedCleanupError(error, 'already-closed', { context: `devWatcher.close:${pluginId}` });
+    });
   }
 
   async unwatch(pluginId: string): Promise<void> {

@@ -8,7 +8,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { EnvironmentManager } from '../environments';
 import type { Store } from '../store';
 import { PluginApprovalGate, isSameFingerprint, type ApprovalFingerprint } from './approval-gate.ts';
-import { PluginDevWatcher } from './dev-watcher.ts';
+import { DevLinkRuntime } from './dev-link-runtime.ts';
 import { PluginEventBus } from './event-bus.ts';
 import { PluginInstaller, hashPluginDir } from './installer.ts';
 import { PluginInvoker, type RunResult } from './invoker.ts';
@@ -16,6 +16,8 @@ import { PluginLifecycle, type CrashRecord } from './lifecycle.ts';
 import { PluginLockManager } from './lock.ts';
 import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from './net-guard.ts';
 import { loadOfficialCatalog, previewOfficialPlugin } from './official-catalog.ts';
+import { PluginCapabilityTokenLedger } from './plugin-capability-tokens.ts';
+import { restoreProxiesForPlugin, type PluginProxyCleanupReason } from './plugin-proxy-cleanup.ts';
 import type { PsProcessEntry } from './process-table.ts';
 import type { Permission } from '../../shared/permissions.ts';
 import { loadPluginState, savePluginState, type PluginState } from './registry.ts';
@@ -49,19 +51,44 @@ export interface PluginAdminOptions {
   connectionKey?: string;
 }
 
-const OFFICIAL_PLUGIN_IDS = new Set(['com.warren.whistle', 'com.warren.accounts']);
+export interface PluginHostOptions {
+  root: string;
+  manager: EnvironmentManager;
+  store: Store;
+  /** 共享连接（`warren.db`）：注册表 / kv / 设置 / 日志都在这一个库上 */
+  db: DatabaseSync;
+  appVersion?: string;
+  officialCatalogDir?: string;
+  secretCipher?: SecretCipher;
+  approvalGate?: PluginApprovalGate;
+  restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
+  /** 仅限纯代码级自动化测试放行回环夹具端口；严禁从环境变量读取（PB2 / M6）。 */
+  allowLoopbackPortsForTests?: ReadonlyArray<number>;
+  /** 可选注入：替代 `/bin/ps` 进程表读取（供外部守护进程 PID 归因单测）。 */
+  readProcessTable?: () => Promise<PsProcessEntry[]>;
+  netGuard?: NetGuardOptions;
+  proxyFetch?: (
+    envId: string,
+    req: RawTransportRequest,
+  ) => Promise<{ response: RawTransportResponse; cleanup?: () => Promise<void> }>;
+  onSignal?: (pluginId: string, channel: string, payload: unknown) => void;
+  /** 插件集合或状态变了：渲染层要重取清单（CLI 改的也要通知到界面） */
+  onChange?: () => void;
+  reconnectBaseMs?: number;
+  maxReconnectAttempts?: number;
+}
 
 export class PluginHost {
   #root: string;
   #db: DatabaseSync;
   #manager: EnvironmentManager;
   #officialCatalogDir?: string;
-  #restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
+  #restoreProxiesOverride?: (id: string) => Promise<string[]>;
   #state: PluginState = { enabled: [], granted: {}, revoked: {}, installs: {} };
   #lock = new PluginLockManager();
   #approvalGate: PluginApprovalGate;
-  #devWatcher: PluginDevWatcher;
-  #devRevs = new Map<string, string>();
+  #devLinks: DevLinkRuntime;
+  #capabilityTokens = new PluginCapabilityTokenLedger();
   #onChange: () => void = () => {};
   #cipher: SecretCipher;
   #secretCache: SharedSecretCache = new Map();
@@ -71,55 +98,19 @@ export class PluginHost {
   #invoker: PluginInvoker;
   #updates = new Map<string, PluginUpdateCandidate>();
   #checking?: Promise<void>;
-  /** 按 `(webContentsId, pluginId, rev)` 签发的能力令牌（防同 Realm 跨插件混淆代理，H1） */
-  #capTokens = new Map<string, { webContentsId: number; pluginId: string; rev: string }>();
-  #capTokensByOwner = new Map<string, { token: string; rev: string }>();
-  /**
-   * 按 `webContentsId` 维护只增不减的非官方 Realm 污点集（H1）：
-   * 一旦该渲染进程挂载过非官方前端 `app` 插件，插件自调 `disable/uninstall` 绝不清除污点，
-   * 仅在该 `webContents` 主框架导航/重载、`render-process-gone` 或 `destroyed` 时清除。
-   */
-  #taintedUnofficialWebContents = new Set<number>();
-  /** 随包官方插件归档 SHA-256（来自 `official-catalog.json`，用于 `hasUnofficialAppMounted` 真源校验）。 */
-  #officialCatalogShas = new Map<string, string>();
 
-  constructor(options: {
-    root: string;
-    manager: EnvironmentManager;
-    store: Store;
-    /** 共享连接（`warren.db`）：注册表 / kv / 设置 / 日志都在这一个库上 */
-    db: DatabaseSync;
-    appVersion?: string;
-    officialCatalogDir?: string;
-    secretCipher?: SecretCipher;
-    approvalGate?: PluginApprovalGate;
-    restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
-    /** 仅限纯代码级自动化测试放行回环夹具端口；严禁从环境变量读取（PB2 / M6）。 */
-    allowLoopbackPortsForTests?: ReadonlyArray<number>;
-    /** 可选注入：替代 `/bin/ps` 进程表读取（供外部守护进程 PID 归因单测）。 */
-    readProcessTable?: () => Promise<PsProcessEntry[]>;
-    netGuard?: NetGuardOptions;
-    proxyFetch?: (
-      envId: string,
-      req: RawTransportRequest,
-    ) => Promise<{ response: RawTransportResponse; cleanup?: () => Promise<void> }>;
-    onSignal?: (pluginId: string, channel: string, payload: unknown) => void;
-    /** 插件集合或状态变了：渲染层要重取清单（CLI 改的也要通知到界面） */
-    onChange?: () => void;
-    reconnectBaseMs?: number;
-    maxReconnectAttempts?: number;
-  }) {
+  constructor(options: PluginHostOptions) {
     this.#root = options.root;
     this.#db = options.db;
     this.#manager = options.manager;
     this.#officialCatalogDir = options.officialCatalogDir;
-    this.#restoreProxiesForPlugin = options.restoreProxiesForPlugin;
+    this.#restoreProxiesOverride = options.restoreProxiesForPlugin;
     this.#cipher = options.secretCipher ?? createUnavailableCipher();
     this.#approvalGate = options.approvalGate ?? new PluginApprovalGate();
     const onSignal = options.onSignal ?? (() => {});
     const onChangeRaw = options.onChange ?? (() => {});
     const onChange = () => {
-      this.#pruneRevokedCapabilityTokens();
+      this.#capabilityTokens.pruneRevoked(this.#state, (id) => this.revOf(id));
       onChangeRaw();
     };
     this.#onChange = onChange;
@@ -134,53 +125,20 @@ export class PluginHost {
       active.adapter.notifyEvent?.(subscriptionId, event);
     });
 
-    this.#devWatcher = new PluginDevWatcher({
-      onFrontendChange: (pluginId, devRev) => {
-        if (!this.#state.installs[pluginId]?.devLinkPath || !this.#state.enabled.includes(pluginId)) return;
-        this.#devRevs.set(pluginId, devRev);
-        this.#installer.invalidateMetadataCache(pluginId);
-        onChange();
-      },
-      onBackendChange: (pluginId, changedPaths) => {
-        if (!this.#state.installs[pluginId]?.devLinkPath || !this.#state.enabled.includes(pluginId)) return;
-        const startReload = () =>
-          this.#lock.withPluginLock(pluginId, async () => {
-            if (!this.#state.installs[pluginId]?.devLinkPath || !this.#state.enabled.includes(pluginId)) return;
-            try {
-              const pkg = await this.#installer.readPackage(pluginId);
-              this.#devWatcher.updateMeta(pluginId, {
-                appEntry: pkg.app,
-                backendEntries: [pkg.server, pkg.host].filter((v): v is string => Boolean(v)),
-                styles: pkg.styles,
-              });
-              this.#devRevs.set(pluginId, this.#devWatcher.nextDevRev());
-              this.#installer.invalidateMetadataCache(pluginId);
-              if (this.#state.enabled.includes(pluginId)) {
-                await this.#lifecycle.reload(pluginId);
-              } else {
-                onChange();
-              }
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              this.#lifecycle.setStatus(pluginId, {
-                status: 'error',
-                detail: `开发热重载失败（等待下次保存恢复）: ${message}`,
-              });
-              await this.#invoker.log(pluginId, 'error', `dev reload (${changedPaths.join(', ')}) 失败: ${message}`);
-              onChange();
-            }
-          });
-        void this.#lock.runDetached(startReload).catch((error) => {
-          console.warn(`[plugins:dev] 插件 ${pluginId} 热重载异常:`, error instanceof Error ? error.message : error);
-        });
-      },
-      onError: (pluginId, error) => {
-        void this.#invoker.log(
-          pluginId,
-          'warn',
-          `dev watcher 异常: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      },
+    this.#devLinks = new DevLinkRuntime({
+      getState,
+      readPackage: (id) => this.#installer.readPackage(id),
+      preflightDevLink: (rawDir) => this.#installer.preflightDevLink(rawDir),
+      recordDevLink: (realDir, pkg, actor) => this.#installer.recordDevLink(realDir, pkg, actor),
+      invalidateMetadataCache: (id) => this.#installer.invalidateMetadataCache(id),
+      withPluginLock: (id, fn) => this.#lock.withPluginLock(id, fn),
+      runDetached: (fn) => this.#lock.runDetached(fn),
+      reloadLocked: (id) => this.#lifecycle.reload(id),
+      disableLocked: (id, reason, opts) => this.#lifecycle.disable(id, reason, opts),
+      enableLocked: (id, actor) => this.#lifecycle.enable(id, actor),
+      setStatus: (id, status) => this.#lifecycle.setStatus(id, status),
+      log: (id, level, message) => this.#invoker.log(id, level, message),
+      onChange,
     });
 
     // 关键（B3）：InstallerDeps 一律绑定无锁内部实现（this.#lifecycle.*），绝不回调 PluginHost 公开门面！
@@ -192,23 +150,20 @@ export class PluginHost {
       officialCatalogDir: options.officialCatalogDir,
       getCipher: () => this.#cipher,
       secretCache: this.#secretCache,
-      restoreProxiesForPlugin: (id) => this.#restoreProxiesForPluginOrDefault(id),
+      restoreProxiesForPlugin: (id) => this.#restoreProxies(id, 'disable'),
       getState,
       saveState,
       statusOf: (id) => this.#lifecycle.statusOf(id),
       setStatus: (id, status) => this.#lifecycle.setStatus(id, status),
       deleteStatus: (id) => this.#lifecycle.deleteStatus(id),
-      disable: (id, reason, options) => this.#lifecycle.disable(id, reason, options),
+      disable: (id, reason, opts) => this.#lifecycle.disable(id, reason, opts),
       activate: (pkg) => this.#lifecycle.activate(pkg),
       reload: (id) => this.#lifecycle.reload(id),
       pushSettings: (id, pkg, settings) => this.#lifecycle.pushSettings(id, pkg, settings),
       unsubscribePluginEvents: (id) => this.#eventBus.unsubscribePlugin(id),
       crashOf: (id) => this.#lifecycle.crashOf(id),
-      devRevOf: (id) => this.#devRevs.get(id),
-      unwatchDev: async (id) => {
-        this.#devRevs.delete(id);
-        await this.#devWatcher.unwatch(id);
-      },
+      devRevOf: (id) => this.#devLinks.devRevOf(id),
+      unwatchDev: (id) => this.#devLinks.unwatch(id, { clearRev: true }),
       onChange,
     });
 
@@ -229,7 +184,7 @@ export class PluginHost {
       onChange,
       runLocked: (id, fn) => this.#lock.withPluginLock(id, fn),
       runDetached: (fn) => this.#lock.runDetached(fn),
-      restoreProxiesForPlugin: (id) => this.#restoreProxiesForPluginOrDefault(id),
+      restoreProxiesForPlugin: (id) => this.#restoreProxies(id, 'disable'),
       readProcessTable: options.readProcessTable,
       netGuard:
         options.netGuard || options.allowLoopbackPortsForTests
@@ -259,6 +214,17 @@ export class PluginHost {
     });
   }
 
+  #restoreProxies(id: string, reason: PluginProxyCleanupReason): Promise<string[]> {
+    return restoreProxiesForPlugin(
+      id,
+      {
+        override: this.#restoreProxiesOverride,
+        manager: this.#manager as { revertPluginManagedConfigs?: (pluginId: string) => Promise<string[]> },
+      },
+      reason,
+    );
+  }
+
   get approvalGate(): PluginApprovalGate {
     return this.#approvalGate;
   }
@@ -267,10 +233,7 @@ export class PluginHost {
   setSecretCipher(
     cipher: SecretCipher,
     options: { migrate?: boolean } = {},
-  ): {
-    migrated: number;
-    skippedUnavailable: boolean;
-  } {
+  ): { migrated: number; skippedUnavailable: boolean } {
     this.#cipher = cipher;
     this.#secretCache.clear();
     if (options.migrate === false) return { migrated: 0, skippedUnavailable: !cipher.isAvailable() };
@@ -284,7 +247,7 @@ export class PluginHost {
 
   /** 返回插件当前有效修订号（开发态优先使用内存 `devRev`）。 */
   revOf(id: string): string {
-    const devRev = this.#devRevs.get(id);
+    const devRev = this.#devLinks.devRevOf(id);
     if (devRev) return devRev;
     const install = this.#state.installs[id];
     return install?.digest || install?.version || '';
@@ -292,81 +255,16 @@ export class PluginHost {
 
   /** 为指定渲染进程 `webContentsId` 签发每插件能力令牌（仅 `plugin:list` IPC 调用，RPC 不发）。 */
   issueCapabilityTokens(webContentsId: number, plugins: InstalledPlugin[]): InstalledPlugin[] {
-    return plugins.map((plugin) => {
-      if (!plugin.enabled || !plugin.app) {
-        this.#revokeTokenForOwner(webContentsId, plugin.id);
-        return plugin;
-      }
-      const rev = plugin.devRev || this.#devRevs.get(plugin.id) || plugin.digest || plugin.version;
-      if (!this.#isVerifiedOfficial(plugin.id, rev)) {
-        this.#taintedUnofficialWebContents.add(webContentsId);
-      }
-      const ownerKey = `${webContentsId}\0${plugin.id}`;
-      const existing = this.#capTokensByOwner.get(ownerKey);
-      if (existing && existing.rev === rev) {
-        return { ...plugin, capabilityToken: existing.token };
-      }
-      if (existing) this.#capTokens.delete(existing.token);
-      const token = crypto.randomUUID();
-      this.#capTokens.set(token, { webContentsId, pluginId: plugin.id, rev });
-      this.#capTokensByOwner.set(ownerKey, { token, rev });
-      return { ...plugin, capabilityToken: token };
-    });
+    return this.#capabilityTokens.issueCapabilityTokens(webContentsId, plugins, this.#state, (id) => this.revOf(id));
   }
 
   /** 凭 `(sender.id, capabilityToken)` 反查真实插件 ID，并就地核验当前生效 `rev`（H1）。 */
   resolveCapabilityToken(webContentsId: number, token: string): { pluginId: string; rev: string } | null {
-    if (typeof token !== 'string' || !token) return null;
-    const hit = this.#capTokens.get(token);
-    if (!hit || hit.webContentsId !== webContentsId) return null;
-    const currentRev = this.revOf(hit.pluginId);
-    if (!this.#state.enabled.includes(hit.pluginId) || !currentRev || hit.rev !== currentRev) {
-      this.#revokeTokenForOwner(hit.webContentsId, hit.pluginId);
-      return null;
-    }
-    return { pluginId: hit.pluginId, rev: hit.rev };
+    return this.#capabilityTokens.resolveCapabilityToken(webContentsId, token, this.#state, (id) => this.revOf(id));
   }
 
   revokeCapabilityTokensForWebContents(webContentsId: number): void {
-    this.#taintedUnofficialWebContents.delete(webContentsId);
-    const prefix = `${webContentsId}\0`;
-    for (const [ownerKey, entry] of [...this.#capTokensByOwner.entries()]) {
-      if (!ownerKey.startsWith(prefix)) continue;
-      this.#capTokensByOwner.delete(ownerKey);
-      this.#capTokens.delete(entry.token);
-    }
-  }
-
-  #revokeTokenForOwner(webContentsId: number, pluginId: string): void {
-    const ownerKey = `${webContentsId}\0${pluginId}`;
-    const existing = this.#capTokensByOwner.get(ownerKey);
-    if (!existing) return;
-    this.#capTokensByOwner.delete(ownerKey);
-    this.#capTokens.delete(existing.token);
-  }
-
-  #pruneRevokedCapabilityTokens(): void {
-    for (const [ownerKey, entry] of [...this.#capTokensByOwner.entries()]) {
-      const sep = ownerKey.indexOf('\0');
-      const pluginId = sep >= 0 ? ownerKey.slice(sep + 1) : '';
-      const currentRev = this.revOf(pluginId);
-      if (!this.#state.enabled.includes(pluginId) || (currentRev && currentRev !== entry.rev)) {
-        this.#capTokensByOwner.delete(ownerKey);
-        this.#capTokens.delete(entry.token);
-      }
-    }
-  }
-
-  #isVerifiedOfficial(pluginId: string, rev: string): boolean {
-    const install = this.#state.installs[pluginId];
-    if (install?.devLinkPath) return false;
-    const expectedSha = this.#officialCatalogShas.get(pluginId)?.toLowerCase();
-    return (
-      OFFICIAL_PLUGIN_IDS.has(pluginId) &&
-      install?.source === `official:${pluginId}` &&
-      Boolean(expectedSha && install.officialSha256 && install.officialSha256.toLowerCase() === expectedSha) &&
-      Boolean(install.digest && rev === install.digest)
-    );
+    this.#capabilityTokens.revokeForWebContents(webContentsId);
   }
 
   /**
@@ -375,35 +273,7 @@ export class PluginHost {
    * ④ 当前令牌 `rev === install.digest` 时，才视为可信官方前端，严防本地 `path:` 自报官方 ID 或自调 `disable` 洗白。
    */
   hasUnofficialAppMounted(webContentsId?: number): boolean {
-    if (
-      webContentsId !== undefined
-        ? this.#taintedUnofficialWebContents.has(webContentsId)
-        : this.#taintedUnofficialWebContents.size > 0
-    ) {
-      return true;
-    }
-    for (const entry of this.#capTokens.values()) {
-      if (webContentsId !== undefined && entry.webContentsId !== webContentsId) continue;
-      if (!this.#state.enabled.includes(entry.pluginId)) continue;
-      if (!this.#isVerifiedOfficial(entry.pluginId, entry.rev)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  async #refreshOfficialCatalogShas(): Promise<void> {
-    try {
-      const items = await loadOfficialCatalog(this.#officialCatalogDir);
-      const next = new Map<string, string>();
-      for (const item of items) {
-        next.set(item.id, item.sha256.toLowerCase());
-      }
-      this.#officialCatalogShas = next;
-    } catch {
-      // 缺失官方目录时保持空表：保守按非官方对待
-      this.#officialCatalogShas.clear();
-    }
+    return this.#capabilityTokens.hasUnofficialAppMounted(this.#state, webContentsId);
   }
 
   async #assertFingerprintFresh(id: string, expected: ApprovalFingerprint): Promise<void> {
@@ -412,6 +282,105 @@ export class PluginHost {
       throw Object.assign(new Error(`PLUGIN_APPROVAL_STALE: 插件 ${id} 状态在审批期间已发生变化，请重新发起操作`), {
         code: 'PLUGIN_APPROVAL_STALE',
       });
+    }
+  }
+
+  /** 统一审批请求基础字段，避免多处管理入口重复拼接。 */
+  #approvalBase(
+    actionKind: Parameters<PluginApprovalGate['request']>[0]['actionKind'],
+    id: string,
+    pkg: { name: string; runtime?: 'sandbox' | 'host'; app?: string } | null | undefined,
+    fp: ApprovalFingerprint,
+    adminCaller: PluginAdminCaller,
+    options: PluginAdminOptions,
+    extra: Partial<Parameters<PluginApprovalGate['request']>[0]> = {},
+  ): Parameters<PluginApprovalGate['request']>[0] {
+    return {
+      adminCaller,
+      actionKind,
+      policy: fp.policy,
+      pluginId: id,
+      pluginName: pkg?.name ?? id,
+      runtime: pkg?.runtime,
+      hasApp: Boolean(pkg?.app),
+      signal: options.signal,
+      deadlineAt: options.deadlineAt,
+      ...extra,
+    };
+  }
+
+  /** 统一锁外审批 + 锁内指纹复验编排（严守 B3/H2：弹窗永远在 `withPluginLock` 之外）。 */
+  async #runApprovedAction<T>(
+    id: string,
+    options: PluginAdminOptions,
+    buildRequest: (
+      adminCaller: PluginAdminCaller,
+      fp: ApprovalFingerprint,
+    ) => Parameters<PluginApprovalGate['request']>[0],
+    action: (adminCaller: PluginAdminCaller, fp: ApprovalFingerprint) => Promise<T>,
+    preparedDigest?: string,
+  ): Promise<T> {
+    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
+    const fp = await this.#installer.captureFingerprint(id, preparedDigest);
+    await this.#approvalGate.request(buildRequest(adminCaller, fp));
+    return this.#lock.withPluginLock(id, async () => {
+      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(id, fp);
+      return action(adminCaller, fp);
+    });
+  }
+
+  /** 统一 install/update 的锁外 prepare → 锁外审批 → 锁内复验原子提交管线（B2/B3/H2）。 */
+  async #prepareApproveAndCommit(params: {
+    actionKind: 'install' | 'update';
+    source: string;
+    options: PluginAdminOptions & {
+      displaySource?: string;
+      expectedSha256?: string;
+      offline?: boolean;
+      expectedId?: string;
+      keepEnabled: boolean;
+    };
+    previousSource?: (id: string) => string | undefined;
+  }): Promise<InstalledPlugin> {
+    const { actionKind, source, options } = params;
+    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
+    const item = await this.#installer.prepareInstall(source, {
+      adminCaller,
+      expectedId: options.expectedId,
+      displaySource: options.displaySource,
+      expectedSha256: options.expectedSha256,
+      offline: options.offline,
+      connectionKey: options.connectionKey,
+    });
+    try {
+      const pkg = item.prepared.package;
+      const targetId = options.expectedId ?? pkg.id;
+      const fp = await this.#installer.captureFingerprint(targetId, item.preparedDigest);
+      const canonicalArgs =
+        actionKind === 'update' ? { id: targetId, source: item.prepared.source } : { source: item.prepared.source };
+      await this.#approvalGate.request(
+        this.#approvalBase(actionKind, targetId, pkg, fp, adminCaller, options, {
+          previousRuntime: fp.runtime,
+          previousHasApp: fp.hasApp,
+          installedDigest: fp.installedDigest,
+          preparedDigest: item.preparedDigest,
+          source: item.prepared.source,
+          previousSource: params.previousSource?.(targetId),
+          permissions: pkg.permissions,
+          canonicalArgs,
+        }),
+      );
+      return await this.#lock.withPluginLock(targetId, () =>
+        this.#installer.commitPrepared(item, fp, {
+          keepEnabled: options.keepEnabled,
+          expectedId: options.expectedId,
+          adminCaller,
+          trustedDisplaySource: options.expectedId ? options.displaySource : item.trustedDisplaySource,
+          skipFingerprintCheck: adminCaller === 'trusted-ui',
+        }),
+      );
+    } finally {
+      await this.#installer.cleanupPrepared(item);
     }
   }
 
@@ -424,28 +393,8 @@ export class PluginHost {
   async loadState(): Promise<void> {
     await mkdir(this.#root, { recursive: true });
     this.#state = await loadPluginState(this.#db);
-    await this.#refreshOfficialCatalogShas();
-    for (const [id, rec] of Object.entries(this.#state.installs)) {
-      if (!rec.devLinkPath) continue;
-      try {
-        const { realDir, pkg } = await this.#installer.preflightDevLink(rec.devLinkPath);
-        if (pkg.id !== id) {
-          throw new Error(`开发目录清单 ID (${pkg.id}) 与已记录 ID (${id}) 不一致`);
-        }
-        this.#devRevs.set(id, this.#devWatcher.nextDevRev());
-        await this.#devWatcher.watch(id, realDir, {
-          appEntry: pkg.app,
-          backendEntries: [pkg.server, pkg.host].filter((v): v is string => Boolean(v)),
-          styles: pkg.styles,
-        });
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        this.#lifecycle.setStatus(id, {
-          status: 'error',
-          detail: `开发关联目录不可用（应用未中断）: ${msg}`,
-        });
-      }
-    }
+    await this.#capabilityTokens.refreshOfficialCatalogShas(this.#officialCatalogDir);
+    await this.#devLinks.restoreOnLoad();
     this.#lifecycle.markStarting(this.#state.enabled.filter((id) => this.#lifecycle.statusOf(id).status !== 'error'));
   }
 
@@ -505,18 +454,6 @@ export class PluginHost {
     this.#updates = next;
   }
 
-  async #restoreProxiesForPluginOrDefault(id: string): Promise<string[]> {
-    if (this.#restoreProxiesForPlugin) {
-      return this.#restoreProxiesForPlugin(id);
-    }
-    // 权威归属账本回退（PB5 PW1）：恢复 proxy_before_plugin / ca_before_plugin 快照并热同步 Session
-    const manager = this.#manager as {
-      revertPluginManagedConfigs?: (pluginId: string) => Promise<string[]>;
-    };
-    if (typeof manager.revertPluginManagedConfigs !== 'function') return [];
-    return manager.revertPluginManagedConfigs(id);
-  }
-
   /** 读取随包官方离线插件目录（纯只读）。 */
   async officialCatalog(): Promise<OfficialPluginCatalogItem[]> {
     return loadOfficialCatalog(this.#officialCatalogDir);
@@ -524,10 +461,9 @@ export class PluginHost {
 
   /** 零副作用预览随包官方插件元数据、SHA-256 与 API 兼容性。 */
   async previewOfficial(id: string): Promise<OfficialPluginPreview> {
-    const installedVersion = this.#state.installs[id]?.version;
     return previewOfficialPlugin(id, {
       catalogDir: this.#officialCatalogDir,
-      installedVersion,
+      installedVersion: this.#state.installs[id]?.version,
     });
   }
 
@@ -547,48 +483,12 @@ export class PluginHost {
         code: 'PLUGIN_PARAM_FORBIDDEN',
       });
     }
-    const item = await this.#installer.prepareInstall(source, {
-      adminCaller,
-      displaySource: options.displaySource,
-      expectedSha256: options.expectedSha256,
-      offline: options.offline,
-      connectionKey: options.connectionKey,
+    return this.#prepareApproveAndCommit({
+      actionKind: 'install',
+      source,
+      options: { ...options, keepEnabled: false },
+      previousSource: (id) => this.#state.installs[id]?.source,
     });
-    try {
-      const pkg = item.prepared.package;
-      const fp = await this.#installer.captureFingerprint(pkg.id, item.preparedDigest);
-      const prevInstall = this.#state.installs[pkg.id];
-      // 严格在 withPluginLock 锁外等待人工审批（B3 / H2）
-      await this.#approvalGate.request({
-        adminCaller,
-        actionKind: 'install',
-        policy: fp.policy,
-        pluginId: pkg.id,
-        pluginName: pkg.name,
-        runtime: pkg.runtime,
-        hasApp: Boolean(pkg.app),
-        previousRuntime: fp.runtime,
-        previousHasApp: fp.hasApp,
-        installedDigest: fp.installedDigest,
-        preparedDigest: item.preparedDigest,
-        source: item.prepared.source,
-        previousSource: prevInstall?.source,
-        permissions: pkg.permissions,
-        canonicalArgs: { source: item.prepared.source },
-        signal: options.signal,
-        deadlineAt: options.deadlineAt,
-      });
-      return await this.#lock.withPluginLock(pkg.id, () =>
-        this.#installer.commitPrepared(item, fp, {
-          keepEnabled: false,
-          adminCaller,
-          trustedDisplaySource: item.trustedDisplaySource,
-          skipFingerprintCheck: adminCaller === 'trusted-ui',
-        }),
-      );
-    } finally {
-      await this.#installer.cleanupPrepared(item);
-    }
   }
 
   /** 按安装时记录的来源重新解析、安装；启用中的插件失败会回滚到旧版本。 */
@@ -614,147 +514,79 @@ export class PluginHost {
     if (!install?.source) {
       throw Object.assign(new Error(`插件 ${id} 没有可更新的安装源`), { code: 'PLUGIN_SOURCE_MISSING' });
     }
-    const sourceToPrepare = options.stagedSource || install.source;
-    const item = await this.#installer.prepareInstall(sourceToPrepare, {
-      adminCaller,
-      expectedId: id,
-      displaySource: options.stagedSource ? install.source : undefined,
-      expectedSha256: options.expectedSha256,
-      offline: options.offline,
-      connectionKey: options.connectionKey,
+    return this.#prepareApproveAndCommit({
+      actionKind: 'update',
+      source: options.stagedSource || install.source,
+      options: {
+        ...options,
+        expectedId: id,
+        displaySource: options.stagedSource ? install.source : undefined,
+        keepEnabled: true,
+      },
+      previousSource: () => install.source,
     });
-    try {
-      const pkg = item.prepared.package;
-      const fp = await this.#installer.captureFingerprint(id, item.preparedDigest);
-      // 严格在 withPluginLock 锁外审批（含摘要变更检查，B2）
-      await this.#approvalGate.request({
-        adminCaller,
-        actionKind: 'update',
-        policy: fp.policy,
-        pluginId: id,
-        pluginName: pkg.name,
-        runtime: pkg.runtime,
-        hasApp: Boolean(pkg.app),
-        previousRuntime: fp.runtime,
-        previousHasApp: fp.hasApp,
-        installedDigest: fp.installedDigest,
-        preparedDigest: item.preparedDigest,
-        source: item.prepared.source,
-        previousSource: install.source,
-        permissions: pkg.permissions,
-        canonicalArgs: { id, source: item.prepared.source },
-        signal: options.signal,
-        deadlineAt: options.deadlineAt,
-      });
-      return await this.#lock.withPluginLock(id, () =>
-        this.#installer.commitPrepared(item, fp, {
-          keepEnabled: true,
-          expectedId: id,
-          adminCaller,
-          trustedDisplaySource: options.stagedSource ? install.source : undefined,
-          skipFingerprintCheck: adminCaller === 'trusted-ui',
-        }),
-      );
-    } finally {
-      await this.#installer.cleanupPrepared(item);
-    }
   }
 
   async uninstall(
     id: string,
     options: PluginAdminOptions & { purgeData?: boolean } = {},
   ): Promise<PluginUninstallResult> {
-    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     const pkg = await this.#installer.readPackage(id).catch(() => null);
-    const fp = await this.#installer.captureFingerprint(id);
-    await this.#approvalGate.request({
-      adminCaller,
-      actionKind: 'uninstall',
-      policy: fp.policy,
-      pluginId: id,
-      pluginName: pkg?.name ?? id,
-      runtime: pkg?.runtime,
-      hasApp: Boolean(pkg?.app),
-      purgeData: options.purgeData === true,
-      canonicalArgs: { id, purgeData: options.purgeData === true },
-      signal: options.signal,
-      deadlineAt: options.deadlineAt,
-    });
-    return this.#lock.withPluginLock(id, async () => {
-      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(id, fp);
-      return this.#installer.uninstall(id, { purgeData: options.purgeData, adminCaller });
-    });
+    return this.#runApprovedAction(
+      id,
+      options,
+      (adminCaller, fp) =>
+        this.#approvalBase('uninstall', id, pkg, fp, adminCaller, options, {
+          purgeData: options.purgeData === true,
+          canonicalArgs: { id, purgeData: options.purgeData === true },
+        }),
+      (adminCaller) => this.#installer.uninstall(id, { purgeData: options.purgeData, adminCaller }),
+    );
   }
 
   async enable(id: string, options: PluginAdminOptions = {}): Promise<InstalledPlugin> {
-    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     const pkg = await this.#installer.readPackage(id);
-    const fp = await this.#installer.captureFingerprint(id, this.#state.installs[id]?.digest);
-    await this.#approvalGate.request({
-      adminCaller,
-      actionKind: 'enable',
-      policy: fp.policy,
-      pluginId: id,
-      pluginName: pkg.name,
-      runtime: pkg.runtime,
-      hasApp: Boolean(pkg.app),
-      preparedDigest: fp.installedDigest,
-      permissions: pkg.permissions,
-      canonicalArgs: { id },
-      signal: options.signal,
-      deadlineAt: options.deadlineAt,
-    });
-    return this.#lock.withPluginLock(id, async () => {
-      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(id, fp);
-      try {
-        const devLinkPath = this.#state.installs[id]?.devLinkPath;
-        if (devLinkPath && !this.#devWatcher.isWatching(id)) {
-          const { realDir, pkg: checkedPkg } = await this.#installer.preflightDevLink(devLinkPath);
-          if (checkedPkg.id !== id) {
-            throw Object.assign(new Error(`开发目录清单 ID (${checkedPkg.id}) 与已记录 ID (${id}) 不一致`), {
-              code: 'PLUGIN_ID_MISMATCH',
-            });
-          }
-          this.#devRevs.set(id, this.#devWatcher.nextDevRev());
-          await this.#devWatcher.watch(id, realDir, {
-            appEntry: checkedPkg.app,
-            backendEntries: [checkedPkg.server, checkedPkg.host].filter((v): v is string => Boolean(v)),
-            styles: checkedPkg.styles,
-          });
+    return this.#runApprovedAction(
+      id,
+      options,
+      (adminCaller, fp) =>
+        this.#approvalBase('enable', id, pkg, fp, adminCaller, options, {
+          preparedDigest: fp.installedDigest,
+          permissions: pkg.permissions,
+          canonicalArgs: { id },
+        }),
+      async (adminCaller) => {
+        try {
+          await this.#devLinks.ensureWatchingForEnable(id);
+          return await this.#lifecycle.enable(id, adminCaller === 'agent-rpc' ? 'agent' : 'human');
+        } catch (error) {
+          this.#onChange();
+          throw error;
         }
-        return await this.#lifecycle.enable(id, adminCaller === 'agent-rpc' ? 'agent' : 'human');
-      } catch (error) {
-        this.#onChange();
-        throw error;
-      }
-    });
+      },
+      this.#state.installs[id]?.digest,
+    );
   }
 
   async disable(id: string, reason?: PluginDisposeReason, options: PluginAdminOptions = {}): Promise<void> {
     const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     if (adminCaller === 'agent-rpc') {
       const pkg = await this.#installer.readPackage(id).catch(() => null);
-      const fp = await this.#installer.captureFingerprint(id);
-      await this.#approvalGate.request({
-        adminCaller,
-        actionKind: 'disable',
-        policy: fp.policy,
-        pluginId: id,
-        pluginName: pkg?.name ?? id,
-        runtime: pkg?.runtime,
-        hasApp: Boolean(pkg?.app),
-        canonicalArgs: { id, reason: reason ?? 'disable' },
-        signal: options.signal,
-        deadlineAt: options.deadlineAt,
-      });
-      return this.#lock.withPluginLock(id, async () => {
-        await this.#assertFingerprintFresh(id, fp);
-        await this.#devWatcher.unwatch(id);
-        return this.#lifecycle.disable(id, reason);
-      });
+      return this.#runApprovedAction(
+        id,
+        options,
+        (caller, fp) =>
+          this.#approvalBase('disable', id, pkg, fp, caller, options, {
+            canonicalArgs: { id, reason: reason ?? 'disable' },
+          }),
+        async () => {
+          await this.#devLinks.unwatch(id);
+          return this.#lifecycle.disable(id, reason);
+        },
+      );
     }
     return this.#lock.withPluginLock(id, async () => {
-      await this.#devWatcher.unwatch(id);
+      await this.#devLinks.unwatch(id);
       return this.#lifecycle.disable(id, reason);
     });
   }
@@ -769,57 +601,38 @@ export class PluginHost {
   }
 
   async dispose(): Promise<void> {
-    await this.#devWatcher.closeAll();
-    this.#devRevs.clear();
+    await this.#devLinks.closeAll();
     return this.#lifecycle.dispose();
   }
 
   /** 用户批准 confirm 级权限（同时移出 `revoked`）。 */
   async grant(id: string, permissions: Permission[], options: PluginAdminOptions = {}): Promise<InstalledPlugin> {
-    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     const pkg = await this.#installer.readPackage(id);
-    const fp = await this.#installer.captureFingerprint(id);
-    await this.#approvalGate.request({
-      adminCaller,
-      actionKind: 'grant',
-      policy: fp.policy,
-      pluginId: id,
-      pluginName: pkg.name,
-      runtime: pkg.runtime,
-      hasApp: Boolean(pkg.app),
-      permissions: [...permissions],
-      canonicalArgs: { id, permissions: [...permissions].sort() },
-      signal: options.signal,
-      deadlineAt: options.deadlineAt,
-    });
-    return this.#lock.withPluginLock(id, async () => {
-      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(id, fp);
-      return this.#installer.grant(id, permissions);
-    });
+    return this.#runApprovedAction(
+      id,
+      options,
+      (adminCaller, fp) =>
+        this.#approvalBase('grant', id, pkg, fp, adminCaller, options, {
+          permissions: [...permissions],
+          canonicalArgs: { id, permissions: [...permissions].sort() },
+        }),
+      () => this.#installer.grant(id, permissions),
+    );
   }
 
   /** PC2：显式撤销 confirm 层权限（写入 `revoked`，压过 `pluginPolicy='auto'`）。 */
   async revoke(id: string, permissions: Permission[], options: PluginAdminOptions = {}): Promise<InstalledPlugin> {
-    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     const pkg = await this.#installer.readPackage(id);
-    const fp = await this.#installer.captureFingerprint(id);
-    await this.#approvalGate.request({
-      adminCaller,
-      actionKind: 'revoke',
-      policy: fp.policy,
-      pluginId: id,
-      pluginName: pkg.name,
-      runtime: pkg.runtime,
-      hasApp: Boolean(pkg.app),
-      permissions: [...permissions],
-      canonicalArgs: { id, permissions: [...permissions].sort() },
-      signal: options.signal,
-      deadlineAt: options.deadlineAt,
-    });
-    return this.#lock.withPluginLock(id, async () => {
-      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(id, fp);
-      return this.#installer.revoke(id, permissions, adminCaller === 'agent-rpc' ? 'agent' : 'human');
-    });
+    return this.#runApprovedAction(
+      id,
+      options,
+      (adminCaller, fp) =>
+        this.#approvalBase('revoke', id, pkg, fp, adminCaller, options, {
+          permissions: [...permissions],
+          canonicalArgs: { id, permissions: [...permissions].sort() },
+        }),
+      (adminCaller) => this.#installer.revoke(id, permissions, adminCaller === 'agent-rpc' ? 'agent' : 'human'),
+    );
   }
 
   /** PC3：关联本地开发目录（无条件红色持久代码执行审批，仅原生选目录且无非官方污点时可免重弹）。 */
@@ -830,66 +643,30 @@ export class PluginHost {
     const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     const { realDir, pkg } = await this.#installer.preflightDevLink(rawDir);
     const initialDigest = await hashPluginDir(realDir);
-    const fp = await this.#installer.captureFingerprint(pkg.id, initialDigest);
     const skipNativeDialogApproval =
       adminCaller === 'trusted-ui' &&
       options.fromNativeDialog === true &&
       !this.hasUnofficialAppMounted(options.webContentsId);
 
-    await this.#approvalGate.request({
-      adminCaller,
-      actionKind: 'devLink',
-      policy: fp.policy,
-      pluginId: pkg.id,
-      pluginName: pkg.name,
-      runtime: pkg.runtime,
-      hasApp: Boolean(pkg.app),
-      preparedDigest: initialDigest,
-      devLinkPath: realDir,
-      source: `path:${realDir}`,
-      permissions: pkg.permissions,
-      skipNativeDialogApproval,
-      canonicalArgs: { path: realDir },
-      signal: options.signal,
-      deadlineAt: options.deadlineAt,
-    });
-
-    const sortPerms = (list: readonly string[]) => [...new Set(list)].sort().join('\0');
-
-    return this.#lock.withPluginLock(pkg.id, async () => {
-      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(pkg.id, fp);
-      // 再次预检并核验目录内容摘要防审批期间目录掉包/提权 TOCTOU
-      const rechecked = await this.#installer.preflightDevLink(realDir);
-      const recheckedDigest = await hashPluginDir(rechecked.realDir);
-      if (
-        rechecked.pkg.id !== pkg.id ||
-        rechecked.pkg.runtime !== pkg.runtime ||
-        Boolean(rechecked.pkg.app) !== Boolean(pkg.app) ||
-        sortPerms(rechecked.pkg.permissions) !== sortPerms(pkg.permissions) ||
-        recheckedDigest !== initialDigest
-      ) {
-        throw Object.assign(
-          new Error('PLUGIN_APPROVAL_STALE: 审批期间开发目录内容或清单已发生变化，请重新发起 devLink'),
-          {
-            code: 'PLUGIN_APPROVAL_STALE',
-          },
-        );
-      }
-      await this.#lifecycle.disable(pkg.id, 'reload', { skipProxyRestore: true }).catch(() => undefined);
-      await this.#installer.recordDevLink(
-        rechecked.realDir,
-        rechecked.pkg,
-        adminCaller === 'agent-rpc' ? 'agent' : 'human',
-      );
-      this.#devRevs.set(pkg.id, this.#devWatcher.nextDevRev());
-      await this.#devWatcher.watch(pkg.id, rechecked.realDir, {
-        appEntry: rechecked.pkg.app,
-        backendEntries: [rechecked.pkg.server, rechecked.pkg.host].filter((v): v is string => Boolean(v)),
-        styles: rechecked.pkg.styles,
-      });
-      await this.#lifecycle.enable(pkg.id, adminCaller === 'agent-rpc' ? 'agent' : 'human');
-      return this.#installer.one(pkg.id);
-    });
+    return this.#runApprovedAction(
+      pkg.id,
+      options,
+      (caller, fp) =>
+        this.#approvalBase('devLink', pkg.id, pkg, fp, caller, options, {
+          preparedDigest: initialDigest,
+          devLinkPath: realDir,
+          source: `path:${realDir}`,
+          permissions: pkg.permissions,
+          skipNativeDialogApproval,
+          canonicalArgs: { path: realDir },
+        }),
+      async (caller) => {
+        const actor = caller === 'agent-rpc' ? 'agent' : 'human';
+        await this.#devLinks.verifyAndActivateLink(realDir, pkg, initialDigest, actor);
+        return this.#installer.one(pkg.id);
+      },
+      initialDigest,
+    );
   }
 
   /** PC3：解除开发目录关联（绝不删除开发者目录）。 */
@@ -901,29 +678,21 @@ export class PluginHost {
   }
 
   async setSetting(id: string, key: string, value: string, options: PluginAdminOptions = {}): Promise<InstalledPlugin> {
-    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     const pkg = await this.#installer.readPackage(id);
     const desc = pkg.contributes.settings.find((item) => item.key === key);
-    const fp = await this.#installer.captureFingerprint(id);
-    await this.#approvalGate.request({
-      adminCaller,
-      actionKind: 'config.set',
-      policy: fp.policy,
-      pluginId: id,
-      pluginName: pkg.name,
-      runtime: pkg.runtime,
-      hasApp: Boolean(pkg.app),
-      settingKey: key,
-      settingLabel: desc?.label ?? key,
-      settingValuePreview: desc?.type === 'secret' ? '[REDACTED]' : String(value).slice(0, 120),
-      canonicalArgs: { id, key, value: desc?.type === 'secret' ? '[REDACTED]' : value },
-      signal: options.signal,
-      deadlineAt: options.deadlineAt,
-    });
-    return this.#lock.withPluginLock(id, async () => {
-      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(id, fp);
-      return this.#installer.setSetting(id, key, value);
-    });
+    const maskedValue = desc?.type === 'secret' ? '[REDACTED]' : String(value).slice(0, 120);
+    return this.#runApprovedAction(
+      id,
+      options,
+      (adminCaller, fp) =>
+        this.#approvalBase('config.set', id, pkg, fp, adminCaller, options, {
+          settingKey: key,
+          settingLabel: desc?.label ?? key,
+          settingValuePreview: maskedValue,
+          canonicalArgs: { id, key, value: desc?.type === 'secret' ? '[REDACTED]' : value },
+        }),
+      () => this.#installer.setSetting(id, key, value),
+    );
   }
 
   async settingDescriptors(id: string): Promise<PluginSettingDescriptor[]> {
@@ -931,25 +700,16 @@ export class PluginHost {
   }
 
   async setSkillExposed(id: string, exposed: boolean, options: PluginAdminOptions = {}): Promise<InstalledPlugin> {
-    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     const pkg = await this.#installer.readPackage(id);
-    const fp = await this.#installer.captureFingerprint(id);
-    await this.#approvalGate.request({
-      adminCaller,
-      actionKind: 'setSkillExposed',
-      policy: fp.policy,
-      pluginId: id,
-      pluginName: pkg.name,
-      runtime: pkg.runtime,
-      hasApp: Boolean(pkg.app),
-      canonicalArgs: { id, exposed: Boolean(exposed) },
-      signal: options.signal,
-      deadlineAt: options.deadlineAt,
-    });
-    return this.#lock.withPluginLock(id, async () => {
-      if (adminCaller === 'agent-rpc') await this.#assertFingerprintFresh(id, fp);
-      return this.#installer.setSkillExposed(id, exposed);
-    });
+    return this.#runApprovedAction(
+      id,
+      options,
+      (adminCaller, fp) =>
+        this.#approvalBase('setSkillExposed', id, pkg, fp, adminCaller, options, {
+          canonicalArgs: { id, exposed: Boolean(exposed) },
+        }),
+      () => this.#installer.setSkillExposed(id, exposed),
+    );
   }
 
   async readSkill(id: string): Promise<PluginSkillDocument> {

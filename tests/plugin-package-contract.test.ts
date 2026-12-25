@@ -185,3 +185,140 @@ test('Whistle 插件的规则组命令对 agent 可见', () => {
   const rpc = whistle.warren.contributes.rpc as string[];
   for (const name of names) assert.ok(rpc.includes(name), `命令 ${name} 没有对应的 rpc`);
 });
+
+void test('negative controls: requiresRunning, permission coupling, engines, styles, skill, commands, settings', () => {
+  // requiresRunning 非布尔
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        permissions: [...base.warren.permissions, 'ui.mount'],
+        contributes: {
+          surfaces: [{ kind: 'envAction', id: 'act', title: 'Act', command: 'run', requiresRunning: 'yes' }],
+        },
+      },
+    }).ok,
+    false,
+  );
+
+  // surfaces/rpc/settings 缺对应权限
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        contributes: { surfaces: [{ kind: 'popover', id: 'p', title: 'P' }] },
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        contributes: { rpc: ['ping'] },
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        contributes: { settings: [{ key: 'k', type: 'string', label: 'K' }] },
+      },
+    }).ok,
+    false,
+  );
+
+  // engines 非对象 / 非字符串 / 非法 semver
+  assert.equal(validatePluginPackage({ ...base, warren: { ...base.warren, engines: '0.1.0' } }).ok, false);
+  assert.equal(validatePluginPackage({ ...base, warren: { ...base.warren, engines: { warren: 1 } } }).ok, false);
+  assert.equal(
+    validatePluginPackage({ ...base, warren: { ...base.warren, engines: { warren: 'not-semver' } } }).ok,
+    false,
+  );
+
+  // styles 负控：超过 4 项 / node_modules / 非 .css / 路径穿越
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: { ...base.warren, styles: ['a.css', 'b.css', 'c.css', 'd.css', 'e.css'] },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePluginPackage({ ...base, warren: { ...base.warren, styles: ['node_modules/x/a.css'] } }).ok,
+    false,
+  );
+  assert.equal(validatePluginPackage({ ...base, warren: { ...base.warren, styles: ['app.js'] } }).ok, false);
+  assert.equal(validatePluginPackage({ ...base, warren: { ...base.warren, styles: ['../evil.css'] } }).ok, false);
+
+  // app / icon 越界
+  assert.equal(validatePluginPackage({ ...base, warren: { ...base.warren, app: '../evil.js' } }).ok, false);
+  assert.equal(validatePluginPackage({ ...base, warren: { ...base.warren, icon: '/etc/icon.svg' } }).ok, false);
+
+  // skill 负控
+  assert.equal(validatePluginPackage({ ...base, warren: { ...base.warren, skill: '../SKILL.md' } }).ok, false);
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: { ...base.warren, skill: { entry: 'SKILL.md', summary: 'x'.repeat(241) } },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        skill: { entry: 'SKILL.md', triggers: Array.from({ length: 17 }, (_, i) => `t${i}`) },
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        skill: { entry: 'SKILL.md', references: Array.from({ length: 9 }, (_, i) => `r${i}.md`) },
+      },
+    }).ok,
+    false,
+  );
+
+  // commands timeoutMs & settings reloadOnChange/select/default 负控
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: { ...base.warren, contributes: { commands: [{ name: 'run', summary: 'r', timeoutMs: 500 }] } },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        permissions: [...base.warren.permissions, 'storage.write'],
+        contributes: { settings: [{ key: 'mode', type: 'select', label: 'M', reloadOnChange: 'yes' }] },
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validatePluginPackage({
+      ...base,
+      warren: {
+        ...base.warren,
+        permissions: [...base.warren.permissions, 'storage.write'],
+        contributes: { settings: [{ key: 'bad', type: 'string', label: 'B', default: {} }] },
+      },
+    }).ok,
+    false,
+  );
+});

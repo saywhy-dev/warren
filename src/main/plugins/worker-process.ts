@@ -10,6 +10,7 @@
  */
 import { fork as forkNode, type ChildProcess, type Serializable } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 export interface WorkerProcessOptions {
   serviceName: string;
@@ -119,8 +120,8 @@ class ElectronWorkerProcess extends EventEmitter implements WorkerProcess {
     if (this.#exited) return;
     try {
       this.#child.postMessage(message);
-    } catch {
-      // 进程正在退出时忽略竞态写失败
+    } catch (error) {
+      ignoreExpectedCleanupError(error, 'already-closed', { context: 'ElectronWorkerProcess.postMessage' });
     }
   }
 
@@ -130,15 +131,16 @@ class ElectronWorkerProcess extends EventEmitter implements WorkerProcess {
     let killed = false;
     try {
       killed = this.#child.kill();
-    } catch {
+    } catch (error) {
+      ignoreExpectedCleanupError(error, 'esrch', { context: 'ElectronWorkerProcess.child.kill' });
       killed = false;
     }
     if (pid) {
       try {
         process.kill(pid, 'SIGKILL');
         killed = true;
-      } catch {
-        // 进程已退出
+      } catch (error) {
+        ignoreExpectedCleanupError(error, 'esrch', { context: 'ElectronWorkerProcess.kill' });
       }
     }
     return killed;
@@ -179,8 +181,8 @@ class NodeWorkerProcess extends EventEmitter implements WorkerProcess {
     if (this.#exited || !this.#child.connected) return;
     try {
       this.#child.send(encodeIpc(message) as Serializable);
-    } catch {
-      // 通道关闭竞态忽略
+    } catch (error) {
+      ignoreExpectedCleanupError(error, 'already-closed', { context: 'NodeWorkerProcess.postMessage' });
     }
   }
 
@@ -191,13 +193,14 @@ class NodeWorkerProcess extends EventEmitter implements WorkerProcess {
       try {
         process.kill(-pid, 'SIGKILL');
         return true;
-      } catch {
-        // 进程组已不存在时退回直接杀子进程
+      } catch (error) {
+        ignoreExpectedCleanupError(error, 'esrch', { context: 'NodeWorkerProcess.killGroup' });
       }
     }
     try {
       return this.#child.kill('SIGKILL');
-    } catch {
+    } catch (error) {
+      ignoreExpectedCleanupError(error, 'esrch', { context: 'NodeWorkerProcess.kill' });
       return false;
     }
   }

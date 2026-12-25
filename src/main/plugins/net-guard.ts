@@ -12,6 +12,7 @@
 import { lookup as nodeDnsLookup } from 'node:dns/promises';
 import ipaddr from 'ipaddr.js';
 import { Agent, fetch as undiciFetch } from 'undici';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 export const PLUGIN_FETCH_MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const PLUGIN_FETCH_MAX_REDIRECTS = 5;
@@ -464,7 +465,9 @@ export async function readStreamWithByteCap(
 
   const handleAbort = () => {
     onAbort?.();
-    void reader.cancel().catch(() => undefined);
+    void reader.cancel().catch((error) => {
+      ignoreExpectedCleanupError(error, 'stream-aborted', { context: 'net-guard.reader.cancel' });
+    });
   };
   if (signal?.aborted) {
     handleAbort();
@@ -476,7 +479,9 @@ export async function readStreamWithByteCap(
     while (true) {
       if (signal?.aborted) {
         onAbort?.();
-        await reader.cancel().catch(() => undefined);
+        await reader.cancel().catch((error) => {
+          ignoreExpectedCleanupError(error, 'stream-aborted', { context: 'net-guard.reader.cancel' });
+        });
         throw guardError('PLUGIN_CALL_CANCELLED', 'PLUGIN_CALL_CANCELLED: fetch 已被取消');
       }
       const { done, value } = await reader.read();
@@ -485,7 +490,9 @@ export async function readStreamWithByteCap(
       total += value.byteLength;
       if (total > maxBytes) {
         onAbort?.();
-        await reader.cancel().catch(() => undefined);
+        await reader.cancel().catch((error) => {
+          ignoreExpectedCleanupError(error, 'stream-aborted', { context: 'net-guard.reader.cancel' });
+        });
         throw guardError(
           'PLUGIN_FETCH_BODY_TOO_LARGE',
           `PLUGIN_FETCH_BODY_TOO_LARGE: 响应体解压后超过 ${maxBytes} 字节上限`,
@@ -538,7 +545,9 @@ export async function sendPinnedUndiciRequest(
     req.signal.removeEventListener('abort', forwardAbort);
     if (closed) return;
     closed = true;
-    await agent.close().catch(() => undefined);
+    await agent.close().catch((error) => {
+      ignoreExpectedCleanupError(error, 'already-closed', { context: 'net-guard.agent.close' });
+    });
   };
 
   try {

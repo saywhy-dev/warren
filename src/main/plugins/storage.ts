@@ -14,6 +14,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 export const KV_MAX_VALUE_BYTES = 64 * 1024;
 export const KV_MAX_TOTAL_BYTES = 2 * 1024 * 1024;
@@ -177,7 +178,9 @@ export class PluginStorage {
       await copyFile(from, to);
     }
     for (const suffix of ['', '-wal', '-shm']) {
-      await rm(`${legacyDb}${suffix}`, { force: true }).catch(() => undefined);
+      await rm(`${legacyDb}${suffix}`, { force: true }).catch((error) => {
+        ignoreExpectedCleanupError(error, 'enoent', { context: `PluginStorage.migrate:${suffix || 'db'}` });
+      });
     }
   }
 
@@ -297,8 +300,8 @@ export class PluginStorage {
   close(): void {
     try {
       this.#pluginDb?.close();
-    } catch {
-      // 已经关了
+    } catch (error) {
+      ignoreExpectedCleanupError(error, 'already-closed', { context: 'PluginStorage.close' });
     }
     this.#pluginDb = undefined;
   }

@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { closeDatabases, openDatabase } from '../src/main/db.ts';
+import { hashPluginDir, PluginInstaller } from '../src/main/plugins/installer.ts';
+import type { PluginState } from '../src/main/plugins/registry.ts';
 import { createTestPluginHost } from './helpers/plugin-host.ts';
 
 async function writeTestPlugin(
@@ -209,6 +212,221 @@ test('PluginLifecycle / Installer：reload / update / disable / shutdown 向 dis
     assert.deepEqual(res.result.reasons, ['reload', 'update', 'disable']);
   } finally {
     await cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test('PluginInstaller：agent-rpc 并发安装限流队列满拒绝 + hashPluginDir 忽略运行时库并哈希软链', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'warren-installer-ratelimit-'));
+  const pluginSrc = path.join(root, 'src-p');
+  const dbPath = path.join(root, 'rl.db');
+  const state: PluginState = { enabled: [], granted: {}, revoked: {}, installs: {} };
+  try {
+    await writeTestPlugin(pluginSrc, {
+      id: 'com.test.rl',
+      serverCode: 'module.exports = { async ping() { return 1; } };',
+    });
+    await writeFile(path.join(pluginSrc, 'data.db'), 'runtime-db-a');
+    await symlink('server.js', path.join(pluginSrc, 'entry-link.js'));
+
+    const h1 = await hashPluginDir(pluginSrc);
+    await writeFile(path.join(pluginSrc, 'data.db'), 'runtime-db-b-longer');
+    const h2 = await hashPluginDir(pluginSrc);
+    assert.equal(h1, h2, 'hashPluginDir 必须忽略运行时 data.db*');
+
+    await writeFile(path.join(pluginSrc, 'server.js'), 'module.exports = { async ping() { return 2; } };');
+    const h3 = await hashPluginDir(pluginSrc);
+    assert.notEqual(h1, h3, '等长内容篡改必须改变摘要');
+
+    const db = openDatabase(dbPath);
+    const installer = new PluginInstaller({
+      root: path.join(root, 'plugins'),
+      store: { record: () => {}, appSettings: () => ({ controlPolicy: 'ask', pluginPolicy: 'ask' }) } as never,
+      db,
+      appVersion: '0.1.0',
+      getState: () => state,
+      saveState: async () => {},
+      statusOf: () => ({ status: 'disabled' }),
+      setStatus: () => {},
+      deleteStatus: () => {},
+      disable: async () => {},
+      activate: async () => {},
+      reload: async () => ({}) as never,
+      onChange: () => {},
+    });
+
+    // 触发单连接 3 次/分钟限流（使用不同 connectionKey 避免限流干扰并发队列测试）
+    for (let i = 0; i < 3; i += 1) {
+      const p = await installer.prepareInstall(`path:${pluginSrc}`, {
+        adminCaller: 'agent-rpc',
+        connectionKey: 'c-rate',
+      });
+      await installer.cleanupPrepared(p);
+    }
+    await assert.rejects(
+      () =>
+        installer.prepareInstall(`path:${pluginSrc}`, {
+          adminCaller: 'agent-rpc',
+          connectionKey: 'c-rate',
+        }),
+      (err: Error & { code?: string }) => err.code === 'PLUGIN_PREPARE_RATE_LIMITED',
+    );
+
+    // 并发 4 个 agent-rpc prepareInstall（上限 1 活跃 + 2 排队）应有至少 1 个触发 PLUGIN_PREPARE_QUEUE_FULL
+    const concurrent = await Promise.allSettled([
+      installer.prepareInstall(`path:${pluginSrc}`, { adminCaller: 'agent-rpc', connectionKey: 'c1' }),
+      installer.prepareInstall(`path:${pluginSrc}`, { adminCaller: 'agent-rpc', connectionKey: 'c2' }),
+      installer.prepareInstall(`path:${pluginSrc}`, { adminCaller: 'agent-rpc', connectionKey: 'c3' }),
+      installer.prepareInstall(`path:${pluginSrc}`, { adminCaller: 'agent-rpc', connectionKey: 'c4' }),
+    ]);
+    for (const r of concurrent) {
+      if (r.status === 'fulfilled') await installer.cleanupPrepared(r.value);
+    }
+    const queueFullCount = concurrent.filter(
+      (r) => r.status === 'rejected' && (r.reason as Error & { code?: string })?.code === 'PLUGIN_PREPARE_QUEUE_FULL',
+    ).length;
+    assert.ok(queueFullCount >= 1, `应触发 PLUGIN_PREPARE_QUEUE_FULL，实际 ${queueFullCount}`);
+  } finally {
+    closeDatabases();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test('PluginInstaller：commitPrepared 原子替换失败回滚状态、preflightDevLink 越界拒绝、旧 data.db 抢救与 revoked 持久化', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'warren-installer-rescue-'));
+  const srcV1 = path.join(root, 'src-v1');
+  const srcV2 = path.join(root, 'src-v2');
+  const dbPath = path.join(root, 'rescue.db');
+  const managedRoot = path.join(root, 'plugins');
+  const dataRoot = path.join(root, 'plugin-data');
+  const state: PluginState = { enabled: [], granted: {}, revoked: {}, installs: {} };
+  const statusMap = new Map<string, { status: 'disabled' | 'running' | 'error'; detail?: string }>();
+  const proxyRestores: string[] = [];
+
+  try {
+    await writeTestPlugin(srcV1, {
+      id: 'com.test.rescue',
+      version: '1.0.0',
+      permissions: ['environment.read', 'browser.input'],
+      serverCode: 'module.exports = { async ping() { return 1; } };',
+    });
+    await writeTestPlugin(srcV2, {
+      id: 'com.test.rescue',
+      version: '2.0.0',
+      // 移除 browser.input 以验证 revoked 裁剪持久化（且不新增 confirm 权限，以触发自动激活及失败回滚）
+      permissions: ['environment.read'],
+      serverCode: 'module.exports = { async ping() { return 2; } };',
+    });
+
+    const db = openDatabase(dbPath);
+    let failActivate = false;
+    const installer = new PluginInstaller({
+      root: managedRoot,
+      store: { record: () => {}, appSettings: () => ({ controlPolicy: 'ask', pluginPolicy: 'ask' }) } as never,
+      db,
+      appVersion: '0.1.0',
+      restoreProxiesForPlugin: async (id) => {
+        proxyRestores.push(id);
+        return [];
+      },
+      getState: () => state,
+      saveState: async () => {},
+      statusOf: (id) => statusMap.get(id) ?? { status: 'disabled' },
+      setStatus: (id, st) => {
+        statusMap.set(id, st as { status: 'disabled' | 'running' | 'error'; detail?: string });
+      },
+      deleteStatus: (id) => {
+        statusMap.delete(id);
+      },
+      disable: async (id) => {
+        statusMap.set(id, { status: 'disabled' });
+      },
+      activate: async (pkg) => {
+        if (failActivate && pkg.version === '2.0.0') {
+          statusMap.set(pkg.id, { status: 'error', detail: 'boom v2' });
+          return;
+        }
+        statusMap.set(pkg.id, { status: 'running' });
+      },
+      reload: async (id) => installer.one(id),
+      onChange: () => {},
+    });
+
+    // devLink 越界拒绝：根目录、home、tmpdir、managedRoot 与含 _v 目录
+    const badRoot = path.parse(root).root;
+    for (const forbidden of [badRoot, os.homedir(), os.tmpdir(), managedRoot]) {
+      await mkdir(managedRoot, { recursive: true });
+      await assert.rejects(
+        () => installer.preflightDevLink(forbidden),
+        (err: Error & { code?: string }) => err.code === 'PLUGIN_DEV_PATH_FORBIDDEN',
+        `应拒绝越界目录: ${forbidden}`,
+      );
+    }
+    const reservedDir = path.join(root, 'bad-reserved');
+    await writeTestPlugin(reservedDir, {
+      id: 'com.test.badv',
+      serverCode: 'module.exports = {};',
+    });
+    await mkdir(path.join(reservedDir, '_v'), { recursive: true });
+    await assert.rejects(
+      () => installer.preflightDevLink(reservedDir),
+      (err: Error & { code?: string }) => err.code === 'PLUGIN_RESERVED_PATH',
+    );
+
+    // 安装 v1 并持久化 revoked: ['browser.input']
+    await installer.install(`path:${srcV1}`);
+    await installer.revoke('com.test.rescue', ['browser.input'], 'human');
+    assert.deepEqual(state.revoked?.['com.test.rescue'], ['browser.input']);
+    state.enabled.push('com.test.rescue');
+    statusMap.set('com.test.rescue', { status: 'running' });
+
+    // v2 激活失败时回滚：版本、revoked、enabled 均完整恢复
+    failActivate = true;
+    const prepBad = await installer.prepareInstall(`path:${srcV2}`, { expectedId: 'com.test.rescue' });
+    const fpBad = await installer.captureFingerprint('com.test.rescue', prepBad.preparedDigest);
+    try {
+      await assert.rejects(
+        () => installer.commitPrepared(prepBad, fpBad, { keepEnabled: true, expectedId: 'com.test.rescue' }),
+        /boom v2/,
+      );
+    } finally {
+      await installer.cleanupPrepared(prepBad);
+    }
+    assert.equal(state.installs['com.test.rescue']?.version, '1.0.0');
+    assert.deepEqual(state.revoked?.['com.test.rescue'], ['browser.input']);
+    assert.equal(state.enabled.includes('com.test.rescue'), true);
+
+    // v2 成功更新后，不再声明的 browser.input 从 revoked 裁剪
+    failActivate = false;
+    const prepOk = await installer.prepareInstall(`path:${srcV2}`, { expectedId: 'com.test.rescue' });
+    const fpOk = await installer.captureFingerprint('com.test.rescue', prepOk.preparedDigest);
+    try {
+      await installer.commitPrepared(prepOk, fpOk, { keepEnabled: true, expectedId: 'com.test.rescue' });
+    } finally {
+      await installer.cleanupPrepared(prepOk);
+    }
+    assert.equal(state.installs['com.test.rescue']?.version, '2.0.0');
+    assert.equal(state.revoked?.['com.test.rescue'], undefined);
+
+    // 在受管目录植入旧版 data.db 后执行非 purge 卸载，应抢救迁移至 plugin-data/
+    proxyRestores.length = 0;
+    const legacyDbPath = path.join(managedRoot, 'com.test.rescue', 'data.db');
+    await writeFile(legacyDbPath, 'legacy-real-sqlite-bytes');
+    const unres = await installer.uninstall('com.test.rescue', { purgeData: false });
+    assert.equal(unres.removedCode, true);
+    assert.equal(unres.purgedData, false);
+    assert.deepEqual(proxyRestores, ['com.test.rescue']);
+    const rescuedDbPath = path.join(dataRoot, 'com.test.rescue', 'data.db');
+    assert.equal(existsSync(rescuedDbPath), true, '旧版 data.db 必须抢救迁移至独立 plugin-data 目录');
+    assert.equal(await readFile(rescuedDbPath, 'utf8'), 'legacy-real-sqlite-bytes');
+
+    // 若目标 plugin-data 已存在 data.db，重装后再卸载绝不覆盖活跃库
+    await installer.install(`path:${srcV2}`);
+    await writeFile(legacyDbPath, 'stale-legacy-do-not-overwrite');
+    await installer.uninstall('com.test.rescue', { purgeData: false });
+    assert.equal(await readFile(rescuedDbPath, 'utf8'), 'legacy-real-sqlite-bytes');
+  } finally {
+    closeDatabases();
     await rm(root, { recursive: true, force: true });
   }
 });
