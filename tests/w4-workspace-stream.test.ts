@@ -108,7 +108,6 @@ describe('F16 WorkspaceStream & client replay reducer', () => {
 
     const deltas: WorkspaceDelta[] = [];
     const downloadEvents: DownloadDeltaPayload[] = [];
-    const legacyEvents: Array<{ reason?: string }> = [];
     const scheduler = createFakeScheduler();
 
     const stream = new WorkspaceStream({
@@ -121,7 +120,6 @@ describe('F16 WorkspaceStream & client replay reducer', () => {
       },
       emitDelta: (d) => deltas.push(JSON.parse(JSON.stringify(d)) as WorkspaceDelta),
       emitDownloadDelta: (p) => downloadEvents.push(p),
-      emitLegacyEnvDelta: (p) => legacyEvents.push(p),
       setTimer: scheduler.setTimer,
       clearTimer: scheduler.clearTimer,
     });
@@ -157,10 +155,9 @@ describe('F16 WorkspaceStream & client replay reducer', () => {
     stream.markAllDirty('noop-all');
     scheduler.fireAll();
     assert.equal(deltas.length, 1);
-    assert.equal(legacyEvents.length, 1);
     assert.equal(stream.revision, 2);
 
-    // 4. 下载进度走独立通道 -> 零 workspace:delta、零 env:delta、revision 不变
+    // 4. 下载进度走独立通道 -> 零 workspace:delta、revision 不变
     const dl: DownloadItemInfo = {
       downloadId: 'dl-1',
       envId: 'e1',
@@ -177,7 +174,6 @@ describe('F16 WorkspaceStream & client replay reducer', () => {
     assert.equal(downloadEvents.length, 1);
     assert.equal(downloadEvents[0]?.download.downloadId, 'dl-1');
     assert.equal(deltas.length, 1);
-    assert.equal(legacyEvents.length, 1);
     assert.equal(stream.revision, 2);
 
     // 5. 删除前序已广播的 e1 -> removedEnvIds 包含 e1 且同步选中态变化

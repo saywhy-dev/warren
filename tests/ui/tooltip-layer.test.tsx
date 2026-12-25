@@ -39,10 +39,10 @@ describe('原生 tooltip 层（双独立槽：悬停提示 + 顶层链接预览�
     });
   });
 
-  it('规范化兼容新双槽载荷与旧单槽载荷', () => {
-    const req: OverlayTooltipRequest = { anchor: ANCHOR, side: 'right', label: '旧格式' };
-    expect(normalizeTooltipLayerState(req)).toEqual({ tooltip: req, targetUrl: null });
+  it('规范化双槽载荷', () => {
+    const req: OverlayTooltipRequest = { anchor: ANCHOR, side: 'right', label: '提示' };
     expect(normalizeTooltipLayerState(null)).toEqual({ tooltip: null, targetUrl: null });
+    expect(normalizeTooltipLayerState({ tooltip: req, targetUrl: null })).toEqual({ tooltip: req, targetUrl: null });
     expect(
       normalizeTooltipLayerState({
         tooltip: req,
@@ -97,7 +97,7 @@ describe('原生 tooltip 层（双独立槽：悬停提示 + 顶层链接预览�
   });
 
   it('TooltipRoot 接收双槽广播并独立刷新两槽', async () => {
-    let pushState: ((payload: TooltipLayerState | OverlayTooltipRequest | null) => void) | undefined;
+    let pushState: ((payload: TooltipLayerState | null) => void) | undefined;
     installMockEnvApi({
       getTooltipState: vi.fn(async (): Promise<TooltipLayerState> => ({
         tooltip: null,

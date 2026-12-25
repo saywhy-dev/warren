@@ -288,6 +288,16 @@ export function makeEvent(
   };
 }
 
+/** 校验 `env:setPinned` IPC 参数，防止非布尔字符串如 `"false"` 被误转为 `true`。 */
+export function validateSetPinnedInput(id: unknown, pinned: unknown): { id: string; pinned: boolean } {
+  if (typeof id !== 'string' || id.trim().length === 0 || typeof pinned !== 'boolean') {
+    throw Object.assign(new Error('env:setPinned 参数非法：要求非空字符串 id 与布尔值 pinned'), {
+      code: 'BAD_REQUEST',
+    });
+  }
+  return { id, pinned };
+}
+
 /** 一个**已经在跑**的环境在 LRU 眼里的样子。 */
 export interface EvictionCandidate {
   id: string;

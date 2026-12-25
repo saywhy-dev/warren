@@ -11,7 +11,7 @@
  *    「页面白屏」，不是报错——最难查的一类。所以透传分支整体 try/catch 兜底 + 记事件。
  */
 import { net, type Session } from 'electron';
-import { redactHeaders } from '../browser/redact.ts';
+import { redactHeaders } from '../../shared/redact.ts';
 import type { HarEntry } from './har.ts';
 import { isActive, isExpired, nextExpiry, normalizeRule, pickRule } from './rules.ts';
 import type { NetHit, NetRule } from '../../shared/types';

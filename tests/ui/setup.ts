@@ -5,6 +5,7 @@ import { resetNavigationStoreForTests } from '@/state/navigation-store';
 import { resetPluginStoreForTests } from '@/state/plugin-store';
 import { resetTelemetryStoreForTests } from '@/state/telemetry-store';
 import type {
+  AppInvalidationEvent,
   AppSettings,
   CliLauncherStatus,
   ConsoleEntry,
@@ -58,7 +59,7 @@ export interface MockEnvApiControls {
   emitSpaceLayoutMode: (mode: SpaceLayoutMode) => void;
   emitWorkspaceDelta: (delta: WorkspaceDelta) => void;
   emitDownloadDelta: (delta: DownloadDeltaPayload) => void;
-  emitEnvDelta: (payload?: { reason?: string }) => Promise<void>;
+  emitAppInvalidated: (event: AppInvalidationEvent) => void;
   emitWindowSurfaceState: (state: WindowSurfaceState) => void;
 }
 
@@ -262,7 +263,6 @@ const DEFAULT_TELEMETRY_STATS = (envId: string): TelemetryEnvStats => ({
   oldestAt: null,
   truncatedCount: 0,
   lastPruneAt: null,
-  backfillPending: false,
   limits: {
     perQueryLimit: 300,
     perActiveTabLimit: 300,
@@ -283,11 +283,10 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
   const spaceLayoutModeListeners = new Set<(mode: SpaceLayoutMode) => void>();
   const workspaceDeltaListeners = new Set<(delta: WorkspaceDelta) => void>();
   const downloadDeltaListeners = new Set<(delta: DownloadDeltaPayload) => void>();
-  const legacyEnvDeltaListeners = new Set<(payload: { reason?: string }) => void>();
+  const appInvalidatedListeners = new Set<(event: AppInvalidationEvent) => void>();
   const surfaceStateListeners = new Set<(state: WindowSurfaceState) => void>();
   const mockStreamId = createMockStreamId();
   let mockRevision = 0;
-  let lastWorkspaceSnapshot: WorkspaceSnapshot | null = null;
 
   const openPopover = vi.fn(async () => {});
   const updatePopover = vi.fn(async () => {});
@@ -327,7 +326,6 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
           groups,
           selectedId,
         };
-        lastWorkspaceSnapshot = snapshot;
         return snapshot;
       }),
     onWorkspaceDelta:
@@ -363,6 +361,7 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     update: vi.fn(async (id) => EMPTY_ENV(id)),
     settings: vi.fn(async () => ({ ...DEFAULT_SETTINGS })),
     setSettings: vi.fn(async (patch) => ({ ...DEFAULT_SETTINGS, ...patch })),
+    setEnvPinned: vi.fn(async (id, pinned) => ({ ...EMPTY_ENV(id), isPinned: pinned })),
     moveToGroup: vi.fn(async (id) => EMPTY_ENV(id)),
     groups: groupsFn,
     groupCreate: vi.fn(async (name) => EMPTY_GROUP(name)),
@@ -643,11 +642,11 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
       openInspectorListeners.add(cb);
       return () => openInspectorListeners.delete(cb);
     }),
-    onEnvDelta:
-      overrides.onEnvDelta ??
-      vi.fn((cb: (payload: { reason?: string }) => void) => {
-        legacyEnvDeltaListeners.add(cb);
-        return () => legacyEnvDeltaListeners.delete(cb);
+    onAppInvalidated:
+      overrides.onAppInvalidated ??
+      vi.fn((cb: (event: AppInvalidationEvent) => void) => {
+        appInvalidatedListeners.add(cb);
+        return () => appInvalidatedListeners.delete(cb);
       }),
     onPluginChanged: vi.fn(noopUnsub),
     ...overrides,
@@ -689,53 +688,8 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     emitDownloadDelta: (delta) => {
       for (const listener of downloadDeltaListeners) listener(delta);
     },
-    emitEnvDelta: async (payload = {}) => {
-      for (const listener of legacyEnvDeltaListeners) listener(payload);
-      if (
-        payload.reason === 'downloads' ||
-        payload.reason === 'settings' ||
-        payload.reason === 'domainPrefs' ||
-        workspaceDeltaListeners.size === 0
-      ) {
-        return;
-      }
-      // 测试桩桥接：将旧 onEnvDelta 通知转为由 mock list/groups/selected 差异计算出的真实 WorkspaceDelta
-      const [environments, groups, selectedId] = await Promise.all([listFn(), groupsFn(), selectedFn()]);
-      const prev = lastWorkspaceSnapshot;
-      const fromRevision = prev ? prev.revision : 1;
-      const toRevision = Math.max(fromRevision, mockRevision) + 1;
-      mockRevision = toRevision;
-      const prevEnvMap = new Map((prev?.environments ?? []).map((env) => [env.id, JSON.stringify(env)]));
-      const nextEnvIds = new Set(environments.map((env) => env.id));
-      const upserts = environments.filter((env) => prevEnvMap.get(env.id) !== JSON.stringify(env));
-      const removedEnvIds = (prev?.environments ?? []).filter((env) => !nextEnvIds.has(env.id)).map((env) => env.id);
-      const prevGroupMap = new Map((prev?.groups ?? []).map((group) => [group.id, JSON.stringify(group)]));
-      const nextGroupIds = new Set(groups.map((group) => group.id));
-      const groupUpserts = groups.filter((group) => prevGroupMap.get(group.id) !== JSON.stringify(group));
-      const removedGroupIds = (prev?.groups ?? [])
-        .filter((group) => !nextGroupIds.has(group.id))
-        .map((group) => group.id);
-      const hasSelectionChange = prev ? prev.selectedId !== selectedId : selectedId !== null;
-      const delta: WorkspaceDelta = {
-        streamId: prev?.streamId ?? mockStreamId,
-        fromRevision,
-        toRevision,
-        upserts,
-        removedEnvIds,
-        ...(groupUpserts.length > 0 ? { groupUpserts } : {}),
-        ...(removedGroupIds.length > 0 ? { removedGroupIds } : {}),
-        ...(hasSelectionChange ? { selectedId, hasSelectionChange: true } : {}),
-        ...(payload.reason !== undefined ? { reason: payload.reason } : {}),
-      };
-      lastWorkspaceSnapshot = {
-        streamId: delta.streamId,
-        revision: toRevision,
-        environments,
-        groups,
-        selectedId,
-        latestEventCursor: prev?.latestEventCursor ?? 0,
-      };
-      for (const listener of workspaceDeltaListeners) listener(delta);
+    emitAppInvalidated: (event) => {
+      for (const listener of appInvalidatedListeners) listener(event);
     },
     emitWindowSurfaceState: (nextState) => {
       for (const listener of surfaceStateListeners) listener(nextState);

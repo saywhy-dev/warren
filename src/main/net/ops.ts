@@ -10,7 +10,7 @@
 import { readFile } from 'node:fs/promises';
 import type { NetHit, NetRule } from '../../shared/types';
 import { guardSavePath } from '../browser/policy.ts';
-import { redactSecrets, redactUrl } from '../browser/redact.ts';
+import { redactSecrets, redactUrl } from '../../shared/redact.ts';
 import { rulesFromHar, toHarDocument } from './har.ts';
 import { writeArtifact } from '../artifacts.ts';
 // **type-only**：真货 interceptor.ts 在运行时 import electron，node:test 加载不了。

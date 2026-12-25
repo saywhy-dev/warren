@@ -21,7 +21,7 @@
 | `2xs` | 20 | 密排行内图标 |
 | `xs` | 24 | 紧凑按钮 / 紧凑图标 |
 | `sm` / `icon` | 28 | **IconButton DEFAULT** / 紧凑输入与列表行 |
-| `md` | 32 | **Button / Input / Select / Tabs / Toggle DEFAULT** |
+| `md` | 32 | **Button / Input / Select / Tabs DEFAULT** |
 | `lg` | 36 | 大号动作按钮 |
 | `xl` | 40 | 紧凑侧栏图标瓦片 / 头部大控件 |
 

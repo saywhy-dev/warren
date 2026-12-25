@@ -8,7 +8,7 @@ import type {
   TelemetryHealthState,
   TelemetryQuotaLimits,
 } from '../shared/types/browser.ts';
-import { redactUrl } from './browser/redact.ts';
+import { redactUrl } from '../shared/redact.ts';
 
 export type { ConsoleEntry, NetworkEntry } from '../shared/types/browser.ts';
 
@@ -21,13 +21,8 @@ export interface NavigationErrorRecord {
 export interface TelemetryOptions {
   /** 可注入时钟（epoch ms），便于受控时钟与 7 天保留期单测。默认 `Date.now`。 */
   now?: () => number;
-  /** 是否启动微步回填与每小时静默环境过期清扫定时器。默认 `true`。 */
+  /** 是否启动每小时静默环境过期清扫定时器。默认 `true`。 */
   autoBackgroundSweep?: boolean;
-}
-
-export interface BackfillStepResult {
-  updatedRows: number;
-  pending: boolean;
 }
 
 /** 四级遥测配额单源常量：单次查询 300 / 单活跃标签 300 / 单环境 6,000 行 & 16 MiB & 7 天。 */
@@ -53,10 +48,6 @@ const MAX_FIELD_BYTES = 8192;
 const MAX_META_FIELD_BYTES = 512;
 const TRUNCATED_SUFFIX = '…[truncated]';
 const TRUNCATED_SUFFIX_BUF = Buffer.from(TRUNCATED_SUFFIX, 'utf8');
-
-/** 存量老库非阻塞回填每批行数上限与微步调度间隔。 */
-const BACKFILL_BATCH_SIZE = 500;
-const BACKFILL_TICK_MS = 10;
 
 /** 静默环境后台过期清扫周期（1 小时）。 */
 const HOURLY_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -153,16 +144,7 @@ interface PreparedStatements {
   deleteEnvConsole: StatementSync;
   deleteEnvNetwork: StatementSync;
   deleteEnvStats: StatementSync;
-  hasLegacyConsole: StatementSync;
-  hasLegacyNetwork: StatementSync;
-  hasMissingStats: StatementSync;
-  selectLegacyConsoleBatch: StatementSync;
-  selectLegacyNetworkBatch: StatementSync;
-  updateConsoleByteLen: StatementSync;
-  updateNetworkByteLen: StatementSync;
-  selectMissingStatsEnvs: StatementSync;
   selectExpiredStatsEnvs: StatementSync;
-  selectOverBudgetStatsEnvs: StatementSync;
 }
 
 /**
@@ -195,10 +177,8 @@ export class Telemetry {
   #pendingConsole: PendingConsoleRow[] = [];
   #pendingNetwork: PendingNetworkRow[] = [];
   #flushTimer?: ReturnType<typeof setTimeout>;
-  #backfillTimer?: ReturnType<typeof setTimeout>;
   #sweepTimer?: ReturnType<typeof setInterval>;
   #disposed = false;
-  #backfillPending = false;
   #droppedWrites = 0;
   #pruneFailures = 0;
   #lastErrorCode?: string;
@@ -214,9 +194,7 @@ export class Telemetry {
     this.#db = db;
     this.#now = options?.now ?? Date.now;
     this.#autoBackgroundSweep = options?.autoBackgroundSweep ?? true;
-    this.#backfillPending = this.#probeBackfillPending();
     if (this.#autoBackgroundSweep) {
-      if (this.#backfillPending) this.#scheduleBackfillTick();
       this.#startSweepTimer();
     }
   }
@@ -307,42 +285,8 @@ export class Telemetry {
         deleteEnvConsole: this.#db.prepare('DELETE FROM console_entries WHERE env_id = ?'),
         deleteEnvNetwork: this.#db.prepare('DELETE FROM network_entries WHERE env_id = ?'),
         deleteEnvStats: this.#db.prepare('DELETE FROM telemetry_env_stats WHERE env_id = ?'),
-        hasLegacyConsole: this.#db.prepare('SELECT 1 FROM console_entries WHERE byte_len = 0 LIMIT 1'),
-        hasLegacyNetwork: this.#db.prepare('SELECT 1 FROM network_entries WHERE byte_len = 0 LIMIT 1'),
-        hasMissingStats: this.#db.prepare(
-          `SELECT 1 FROM (
-             SELECT env_id FROM console_entries
-             WHERE NOT EXISTS (SELECT 1 FROM telemetry_env_stats s WHERE s.env_id = console_entries.env_id)
-             UNION ALL
-             SELECT env_id FROM network_entries
-             WHERE NOT EXISTS (SELECT 1 FROM telemetry_env_stats s WHERE s.env_id = network_entries.env_id)
-           ) LIMIT 1`,
-        ),
-        selectLegacyConsoleBatch: this.#db.prepare(
-          `SELECT id, env_id, level, message, source, at, tab_id
-           FROM console_entries WHERE byte_len = 0 ORDER BY id ASC LIMIT ?`,
-        ),
-        selectLegacyNetworkBatch: this.#db.prepare(
-          `SELECT id, env_id, method, url, resource_type, error, at, tab_id
-           FROM network_entries WHERE byte_len = 0 ORDER BY id ASC LIMIT ?`,
-        ),
-        updateConsoleByteLen: this.#db.prepare('UPDATE console_entries SET byte_len = ? WHERE id = ?'),
-        updateNetworkByteLen: this.#db.prepare('UPDATE network_entries SET byte_len = ? WHERE id = ?'),
-        selectMissingStatsEnvs: this.#db.prepare(
-          `SELECT DISTINCT env_id FROM (
-             SELECT env_id FROM console_entries
-             WHERE NOT EXISTS (SELECT 1 FROM telemetry_env_stats s WHERE s.env_id = console_entries.env_id)
-             UNION
-             SELECT env_id FROM network_entries
-             WHERE NOT EXISTS (SELECT 1 FROM telemetry_env_stats s WHERE s.env_id = network_entries.env_id)
-           ) LIMIT ?`,
-        ),
         selectExpiredStatsEnvs: this.#db.prepare(
           'SELECT env_id FROM telemetry_env_stats WHERE oldest_at IS NOT NULL AND oldest_at < ? LIMIT ?',
-        ),
-        selectOverBudgetStatsEnvs: this.#db.prepare(
-          `SELECT env_id FROM telemetry_env_stats
-           WHERE row_count > ? OR total_bytes > ? OR (oldest_at IS NOT NULL AND oldest_at < ?)`,
         ),
       };
     }
@@ -406,96 +350,10 @@ export class Telemetry {
       this.#lastErrorCode = undefined;
       this.#retryable = true;
       this.#stmts = undefined;
-      this.#backfillPending = this.#probeBackfillPending();
-      if (this.#autoBackgroundSweep && !this.#disposed && this.#backfillPending) {
-        this.#scheduleBackfillTick();
-      }
     } catch (error) {
       this.#tripCircuit(error, this.#pendingPurgeEnvs.size > 0);
     }
     return this.health();
-  }
-
-  /** 非阻塞微步回填：每批最多处理 `<= 500` 行存量 `byte_len = 0` 记录与缺失的环境汇总表；完成时主动裁剪超预算静默老环境。 */
-  runBackfillStep(batchSize = BACKFILL_BATCH_SIZE): BackfillStepResult {
-    if (this.#disposed || this.#circuitOpen) {
-      return { updatedRows: 0, pending: this.#backfillPending };
-    }
-    const limit = Math.max(1, Math.min(BACKFILL_BATCH_SIZE, Math.floor(batchSize)));
-    try {
-      const stmts = this.#prepared();
-      let updatedRows = 0;
-      let stillPending = false;
-      let totalDeleted = 0;
-      this.#safeTx(() => {
-        const touchedEnvs = new Set<string>();
-        const consoleRows = stmts.selectLegacyConsoleBatch.all(limit) as Array<Record<string, unknown>>;
-        for (const row of consoleRows) {
-          const byteLen = Math.max(
-            1,
-            consoleByteLen(
-              String(row.level ?? ''),
-              String(row.message ?? ''),
-              String(row.source ?? ''),
-              String(row.at ?? ''),
-              String(row.tab_id ?? ''),
-            ),
-          );
-          stmts.updateConsoleByteLen.run(byteLen, Number(row.id));
-          touchedEnvs.add(String(row.env_id ?? ''));
-          updatedRows += 1;
-        }
-        const remaining = limit - updatedRows;
-        if (remaining > 0) {
-          const networkRows = stmts.selectLegacyNetworkBatch.all(remaining) as Array<Record<string, unknown>>;
-          for (const row of networkRows) {
-            const byteLen = Math.max(
-              1,
-              networkByteLen(
-                String(row.method ?? ''),
-                String(row.url ?? ''),
-                String(row.resource_type ?? ''),
-                String(row.error ?? ''),
-                String(row.at ?? ''),
-                String(row.tab_id ?? ''),
-              ),
-            );
-            stmts.updateNetworkByteLen.run(byteLen, Number(row.id));
-            touchedEnvs.add(String(row.env_id ?? ''));
-            updatedRows += 1;
-          }
-        }
-        if (updatedRows === 0) {
-          const missingEnvs = stmts.selectMissingStatsEnvs.all(limit) as Array<{ env_id: string }>;
-          for (const item of missingEnvs) {
-            touchedEnvs.add(String(item.env_id));
-          }
-        }
-        for (const envId of touchedEnvs) {
-          this.#rebuildEnvStatsRow(stmts, envId);
-        }
-        stillPending = this.#probeBackfillPendingUnsafe(stmts);
-        if (!stillPending) {
-          const nowMs = this.#now();
-          const nowIso = new Date(nowMs).toISOString();
-          const cutoffIso = new Date(nowMs - RETENTION_MS).toISOString();
-          const overBudgetEnvs = stmts.selectOverBudgetStatsEnvs.all(
-            TELEMETRY_LIMITS.perEnvMaxRows,
-            TELEMETRY_LIMITS.perEnvMaxBytes,
-            cutoffIso,
-          ) as Array<{ env_id: string }>;
-          for (const item of overBudgetEnvs) {
-            totalDeleted += this.#pruneEnvInTx(stmts, String(item.env_id), nowMs, nowIso);
-          }
-        }
-      });
-      if (totalDeleted >= VACUUM_DELETE_THRESHOLD) this.#reclaimStorageBestEffort();
-      this.#backfillPending = stillPending;
-      return { updatedRows, pending: stillPending };
-    } catch (error) {
-      this.#tripCircuit(error, true);
-      return { updatedRows: 0, pending: this.#backfillPending };
-    }
   }
 
   /** 对长期静默但已超过 7 天保留期的环境执行一次分批过期清扫。 */
@@ -1005,16 +863,12 @@ export class Telemetry {
     }
   }
 
-  /** 释放所有后台定时器（微步回填、延迟 flush 与每小时清扫）。 */
+  /** 释放所有后台定时器（延迟 flush 与每小时清扫）。 */
   dispose(): void {
     this.#disposed = true;
     if (this.#flushTimer) {
       clearTimeout(this.#flushTimer);
       this.#flushTimer = undefined;
-    }
-    if (this.#backfillTimer) {
-      clearTimeout(this.#backfillTimer);
-      this.#backfillTimer = undefined;
     }
     if (this.#sweepTimer) {
       clearInterval(this.#sweepTimer);
@@ -1076,39 +930,12 @@ export class Telemetry {
     this.#flushTimer.unref?.();
   }
 
-  #scheduleBackfillTick(): void {
-    if (this.#disposed || this.#circuitOpen || !this.#backfillPending || this.#backfillTimer) return;
-    this.#backfillTimer = setTimeout(() => {
-      this.#backfillTimer = undefined;
-      const result = this.runBackfillStep();
-      if (result.pending && !this.#disposed && !this.#circuitOpen) {
-        this.#scheduleBackfillTick();
-      }
-    }, BACKFILL_TICK_MS);
-    this.#backfillTimer.unref?.();
-  }
-
   #startSweepTimer(): void {
     if (this.#sweepTimer) return;
     this.#sweepTimer = setInterval(() => {
       this.sweepExpired();
     }, HOURLY_SWEEP_INTERVAL_MS);
     this.#sweepTimer.unref?.();
-  }
-
-  #probeBackfillPending(): boolean {
-    try {
-      return this.#probeBackfillPendingUnsafe(this.#prepared());
-    } catch {
-      return false;
-    }
-  }
-
-  #probeBackfillPendingUnsafe(stmts: PreparedStatements): boolean {
-    if (stmts.hasLegacyConsole.get()) return true;
-    if (stmts.hasLegacyNetwork.get()) return true;
-    if (stmts.hasMissingStats.get()) return true;
-    return false;
   }
 
   #envGenOf(envId: string): number {
@@ -1403,7 +1230,6 @@ export class Telemetry {
       oldestAt: row?.oldest_at ?? null,
       truncatedCount: row?.truncated_count ?? 0,
       lastPruneAt: row?.last_prune_at ?? null,
-      backfillPending: this.#backfillPending,
       limits: TELEMETRY_LIMITS,
       health: this.health(),
     };

@@ -16,8 +16,6 @@ import { cn, isImeEvent } from '@/lib/utils';
 import { hostEnvApi } from '@/lib/host-bridge';
 import { loadPluginApps } from '@/lib/plugin-runtime';
 import { emptyRegistry, type PluginRegistry } from '@/lib/plugin-sdk-types';
-import { applyThemePreference } from '@/lib/theme';
-import { DEFAULT_SKIN_ID } from '@shared/skin';
 import { elevatedMenuSurfaceClass, menuItemInteractiveClass } from '@/theme/surface';
 import { redactUrl } from '@shared/redact';
 import {
@@ -281,13 +279,9 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
             });
           })
         : undefined;
-    const unsubEnv = hostEnvApi.onEnvDelta((payload) => {
-      if (!payload?.reason || payload.reason === 'downloads') pull();
-    });
     return () => {
       cancelled = true;
       unsubDownload?.();
-      unsubEnv();
     };
   }, [envId]);
 
@@ -412,11 +406,8 @@ function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover']
     let active = true;
     const syncSingle = async () => {
       try {
-        const [plugins, settings] = await Promise.all([hostEnvApi.plugins(), hostEnvApi.settings()]);
+        const plugins = await hostEnvApi.plugins();
         if (!active) return;
-        if (settings) {
-          applyThemePreference(settings.theme ?? 'dark', settings.skin ?? DEFAULT_SKIN_ID, settings.skinOverrides);
-        }
         const nextRegistry = await loadPluginApps(Array.isArray(plugins) ? plugins : [], {
           mode: 'popover',
           onlyPluginId: pluginId,
@@ -840,8 +831,8 @@ export function MemoryQuickView() {
  */
 export function PopoverRoot() {
   const [state, setState] = useState<PopoverState | null>(null);
-  // 预热态（state === null）即刻同步主题与皮肤，避免首次弹出闪烁；plugin-popover 内部已挂 usePluginState()。
-  useStandaloneThemeSync(state?.id !== 'plugin-popover');
+  // 统一由 PopoverRoot 订阅 app:invalidated(settings) 同步主题与皮肤，覆盖预热态与 plugin-popover 全生命周期。
+  useStandaloneThemeSync(true);
 
   useEffect(() => {
     let alive = true;

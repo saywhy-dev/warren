@@ -72,7 +72,7 @@
 ### 历次审查与回归记录
 
 - [`CODE-AUDIT-2026-10-14.md`](CODE-AUDIT-2026-10-14.md) · [`CODEBASE-ASSESSMENT-2026-10-17.md`](CODEBASE-ASSESSMENT-2026-10-17.md) · [`OPTIMIZATION-PLAN-2026-10-17.md`](OPTIMIZATION-PLAN-2026-10-17.md) · [`CODE-QUALITY-REMEDIATION-PLAN-2026-10-19.md`](CODE-QUALITY-REMEDIATION-PLAN-2026-10-19.md) — 历次全仓审查与改进记录
-- [`FULL-REGRESSION-2026-10-15.md`](FULL-REGRESSION-2026-10-15.md) — 全量真机回归指南（日常回归已迁入无头 `tests/ui/`，真机全量须显式传 `scripts/regress/run-all.sh --allow-full`）
+- [`FULL-REGRESSION-2026-10-15.md`](FULL-REGRESSION-2026-10-15.md) — 历史全量回归记录（旧真机回归脚本已退场，日常回归由无头 `tests/` 与 `tests/ui/` 承载）
 
 ---
 

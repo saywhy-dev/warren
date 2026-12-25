@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Session } from 'electron';
-import { redactUrl } from '../src/main/browser/redact.ts';
+import { redactUrl } from '../src/shared/redact.ts';
 import { createEnvironmentConfig, toEnvironment } from '../src/main/domain/environment.ts';
 import { LeaseCoordinator, type ShieldLike, type TabManagerLike } from '../src/main/env/lease-coordinator.ts';
 import { EnvLifecycle, type EnvironmentSpaces } from '../src/main/env/lifecycle.ts';

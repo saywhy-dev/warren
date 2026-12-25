@@ -84,6 +84,7 @@ export interface EnvironmentManagerOptions {
   monoNow?: () => number;
   onWorkspaceChange?: (hint: WorkspaceChangeHint) => void;
   onDomainPrefsChanged?: (envId: string) => void;
+  onPagePrefsChanged?: (envId?: string) => void;
   onTargetUrl?: (payload: { envId: string; url: string }) => void;
   onFindResult?: (result: FindInPageResult) => void;
   onSurfaceStateChange?: (state: WindowSurfaceState) => void;
@@ -157,6 +158,7 @@ export class EnvironmentManager {
       getLeases: () => this.#leases,
       onChange: this.#emitChange,
       onDomainPrefsChanged: options.onDomainPrefsChanged,
+      onPagePrefsChanged: options.onPagePrefsChanged,
       onTargetUrl: options.onTargetUrl,
       onFindResult: options.onFindResult,
       onDevToolsSizeCommitted: (mode, size) => {
@@ -617,25 +619,17 @@ export class EnvironmentManager {
     return this.#lifecycle.start(id);
   }
   stop(id: string): void {
-    const hints: WorkspaceChangeHint[] = [{ kind: 'env', envId: id, reason: 'env:stop' }];
-    if (this.#views.selected === id) hints.push({ kind: 'selection', reason: 'env:stop' });
-    this.#withWorkspaceHints(hints, () => {
-      this.#lifecycle.stop(id);
-    });
+    this.#withEnvHint(id, 'env:stop', () => this.#lifecycle.stop(id));
   }
   hibernate(id: string, reason = 'manual', options?: { discardUnsaved?: boolean; trigger?: ReclaimTrigger }): boolean {
-    const hints: WorkspaceChangeHint[] = [{ kind: 'env', envId: id, reason: 'env:hibernate' }];
-    if (this.#views.selected === id) hints.push({ kind: 'selection', reason: 'env:hibernate' });
-    return this.#withWorkspaceHints(hints, () => this.#lifecycle.hibernate(id, reason, options));
+    return this.#withEnvHint(id, 'env:hibernate', () => this.#lifecycle.hibernate(id, reason, options));
   }
   hibernateWithGuard(
     id: string,
     reason = 'manual',
     options: { discardUnsaved?: boolean; confirmToken?: string } = {},
   ): HibernateGuardResult {
-    const hints: WorkspaceChangeHint[] = [{ kind: 'env', envId: id, reason: 'env:hibernate' }];
-    if (this.#views.selected === id) hints.push({ kind: 'selection', reason: 'env:hibernate' });
-    return this.#withWorkspaceHints(hints, () => this.#lifecycle.hibernateWithGuard(id, reason, options));
+    return this.#withEnvHint(id, 'env:hibernate', () => this.#lifecycle.hibernateWithGuard(id, reason, options));
   }
   hibernateBackground(reason = 'manual-batch'): string[] {
     return this.#lifecycle.hibernateBackground(reason);
@@ -788,6 +782,21 @@ export class EnvironmentManager {
       [{ kind: 'env', envId: environmentId, reason: 'env:moveToGroup' }],
     );
     return this.#decorate(moved);
+  }
+  /** 原子切换单环境固定态并推送增量 `env.isPinned`。 */
+  setEnvPinned(environmentId: string, pinned: boolean): Environment {
+    const existing = this.#store.get(environmentId);
+    if (!existing) throw Object.assign(new Error(`environment ${environmentId} not found`), { code: 'ENV_NOT_FOUND' });
+    const next = this.#store.setEnvPinned(environmentId, pinned);
+    this.#resolvedSettings = resolveEffectiveSettings(next, this.#startupEnv);
+    this.#lifecycle.setLimits({ pinnedEnvIds: next.pinnedEnvIds });
+    this.#recordAndNotify(
+      'environment.pinned',
+      `environment ${environmentId} ${pinned ? 'pinned' : 'unpinned'}`,
+      environmentId,
+      [{ kind: 'env', envId: environmentId, reason: 'env:setPinned' }],
+    );
+    return this.#decorate(existing);
   }
   reorderEnvironments(groupId: string | undefined, orderedIds: string[]): void {
     this.#store.reorderEnvironments(groupId, orderedIds);
@@ -1126,35 +1135,19 @@ export class EnvironmentManager {
 
   // ── 内部装配 ───────────────────────────────────────────────────────
 
-  #emitChange = (): void => {
-    const onWs = this.#options.onWorkspaceChange;
-    if (!onWs) {
-      this.#onChange();
-      return;
-    }
-    const hints = this.#activeWorkspaceHints;
-    if (!hints || hints.length === 0) {
-      onWs({ kind: 'all' });
-      return;
-    }
-    for (const hint of hints) {
-      onWs(hint);
-    }
-  };
+  #emitChange = (): void => this.#emitWorkspaceHints(this.#activeWorkspaceHints ?? []);
 
   #emitWorkspaceHints(hints: ReadonlyArray<WorkspaceChangeHint>): void {
     const onWs = this.#options.onWorkspaceChange;
-    if (!onWs) {
-      this.#onChange();
-      return;
-    }
-    if (hints.length === 0) {
-      onWs({ kind: 'all' });
-      return;
-    }
-    for (const hint of hints) {
-      onWs(hint);
-    }
+    if (!onWs) return this.#onChange();
+    if (hints.length === 0) return onWs({ kind: 'all' });
+    for (const hint of hints) onWs(hint);
+  }
+
+  #withEnvHint<T>(id: string, reason: string, fn: () => T): T {
+    const hints: WorkspaceChangeHint[] = [{ kind: 'env', envId: id, reason }];
+    if (this.#views.selected === id) hints.push({ kind: 'selection', reason });
+    return this.#withWorkspaceHints(hints, fn);
   }
 
   #withWorkspaceHints<T>(hints: WorkspaceChangeHint[], fn: () => T): T {

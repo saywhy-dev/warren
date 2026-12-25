@@ -72,6 +72,7 @@ export interface PageOpsDeps {
   };
   onChange: () => void;
   onDomainPrefsChanged?: (envId: string) => void;
+  onPagePrefsChanged?: (envId?: string) => void;
   onFindResult?: (result: FindInPageResult) => void;
   defaultViewport?: ViewportPresetId;
   platform?: PageOpsPlatformDeps;
@@ -271,6 +272,7 @@ export class PageOps {
       this.#deps.store.setDomainPref(id, origin, { zoomFactor: next });
       this.#deps.onDomainPrefsChanged?.(id);
     }
+    this.#deps.onPagePrefsChanged?.(id);
     this.#deps.onChange();
     return { factor: next };
   }
@@ -304,6 +306,7 @@ export class PageOps {
     if (tabs && tabs.activeId === tab.id) {
       tabs.setViewport(layout.bounds);
       this.#deps.onGeometryChanged(id, tab.space);
+      this.#deps.onPagePrefsChanged?.(id);
       this.#deps.onChange();
     }
   }
@@ -325,6 +328,7 @@ export class PageOps {
     }
     tabs.setViewport(layout.bounds);
     this.#deps.onGeometryChanged(id, space);
+    this.#deps.onPagePrefsChanged?.(id);
     this.#deps.onChange();
     return { preset };
   }

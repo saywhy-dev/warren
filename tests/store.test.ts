@@ -7,12 +7,9 @@ import path from 'node:path';
 import { EVENT_LIMIT, Store } from '../src/main/store.ts';
 import { closeDatabases } from '../src/main/db.ts';
 
-async function withStore(initial: unknown, run: (store: Store, dir: string) => Promise<void>): Promise<void> {
+async function withStore(run: (store: Store, dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(path.join(tmpdir(), 'warren-store-'));
   try {
-    if (initial !== undefined) {
-      await writeFile(path.join(dir, 'environments.json'), JSON.stringify(initial));
-    }
     const store = new Store(dir);
     await store.load();
     await run(store, dir);
@@ -22,131 +19,8 @@ async function withStore(initial: unknown, run: (store: Store, dir: string) => P
   }
 }
 
-test('migrates legacy data that has no groups and no order', async () => {
-  // 这是真实的老文件形状：只有 environments，环境没有 order / groupId
-  const legacy = {
-    environments: [
-      {
-        id: 'alpha',
-        name: 'alpha',
-        storagePath: '/tmp/alpha',
-        headed: true,
-        createdAt: 'x',
-        updatedAt: 'x',
-      },
-      {
-        id: 'beta',
-        name: 'beta',
-        storagePath: '/tmp/beta',
-        headed: true,
-        createdAt: 'x',
-        updatedAt: 'x',
-      },
-    ],
-  };
-  await withStore(legacy, async (store) => {
-    const list = store.list();
-    assert.equal(list.length, 2, '环境不能丢');
-    assert.deepEqual(
-      list.map((e) => e.order),
-      [0, 1],
-      'order 按原顺序补齐，否则排序静默失效',
-    );
-    assert.deepEqual(store.listGroups(), []);
-  });
-});
-
-test('an environment pointing at a missing group is detached, not hidden', async () => {
-  const broken = {
-    environments: [
-      {
-        id: 'a',
-        name: 'a',
-        storagePath: '/tmp/a',
-        headed: true,
-        order: 0,
-        groupId: 'ghost',
-        createdAt: 'x',
-        updatedAt: 'x',
-      },
-    ],
-    groups: [],
-  };
-  await withStore(broken, async (store) => {
-    // 指向不存在的分组会让它在侧栏里不显示——迁移必须把它捞回未分组
-    assert.equal(store.list()[0].groupId, undefined);
-  });
-});
-
-test('a stale absolute storagePath is recomputed under the current store dir', async () => {
-  // 应用改名后 userData 变了，持久化的绝对路径会悬空。
-  // 悬空路径不会被报错——Chromium 会照着它把旧目录重建出来，数据悄悄写错地方。
-  const stale = {
-    environments: [
-      {
-        id: 'alpha',
-        name: 'alpha',
-        storagePath: '/Users/someone/Library/Application Support/environment-browser/core/sessions/alpha',
-        headed: true,
-        order: 0,
-        createdAt: 'x',
-        updatedAt: 'x',
-      },
-    ],
-    groups: [],
-  };
-  await withStore(stale, async (store, dir) => {
-    assert.equal(store.configFor('alpha')!.storagePath, path.join(dir, 'sessions', 'alpha'));
-  });
-});
-
-test('a storagePath already under the store dir is left alone', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'warren-store-'));
-  try {
-    const inPlace = path.join(dir, 'sessions', 'alpha');
-    await writeFile(
-      path.join(dir, 'environments.json'),
-      JSON.stringify({
-        environments: [
-          {
-            id: 'alpha',
-            name: 'alpha',
-            storagePath: inPlace,
-            headed: true,
-            order: 0,
-            createdAt: 'x',
-            updatedAt: 'x',
-          },
-        ],
-        groups: [],
-      }),
-    );
-    const store = new Store(dir);
-    await store.load();
-    assert.equal(store.configFor('alpha')!.storagePath, inPlace);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('missing or corrupt file yields an empty store instead of throwing', async () => {
-  await withStore(undefined, async (store) => {
-    assert.deepEqual(store.list(), []);
-    assert.deepEqual(store.listGroups(), []);
-  });
-  const dir = await mkdtemp(path.join(tmpdir(), 'warren-store-'));
-  try {
-    await writeFile(path.join(dir, 'environments.json'), '{ not json');
-    const store = new Store(dir);
-    await store.load();
-    assert.deepEqual(store.list(), []);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test('create assigns order per group and persists groups', async () => {
-  await withStore({ environments: [], groups: [] }, async (store, dir) => {
+  await withStore(async (store, dir) => {
     const group = store.createGroup({ name: '生产' });
     store.create({ id: 'a', groupId: group.id });
     store.create({ id: 'b', groupId: group.id });
@@ -167,7 +41,7 @@ test('create assigns order per group and persists groups', async () => {
 });
 
 test('create rejects environment ids that can escape the storage root', async () => {
-  await withStore({ environments: [], groups: [] }, async (store) => {
+  await withStore(async (store) => {
     for (const id of ['', '.', '..', 'a/b', '/abs', 'a\\b', '../x']) {
       assert.throws(
         () => store.create({ id }),
@@ -183,7 +57,7 @@ test('create rejects environment ids that can escape the storage root', async ()
 });
 
 test('storagePathFor keeps legacy bad ids inside the sessions root', async () => {
-  await withStore({ environments: [], groups: [] }, async (store, dir) => {
+  await withStore(async (store, dir) => {
     const escaped = store.storagePathFor('../../../../tmp/warren-escape');
     assert.equal(escaped.startsWith(path.join(dir, 'sessions') + path.sep), true, '坏 id 不能逃出 sessions');
     assert.equal(store.storagePathFor('alpha'), path.join(dir, 'sessions', 'alpha'), '正常 id 路径不变');
@@ -191,7 +65,7 @@ test('storagePathFor keeps legacy bad ids inside the sessions root', async () =>
 });
 
 test('removing a group keeps its environments and detaches them', async () => {
-  await withStore({ environments: [], groups: [] }, async (store) => {
+  await withStore(async (store) => {
     const group = store.createGroup({ name: '临时' });
     store.create({ id: 'a', groupId: group.id });
     store.create({ id: 'b', groupId: group.id });
@@ -205,7 +79,7 @@ test('removing a group keeps its environments and detaches them', async () => {
 });
 
 test('moving to an unknown group is refused', async () => {
-  await withStore({ environments: [], groups: [] }, async (store) => {
+  await withStore(async (store) => {
     store.create({ id: 'a' });
     assert.throws(
       () => store.moveToGroup('a', 'ghost'),
@@ -215,7 +89,7 @@ test('moving to an unknown group is refused', async () => {
 });
 
 test('reorder only affects the target group', async () => {
-  await withStore({ environments: [], groups: [] }, async (store) => {
+  await withStore(async (store) => {
     const g1 = store.createGroup({ name: 'A' });
     const g2 = store.createGroup({ name: 'B' });
     store.create({ id: 'a1', groupId: g1.id });
@@ -249,82 +123,20 @@ test('写到 SQLite：不再产生 environments.json', async () => {
   }
 });
 
-test('a crash between write and rename is recovered from the temp file', async () => {
-  // 崩溃或磁盘满会留下一个完整的 tmp，而主文件还是旧的（甚至损坏）。
-  // 导入 SQLite 时不优先读 tmp，就等于把一次可恢复的写崩变成「所有环境看起来被删了」。
-  const dir = await mkdtemp(path.join(tmpdir(), 'warren-store-'));
-  try {
-    await writeFile(path.join(dir, 'environments.json'), '{"environments":[{"id":"old"');
-    const complete = {
-      environments: [
-        {
-          id: 'rescued',
-          name: 'rescued',
-          storagePath: '/tmp/rescued',
-          headed: true,
-          createdAt: 'x',
-          updatedAt: 'x',
-        },
-      ],
-      groups: [],
-    };
-    await writeFile(path.join(dir, 'environments.json.tmp'), JSON.stringify(complete));
-
-    const store = new Store(dir);
-    await store.load();
-    assert.deepEqual(
-      store.list().map((e) => e.id),
-      ['rescued'],
-    );
-    // 导完留档，不删：迁移错了还能人工捞回来
-    assert.equal(existsSync(path.join(dir, 'environments.json.tmp.migrated')), true);
-    assert.equal(existsSync(path.join(dir, 'environments.json')), false);
-    closeDatabases();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('both files corrupt still yields an empty store instead of throwing', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'warren-store-'));
-  try {
-    await writeFile(path.join(dir, 'environments.json'), '{oops');
-    await writeFile(path.join(dir, 'environments.json.tmp'), '{also oops');
-    const store = new Store(dir);
-    await store.load();
-    assert.deepEqual(store.list(), []);
-    closeDatabases();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-// ── SQLite 迁移本身 ─────────────────────────────────────────────────────
-
-test('老 JSON 只导入一次：第二次打开不会把已删的环境倒回来', async () => {
+test('新建库不再建废弃空表 vault，且原子 setEnvPinned 并发不互覆盖', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'warren-store-'));
   try {
     const store = new Store(dir);
     await store.load();
-    store.create({ id: 'a' });
-    store.create({ id: 'b' });
-    store.remove('b');
-    closeDatabases();
-
-    // 有人（或某次崩溃）又放了一份老的 environments.json 回来
-    await writeFile(
-      path.join(dir, 'environments.json'),
-      JSON.stringify({
-        environments: [{ id: 'ghost', name: 'ghost', storagePath: '/tmp/ghost', headed: true }],
-      }),
-    );
-    const reopened = new Store(dir);
-    await reopened.load();
-    assert.deepEqual(
-      reopened.list().map((e) => e.id),
-      ['a'],
-      '库里非空时绝不回头吃老文件',
-    );
+    const hasVault = store.database
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'vault'")
+      .get();
+    assert.equal(hasVault, undefined);
+    store.setEnvPinned('a', true);
+    store.setEnvPinned('b', true);
+    assert.deepEqual(store.appSettings().pinnedEnvIds, ['a', 'b']);
+    store.setEnvPinned('a', false);
+    assert.deepEqual(store.appSettings().pinnedEnvIds, ['b']);
     closeDatabases();
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -407,7 +219,7 @@ test('库损坏也能起来：挪到一边再开一个新的，不把应用卡�
 });
 
 test('按域偏好：保存缩放与视口预设并在删环境时连带清理', async () => {
-  await withStore({ environments: [], groups: [] }, async (store) => {
+  await withStore(async (store) => {
     store.create({ id: 'a' });
     store.create({ id: 'b' });
 

@@ -130,16 +130,17 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
   };
 
   const togglePinEnv = async (env: MemoryEnvAttribution) => {
-    const current = new Set(settings.pinnedEnvIds ?? []);
-    if (current.has(env.id)) current.delete(env.id);
-    else current.add(env.id);
-    await saveSettings(
-      { pinnedEnvIds: [...current] },
-      current.has(env.id) ? `已固定「${env.name}」，免受自动休眠与 LRU 回收` : `已取消固定「${env.name}」`,
-    );
+    const nextPinned = !env.pinned;
+    try {
+      await hostEnvApi.setEnvPinned(env.id, nextPinned);
+      toast.success(nextPinned ? `已固定「${env.name}」，免受自动休眠与 LRU 回收` : `已取消固定「${env.name}」`);
+      await pullSnapshot(false);
+    } catch (error) {
+      toast.error(nextPinned ? '固定环境失败' : '取消固定环境失败', {
+        description: formatUiError(error),
+      });
+    }
   };
-
-  const pinnedSet = useMemo(() => new Set(settings.pinnedEnvIds ?? []), [settings.pinnedEnvIds]);
 
   return (
     <div data-slot="memory-panel" className="flex flex-col gap-5">
@@ -153,7 +154,6 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
 
       <MemoryAttributionTabs
         snapshot={snapshot}
-        pinnedSet={pinnedSet}
         busyAction={busyAction}
         onTogglePin={togglePinEnv}
         onRunAction={runPanelAction}

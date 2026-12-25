@@ -73,8 +73,11 @@ const PATH_RULES = [
     match: /^src\/main\/(plugins\/|plugin-protocol\.ts|skills\/|agent-integration\.ts)|^packages\/plugin-sdk\//,
     unit: allUnitTests.filter((t) => /plugin|skill|account-manager|wave0/.test(t)),
   },
-  { match: /^plugins\/account-manager\//, unit: ['tests/account-manager.test.ts', 'tests/wave0-hardening.test.ts'] },
-  { match: /^plugins\/whistle\//, unit: allUnitTests.filter((t) => /whistle|wave0/.test(t)) },
+  {
+    match: /^plugins\/(whistle|account-manager)\//,
+    unit: allUnitTests.filter((t) => /whistle|account-manager|wave0/.test(t)),
+    ui: allUiTests.filter((t) => /whistle|plugins-contract|pw3-plugin-ui-governance/.test(t)),
+  },
   {
     match: /^src\/main\/(rpc\.ts|rpc\/|rpc-dispatch\.ts)/,
     unit: allUnitTests.filter((t) => /rpc|browser|env-|memory-management|wave0/.test(t)),
@@ -82,7 +85,7 @@ const PATH_RULES = [
   {
     match: /^src\/main\/(environments\.ts|env\/|tabs\.ts|domain\/|memory-monitor\.ts|telemetry\.ts)/,
     unit: allUnitTests.filter((t) =>
-      /environment|env-|tabs|spaces|store|group|external-url|cookies|devtools|layer|paths|pending|memory-management|approval|window-visibility|wave0/.test(
+      /environment|env-|tabs|spaces|store|group|external-url|cookies|devtools|layer|paths|pending|memory-management|approval|window-visibility|session-factory|w2-lifecycle-g3-integration|w5-nine-chains-regression|w3-control-session-and-demo|w4-telemetry-budget|wave0/.test(
         t,
       ),
     ),
@@ -105,6 +108,26 @@ const PATH_RULES = [
       'tests/memory-management.test.ts',
       'tests/wave0-hardening.test.ts',
     ],
+  },
+  {
+    match: /^src\/main\/(artifacts|evidence)\.ts$/,
+    unit: allUnitTests.filter((t) =>
+      /net-ops|browser-ops|ops-v3-diff-batch-flow|browser-actions-and-waits|wave1-action-delta-output|wave2-architecture|rpc-dispatch|rpc-gating/.test(
+        t,
+      ),
+    ),
+  },
+  {
+    match: /^src\/main\/(evidence|artifacts|system-doctor|cli-launcher|startup-safety|updates)/,
+    unit: allUnitTests.filter((t) =>
+      /evidence|artifact|doctor|diagnostics|cli-launcher|startup|update|w5-|wave0/.test(t),
+    ),
+  },
+  {
+    match: /^package\.json$|(^|\/)AGENTS\.md$|^scripts\/|^knip\.json$/,
+    unit: allUnitTests.filter((t) =>
+      /doc-contracts|code-health|knip-gate|expected-error|architecture-boundaries|wave0/.test(t),
+    ),
   },
   {
     match: /^scripts\/(check-code-health\.mjs|lib\/code-health-ratchet\.mjs|code-health-baseline\.json)$/,

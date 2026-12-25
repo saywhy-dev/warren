@@ -3,7 +3,7 @@ import type { PageContext } from '../ctx.ts';
 import { frameOffsetFor } from '../locator.ts';
 import { evalOnNode, nodeIdFor, resolveTarget } from '../page-helpers.ts';
 import { richErr } from '../errors.ts';
-import { isSensitiveKey } from '../redact.ts';
+import { isSensitiveKey } from '../../../shared/redact.ts';
 
 export type InspectProp = 'url' | 'title' | 'text' | 'html' | 'value' | 'attr' | 'box';
 export type InspectState = 'visible' | 'enabled' | 'checked';

@@ -5,7 +5,7 @@ import { parseChord, keyEvents, mouseButtonParams, modifierBitOf } from '../src/
 import { RefTable } from '../src/main/browser/refs.ts';
 import { checkCdpAllowed, guardSavePath, defaultCredentials, sanitizeFilename } from '../src/main/browser/policy.ts';
 import { hostAllowed } from '../src/main/browser/policy.ts';
-import { redactSecrets } from '../src/main/browser/redact.ts';
+import { redactSecrets } from '../src/shared/redact.ts';
 import { matchUrl, readyStateAtLeast } from '../src/main/browser/matcher.ts';
 import { requiredStates, isRetryable, runAction } from '../src/main/browser/actionability.ts';
 import { canFallbackToElectronScreenshot } from '../src/main/browser/screenshot-policy.ts';

@@ -767,7 +767,6 @@ export function App() {
               environments={environments}
               groups={groups}
               selected={selected}
-              pinnedEnvIds={settings.pinnedEnvIds}
               ready={environmentsReady}
               activeRoute={effectiveRoute}
               railPages={registry.railPages}
@@ -973,9 +972,7 @@ export function App() {
                   onSelectSpace={(id, space) => void environmentActions.selectSpace(id, space)}
                   onCleanupDemo={(id) => void environmentActions.cleanupDemo(id)}
                   onDismissDemo={() => environmentActions.clearDemoBanner()}
-                  isPinned={
-                    current ? (current.isPinned ?? Boolean(settings.pinnedEnvIds?.includes(current.id))) : false
-                  }
+                  isPinned={Boolean(current?.isPinned)}
                   onTogglePin={(id, pinned, name) => void pluginActions.setEnvPinned(id, pinned, name)}
                   nav={nav}
                   onNavigate={navigate}
@@ -991,7 +988,6 @@ export function App() {
                   <EnvironmentFleetWall
                     environments={environments}
                     selected={selected}
-                    pinnedEnvIds={settings.pinnedEnvIds}
                     initialViewState={fleetViewState}
                     onViewStateChange={setFleetViewState}
                     onTogglePin={(id, pinned, name) => pluginActions.setEnvPinned(id, pinned, name)}

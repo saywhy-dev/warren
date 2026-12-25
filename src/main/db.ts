@@ -114,18 +114,6 @@ CREATE TABLE IF NOT EXISTS url_history (
 );
 CREATE INDEX IF NOT EXISTS url_history_recent ON url_history (last_visited_at DESC);
 
--- ── 历史废弃空表（commit 7947ff3 已移除独立 Vault 模块，仅保留表结构兼容老库；通用插件秘密改存 plugin_values scope='secret' 密文）──
-CREATE TABLE IF NOT EXISTS vault (
-  ref TEXT PRIMARY KEY,
-  id TEXT NOT NULL,
-  provider TEXT NOT NULL,
-  label TEXT NOT NULL,
-  username_hint TEXT NOT NULL DEFAULT '',
-  cipher TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
 -- ── 插件注册表（以前是 plugins/state.json）──────────────────────────
 CREATE TABLE IF NOT EXISTS plugins (
   id TEXT PRIMARY KEY,
@@ -382,4 +370,4 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 /** 老 JSON 迁完留档用的后缀（所有模块同一套约定：改名不删，迁错了还能捞回来）。 */
-export const MIGRATED_SUFFIX = '.migrated';
+export { ADDED_COLUMNS };

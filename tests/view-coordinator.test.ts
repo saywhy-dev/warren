@@ -30,6 +30,7 @@ class FakeWebContents extends EventEmitter {
   openDevToolsCalls: Array<{ mode?: string; activate?: boolean } | undefined> = [];
   inspectCalls: Array<{ x: number; y: number }> = [];
   closeDevToolsCount = 0;
+  #zoomFactor = 1;
   closeCount = 0;
   #usesCustomHost = false;
   devToolsWebContents: FakeWebContents | null = null;
@@ -87,6 +88,14 @@ class FakeWebContents extends EventEmitter {
       this.devToolsWebContents = null;
       this.emit('devtools-closed');
     });
+  }
+
+  getZoomFactor(): number {
+    return this.#zoomFactor;
+  }
+
+  setZoomFactor(factor: number): void {
+    this.#zoomFactor = factor;
   }
 
   inspectElement(x: number, y: number): void {
@@ -487,6 +496,8 @@ function createHarness(options: { captureThumbnailTimeoutMs?: number } = {}) {
   const domainPrefs = new Map<string, DomainPref>();
   const dockViews: FakeView[] = [];
   const layoutModeHistory: SpaceLayoutMode[] = [];
+  const pagePrefsEvents: Array<string | undefined> = [];
+  const domainPrefsEvents: string[] = [];
   let changeCount = 0;
 
   let shieldBounds: ViewportRect | undefined;
@@ -550,6 +561,12 @@ function createHarness(options: { captureThumbnailTimeoutMs?: number } = {}) {
     getLeases: () => leases,
     onChange: () => {
       changeCount += 1;
+    },
+    onDomainPrefsChanged: (envId) => {
+      domainPrefsEvents.push(envId);
+    },
+    onPagePrefsChanged: (envId) => {
+      pagePrefsEvents.push(envId);
     },
     onSpaceLayoutModeChange: (mode) => {
       layoutModeHistory.push(mode);
@@ -652,6 +669,8 @@ function createHarness(options: { captureThumbnailTimeoutMs?: number } = {}) {
     spacesMap,
     dockViews,
     layoutModeHistory,
+    pagePrefsEvents,
+    domainPrefsEvents,
     addEnv,
     getShieldBounds: () => shieldBounds,
     getShieldView: () => shieldAttachedView,
@@ -952,4 +971,36 @@ test('EnvViewCoordinator：captureThumbnails 限制并发 3、超时兜底与错
   assert.equal(byId.get('env-hang')?.dataUrl, undefined);
   assert.equal(byId.get('env-hang')?.error, 'capture timeout');
   assert.equal(byId.get('env-stopped')?.error, 'environment not running');
+});
+
+test('EnvViewCoordinator：DevTools 外部关闭与无 origin 页 setZoom/setViewportPreset 均触发 onPagePrefsChanged', async () => {
+  const h = createHarness();
+  const alpha = h.addEnv('alpha', {
+    personTabs: [{ id: 'alpha-p1', url: 'about:blank' }],
+  });
+  h.coordinator.select('alpha');
+  h.coordinator.setViewport({ x: 0, y: 0, width: 1280, height: 800 });
+
+  // 1. 无 origin 页（about:blank）缩放与视口预设仍触发 pagePrefs（不误发 domainPrefs）
+  const z = h.coordinator.setZoom('alpha', 'person', 'in');
+  assert.equal(z.factor, 1.1);
+  assert.deepEqual(h.domainPrefsEvents, []);
+  assert.deepEqual(h.pagePrefsEvents, ['alpha']);
+
+  await h.coordinator.setViewportPreset('alpha', 'person', 'mobile-390');
+  assert.deepEqual(h.domainPrefsEvents, []);
+  assert.deepEqual(h.pagePrefsEvents, ['alpha', 'alpha']);
+
+  // 2. 打开并模拟 DevTools 外部关闭事件 -> 触发 onPagePrefsChanged 同步顶栏状态
+  h.pagePrefsEvents.length = 0;
+  h.coordinator.openDevTools('alpha', 'person', 'right');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const openEvents = h.pagePrefsEvents.length;
+  assert.ok(openEvents >= 1, '打开 DevTools 应触发 pagePrefs');
+
+  const wc = alpha.person.active()!.webContents as unknown as FakeWebContents;
+  wc.emit('devtools-closed');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(h.pagePrefsEvents.length > openEvents, 'DevTools 外部关闭应触发 pagePrefs');
+  assert.equal(h.pagePrefsEvents.at(-1), 'alpha');
 });

@@ -422,7 +422,6 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
 
   it('底部停靠 DevTools 与环境停机/重启均彻底复位 split 态，关闭或重启后绝不意外弹回', async () => {
     const shortcutListeners = new Set<(shortcut: BrowserShortcut) => void>();
-    const envDeltaListeners = new Set<(payload?: { reason?: string }) => void>();
     let currentEnv = makeEnv('alpha');
     let devToolsState: { open: boolean; dock: 'right' | 'bottom' | 'detach'; size: number } = {
       open: false,
@@ -437,10 +436,6 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
       onBrowserShortcut: vi.fn((cb: (shortcut: BrowserShortcut) => void) => {
         shortcutListeners.add(cb);
         return () => shortcutListeners.delete(cb);
-      }),
-      onEnvDelta: vi.fn((cb: (payload?: { reason?: string }) => void) => {
-        envDeltaListeners.add(cb);
-        return () => envDeltaListeners.delete(cb);
       }),
     });
 
@@ -464,7 +459,7 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
     // 底部停靠 DevTools 打开 → 强制回落并复位 single
     devToolsState = { open: true, dock: 'bottom', size: 300 };
     act(() => {
-      for (const listener of envDeltaListeners) listener({ reason: 'devtools' });
+      mocks.emitAppInvalidated({ scope: 'pagePrefs', envId: currentEnv.id });
     });
     await waitFor(() => {
       expect(mocks.setSpaceLayoutMode).toHaveBeenLastCalledWith('single');
@@ -474,7 +469,7 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
     // 关闭底部 DevTools 后不得意外弹回 split，且「双面」按钮恢复可用
     devToolsState = { open: false, dock: 'bottom', size: 300 };
     act(() => {
-      for (const listener of envDeltaListeners) listener({ reason: 'devtools' });
+      mocks.emitAppInvalidated({ scope: 'pagePrefs', envId: currentEnv.id });
     });
     await waitFor(() => {
       const splitBtn = document.querySelector<HTMLButtonElement>('[data-space="split"]');

@@ -123,6 +123,11 @@ export interface PluginUninstallOptions {
   purgeData?: boolean;
 }
 
+export interface AppInvalidationEvent {
+  scope: 'settings' | 'domainPrefs' | 'pagePrefs';
+  envId?: string;
+}
+
 export interface EnvApi {
   /**
    * 宿主平台。渲染层用它决定要不要给 macOS 红绿灯留位——窗口是
@@ -166,6 +171,7 @@ export interface EnvApi {
   /** 审批策略。读谁都行；写只有这条 IPC —— RPC 那边没有写通道。 */
   settings(): Promise<AppSettings>;
   setSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  setEnvPinned(id: string, pinned: boolean): Promise<Environment>;
   /** 读取当前被 `WARREN_*` 环境变量接管的设置字段元信息（只读）。 */
   settingsEnvOverrides?(): Promise<SettingsEnvOverride[]>;
   moveToGroup(id: string, groupId?: string): Promise<Environment>;
@@ -261,8 +267,8 @@ export interface EnvApi {
   /** 主窗 foreground tooltip：画在原生 overlay 层，命中测试穿透回网页。 */
   showTooltip(request: OverlayTooltipRequest): Promise<void>;
   hideTooltip(): Promise<void>;
-  getTooltipState(): Promise<TooltipLayerState | OverlayTooltipRequest | null>;
-  onTooltipState(callback: (request: TooltipLayerState | OverlayTooltipRequest | null) => void): () => void;
+  getTooltipState(): Promise<TooltipLayerState | null>;
+  onTooltipState(callback: (request: TooltipLayerState | null) => void): () => void;
   openPopover(options: PopoverOpenOptions): Promise<void>;
   updatePopover<K extends PopoverId>(id: K, options: PopoverUpdateOptions<K>): Promise<void>;
   closePopover(id?: PopoverId): Promise<void>;
@@ -380,6 +386,6 @@ export interface EnvApi {
   setShieldDockAnchor(anchor: ShieldDockAnchor): Promise<void>;
   /** 订阅原生灵动岛发出的打开环境检查器事件。 */
   onOpenInspector(callback: (payload: OpenInspectorPayload) => void): () => void;
-  onEnvDelta(cb: (payload: { reason?: string }) => void): () => void;
+  onAppInvalidated(cb: (event: AppInvalidationEvent) => void): () => void;
   onPluginChanged(cb: (payload: { reason?: string }) => void): () => void;
 }

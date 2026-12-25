@@ -55,7 +55,9 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
         });
     };
     pull();
-    const unsub = hostEnvApi.onEnvDelta(pull);
+    const unsub = hostEnvApi.onAppInvalidated((event) => {
+      if (event.scope === 'domainPrefs') pull();
+    });
     return () => {
       cancelled = true;
       unsub();

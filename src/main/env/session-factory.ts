@@ -20,7 +20,7 @@ import { NetInterceptor } from '../net/interceptor.ts';
 import { EnvironmentNetOps, type NetInterceptable } from '../net/ops.ts';
 import { demoPage } from '../demo-page.ts';
 import { newTabPage } from '../newtab.ts';
-import { redactUrl } from '../browser/redact.ts';
+import { redactUrl } from '../../shared/redact.ts';
 import type { Store } from '../store.ts';
 import { Telemetry, type ConsoleEntry, type NetworkEntry } from '../telemetry.ts';
 import type {

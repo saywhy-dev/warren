@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRpcClient, isMutatingRpcMethod as isCliMutatingRpcMethod } from '../bin/rpc-client.mjs';
 import { closeDatabases, openDatabase } from '../src/main/db.ts';
+import { validateSetPinnedInput } from '../src/main/domain/environment.ts';
 import type { EnvironmentManager } from '../src/main/environments.ts';
 import { PluginHost } from '../src/main/plugins/host.ts';
 import {
@@ -400,57 +401,28 @@ test('plugin.uninstall RPC 返回完整 PluginUninstallResult', async () => {
   });
 });
 
-test('Whistle 卸载代理恢复回调：仅还原被接管的本地端口，不碰用户外部代理与其他本地端口，且保留自定义 CA', async () => {
+test('Whistle 卸载代理恢复回调：仅走权威 revertPluginManagedConfigs 账本，不做旧端口猜测回退', async () => {
   execFileSync(process.execPath, [PACK_SCRIPT], { cwd: REPO_ROOT, stdio: 'pipe' });
   const root = mkdtempSync(path.join(os.tmpdir(), 'warren-w5-whistle-restore-'));
   const db = openDatabase(path.join(root, 'warren.db'));
-  const updates: Array<{ id: string; proxy: string | null; trustedCa?: string | null }> = [];
-  const envs = [
-    {
-      id: 'env-local-ip',
-      storagePath: path.join(root, 'envs', 'env-local-ip'),
-      proxy: 'http://127.0.0.1:18901',
-      trustedCa: path.join(root, 'envs', 'env-local-ip', 'trusted-ca.pem'),
-    },
-    {
-      id: 'env-localhost',
-      storagePath: path.join(root, 'envs', 'env-localhost'),
-      proxy: 'http://localhost:18902',
-      trustedCa: '/tmp/rootCA.crt',
-    },
-    {
-      id: 'env-custom-ca',
-      storagePath: path.join(root, 'envs', 'env-custom-ca'),
-      proxy: 'http://127.0.0.1:18901',
-      trustedCa: '/tmp/corp-custom.pem',
-    },
-    {
-      id: 'env-ext-proxy',
-      storagePath: path.join(root, 'envs', 'env-ext-proxy'),
-      proxy: 'http://proxy.corp.example:8080',
-      trustedCa: '/tmp/corp.pem',
-    },
-    {
-      id: 'env-other-local',
-      storagePath: path.join(root, 'envs', 'env-other-local'),
-      proxy: 'http://127.0.0.1:19999',
-      trustedCa: null,
-    },
-  ];
+  const revertedPlugins: string[] = [];
+  const updateCalls: string[] = [];
   const fakeManager = {
-    list: () => envs,
-    update: async (id: string, patch: { proxy?: string | null; trustedCa?: string | null }) => {
-      updates.push({
-        id,
-        proxy: patch.proxy ?? null,
-        ...('trustedCa' in patch ? { trustedCa: patch.trustedCa ?? null } : {}),
-      });
-      const target = envs.find((item) => item.id === id);
-      if (target) {
-        if (patch.proxy !== undefined) target.proxy = patch.proxy ?? '';
-        if (patch.trustedCa !== undefined) target.trustedCa = patch.trustedCa;
-      }
-      return target;
+    revertPluginManagedConfigs: async (pluginId: string) => {
+      revertedPlugins.push(pluginId);
+      return ['env-owned-by-whistle'];
+    },
+    list: () => [
+      {
+        id: 'env-legacy-unowned',
+        storagePath: path.join(root, 'envs', 'env-legacy-unowned'),
+        proxy: 'http://127.0.0.1:18901',
+        trustedCa: null,
+      },
+    ],
+    update: async (id: string) => {
+      updateCalls.push(id);
+      return undefined;
     },
   } as unknown as EnvironmentManager;
 
@@ -467,31 +439,35 @@ test('Whistle 卸载代理恢复回调：仅还原被接管的本地端口，不
   try {
     await host.load();
     await host.installOfficial('com.warren.whistle');
-    db.prepare('INSERT OR REPLACE INTO plugin_values (plugin_id, scope, key, value) VALUES (?, ?, ?, ?)').run(
-      'com.warren.whistle',
-      'kv',
-      'instances',
-      JSON.stringify([
-        { storage: 'dev-a', port: 18901 },
-        { storage: 'dev-b', port: 18902 },
-      ]),
-    );
     const result = await host.uninstall('com.warren.whistle', { purgeData: false });
     assert.equal(result.removedCode, true);
-    assert.deepEqual(result.restoredProxyEnvIds, ['env-local-ip', 'env-localhost', 'env-custom-ca']);
-    assert.deepEqual(updates, [
-      { id: 'env-local-ip', proxy: null, trustedCa: null },
-      { id: 'env-localhost', proxy: null, trustedCa: null },
-      { id: 'env-custom-ca', proxy: null },
-    ]);
-    assert.equal(envs.find((e) => e.id === 'env-custom-ca')?.trustedCa, '/tmp/corp-custom.pem');
-    assert.equal(envs.find((e) => e.id === 'env-ext-proxy')?.proxy, 'http://proxy.corp.example:8080');
-    assert.equal(envs.find((e) => e.id === 'env-ext-proxy')?.trustedCa, '/tmp/corp.pem');
-    assert.equal(envs.find((e) => e.id === 'env-other-local')?.proxy, 'http://127.0.0.1:19999');
+    assert.ok(revertedPlugins.length >= 1 && revertedPlugins.every((id) => id === 'com.warren.whistle'));
+    assert.deepEqual(result.restoredProxyEnvIds, ['env-owned-by-whistle']);
+    assert.deepEqual(updateCalls, [], '严禁绕过归属账本猜测本地端口改写用户代理');
   } finally {
     await host.dispose();
     closeDatabases();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('validateSetPinnedInput：严格拒绝空串、空白串与非布尔值（防 "false" -> true）', () => {
+  assert.deepEqual(validateSetPinnedInput('alpha', true), { id: 'alpha', pinned: true });
+  assert.deepEqual(validateSetPinnedInput('alpha', false), { id: 'alpha', pinned: false });
+  for (const [badId, badPinned] of [
+    ['', true],
+    ['   ', false],
+    [123, true],
+    [null, true],
+    ['alpha', 'false'],
+    ['alpha', 1],
+    ['alpha', null],
+    ['alpha', undefined],
+  ]) {
+    assert.throws(
+      () => validateSetPinnedInput(badId, badPinned),
+      (err: Error & { code?: string }) => err.code === 'BAD_REQUEST',
+    );
   }
 });
 

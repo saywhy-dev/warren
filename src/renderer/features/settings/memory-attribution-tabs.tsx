@@ -32,14 +32,13 @@ const CATEGORY_LABELS: Record<ProcessCategory, string> = {
 
 interface Props {
   snapshot: MemorySnapshot | null;
-  pinnedSet: ReadonlySet<string>;
   busyAction: string | null;
   onTogglePin: (env: MemoryEnvAttribution) => Promise<void>;
   onRunAction: (key: string, fn: () => Promise<void>) => Promise<void>;
 }
 
 /** 内存归因明细（环境 / 插件 / 全部进程），支持展开单环境查看共享 PID 与休眠标签。 */
-export function MemoryAttributionTabs({ snapshot, pinnedSet, busyAction, onTogglePin, onRunAction }: Props) {
+export function MemoryAttributionTabs({ snapshot, busyAction, onTogglePin, onRunAction }: Props) {
   const [expandedEnvs, setExpandedEnvs] = useState<Record<string, boolean>>({});
   const [detailTab, setDetailTab] = useState<'environments' | 'plugins' | 'processes'>('environments');
 
@@ -74,7 +73,7 @@ export function MemoryAttributionTabs({ snapshot, pinnedSet, busyAction, onToggl
             <div className="flex flex-col gap-2">
               {snapshot.environments.map((env) => {
                 const expanded = Boolean(expandedEnvs[env.id]);
-                const isPinned = env.pinned || pinnedSet.has(env.id);
+                const isPinned = Boolean(env.pinned);
                 const envTone: StatusDotTone =
                   env.status === 'running' ? 'success' : env.status === 'dormant' ? 'warning' : 'idle';
                 const envStatusText =

@@ -15,19 +15,9 @@ export const elevatedDialogSurfaceClass = cn(
   'rounded-[var(--radius-dialog)] bg-sheet text-foreground shadow-none [box-shadow:var(--elevation-dialog)]',
 );
 
-/** 浮层面板（Popover / 快捷弹层）：14px 实色卡片。 */
-export const elevatedPanelSurfaceClass = cn(
-  'rounded-[var(--radius-menu)] bg-popover text-popover-foreground shadow-none [box-shadow:var(--elevation-popover)]',
-);
-
 /** Tooltip：对齐 OpenBot `.ui-motion-tooltip-label`（实色 bg-sheet + 1px menu-edge，与菜单同源）。 */
 export const elevatedTooltipSurfaceClass = cn(
   'rounded-[var(--radius-md)] bg-tooltip text-tooltip-foreground [box-shadow:var(--elevation-popover)]',
-);
-
-/** 输入组合壳层。 */
-export const elevatedComposerSurfaceClass = cn(
-  'rounded-[var(--radius-composer)] border border-border-strong bg-control text-foreground shadow-none',
 );
 
 /**
@@ -71,12 +61,6 @@ export const controlRingFocusClass = cn(
   'focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
 );
 
-/** 图标按钮无边框稳定几何。 */
-export const controlIconChromeClass = cn(
-  'border border-transparent shadow-none',
-  'focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
-);
-
 /** 侧栏与列表行交互（0ms 瞬时悬停，无拖尾）。 */
 export const listItemInteractiveClass = cn(
   'rounded-[var(--control-radius)] text-foreground outline-hidden transition-none',
@@ -84,10 +68,6 @@ export const listItemInteractiveClass = cn(
   'active:bg-surface-active',
   'focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
 );
-
-/** 画布 / 侧栏上的选中项（暗色为 OpenBot 纯净 bg-surface 无框；浅色为纯白 + 1px 极淡发丝边、零阴影）。 */
-export const listItemSelectedClass =
-  'border border-surface-selected-border bg-surface-selected text-foreground';
 
 /** 菜单项交互（对齐 OpenBot `action-menu.css`：同心 10px 圆角 + `--surface-highlight` 悬停 + 图标默认 muted 悬停提亮）。 */
 export const menuItemInteractiveClass = cn(
@@ -102,20 +82,6 @@ export const menuItemInteractiveClass = cn(
   'data-disabled:pointer-events-none data-disabled:opacity-[0.45]',
   'disabled:pointer-events-none disabled:opacity-[0.45]',
   '[&_svg]:text-muted-foreground hover:[&_svg]:text-foreground focus-visible:[&_svg]:text-foreground data-highlighted:[&_svg]:text-foreground data-[highlighted]:[&_svg]:text-foreground',
-);
-
-/** 图标按钮按下反馈。 */
-export const controlActiveWashClass = 'active:bg-control-active active:scale-[0.96]';
-
-/** 次级图标悬停转高对比文字。 */
-export const iconTintClass = cn(
-  'text-muted-foreground transition-none',
-  'hover:text-foreground focus-visible:text-foreground',
-);
-
-/** 列表行紧凑几何（28px）。 */
-export const controlRowClass = cn(
-  'h-[var(--control-height-compact)] rounded-[var(--control-radius)] px-[var(--control-pad-x-compact)] py-[var(--control-pad-y-compact)] text-[13px] leading-[18px]',
 );
 
 /** 顶栏/抽屉标签芯片（对齐 OpenBot `.side-panel-tab`：0ms 悬停、无阴影）。 */

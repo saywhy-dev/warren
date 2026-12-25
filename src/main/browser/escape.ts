@@ -5,7 +5,7 @@
  * （后台标签的读与算不受 Chromium 输入限制）。
  */
 import type { FetchOptions, FetchResult } from '../../shared/types.ts';
-import { redactSecrets } from './redact.ts';
+import { redactSecrets } from '../../shared/redact.ts';
 import type { PageContext } from './ctx.ts';
 import { richErr } from './errors.ts';
 import { assertNoDialog, pageError } from './page-helpers.ts';

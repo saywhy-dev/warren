@@ -1,14 +1,8 @@
 /**
- * Store 子域仓储共享的类型、行映射、校验、遗留 JSON 迁移与诊断告警助手。
+ * Store 子域仓储共享的类型、行映射、校验与诊断告警助手。
  */
-import path from 'node:path';
 import type { Creator, EnvironmentConfig, EventRecord, Group, SpaceId, UrlHistoryEntry } from '../../shared/types';
 import { isApprovalMode } from '../domain/approval.ts';
-
-export interface StoreShape {
-  environments: EnvironmentConfig[];
-  groups: Group[];
-}
 
 export interface RunningSnapshot {
   running: string[];
@@ -128,55 +122,5 @@ export function rowToUrlHistory(row: Row): UrlHistoryEntry {
     url: String(row.url),
     visitCount: Number(row.visit_count ?? 1),
     lastVisitedAt: String(row.last_visited_at),
-  };
-}
-
-export function migrateLegacyShape(raw: unknown, dir: string): StoreShape {
-  const shape = (raw ?? {}) as Partial<StoreShape>;
-  const environments = Array.isArray(shape.environments) ? shape.environments : [];
-  const groups = Array.isArray(shape.groups) ? shape.groups : [];
-
-  const sessionsRoot = path.join(dir, 'sessions');
-  const normalized = environments.map((config, index) => {
-    const order = typeof config.order === 'number' ? config.order : index;
-    const inPlace =
-      typeof config.storagePath === 'string' &&
-      (config.storagePath === path.join(sessionsRoot, config.id) ||
-        config.storagePath.startsWith(sessionsRoot + path.sep));
-    return {
-      ...config,
-      order,
-      groupId: config.groupId ?? undefined,
-      createdBy: config.createdBy ?? 'human',
-      storagePath: inPlace ? config.storagePath : path.join(sessionsRoot, config.id),
-    } satisfies EnvironmentConfig;
-  });
-
-  const groupIds = new Set(groups.map((group) => group.id));
-  for (const config of normalized) {
-    if (config.groupId && !groupIds.has(config.groupId)) config.groupId = undefined;
-  }
-
-  return {
-    environments: normalized,
-    groups: groups.map((group, index) => ({
-      ...group,
-      order: typeof group.order === 'number' ? group.order : index,
-      collapsed: Boolean(group.collapsed),
-    })),
-  };
-}
-
-export function normalizeRunning(raw: unknown): RunningSnapshot {
-  const shape = (raw ?? {}) as Partial<RunningSnapshot>;
-  const running = Array.isArray(shape.running)
-    ? shape.running.filter((id): id is string => typeof id === 'string' && Boolean(id))
-    : [];
-  return {
-    running,
-    selected: typeof shape.selected === 'string' ? shape.selected : undefined,
-    dormant: Array.isArray(shape.dormant)
-      ? shape.dormant.filter((id): id is string => typeof id === 'string' && Boolean(id))
-      : [],
   };
 }

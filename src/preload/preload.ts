@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ApprovalMode, EnvApi, PopoverId, PopoverState, PopoverUpdateOptions, SpaceId } from '../shared/types';
+import type {
+  AppInvalidationEvent,
+  ApprovalMode,
+  EnvApi,
+  PopoverId,
+  PopoverState,
+  PopoverUpdateOptions,
+  SpaceId,
+} from '../shared/types';
 
 function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T) => callback(payload);
@@ -37,6 +45,7 @@ const api: EnvApi = {
   // 审批策略：写只有这一条（界面的）。RPC 那边只有 settings.get。
   settings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  setEnvPinned: (id, pinned) => ipcRenderer.invoke('env:setPinned', id, pinned),
   settingsEnvOverrides: () => ipcRenderer.invoke('settings:envOverrides'),
   moveToGroup: (id, groupId) => ipcRenderer.invoke('env:moveToGroup', id, groupId),
   groups: () => ipcRenderer.invoke('group:list'),
@@ -179,8 +188,7 @@ const api: EnvApi = {
   setViewVisible: (visible) => ipcRenderer.invoke('layout:viewVisible', visible),
   setShieldDockAnchor: (anchor) => ipcRenderer.invoke('shield:setDockAnchor', anchor),
   onOpenInspector: (callback) => subscribe('shield:openInspector', callback),
-  onEnvDelta: (callback) =>
-    subscribe<{ reason?: string } | undefined>('env:delta', (payload) => callback(payload ?? {})),
+  onAppInvalidated: (callback) => subscribe<AppInvalidationEvent>('app:invalidated', callback),
   onPluginChanged: (callback) =>
     subscribe<{ reason?: string } | undefined>('plugin:changed', (payload) => callback(payload ?? {})),
 };

@@ -5,7 +5,7 @@
  * - 将动作步骤与只读 GET 2xx XHR/Fetch 关联生成 `s<N>r<M>` 引用，自动检测某步输入值命中了哪个查询参数。
  */
 import type { NetworkEntry } from '../../../shared/types.ts';
-import { isSensitiveHeader, isSensitiveKey } from '../redact.ts';
+import { isSensitiveHeader, isSensitiveKey } from '../../../shared/redact.ts';
 
 export interface RecordedActionStep {
   stepId: string;

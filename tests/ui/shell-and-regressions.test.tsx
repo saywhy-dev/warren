@@ -583,7 +583,8 @@ describe('图六：SurfaceTab 左右光学对称与 OpenBot 扁平控件无外�
     expect(trigger?.className).not.toContain('--shadow-raised');
     expect(thumb?.className).toContain('warren-sliding-pill');
     expect(thumb?.className).not.toContain('--shadow-chip');
-    expect(outlineBtn.className).toContain('border-border-strong');
+    expect(outlineBtn.className.split(/\s+/)).toContain('border-border');
+    expect(outlineBtn.className.split(/\s+/)).toContain('shadow-none');
     expect(outlineBtn.className).not.toContain('--shadow-chip');
     expect(outlineBtn.className).not.toContain('--shadow-raised');
   });

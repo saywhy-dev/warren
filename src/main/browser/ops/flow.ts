@@ -9,7 +9,7 @@
  */
 import type { FetchResult, NetworkEntry, SavedFlowRecord, SavedFlowSpec } from '../../../shared/types.ts';
 import { richErr } from '../errors.ts';
-import { isSensitiveHeader, isSensitiveKey } from '../redact.ts';
+import { isSensitiveHeader, isSensitiveKey } from '../../../shared/redact.ts';
 
 const SECRET_VALUE_RE = /(?:bearer\s+[a-z0-9._-]{12,}|sk-[a-z0-9]{16,}|ghp_[a-z0-9]{20,}|password\s*[:=]\s*\S+)/i;
 

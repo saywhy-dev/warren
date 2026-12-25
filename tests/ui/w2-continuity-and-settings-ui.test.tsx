@@ -292,24 +292,11 @@ describe('W2 F06 UI：诚实休眠文案、错误码翻译、卡片/菜单/舞�
     expect(formatUiError('ENV_HAS_UNSAVED_EDITS')).toContain('未提交');
   });
 
-  it('巡检卡片与侧栏右键菜单支持直达「固定 / 取消固定」并同步 pinnedEnvIds', async () => {
-    let pinned: string[] = [];
-    const setSettings = vi.fn(async (patch: Partial<AppSettings>) => {
-      if (patch.pinnedEnvIds) pinned = [...patch.pinnedEnvIds];
-      return {
-        controlPolicy: 'ask' as const,
-        pluginPolicy: 'ask' as const,
-        pinnedEnvIds: pinned,
-      };
-    });
+  it('巡检卡片与侧栏右键菜单支持直达「固定 / 取消固定」并调用原子 env:setPinned', async () => {
+    const setEnvPinned = vi.fn(async (id: string, pinned: boolean) => ({ ...makeEnv(id), isPinned: pinned }));
     const popupMenu = vi.fn(async () => 'toggle-pin');
     installMockEnvApi({
-      settings: vi.fn(async () => ({
-        controlPolicy: 'ask' as const,
-        pluginPolicy: 'ask' as const,
-        pinnedEnvIds: pinned,
-      })),
-      setSettings,
+      setEnvPinned,
       popupMenu,
     });
     await refreshPluginsAndSettings(false);
@@ -333,23 +320,46 @@ describe('W2 F06 UI：诚实休眠文案、错误码翻译、卡片/菜单/舞�
 
     fireEvent.click(pinBtn);
     await waitFor(() => {
-      expect(setSettings).toHaveBeenCalledWith({ pinnedEnvIds: ['pin-env'] });
-      expect(document.querySelector('[data-slot="fleet-card-pinned"]')?.textContent).toContain('已固定');
+      expect(setEnvPinned).toHaveBeenCalledWith('pin-env', true);
     });
+
+    // 主进程推送 env.isPinned=true 后卡片立即展示「已固定」并可取消固定
+    rerender(
+      <EnvironmentFleetWall
+        environments={[{ ...env, isPinned: true }]}
+        onOpenEnvironment={vi.fn()}
+        onStart={vi.fn()}
+        onHibernate={vi.fn()}
+        onTakeover={vi.fn()}
+        onRelease={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(document.querySelector('[data-slot="fleet-card-pinned"]')?.textContent).toContain('已固定');
 
     // 取消固定
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-slot="fleet-pin-button"]')!);
     await waitFor(() => {
-      expect(setSettings).toHaveBeenLastCalledWith({ pinnedEnvIds: [] });
-      expect(document.querySelector('[data-slot="fleet-card-pinned"]')).toBeNull();
+      expect(setEnvPinned).toHaveBeenLastCalledWith('pin-env', false);
     });
 
-    // setSettings 失败时不错误标记为已固定，且等待异步拒绝完全落定并提示错误 toast
+    // 回到未固定态后模拟 setEnvPinned 失败：不错误标记为已固定，并提示错误 toast
+    rerender(
+      <EnvironmentFleetWall
+        environments={[{ ...env, isPinned: false }]}
+        onOpenEnvironment={vi.fn()}
+        onStart={vi.fn()}
+        onHibernate={vi.fn()}
+        onTakeover={vi.fn()}
+        onRelease={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
     const toastErrorSpy = vi.spyOn(toast, 'error');
     const toastSuccessSpy = vi.spyOn(toast, 'success');
     toastErrorSpy.mockClear();
     toastSuccessSpy.mockClear();
-    setSettings.mockRejectedValueOnce(new Error('SETTINGS_WRITE_FAILED'));
+    setEnvPinned.mockRejectedValueOnce(new Error('SETTINGS_WRITE_FAILED'));
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-slot="fleet-pin-button"]')!);
     await waitFor(() => {
       expect(toastErrorSpy).toHaveBeenCalledWith(
@@ -362,11 +372,10 @@ describe('W2 F06 UI：诚实休眠文案、错误码翻译、卡片/菜单/舞�
     toastErrorSpy.mockRestore();
     toastSuccessSpy.mockRestore();
 
-    // 若后端返回 env.isPinned=true 即使 pinnedEnvIds 为空仍显示已固定徽章
+    // 若后端返回 env.isPinned=true 显示已固定徽章
     rerender(
       <EnvironmentFleetWall
         environments={[{ ...env, isPinned: true }]}
-        pinnedEnvIds={[]}
         onOpenEnvironment={vi.fn()}
         onStart={vi.fn()}
         onHibernate={vi.fn()}
@@ -388,7 +397,6 @@ describe('W2 F06 UI：诚实休眠文案、错误码翻译、卡片/菜单/舞�
           <EnvironmentSidebar
             environments={[env]}
             groups={[]}
-            pinnedEnvIds={[]}
             onSelect={vi.fn()}
             onStart={vi.fn()}
             onStop={vi.fn()}
@@ -414,18 +422,14 @@ describe('W2 F06 UI：诚实休眠文案、错误码翻译、卡片/菜单/舞�
 
   it('巡检卡片对脏页触发手动休眠弹出三选一确认：暂不休眠 / 设为固定 / 仍要休眠（discardUnsaved）', async () => {
     const onHibernate = vi.fn();
-    const setSettings = vi.fn(async (patch: Partial<AppSettings>) => ({
-      controlPolicy: 'ask' as const,
-      pluginPolicy: 'ask' as const,
-      ...patch,
-    }));
+    const setEnvPinned = vi.fn(async (id: string, pinned: boolean) => ({ ...makeEnv(id), isPinned: pinned }));
     installMockEnvApi({
       settings: vi.fn(async () => ({
         controlPolicy: 'ask' as const,
         pluginPolicy: 'ask' as const,
         pinnedEnvIds: [],
       })),
-      setSettings,
+      setEnvPinned,
     });
     await refreshPluginsAndSettings(false);
 
@@ -493,14 +497,14 @@ describe('W2 F06 UI：诚实休眠文案、错误码翻译、卡片/菜单/舞�
     });
     expect(onHibernate).not.toHaveBeenCalled();
 
-    // 2. 再次弹出 → 点「设为固定（免自动休眠）」：写入 pinnedEnvIds 且不休眠
+    // 2. 再次弹出 → 点「设为固定（免自动休眠）」：调原子 setEnvPinned 且不休眠
     fireEvent.click(hibernateBtn);
     await waitFor(() => {
       expect(document.querySelector('[data-slot="dirty-hibernate-pin"]')).not.toBeNull();
     });
     fireEvent.click(document.querySelector('[data-slot="dirty-hibernate-pin"]')!);
     await waitFor(() => {
-      expect(setSettings).toHaveBeenCalledWith({ pinnedEnvIds: ['dirty-1'] });
+      expect(setEnvPinned).toHaveBeenCalledWith('dirty-1', true);
       expect(document.querySelector('[data-slot="dirty-hibernate-dialog"]')).toBeNull();
     });
     expect(onHibernate).not.toHaveBeenCalled();

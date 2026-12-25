@@ -28,7 +28,6 @@ export interface WorkspaceStreamOptions {
   source: WorkspaceStreamSource;
   emitDelta: (delta: WorkspaceDelta) => void;
   emitDownloadDelta?: (payload: DownloadDeltaPayload) => void;
-  emitLegacyEnvDelta?: (payload: { reason?: string }) => void;
   streamId?: string;
   batchWindowMs?: number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -186,7 +185,6 @@ export class WorkspaceStream {
   #source: WorkspaceStreamSource;
   #emitDelta: (delta: WorkspaceDelta) => void;
   #emitDownloadDelta: ((payload: DownloadDeltaPayload) => void) | undefined;
-  #emitLegacyEnvDelta: ((payload: { reason?: string }) => void) | undefined;
   #streamId: string;
   #revision = 1;
   #batchWindowMs: number;
@@ -213,7 +211,6 @@ export class WorkspaceStream {
     this.#source = options.source;
     this.#emitDelta = options.emitDelta;
     this.#emitDownloadDelta = options.emitDownloadDelta;
-    this.#emitLegacyEnvDelta = options.emitLegacyEnvDelta;
     this.#streamId = options.streamId ?? randomUUID();
     this.#batchWindowMs = Math.max(0, options.batchWindowMs ?? WORKSPACE_BATCH_WINDOW_MS);
     this.#setTimer =
@@ -484,7 +481,6 @@ export class WorkspaceStream {
     };
 
     this.#emitDelta(delta);
-    this.#emitLegacyEnvDelta?.(reason !== undefined ? { reason } : {});
     return delta;
   }
 

@@ -3,7 +3,7 @@ import type { X509Certificate } from 'node:crypto';
 import path from 'node:path';
 import type { BrowserController } from '../browser/controller.ts';
 import type { EnvPending } from '../browser/pending.ts';
-import { redactUrl } from '../browser/redact.ts';
+import { redactUrl } from '../../shared/redact.ts';
 import { makeEvent } from '../domain/environment.ts';
 import { nextViewTransition } from '../environment-view-state.ts';
 import type { Store } from '../store.ts';
@@ -182,6 +182,7 @@ export interface ViewCoordinatorDeps {
   >;
   onChange: () => void;
   onDomainPrefsChanged?: (envId: string) => void;
+  onPagePrefsChanged?: (envId?: string) => void;
   onTargetUrl?: (payload: { envId: string; url: string }) => void;
   onFindResult?: (result: FindInPageResult) => void;
   onDevToolsSizeCommitted?: (mode: 'right' | 'bottom', size: number) => void;
@@ -298,19 +299,15 @@ export class EnvViewCoordinator {
       },
       onChange: () => this.#deps.onChange(),
       onDomainPrefsChanged: deps.onDomainPrefsChanged,
+      onPagePrefsChanged: deps.onPagePrefsChanged,
       onFindResult: deps.onFindResult,
       platform: {
-        saveDialog: async (options) => {
-          const dialogApi = getElectron()?.dialog;
-          if (!dialogApi) return { canceled: true };
-          return dialogApi.showSaveDialog(this.#window, options);
-        },
+        saveDialog: async (options) =>
+          (await getElectron()?.dialog?.showSaveDialog(this.#window, options)) ?? { canceled: true },
         writeClipboardText: (text) => {
-          getElectron()?.clipboard?.writeText(text);
+          void getElectron()?.clipboard?.writeText(text);
         },
-        showItemInFolder: (filePath) => {
-          getElectron()?.shell?.showItemInFolder(filePath);
-        },
+        showItemInFolder: (filePath) => getElectron()?.shell?.showItemInFolder(filePath),
         popupNativeMenu: async (items) => {
           const popup = this.#deps.popupNativeMenu ?? (await import('../ui/native-menu.ts')).popupNativeMenu;
           return popup(this.#window, items);
@@ -2012,6 +2009,7 @@ export class EnvViewCoordinator {
 
   #syncAfterDevToolsChange(): void {
     if (this.#selected) this.#syncSplitBounds(this.#selected);
+    this.#deps.onPagePrefsChanged?.(this.#selected);
     this.#deps.onChange();
   }
 

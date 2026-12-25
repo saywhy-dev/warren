@@ -756,43 +756,6 @@ async function extractArchive(
   return packageDir;
 }
 
-async function resolveOfficialArchiveInline(
-  pluginId: string,
-  explicitCatalogDir?: string,
-): Promise<{ archivePath: string; sha256: string }> {
-  const resourcesPath = (process as { resourcesPath?: string }).resourcesPath;
-  const packagedDir = resourcesPath ? path.join(resourcesPath, 'official-plugins') : undefined;
-  const devDir = path.resolve(import.meta.dirname, '..', '..', '..', 'build', 'official-plugins');
-  const catalogDir = explicitCatalogDir
-    ? path.resolve(explicitCatalogDir)
-    : packagedDir && existsSync(path.join(packagedDir, 'official-catalog.json'))
-      ? packagedDir
-      : devDir;
-  const catalogFile = path.join(catalogDir, 'official-catalog.json');
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(catalogFile, 'utf8'));
-  } catch {
-    throw sourceError('OFFICIAL_CATALOG_MISSING', `无法读取官方插件目录清单: ${catalogFile}`);
-  }
-  const items = Array.isArray((parsed as { plugins?: unknown })?.plugins)
-    ? ((parsed as { plugins: Array<Record<string, unknown>> }).plugins ?? [])
-    : Array.isArray(parsed)
-      ? (parsed as Array<Record<string, unknown>>)
-      : [];
-  const hit = items.find((item) => item?.id === pluginId);
-  if (!hit || typeof hit.archiveFileName !== 'string' || typeof hit.sha256 !== 'string') {
-    throw sourceError('OFFICIAL_PLUGIN_NOT_FOUND', `官方目录中不存在插件: ${pluginId}`);
-  }
-  if (hit.archiveFileName.includes('/') || hit.archiveFileName.includes('\\') || hit.archiveFileName.includes('..')) {
-    throw sourceError('OFFICIAL_CATALOG_INVALID', `官方插件归档文件名非法: ${hit.archiveFileName}`);
-  }
-  return {
-    archivePath: path.join(catalogDir, hit.archiveFileName),
-    sha256: hit.sha256,
-  };
-}
-
 async function prepareFromPack(
   spec: PluginSourceSpec,
   stage: string,
@@ -802,10 +765,10 @@ async function prepareFromPack(
   await mkdir(work, { recursive: true });
 
   if (spec.kind === 'official') {
-    const resolvedSpec =
-      options.archivePath && options.expectedSha256
-        ? { archivePath: options.archivePath, sha256: options.expectedSha256 }
-        : await resolveOfficialArchiveInline(spec.value, options.officialCatalogDir);
+    if (!options.archivePath || !options.expectedSha256) {
+      throw sourceError('OFFICIAL_ARCHIVE_REQUIRED', `官方插件 ${spec.value} 必须提供已解析的离线归档路径与 SHA-256`);
+    }
+    const resolvedSpec = { archivePath: options.archivePath, sha256: options.expectedSha256 };
     const packageDir = await extractArchive(resolvedSpec.archivePath, path.join(stage, 'unpacked'), {
       expectedSha256: resolvedSpec.sha256,
     });

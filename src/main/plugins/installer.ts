@@ -308,11 +308,6 @@ export class PluginInstaller {
     return this.managedDirFor(id);
   }
 
-  /** 兼容只读调用方：始终返回 `codeDirFor(id)`；破坏性写操作严禁调用此方法。 */
-  dirFor(id: string): string {
-    return this.codeDirFor(id);
-  }
-
   async readPackage(id: string): Promise<PluginPackage> {
     const file = path.join(this.codeDirFor(id), 'package.json');
     let raw: unknown;

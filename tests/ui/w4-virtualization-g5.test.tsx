@@ -113,7 +113,6 @@ function makeStats(
     oldestAt: '2026-12-18T08:00:00.000Z',
     truncatedCount: 0,
     lastPruneAt: '2026-12-25T07:59:00.000Z',
-    backfillPending: false,
     limits: {
       perQueryLimit: 300,
       perActiveTabLimit: 300,

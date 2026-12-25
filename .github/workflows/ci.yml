@@ -7,8 +7,7 @@
 #     打包后硬验 codesign / Hardened Runtime / TeamIdentifier / stapler / spctl，并在 `always()` 中销毁临时钥匙串。
 # - release：仅推送 `refs/tags/v*` 时校验 `SHA256SUMS.txt` 且无 `-preview` 产物后创建/更新 GitHub Release。
 #
-# 全量真机 GUI 回归已从 CI 断舍离（日常 UI 与交互回归已在 static-gates 的无头 Vitest 中稳定覆盖）；
-# 本机如需真机全量回归可按需执行 `bash scripts/regress/run-all.sh --allow-full`。
+# 全量真机回归脚本已退场（日常 UI 与交互回归已在 static-gates 的无头 Vitest 中稳定覆盖；真机冒烟用 npm run test:smoke-electron）。
 name: CI
 
 on:
@@ -38,8 +37,9 @@ jobs:
       - run: node ./scripts/pack-official-plugins.mjs --check
       - run: npm run check:docs
       - run: npm run check:deps
+      - run: npm run check:knip
       - run: npm run check:health
-      - name: Verify code-health ratchet integrity
+      - name: Verify code-health & knip ratchet integrity
         shell: bash
         run: |
           set -euo pipefail
@@ -47,10 +47,12 @@ jobs:
             before="${{ github.event.before }}"
             if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${before}^{commit}" 2>/dev/null; then
               node ./scripts/check-code-health.mjs --verify-ratchet --base="$before"
+              node ./scripts/check-knip.mjs --verify-ratchet --base="$before"
               exit 0
             fi
           fi
           node ./scripts/check-code-health.mjs --verify-ratchet
+          node ./scripts/check-knip.mjs --verify-ratchet
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck

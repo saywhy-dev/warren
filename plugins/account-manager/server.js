@@ -1201,10 +1201,6 @@ function resolveUsernameHint(host, username) {
     }
     if (typeof hint === 'string') return hint;
   }
-  if (host && host.vault && typeof host.vault.mask === 'function') {
-    const hint = host.vault.mask(username);
-    if (typeof hint === 'string') return hint;
-  }
   return localMaskHint(username);
 }
 

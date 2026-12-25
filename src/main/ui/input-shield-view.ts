@@ -1,5 +1,5 @@
 import type { ShieldDockAnchor } from '../../shared/types/ui.ts';
-import { redactUrl } from '../browser/redact.ts';
+import { redactUrl } from '../../shared/redact.ts';
 
 export type { ShieldDockAnchor };
 export type ShieldMode = 'agent' | 'idle';

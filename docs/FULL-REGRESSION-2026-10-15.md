@@ -1,5 +1,7 @@
 # 全量回归（2026-10-15，基线 `0513c16`）
 
+> **历史归档提示**：本文记录的 `scripts/regress/` 与一次性 `scripts/verify/batch0..6` 已在 G0-C 退场删除；日常无头回归统一走 `npm test` / `npm run test:ui`，隔离 Electron 冒烟走 `npm run test:smoke-electron`。
+
 > 目的：把「所有功能」跑一遍，**发现真问题就修**（RED → GREEN → 重跑），并留下一套可复跑的回归套件。
 > 结论：**117 PASS / 1 FAIL**，唯一 FAIL 是文档里早就记过的跨源 iframe（OOPIF）已知缺口，不是回归。
 > 本轮修掉 6 个真问题（其中 2 个是「挂死」级别），都带修复前/后的实测输出。

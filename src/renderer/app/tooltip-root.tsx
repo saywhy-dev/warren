@@ -62,29 +62,18 @@ export function clampShift(
 }
 
 /**
- * 兼容规范化 `tooltip:state` 载荷：同时接受新双槽形态 `{ tooltip, targetUrl }` 与旧单槽 `OverlayTooltipRequest`。
+ * 规范化 `tooltip:state` 双槽载荷 `{ tooltip, targetUrl }`。
  */
-export function normalizeTooltipLayerState(
-  raw: TooltipLayerState | OverlayTooltipRequest | null | undefined,
-): TooltipLayerState {
+export function normalizeTooltipLayerState(raw: TooltipLayerState | null | undefined): TooltipLayerState {
   if (!raw || typeof raw !== 'object') {
     return { tooltip: null, targetUrl: null };
   }
-  if ('tooltip' in raw || 'targetUrl' in raw) {
-    const candidate = raw as Partial<TooltipLayerState>;
-    const targetUrl =
-      candidate.targetUrl && typeof candidate.targetUrl.url === 'string' && candidate.targetUrl.url.trim()
-        ? candidate.targetUrl
-        : null;
-    return {
-      tooltip: candidate.tooltip ?? null,
-      targetUrl,
-    };
-  }
-  if ('anchor' in raw && 'label' in raw) {
-    return { tooltip: raw as OverlayTooltipRequest, targetUrl: null };
-  }
-  return { tooltip: null, targetUrl: null };
+  const targetUrl =
+    raw.targetUrl && typeof raw.targetUrl.url === 'string' && raw.targetUrl.url.trim() ? raw.targetUrl : null;
+  return {
+    tooltip: raw.tooltip ?? null,
+    targetUrl,
+  };
 }
 
 /** 原生 tooltip 与链接预览窗口的渲染入口：只画，不接事件（窗口整体 ignoreMouseEvents）。 */
@@ -151,7 +140,7 @@ export function TooltipRoot() {
   useEffect(() => {
     let alive = true;
     let pushed = false;
-    const apply = (raw: TooltipLayerState | OverlayTooltipRequest | null) => {
+    const apply = (raw: TooltipLayerState | null) => {
       setLayerState(normalizeTooltipLayerState(raw));
     };
     void hostEnvApi

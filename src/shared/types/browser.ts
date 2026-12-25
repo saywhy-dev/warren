@@ -125,7 +125,6 @@ export interface TelemetryEnvStats {
   readonly oldestAt: string | null;
   readonly truncatedCount: number;
   readonly lastPruneAt: string | null;
-  readonly backfillPending: boolean;
   readonly limits: TelemetryQuotaLimits;
   readonly health: TelemetryHealthState;
 }

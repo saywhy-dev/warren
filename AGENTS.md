@@ -20,6 +20,7 @@
 | `npm run test:changed` | 仅跑与 git diff 关联的无头单测与 UI 测试 |
 | `npm run test:ui` | 无头 React UI 套件（Vitest + happy-dom） |
 | `npm run check:deps` | `dependency-cruiser` 12 条分层 DAG 与零值循环门禁 |
+| `npm run check:knip` | `knip` 死文件/未用依赖/二进制清零与导出棘轮硬门 |
 | `npm run check:health` | AST 代码健康棘轮、反作弊与 type-aware 债务上限校验 |
 | `npm run check:docs` | 文档、分层规范、CLI/RPC 契约与隐私硬门校验 |
 | `npm run check` | 跨多域变更：全量无头静态门禁 + 单测/UI + 渲染层构建 |

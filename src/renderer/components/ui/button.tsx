@@ -16,7 +16,6 @@ const buttonVariants = cva(
     "group/button inline-flex shrink-0 items-center justify-center bg-clip-padding text-[13px] font-medium whitespace-nowrap select-none",
     "transition-[transform] duration-100 ease-out",
     "border border-transparent shadow-none outline-none",
-    "in-data-[slot=button-group]:border-border-strong",
     "focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-transparent focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]",
     "active:scale-[0.97] motion-reduce:active:scale-100 disabled:pointer-events-none disabled:opacity-[0.42]",
     "aria-invalid:border-danger-border aria-invalid:[box-shadow:0_0_0_3px_var(--danger-focus)]",
@@ -42,16 +41,16 @@ const buttonVariants = cva(
       size: {
         default:
           "h-[var(--control-height)] gap-1.5 rounded-[var(--control-radius)] px-[var(--control-pad-x)] py-[var(--control-pad-y)] text-[13px] leading-[18px]",
-        sm: "h-[var(--control-height-compact)] gap-1 rounded-[var(--control-radius)] px-2.5 text-[12px] leading-[16px] in-data-[slot=button-group]:rounded-[var(--control-radius)]",
-        xs: "h-[var(--control-size-xs)] gap-1 rounded-[var(--radius-sm)] px-2 text-[12px] leading-[16px] in-data-[slot=button-group]:rounded-[var(--control-radius)]",
+        sm: "h-[var(--control-height-compact)] gap-1 rounded-[var(--control-radius)] px-2.5 text-[12px] leading-[16px]",
+        xs: "h-[var(--control-size-xs)] gap-1 rounded-[var(--radius-sm)] px-2 text-[12px] leading-[16px]",
         lg: "h-[var(--control-size-lg)] gap-1.5 rounded-[var(--radius-lg)] px-4 text-[14px] leading-[20px]",
         icon: "size-[var(--control-height-icon)] rounded-[var(--control-radius-icon)] p-0 [&_svg:not([class*='size-'])]:size-4",
         "icon-md":
           "size-[var(--control-size-md)] rounded-[var(--control-radius)] p-0 [&_svg:not([class*='size-'])]:size-4",
         "icon-sm":
-          "size-[var(--control-height-icon-compact)] rounded-[var(--radius-sm)] p-0 in-data-[slot=button-group]:rounded-[var(--control-radius)] [&_svg:not([class*='size-'])]:size-3.5",
+          "size-[var(--control-height-icon-compact)] rounded-[var(--radius-sm)] p-0 [&_svg:not([class*='size-'])]:size-3.5",
         "icon-xs":
-          "size-[var(--control-height-icon-dense)] rounded-[var(--radius-sm)] p-0 in-data-[slot=button-group]:rounded-[var(--control-radius)] [&_svg:not([class*='size-'])]:size-3",
+          "size-[var(--control-height-icon-dense)] rounded-[var(--radius-sm)] p-0 [&_svg:not([class*='size-'])]:size-3",
         "icon-lg":
           "size-[var(--control-size-lg)] rounded-[var(--control-radius)] p-0 [&_svg:not([class*='size-'])]:size-4",
       },

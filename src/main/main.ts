@@ -47,7 +47,7 @@ import { OverlayHost } from './ui/overlay-host.ts';
 import { PopoverHost } from './ui/popover-host.ts';
 import { TooltipHost } from './ui/tooltip-host.ts';
 import { DEFAULT_SKIN_ID, resolveSkinPalette } from '../shared/skin.ts';
-import type { AppSettings } from '../shared/types.ts';
+import type { AppInvalidationEvent, AppSettings, WorkspaceDelta } from '../shared/types.ts';
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
@@ -203,7 +203,7 @@ function rescheduleUpdateTimer(): void {
 
 const lastDownloads = new Map<string, string>();
 
-/** 独立派发下载进度增量（走 `download:delta`，绝不触发 `workspace:delta` 或 `env:delta`）。 */
+/** 独立派发下载进度增量（走 `download:delta`，绝不触发 `workspace:delta` 或 `app:invalidated`）。 */
 function emitDownloadDeltas(): void {
   if (!manager || !workspaceStream) return;
   const current = manager.downloads();
@@ -224,10 +224,13 @@ function emitDownloadDeltas(): void {
 const START_HIDDEN = process.env.WARREN_BACKGROUND === '1' || process.argv.includes('--background');
 
 /** 将主进程状态变更交由 `WorkspaceStream` 50ms 窗口净变化合批。 */
-const broadcastEnvDelta = (reason?: string): void => {
+const markWorkspaceDirty = (reason?: string): void => {
   workspaceStream?.markAllDirty(reason);
 };
-const broadcastLegacyEnvDelta = (reason?: string): void => broadcast('env:delta', reason ? { reason } : {});
+const broadcastAppInvalidated = (event: AppInvalidationEvent): void => broadcast('app:invalidated', event);
+const broadcastWorkspaceDelta = (delta: WorkspaceDelta): void => {
+  if (window && !window.isDestroyed()) safeSend(window.webContents, 'workspace:delta', delta);
+};
 const applyWorkspaceChangeHint = (hint: WorkspaceChangeHint): void => {
   if (!workspaceStream) return;
   switch (hint.kind) {
@@ -247,7 +250,7 @@ const applyWorkspaceChangeHint = (hint: WorkspaceChangeHint): void => {
       workspaceStream.markSelectionChanged(hint.reason);
       break;
     case 'domainPrefs':
-      broadcastLegacyEnvDelta('domainPrefs');
+      broadcastAppInvalidated({ scope: 'domainPrefs', ...(hint.envId ? { envId: hint.envId } : {}) });
       break;
     case 'all':
       workspaceStream.markAllDirty(hint.reason);
@@ -612,7 +615,7 @@ app.whenReady().then(async () => {
     store,
     window,
     () => {
-      broadcastEnvDelta();
+      markWorkspaceDirty();
       syncPowerSaveBlocker();
     },
     {
@@ -622,8 +625,11 @@ app.whenReady().then(async () => {
         applyWorkspaceChangeHint(hint);
         syncPowerSaveBlocker();
       },
-      onDomainPrefsChanged: () => {
-        broadcastLegacyEnvDelta('domainPrefs');
+      onDomainPrefsChanged: (envId) => {
+        broadcastAppInvalidated({ scope: 'domainPrefs', envId });
+      },
+      onPagePrefsChanged: (envId) => {
+        broadcastAppInvalidated({ scope: 'pagePrefs', ...(envId ? { envId } : {}) });
       },
       onTargetUrl: (payload) => {
         if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
@@ -657,9 +663,8 @@ app.whenReady().then(async () => {
       getSelectedId: () => manager.selectedId() ?? null,
       getLatestEventCursor: () => store.latestEventCursor(),
     },
-    emitDelta: (delta) => broadcast('workspace:delta', delta),
+    emitDelta: (delta) => broadcastWorkspaceDelta(delta),
     emitDownloadDelta: (payload) => broadcast('download:delta', payload),
-    emitLegacyEnvDelta: (payload) => broadcast('env:delta', payload),
   });
   store.setEventListener((cursor) => {
     workspaceStream?.notifyEventRecorded(cursor, 'event');
@@ -796,8 +801,7 @@ app.whenReady().then(async () => {
     coreDir,
     skillSourceDir,
     getWorkspaceSnapshot: () => workspaceStream!.snapshot(),
-    broadcastEnvDelta,
-    broadcastLegacyEnvDelta,
+    broadcastAppInvalidated,
     broadcastPluginChanged,
     rescheduleUpdateTimer,
   });
@@ -862,7 +866,7 @@ async function restoreRunningEnvironments(): Promise<void> {
   const restored = await manager.restoreRunning(snapshot.running, snapshot.selected);
   if (!restored.length) return;
   store.record(makeEvent('core.recovered', `崩溃恢复：拉起 ${restored.join('、')}`, 'system'));
-  broadcastEnvDelta();
+  markWorkspaceDirty();
 }
 
 app.on('window-all-closed', () => {

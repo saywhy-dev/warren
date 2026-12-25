@@ -545,39 +545,29 @@ export function EnvironmentStage({
       return [...downloadStates.values()].some((s) => s === 'progressing');
     };
 
-    const pullAll = () => {
+    const pullPrefs = (withDownloads: boolean) => {
       const startVersion = downloadDeltaVersion;
       void Promise.all([
         hostEnvApi.getZoom(currentId, activeSpaceId),
         hostEnvApi.getViewportPreset(currentId, activeSpaceId),
         hostEnvApi.getDevToolsState(),
-        hostEnvApi.downloads(currentId),
+        withDownloads ? hostEnvApi.downloads(currentId) : Promise.resolve(null),
       ]).then(([z, p, d, dl]) => {
         if (cancelled) return;
-        const hasActive = applyDownloadList(dl, startVersion);
-        setPagePrefs({
+        const nextActive = dl ? applyDownloadList(dl, startVersion) : undefined;
+        setPagePrefs((prev) => ({
           envId: currentId,
           spaceId: activeSpaceId,
           zoom: z.factor,
           preset: p.preset,
           devTools: d,
-          hasActiveDownload: hasActive,
-        });
+          hasActiveDownload:
+            nextActive ??
+            (prev && prev.envId === currentId && prev.spaceId === activeSpaceId ? prev.hasActiveDownload : false),
+        }));
       });
     };
-    const pullDownloads = () => {
-      const startVersion = downloadDeltaVersion;
-      void hostEnvApi.downloads(currentId).then((dl) => {
-        if (cancelled) return;
-        const hasActive = applyDownloadList(dl, startVersion);
-        setPagePrefs((prev) =>
-          prev && prev.envId === currentId && prev.spaceId === activeSpaceId
-            ? { ...prev, hasActiveDownload: hasActive }
-            : prev,
-        );
-      });
-    };
-    pullAll();
+    pullPrefs(true);
     const unsubDownload =
       typeof hostEnvApi.onDownloadDelta === 'function'
         ? hostEnvApi.onDownloadDelta((payload) => {
@@ -593,9 +583,8 @@ export function EnvironmentStage({
             );
           })
         : undefined;
-    const unsub = hostEnvApi.onEnvDelta((payload) => {
-      if (payload?.reason === 'downloads') pullDownloads();
-      else pullAll();
+    const unsub = hostEnvApi.onAppInvalidated((event) => {
+      if (event.scope === 'pagePrefs' && (!event.envId || event.envId === currentId)) pullPrefs(false);
     });
     return () => {
       cancelled = true;

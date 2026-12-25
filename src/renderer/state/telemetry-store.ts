@@ -81,7 +81,7 @@ let state: TelemetrySnapshot = {
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let started = false;
-let unsubscribeEnvDelta: (() => void) | null = null;
+let unsubscribeWorkspaceDelta: (() => void) | null = null;
 let pullSeq = 0;
 let snapshotRequestSeq = 0;
 const listeners = new Set<() => void>();
@@ -91,8 +91,8 @@ export function resetTelemetryStoreForTests(): void {
     clearInterval(timer);
     timer = undefined;
   }
-  unsubscribeEnvDelta?.();
-  unsubscribeEnvDelta = null;
+  unsubscribeWorkspaceDelta?.();
+  unsubscribeWorkspaceDelta = null;
   started = false;
   pullSeq += 1;
   snapshotRequestSeq += 1;
@@ -268,9 +268,13 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
 function ensureTelemetryListeners(): void {
   if (started || typeof window === 'undefined' || !hostEnvApi) return;
   started = true;
-  unsubscribeEnvDelta = hostEnvApi.onEnvDelta((payload) => {
-    if (payload?.reason === 'downloads') return;
+  unsubscribeWorkspaceDelta = hostEnvApi.onWorkspaceDelta((delta) => {
     if (!target.envId || !target.running) return;
+    const touchesTarget =
+      delta.hasSelectionChange ||
+      delta.upserts.some((env) => env.id === target.envId) ||
+      delta.removedEnvIds.includes(target.envId);
+    if (!touchesTarget) return;
     if (target.inspectorOpen) void pullTelemetry(false);
     else void pullNavOnly();
   });

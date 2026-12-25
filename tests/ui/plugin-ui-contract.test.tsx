@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PopoverRoot } from '@/app/popover-root';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { EnvironmentAddressBar } from '@/features/environments/environment-address-bar';
+import { BrowserPanel } from '@/features/settings/browser-panel';
 import { StageEmptyPlaceholder, TargetUrlPreviewPill } from '@/features/environments/stage-overlays';
 import { formatLocalDateTime, formatLocalTime } from '@/lib/format';
 import { formatUiError } from '@/lib/labels';
@@ -189,16 +191,9 @@ describe('公共交互与展示原语（utils / theme / format / labels）', () 
     }
   });
 
-  it('useStandaloneThemeSync 仅响应 onEnvDelta（settings 或空 reason），去重 onPluginChanged 冗余拉取', async () => {
-    let deltaCb: ((payload: { reason?: string }) => void) | undefined;
+  it('useStandaloneThemeSync 仅响应 onAppInvalidated(settings)，去重非 settings 与 onPluginChanged 冗余拉取', async () => {
     const onPluginChanged = vi.fn(() => () => {});
     const mocks = installMockEnvApi({
-      onEnvDelta: vi.fn((cb) => {
-        deltaCb = cb;
-        return () => {
-          deltaCb = undefined;
-        };
-      }),
       onPluginChanged,
     });
 
@@ -211,16 +206,57 @@ describe('公共交互与展示原语（utils / theme / format / labels）', () 
     await waitFor(() => expect(mocks.api.settings).toHaveBeenCalledTimes(1));
     expect(onPluginChanged).not.toHaveBeenCalled();
 
-    // downloads 变更忽略
-    act(() => deltaCb?.({ reason: 'downloads' }));
+    // domainPrefs / pagePrefs 变更忽略
+    act(() => mocks.emitAppInvalidated({ scope: 'domainPrefs', envId: 'alpha' }));
+    act(() => mocks.emitAppInvalidated({ scope: 'pagePrefs', envId: 'alpha' }));
     expect(mocks.api.settings).toHaveBeenCalledTimes(1);
 
-    // settings 与合并空 reason 响应
-    act(() => deltaCb?.({ reason: 'settings' }));
+    // 仅 settings scope 响应
+    act(() => mocks.emitAppInvalidated({ scope: 'settings' }));
     await waitFor(() => expect(mocks.api.settings).toHaveBeenCalledTimes(2));
+  });
 
-    act(() => deltaCb?.({}));
-    await waitFor(() => expect(mocks.api.settings).toHaveBeenCalledTimes(3));
+  it('BrowserPanel 仅响应 onAppInvalidated(domainPrefs)，忽略 settings 与 pagePrefs', async () => {
+    const domainPrefs = vi.fn(async () => []);
+    const mocks = installMockEnvApi({ domainPrefs });
+    render(<BrowserPanel active />);
+    await waitFor(() => expect(domainPrefs).toHaveBeenCalledTimes(1));
+
+    act(() => mocks.emitAppInvalidated({ scope: 'settings' }));
+    act(() => mocks.emitAppInvalidated({ scope: 'pagePrefs', envId: 'alpha' }));
+    expect(domainPrefs).toHaveBeenCalledTimes(1);
+
+    act(() => mocks.emitAppInvalidated({ scope: 'domainPrefs', envId: 'alpha' }));
+    await waitFor(() => expect(domainPrefs).toHaveBeenCalledTimes(2));
+  });
+
+  it('PopoverRoot 在 plugin-popover 打开态收到 app:invalidated(settings) 时热刷新主题与皮肤', async () => {
+    let currentTheme: 'dark' | 'light' = 'dark';
+    const settingsFn = vi.fn(async () => ({
+      controlPolicy: 'ask' as const,
+      pluginPolicy: 'ask' as const,
+      theme: currentTheme,
+      skin: 'neutral',
+    }));
+    const mocks = installMockEnvApi({
+      settings: settingsFn,
+      plugins: vi.fn(async () => []),
+      getPopoverState: vi.fn(async () => ({
+        id: 'plugin-popover' as const,
+        props: { pluginId: 'com.acme.demo', surfaceId: 'main', space: 'person' as const, url: 'https://example.com' },
+      })),
+    });
+
+    render(<PopoverRoot />);
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
+    const initialCalls = settingsFn.mock.calls.length;
+
+    currentTheme = 'light';
+    act(() => mocks.emitAppInvalidated({ scope: 'settings' }));
+    await waitFor(() => {
+      expect(settingsFn.mock.calls.length).toBeGreaterThan(initialCalls);
+      expect(document.documentElement.dataset.theme).toBe('light');
+    });
   });
 
   it('formatLocalTime / formatLocalDateTime 按本地时区输出，formatUiError 剥离内部术语', () => {

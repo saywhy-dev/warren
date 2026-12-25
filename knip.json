@@ -1,0 +1,54 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/main/main.ts!",
+    "src/preload/*.ts!",
+    "src/renderer/main.tsx!",
+    "src/renderer/index.html",
+    "bin/warren.mjs!",
+    "plugins/whistle/host.mjs",
+    "plugins/whistle/app.js",
+    "plugins/account-manager/src/index.js",
+    "plugins/account-manager/app.js",
+    "plugins/example-cookies/server.js",
+    "plugins/example-host/host.mjs",
+    "packages/plugin-sdk/index.d.ts",
+    "scripts/**/*.mjs",
+    "tests/**/*.{test.ts,test.tsx,mjs}"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx,js,jsx,mjs,cjs}",
+    "bin/**/*.{mjs,js,d.ts}",
+    "plugins/**/*.{js,mjs,cjs}",
+    "packages/**/*.{ts,d.ts}",
+    "scripts/**/*.mjs",
+    "tests/**/*.{ts,tsx,mjs}"
+  ],
+  "ignore": [
+    "src/renderer/components/ui-reference/**",
+    "fixtures/**",
+    "plugins/**/node_modules/**",
+    "plugins/account-manager/server.js",
+    ".vite/**",
+    "out/**",
+    "build/**",
+    "dist/**",
+    "dist-macos/**",
+    "coverage/**"
+  ],
+  "ignoreDependencies": [
+    "@electron-forge/maker-dmg",
+    "@electron-forge/maker-zip",
+    "@electron-forge/plugin-fuses",
+    "@electron-forge/plugin-vite",
+    "@electron/fuses",
+    "@electron/notarize",
+    "@fontsource-variable/geist",
+    "@iconify-json/fluent-color",
+    "@vitest/coverage-v8",
+    "shadcn",
+    "tailwindcss",
+    "tw-animate-css"
+  ],
+  "ignoreBinaries": ["diff"]
+}

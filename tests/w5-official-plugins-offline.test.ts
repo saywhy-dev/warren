@@ -589,41 +589,20 @@ test('F22: 升级损坏/激活失败自动回滚；权限扩大与 sandbox->host
 test('F22: 透明分级卸载（常规保留数据+重装重授+恢复 Whistle 代理 / purgeData 彻底销毁+诚实上报残留）', async () => {
   execFileSync(process.execPath, [PACK_SCRIPT], { cwd: ROOT, stdio: 'pipe' });
   const root = await mkdtemp(path.join(tmpdir(), 'warren-w5-uninstall-'));
+  const revertedPlugins: string[] = [];
   const updatedProxies: Array<{ id: string; proxy: string | null; trustedCa?: string | null }> = [];
-  const envs = [
-    {
-      id: 'env-whistle-1',
-      storagePath: path.join(root, 'envs', 'env-whistle-1'),
-      proxy: 'http://127.0.0.1:18901',
-      trustedCa: path.join(root, 'envs', 'env-whistle-1', 'trusted-ca.pem'),
-    },
-    {
-      id: 'env-whistle-custom-ca',
-      storagePath: path.join(root, 'envs', 'env-whistle-custom-ca'),
-      proxy: 'http://127.0.0.1:18901',
-      trustedCa: '/tmp/user-custom-ca.pem',
-    },
-    {
-      id: 'env-custom-proxy',
-      storagePath: path.join(root, 'envs', 'env-custom-proxy'),
-      proxy: 'http://127.0.0.1:19999',
-      trustedCa: null,
-    },
-  ];
   const fakeManager = {
-    list: () => envs,
+    revertPluginManagedConfigs: async (pluginId: string) => {
+      revertedPlugins.push(pluginId);
+      return pluginId === 'com.warren.whistle' ? ['env-whistle-1'] : [];
+    },
     update: async (id: string, patch: { proxy?: string | null; trustedCa?: string | null }) => {
       updatedProxies.push({
         id,
         proxy: patch.proxy ?? null,
         ...('trustedCa' in patch ? { trustedCa: patch.trustedCa ?? null } : {}),
       });
-      const target = envs.find((item) => item.id === id);
-      if (target) {
-        if (patch.proxy !== undefined) target.proxy = patch.proxy ?? '';
-        if (patch.trustedCa !== undefined) target.trustedCa = patch.trustedCa;
-      }
-      return target;
+      return undefined;
     },
   } as unknown as EnvironmentManager;
 
@@ -677,26 +656,13 @@ test('F22: 透明分级卸载（常规保留数据+重装重授+恢复 Whistle �
       '常规卸载重装后测试账号数据应完好保留',
     );
 
-    // 2. whistle 常规卸载：恢复命中已登记 Whistle 端口的环境代理，不动用户自配代理
+    // 2. whistle 常规卸载：仅走权威 revertPluginManagedConfigs 账本恢复代理，不做端口猜测
     await host.installOfficial('com.warren.whistle');
-    db.prepare('INSERT OR REPLACE INTO plugin_values (plugin_id, scope, key, value) VALUES (?, ?, ?, ?)').run(
-      'com.warren.whistle',
-      'kv',
-      'instances',
-      JSON.stringify([{ storage: 'dev-a', port: 18901 }]),
-    );
     const whistleRes = await host.uninstall('com.warren.whistle', { purgeData: false });
     assert.equal(whistleRes.removedCode, true);
-    assert.deepEqual(whistleRes.restoredProxyEnvIds, ['env-whistle-1', 'env-whistle-custom-ca']);
-    assert.deepEqual(updatedProxies, [
-      { id: 'env-whistle-1', proxy: null, trustedCa: null },
-      { id: 'env-whistle-custom-ca', proxy: null },
-    ]);
-    assert.equal(
-      envs.find((e) => e.id === 'env-whistle-custom-ca')?.trustedCa,
-      '/tmp/user-custom-ca.pem',
-      '外部自定义 CA 必须保留',
-    );
+    assert.equal(revertedPlugins.includes('com.warren.whistle'), true);
+    assert.deepEqual(whistleRes.restoredProxyEnvIds, ['env-whistle-1']);
+    assert.deepEqual(updatedProxies, []);
 
     // 3. accounts 彻底卸载（purgeData: true）：磁盘数据归零
     const purgeRes = await host.uninstall('com.warren.accounts', { purgeData: true });

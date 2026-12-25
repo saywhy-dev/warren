@@ -776,7 +776,7 @@ flowchart LR
      - 初始水合返回 `{ streamId, revision, environments, groups, selection, latestEventCursor }`；
      - 增量包发送 `{ streamId, fromRevision, toRevision, upserts, removedEnvIds, groupUpserts?, removedGroupIds?, selection?, latestEventCursor? }`（仅含最小受权展示 DTO，严禁夹带租约密钥、本地磁盘绝对路径、缩略图二进制或全量日志）；
      - 事件历史改为**按需分页拉取**：仅当用户展开事件抽屉/检查器事件流时才按 `latestEventCursor` 增量追平。
-  2. **无竞态顺序回放与缺口自愈**：渲染层 `environment-store.ts` 先建立 `env:delta` 订阅并将早到增量暂存进有界队列，再拉取带 `revision` 的初始快照，随后丢弃 `toRevision <= snapshot.revision` 的旧包、顺序应用连续增量。一旦检测到 `fromRevision > localRevision`（版本缺口）或 `streamId` 变化（主进程重启），只触发**单次**全量重同步。按 ID Map 不可变更新受影响实体，严禁用 `environments[0]` 臆断默认选中项。
+  2. **无竞态顺序回放与缺口自愈**：渲染层 `environment-store.ts` 先建立 `workspace:delta` 订阅并将早到增量暂存进有界队列，再拉取带 `revision` 的初始快照，随后丢弃 `toRevision <= snapshot.revision` 的旧包、顺序应用连续增量。一旦检测到 `fromRevision > localRevision`（版本缺口）或 `streamId` 变化（主进程重启），只触发**单次**全量重同步。按 ID Map 不可变更新受影响实体，严禁用 `environments[0]` 臆断默认选中项。
   3. **单次 `O(N)` 分桶与侧栏/巡检网格双虚拟化**：
      - 侧栏分组树在一次遍历中按 `groupId` 完成分桶与计数（消灭 `G × N` 重复过滤），折叠分组直接跳过子项生成；
      - 侧栏列表采用基于视口高度的虚拟滚动行（组头与环境行统一编入扁平逻辑行索引，上下仅保留 `6` 行 overscan + `1` 个当前键盘焦点锚点行）；

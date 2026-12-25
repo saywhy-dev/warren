@@ -1,8 +1,7 @@
 /**
  * 核心持久层门面：委托 `EnvironmentRepository` 与 `SiteMemoryRepository` 操作同一 `warren.db` 连接，
- * 负责遗留 JSON 一次性导入、运行期事件审计流水及兼容调用入口。
+ * 负责存储路径对账、运行期事件审计流水及统一调用入口。
  */
-import { readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
@@ -21,32 +20,23 @@ import type {
   UrlHistoryEntry,
   ViewportPresetId,
 } from '../shared/types';
-import { MIGRATED_SUFFIX, openDatabase, tx } from './db.ts';
+import { openDatabase } from './db.ts';
 import type { EnvironmentPatch } from './domain/environment.ts';
 import {
   EVENT_LIMIT,
-  migrateLegacyShape,
-  normalizeRunning,
   normalizeSiteKey,
   rowToEvent,
-  warnStore,
   type RememberedTab,
   type Row,
   type RunningSnapshot,
-  type StoreShape,
 } from './store/common.ts';
 import { EnvironmentRepository } from './store/environments.ts';
 import { SiteMemoryRepository } from './store/memory.ts';
 
-export { EVENT_LIMIT, normalizeSiteKey, type RememberedTab, type RunningSnapshot, type StoreShape };
+export { EVENT_LIMIT, normalizeSiteKey, type RememberedTab, type RunningSnapshot };
 
 export class Store {
-  #dir: string;
   #dbFile: string;
-  #legacyFile: string;
-  #legacyTempFile: string;
-  #runningFile: string;
-  #runningTempFile: string;
   #db?: DatabaseSync;
   #recorded = 0;
   #onEventRecorded?: (cursor: number) => void;
@@ -54,12 +44,7 @@ export class Store {
   #memory: SiteMemoryRepository;
 
   constructor(dir: string) {
-    this.#dir = dir;
     this.#dbFile = path.join(dir, 'warren.db');
-    this.#legacyFile = path.join(dir, 'environments.json');
-    this.#legacyTempFile = path.join(dir, 'environments.json.tmp');
-    this.#runningFile = path.join(dir, 'running.json');
-    this.#runningTempFile = path.join(dir, 'running.json.tmp');
     const getDb = () => this.database;
     this.#envs = new EnvironmentRepository(dir, getDb);
     this.#memory = new SiteMemoryRepository(getDb);
@@ -76,7 +61,6 @@ export class Store {
 
   async load(): Promise<void> {
     this.#db = openDatabase(this.#dbFile);
-    await this.#importLegacy();
     this.#reconcileStoragePaths();
     this.#pruneEvents();
   }
@@ -91,47 +75,6 @@ export class Store {
           : config.trustedCa;
       this.#envs.insertConfig({ ...config, storagePath: expected, trustedCa });
     }
-  }
-
-  async #importLegacy(): Promise<void> {
-    if (this.#count('environments') > 0 || this.#count('groups') > 0) return;
-    const raw = await this.#readFirstIntact([this.#legacyTempFile, this.#legacyFile]);
-    const running = normalizeRunning(await this.#readFirstIntact([this.#runningTempFile, this.#runningFile]));
-    if (raw === null && running.running.length === 0) return;
-
-    const shape = raw === null ? { environments: [], groups: [] } : migrateLegacyShape(raw, this.#dir);
-    tx(this.database, () => {
-      for (const group of shape.groups) this.#envs.insertGroup(group);
-      for (const config of shape.environments) this.#envs.insertConfig(config);
-    });
-    this.saveRunning(running);
-
-    for (const file of [this.#legacyFile, this.#legacyTempFile, this.#runningFile, this.#runningTempFile]) {
-      try {
-        await rename(file, `${file}${MIGRATED_SUFFIX}`);
-      } catch {
-        // 文件不存在则跳过
-      }
-    }
-    this.record({
-      id: crypto.randomUUID(),
-      type: 'store.migrated',
-      actor: 'system',
-      message: `已从 environments.json 迁移 ${shape.environments.length} 个环境 / ${shape.groups.length} 个分组到 SQLite`,
-      createdAt: new Date().toISOString(),
-    });
-  }
-
-  async #readFirstIntact(paths: string[]): Promise<unknown | null> {
-    for (const file of paths) {
-      try {
-        return JSON.parse(await readFile(file, 'utf8'));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT')
-          warnStore(`importLegacy:${path.basename(file)}`, error);
-      }
-    }
-    return null;
   }
 
   #count(table: 'environments' | 'groups' | 'events'): number {
@@ -194,6 +137,7 @@ export class Store {
 
   appSettings = (): AppSettings => this.#memory.appSettings();
   setAppSettings = (patch: Partial<AppSettings>): AppSettings => this.#memory.setAppSettings(patch);
+  setEnvPinned = (envId: string, pinned: boolean): AppSettings => this.#memory.setEnvPinned(envId, pinned);
   recordUrlHistory = (rawUrl: string): void => this.#memory.recordUrlHistory(rawUrl);
   searchUrlHistory = (query: string, limit = 8): UrlHistoryEntry[] => this.#memory.searchUrlHistory(query, limit);
   clearUrlHistory = (): number => this.#memory.clearUrlHistory();

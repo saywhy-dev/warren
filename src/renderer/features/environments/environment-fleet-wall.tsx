@@ -22,7 +22,7 @@ import { formatLocalTime } from '@/lib/format';
 import { HONEST_HIBERNATE_SUMMARY, ownerLabel, statusLabel } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { environmentActions, type PendingDirtyHibernate } from '@/state/environment-store';
-import { pluginActions, usePluginState } from '@/state/plugin-store';
+import { pluginActions } from '@/state/plugin-store';
 import { redactProxyUrl, redactUrl } from '@shared/redact';
 import type {
   AgentControlState,
@@ -149,7 +149,6 @@ interface FleetEnvLocation {
 interface Props {
   environments: Environment[];
   selected?: string;
-  pinnedEnvIds?: readonly string[];
   onTogglePin?: (id: string, pinned: boolean, name?: string) => void | Promise<boolean | void>;
   onOpenEnvironment: (id: string) => void;
   onStart: (id: string) => void;
@@ -643,7 +642,6 @@ function applyFrozenOrder(buckets: PriorityBuckets, frozen: FrozenOrder): Priori
 export function EnvironmentFleetWall({
   environments,
   selected,
-  pinnedEnvIds,
   onTogglePin,
   onOpenEnvironment,
   onStart,
@@ -660,7 +658,6 @@ export function EnvironmentFleetWall({
   controlRef,
   onClose,
 }: Props) {
-  const { settings } = usePluginState();
   const filterIdPrefix = useId();
   const [filter, setFilterState] = useState<FleetFilter>(() =>
     isFleetFilter(initialViewState?.filter) ? initialViewState.filter : 'all',
@@ -839,11 +836,6 @@ export function EnvironmentFleetWall({
       void environmentActions.rejectAgentControl(envId);
     },
     [onRejectControl],
-  );
-
-  const effectivePinnedSet = useMemo(
-    () => new Set(pinnedEnvIds ?? settings.pinnedEnvIds ?? []),
-    [pinnedEnvIds, settings.pinnedEnvIds],
   );
 
   const handleTogglePin = useCallback(
@@ -1802,7 +1794,7 @@ export function EnvironmentFleetWall({
     })();
     const thumb = thumbMatchesKey ? rawThumb : undefined;
     const isSelected = env.id === selected;
-    const isPinned = env.isPinned ?? effectivePinnedSet.has(env.id);
+    const isPinned = Boolean(env.isPinned);
     const safeDisplay = formatSafeCardDisplay(cardTarget);
     const safeProxy = redactProxyUrl(env.proxy) || '直连';
     const staleCount = thumb?.consecutiveFailures ?? 0;
@@ -2153,7 +2145,7 @@ export function EnvironmentFleetWall({
   const renderCompactInactiveRow = (env: Environment) => {
     const cardTarget = resolveCardTarget(env, filter);
     const isSelected = env.id === selected;
-    const isPinned = env.isPinned ?? effectivePinnedSet.has(env.id);
+    const isPinned = Boolean(env.isPinned);
     const safeProxy = redactProxyUrl(env.proxy) || '直连';
     const safeDisplay = formatSafeCardDisplay(cardTarget);
     const shortBadge = extractEnvShortBadge(env);

@@ -4,8 +4,6 @@
  * 外部调用方（`main.ts`、`rpc-dispatch.ts`、测试）只依赖本门面。
  */
 import { mkdir } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EnvironmentManager } from '../environments';
 import type { Store } from '../store';
@@ -507,116 +505,16 @@ export class PluginHost {
     this.#updates = next;
   }
 
-  #isManagedWhistleCa(
-    env: { storagePath?: string },
-    trustedCa: string | null | undefined,
-    whistleRootDir?: string,
-  ): boolean {
-    if (!trustedCa) return false;
-    const resolvedCa = path.resolve(trustedCa);
-    const base = path.basename(resolvedCa);
-    if (env.storagePath) {
-      const envRoot = path.resolve(env.storagePath);
-      if (resolvedCa === path.join(envRoot, 'trusted-ca.pem') || resolvedCa.startsWith(`${envRoot}${path.sep}`)) {
-        return true;
-      }
-    }
-    const managedDirs: string[] = [];
-    if (whistleRootDir) managedDirs.push(path.resolve(whistleRootDir));
-    const warrenHome = process.env.WARREN_HOME
-      ? path.resolve(process.env.WARREN_HOME)
-      : path.join(os.homedir(), '.warren');
-    managedDirs.push(path.join(warrenHome, 'whistle'));
-    managedDirs.push(path.join(warrenHome, 'core', 'plugin-data', 'com.warren.whistle', 'whistle'));
-    for (const dir of managedDirs) {
-      if (resolvedCa.startsWith(`${dir}${path.sep}`)) return true;
-    }
-    return base === 'trusted-ca.pem' || base === 'rootCA.crt';
-  }
-
   async #restoreProxiesForPluginOrDefault(id: string): Promise<string[]> {
     if (this.#restoreProxiesForPlugin) {
       return this.#restoreProxiesForPlugin(id);
     }
-    // 1. 权威归属账本回退（PB5 PW1）：恢复 proxy_before_plugin / ca_before_plugin 快照并热同步 Session
+    // 权威归属账本回退（PB5 PW1）：恢复 proxy_before_plugin / ca_before_plugin 快照并热同步 Session
     const manager = this.#manager as {
       revertPluginManagedConfigs?: (pluginId: string) => Promise<string[]>;
-      list?: () => Array<{ id: string; proxy?: string | null; trustedCa?: string | null; storagePath?: string }>;
-      update?: (envId: string, patch: { proxy?: string | null; trustedCa?: string | null }) => Promise<unknown>;
     };
-    const reverted = new Set<string>();
-    if (typeof manager.revertPluginManagedConfigs === 'function') {
-      const owned = await manager.revertPluginManagedConfigs(id);
-      for (const envId of owned) reverted.add(envId);
-    }
-
-    // 2. 兼容老库未登记 proxy_owner_plugin 的存量 Whistle 环境（绝不覆盖已被新归属托管的环境）
-    if (id !== 'com.warren.whistle') return [...reverted];
-    if (typeof manager.list !== 'function' || typeof manager.update !== 'function') return [...reverted];
-
-    let rawInstances: string | undefined;
-    let whistleRootDir: string | undefined;
-    try {
-      const row = this.#db
-        .prepare("SELECT value FROM plugin_values WHERE plugin_id = ? AND scope = 'kv' AND key = 'instances'")
-        .get(id) as { value?: string } | undefined;
-      rawInstances = row?.value;
-      const pathRow = this.#db
-        .prepare("SELECT value FROM plugin_values WHERE plugin_id = ? AND scope = 'settings' AND key = 'whistlePath'")
-        .get(id) as { value?: string } | undefined;
-      if (pathRow?.value) {
-        const parsedPath = JSON.parse(pathRow.value) as unknown;
-        if (typeof parsedPath === 'string' && parsedPath.trim()) whistleRootDir = parsedPath.trim();
-      }
-    } catch {
-      if (!rawInstances) return [...reverted];
-    }
-    if (!rawInstances) return [...reverted];
-
-    let ports: Set<number>;
-    try {
-      const parsed = JSON.parse(rawInstances);
-      ports = new Set(
-        Array.isArray(parsed)
-          ? parsed
-              .filter((item): item is { port: number } =>
-                Boolean(item && typeof item.port === 'number' && item.port > 0),
-              )
-              .map((item) => item.port)
-          : [],
-      );
-    } catch {
-      return [...reverted];
-    }
-    if (ports.size === 0) return [...reverted];
-
-    for (const env of manager.list()) {
-      if (reverted.has(env.id) || !env.proxy) continue;
-      // 跳过已由归属账本显式管理或被人类接管改走的环境（仅处理从未写入过 owner 列的旧库残留）
-      if ((env as { proxyOwnerPlugin?: string }).proxyOwnerPlugin) continue;
-      let matchedPort = false;
-      try {
-        const parsed = new URL(env.proxy);
-        const port = Number(parsed.port);
-        if ((parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') && ports.has(port)) {
-          matchedPort = true;
-        }
-      } catch {
-        continue;
-      }
-      if (!matchedPort) continue;
-      const clearCa = this.#isManagedWhistleCa(env, env.trustedCa, whistleRootDir);
-      try {
-        await manager.update(env.id, clearCa ? { proxy: null, trustedCa: null } : { proxy: null });
-        reverted.add(env.id);
-      } catch (error) {
-        console.warn(
-          `[plugins:uninstall] 恢复环境 ${env.id} 代理失败:`,
-          error instanceof Error ? error.message : error,
-        );
-      }
-    }
-    return [...reverted];
+    if (typeof manager.revertPluginManagedConfigs !== 'function') return [];
+    return manager.revertPluginManagedConfigs(id);
   }
 
   /** 读取随包官方离线插件目录（纯只读）。 */

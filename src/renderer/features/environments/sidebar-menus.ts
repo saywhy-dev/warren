@@ -8,7 +8,6 @@ import { GROUP_NAME_MAX } from '@shared/validation';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 export interface EnvMenuActions {
-  pinnedEnvIds?: readonly string[];
   onStart: (id: string) => void;
   onStop: (id: string) => void;
   onHibernate?: (id: string) => void;
@@ -60,7 +59,7 @@ export async function openEnvironmentContextMenu(
     moveSubmenu.push({ id: 'move:__ungrouped__', label: '移出分组' });
   }
 
-  const isPinned = env.isPinned ?? Boolean(actions.pinnedEnvIds?.includes(env.id));
+  const isPinned = Boolean(env.isPinned);
   const isHumanTakeover = env.controlSummary?.state === 'human-takeover' || env.owner === 'human';
   const items: NativeMenuItem[] = [
     { label: `${env.name} (${statusLabel[env.status] ?? env.status})`, enabled: false },

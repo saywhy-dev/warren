@@ -328,27 +328,6 @@ export function formatBatchResultText(batchResult) {
   if (richDelta) {
     lines.push(richDelta.changed ? 'delta:' : 'delta: no change');
     lines.push(...formatDeltaSection(richDelta));
-  } else if (batchResult.delta) {
-    // 向后兼容旧形状 BatchDeltaReceipt
-    const d = batchResult.delta;
-    const parts = [];
-    if (d.urlChanged) parts.push(`url -> ${d.url}`);
-    if (d.titleChanged && d.title) parts.push(`title: ${quoteShort(d.title, 60)}`);
-    if (d.interactiveDelta?.summary) parts.push(d.interactiveDelta.summary);
-    if (parts.length > 0) lines.push(`delta: ${parts.join(' | ')}`);
-    if (Array.isArray(d.networkSummary)) {
-      for (const n of d.networkSummary.slice(0, 8)) lines.push(`  net: ${n}`);
-    }
-    if (Array.isArray(d.interactiveDelta?.added)) {
-      for (const a of d.interactiveDelta.added.slice(0, 15)) {
-        lines.push(`  + ${a.role} ${quoteShort(a.name, 50)}${a.ref ? ` [ref=${a.ref}]` : ''}`);
-      }
-    }
-    if (Array.isArray(d.events) && d.events.length > 0) {
-      for (const ev of d.events.slice(0, 5)) {
-        lines.push(`  [event] ${ev.kind}: ${ev.url ?? ev.message ?? JSON.stringify(ev)}`);
-      }
-    }
   }
 
   if (inlineBlocks.length > 0) {

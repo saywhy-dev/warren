@@ -9,6 +9,7 @@ import type { Permission } from '../shared/permissions.ts';
 import { DEFAULT_SKIN_ID, resolveSkinPalette } from '../shared/skin.ts';
 import { normalizeTooltipRequest } from '../shared/tooltip-schema.ts';
 import type {
+  AppInvalidationEvent,
   AppSettings,
   ApprovalMode,
   CreateEnvironmentInput,
@@ -45,7 +46,7 @@ import {
   type StartupEnvSnapshot,
 } from './domain/effective-settings.ts';
 import { collectAgentConnectionDiagnostics } from './demo-page.ts';
-import { makeEvent } from './domain/environment.ts';
+import { makeEvent, validateSetPinnedInput } from './domain/environment.ts';
 import { matchesExpectedPageKey } from './env/target-resolver.ts';
 import type { EnvironmentManager } from './environments.ts';
 import type { MemoryMonitor } from './memory-monitor.ts';
@@ -75,8 +76,7 @@ export interface IpcRoutesDeps {
   skillSourceDir: () => string;
   rescheduleUpdateTimer?: () => void;
   getWorkspaceSnapshot: () => WorkspaceSnapshot;
-  broadcastEnvDelta: (reason?: string) => void;
-  broadcastLegacyEnvDelta?: (reason?: string) => void;
+  broadcastAppInvalidated: (event: AppInvalidationEvent) => void;
   broadcastPluginChanged: (reason?: string) => void;
 }
 
@@ -249,11 +249,15 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
       }
     }
     deps.store.record(makeEvent('settings.updated', `应用设置更新: ${JSON.stringify(sanitized)}`, 'human'));
-    deps.broadcastEnvDelta('settings');
+    deps.broadcastAppInvalidated({ scope: 'settings' });
     deps.broadcastPluginChanged('settings');
     return next;
   });
   handleShell('env:moveToGroup', (id: string, groupId?: string) => deps.getManager().moveToGroup(id, groupId));
+  handleShell('env:setPinned', (id: unknown, pinned: unknown) => {
+    const validated = validateSetPinnedInput(id, pinned);
+    return deps.getManager().setEnvPinned(validated.id, validated.pinned);
+  });
 
   handleShell('group:list', () => deps.getManager().listGroups());
   handleCoreShell('group:create', (name: string) => deps.getManager().createGroup({ name }));
@@ -542,7 +546,7 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('browser:clearDomainPref', (envId: string, origin: string) => {
     const removed = deps.store.removeDomainPref(envId, origin);
     if (removed) {
-      (deps.broadcastLegacyEnvDelta ?? deps.broadcastEnvDelta)('domainPrefs');
+      deps.broadcastAppInvalidated({ scope: 'domainPrefs', envId });
     }
     return { removed };
   });

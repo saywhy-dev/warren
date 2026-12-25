@@ -219,13 +219,7 @@ describe('PW3 UI: 样式注入、SimpleMenu/SimpleSelect、撤销开关、开发
     };
     render(
       <TooltipProvider>
-        <MemoryAttributionTabs
-          snapshot={snap}
-          pinnedSet={new Set()}
-          busyAction={null}
-          onTogglePin={vi.fn()}
-          onRunAction={vi.fn()}
-        />
+        <MemoryAttributionTabs snapshot={snap} busyAction={null} onTogglePin={vi.fn()} onRunAction={vi.fn()} />
       </TooltipProvider>,
     );
     fireEvent.click(screen.getByRole('tab', { name: /插件进程/ }));

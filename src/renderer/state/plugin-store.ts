@@ -169,11 +169,7 @@ async function commitSettings(patch: Partial<AppSettings>, themeOptions?: ApplyT
 async function setEnvPinned(envId: string, pinned: boolean, envName?: string): Promise<boolean> {
   const label = envName || envId;
   try {
-    const baseSettings = state.loaded ? state.settings : await hostEnvApi.settings();
-    const nextPinned = new Set(baseSettings.pinnedEnvIds ?? []);
-    if (pinned) nextPinned.add(envId);
-    else nextPinned.delete(envId);
-    await commitSettings({ pinnedEnvIds: [...nextPinned] }, { animate: false });
+    await hostEnvApi.setEnvPinned(envId, pinned);
     toast.success(pinned ? `已固定「${label}」（免自动休眠与 LRU 回收）` : `已取消固定「${label}」`);
     return true;
   } catch (error) {

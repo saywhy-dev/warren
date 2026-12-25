@@ -53,6 +53,36 @@ export class SiteMemoryRepository {
     return this.appSettings();
   }
 
+  /** 在单事务内原子增删单个环境的固定态，避免前端整组覆盖写产生并发丢失。 */
+  setEnvPinned(envId: string, pinned: boolean): AppSettings {
+    const db = this.#db();
+    const now = new Date().toISOString();
+    tx(db, () => {
+      const row = db.prepare("SELECT value FROM app_settings WHERE key = 'pinnedEnvIds'").get() as
+        { value?: string } | undefined;
+      let existing: string[] = [];
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value) as unknown;
+          if (Array.isArray(parsed)) {
+            existing = parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+          }
+        } catch {
+          existing = [];
+        }
+      }
+      const nextSet = new Set(existing);
+      if (pinned) nextSet.add(envId);
+      else nextSet.delete(envId);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)').run(
+        'pinnedEnvIds',
+        JSON.stringify([...nextSet]),
+        now,
+      );
+    });
+    return this.appSettings();
+  }
+
   recordUrlHistory(rawUrl: string): void {
     let url: URL;
     try {

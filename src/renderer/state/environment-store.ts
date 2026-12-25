@@ -89,15 +89,12 @@ const listeners = new Set<() => void>();
 const downloadListeners = new Set<() => void>();
 let unsubscribeWorkspaceDelta: (() => void) | null = null;
 let unsubscribeDownloadDelta: (() => void) | null = null;
-let unsubscribeLegacyEnvDelta: (() => void) | null = null;
 
 function cleanupSubscriptions(): void {
   unsubscribeWorkspaceDelta?.();
   unsubscribeWorkspaceDelta = null;
   unsubscribeDownloadDelta?.();
   unsubscribeDownloadDelta = null;
-  unsubscribeLegacyEnvDelta?.();
-  unsubscribeLegacyEnvDelta = null;
   subscribed = false;
 }
 
@@ -262,22 +259,7 @@ export function setEventsObserverActive(active: boolean, envId?: string): void {
 }
 
 async function fetchAuthoritativeSnapshot(): Promise<WorkspaceSnapshot> {
-  if (typeof hostEnvApi.workspaceSnapshot === 'function') {
-    return hostEnvApi.workspaceSnapshot();
-  }
-  const [environments, groups, selectedId] = await Promise.all([
-    hostEnvApi.list(),
-    hostEnvApi.groups(),
-    hostEnvApi.selected(),
-  ]);
-  return {
-    streamId: clientState.streamId ?? 'legacy-stream',
-    revision: clientState.revision + 1,
-    environments,
-    groups,
-    selectedId: selectedId ?? null,
-    latestEventCursor: clientState.latestEventCursor,
-  };
+  return hostEnvApi.workspaceSnapshot();
 }
 
 function triggerResyncSnapshot(): Promise<void> {
@@ -352,17 +334,6 @@ function ensureWorkspaceSubscriptions(): void {
         [payload.download.downloadId]: payload.download,
       };
       emitDownloads();
-    });
-  }
-  if (typeof hostEnvApi.onEnvDelta === 'function') {
-    unsubscribeLegacyEnvDelta = hostEnvApi.onEnvDelta((payload) => {
-      // 下载进度变更与非工作台实体表变更（settings / domainPrefs）绝不触发工作台重拉
-      if (payload?.reason === 'downloads' || payload?.reason === 'settings' || payload?.reason === 'domainPrefs') {
-        return;
-      }
-      // 工作台实体状态由 workspaceSnapshot() + onWorkspaceDelta 唯一驱动；仅兼容未暴露 onWorkspaceDelta 的旧宿主
-      if (typeof hostEnvApi.onWorkspaceDelta === 'function') return;
-      void refreshEnvironments();
     });
   }
 }

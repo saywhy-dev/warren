@@ -188,7 +188,7 @@ export function applyThemePreference(
 
 /**
  * 在独立渲染表面（Overlay / Popover / Tooltip）中监听设置变更并自动同步主题与配色皮肤。
- * 仅响应 `onEnvDelta`（`reason === 'settings'` 或合并后的空 reason），避免与 `onPluginChanged` 双重重复拉取。
+ * 仅响应 `onAppInvalidated`（`scope === 'settings'`），避免与 `onPluginChanged` 双重重复拉取。
  */
 export function useStandaloneThemeSync(enabled = true): void {
   useEffect(() => {
@@ -212,14 +212,14 @@ export function useStandaloneThemeSync(enabled = true): void {
     };
 
     pull();
-    const unsubDelta = hostEnvApi.onEnvDelta((payload) => {
-      if (!payload?.reason || payload.reason === 'settings') pull();
+    const unsubInvalidated = hostEnvApi.onAppInvalidated((event) => {
+      if (event.scope === 'settings') pull();
     });
 
     return () => {
       disposed = true;
       cleanup();
-      unsubDelta();
+      unsubInvalidated();
     };
   }, [enabled]);
 }

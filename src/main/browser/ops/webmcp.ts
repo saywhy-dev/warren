@@ -8,7 +8,7 @@
  */
 import type { PageContext } from '../ctx.ts';
 import { richErr } from '../errors.ts';
-import { redactSecrets } from '../redact.ts';
+import { redactSecrets } from '../../../shared/redact.ts';
 import { withTimeout } from '../timeout.ts';
 import { stripTerminalEscapes } from '../../../shared/terminal-sanitize.ts';
 
