@@ -47,9 +47,10 @@ export class PluginCapabilityTokenLedger {
     plugins: InstalledPlugin[],
     state: PluginState,
     revOf: (pluginId: string) => string,
+    options: { safeMode?: boolean } = {},
   ): InstalledPlugin[] {
     return plugins.map((plugin) => {
-      if (!plugin.enabled || !plugin.app) {
+      if (options.safeMode || !plugin.enabled || !plugin.app || plugin.status === 'incompatible') {
         this.#revokeTokenForOwner(webContentsId, plugin.id);
         return plugin;
       }

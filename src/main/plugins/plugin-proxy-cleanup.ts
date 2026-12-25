@@ -8,12 +8,13 @@ import path from 'node:path';
 const WHISTLE_PLUGIN_ID = 'com.warren.whistle';
 const MANAGED_WHISTLE_CA_BASENAMES = new Set(['trusted-ca.pem', 'whistle-ca.pem']);
 
-export type PluginProxyCleanupReason = 'disable' | 'uninstall' | 'update' | 'incompatible';
+export type PluginProxyCleanupReason = 'disable' | 'uninstall' | 'update' | 'incompatible' | 'crash-breaker';
 
 export interface PluginProxyCleanupDeps {
   override?: (id: string) => Promise<string[]>;
   manager: {
     revertPluginManagedConfigs?: (pluginId: string) => Promise<string[]>;
+    list?: () => Array<{ id: string; trustedCa?: string; caOwnerPlugin?: string }>;
   };
 }
 
@@ -32,11 +33,26 @@ export function isManagedWhistleCa(caPath: string | undefined, caOwnerPlugin?: s
 export async function restoreProxiesForPlugin(
   pluginId: string,
   deps: PluginProxyCleanupDeps,
-  _reason: PluginProxyCleanupReason = 'disable',
+  reason: PluginProxyCleanupReason = 'disable',
 ): Promise<string[]> {
+  const matchedManagedCaEnvs =
+    typeof deps.manager.list === 'function'
+      ? deps.manager
+          .list()
+          .filter((env) => isManagedWhistleCa(env.trustedCa, env.caOwnerPlugin))
+          .map((env) => env.id)
+      : [];
+  let restored: string[] = [];
   if (deps.override) {
-    return deps.override(pluginId);
+    restored = await deps.override(pluginId);
+  } else if (typeof deps.manager.revertPluginManagedConfigs === 'function') {
+    restored = await deps.manager.revertPluginManagedConfigs(pluginId);
   }
-  if (typeof deps.manager.revertPluginManagedConfigs !== 'function') return [];
-  return deps.manager.revertPluginManagedConfigs(pluginId);
+  if (restored.length > 0) {
+    const caHint = matchedManagedCaEnvs.length > 0 ? ` (managedCa=${matchedManagedCaEnvs.join(',')})` : '';
+    console.info(
+      `[plugins:proxy-cleanup] reason=${reason} plugin=${pluginId} restoredEnvs=${restored.join(',')}${caHint}`,
+    );
+  }
+  return restored;
 }

@@ -30,12 +30,15 @@ import type {
   OfficialPluginCatalogItem,
   OfficialPluginPreview,
   PluginDevUnlinkResult,
+  PluginInstallOptions,
   PluginLogEntry,
   PluginRpcResponse,
   PluginShortcutPayload,
   PluginSignal,
   PluginSkillDocument,
+  PluginSourcePreview,
   PluginUninstallResult,
+  SafeModeStatus,
 } from './plugin.ts';
 import type {
   AgentSkillStatus,
@@ -336,7 +339,14 @@ export interface EnvApi {
   pluginRevoke(id: string, permissions: string[]): Promise<InstalledPlugin>;
   pluginDevLink(dir?: string): Promise<InstalledPlugin | { cancelled: boolean; plugin?: InstalledPlugin }>;
   pluginDevUnlink(id: string): Promise<PluginDevUnlinkResult>;
-  pluginInstall(source?: string): Promise<{ cancelled: boolean; plugin?: InstalledPlugin }>;
+  pluginInstall(
+    source?: string,
+    options?: PluginInstallOptions,
+  ): Promise<{ cancelled: boolean; plugin?: InstalledPlugin }>;
+  pluginPreviewSource?(source: string): Promise<PluginSourcePreview>;
+  safeModeStatus?(): Promise<SafeModeStatus>;
+  relaunchSafeMode?(): Promise<{ ok: boolean }>;
+  exitSafeModeAndRelaunch?(): Promise<{ ok: boolean }>;
   pluginReload(id: string): Promise<InstalledPlugin>;
   pluginCheckUpdates(): Promise<InstalledPlugin[]>;
   pluginUpdate(id: string): Promise<InstalledPlugin>;

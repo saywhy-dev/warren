@@ -27,8 +27,12 @@ import type {
   OfficialPluginPreview,
   PluginLogEntry,
   PluginPolicy,
+  PluginSourcePreview,
+  SafeModeStatus,
 } from '@shared/types';
+import { PluginAttentionBanner } from './plugin-attention-banner';
 import { PERMISSION_LABELS, PluginCard, type PluginUninstallResidualNotice } from './plugin-card';
+import { PluginPreviewDialog } from './plugin-preview-dialog';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 type FilterMode = 'all' | 'running' | 'pending' | 'error' | 'host';
@@ -68,6 +72,9 @@ export function PluginsPanel({
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [source, setSource] = useState('');
+  const [sourcePreview, setSourcePreview] = useState<PluginSourcePreview | null>(null);
+  const [safeMode, setSafeMode] = useState<SafeModeStatus | null>(null);
+  const [attentionBusyId, setAttentionBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [query, setQuery] = useState('');
   const [installing, setInstalling] = useState(false);
@@ -95,9 +102,9 @@ export function PluginsPanel({
 
   useEffect(() => {
     let cancelled = false;
-    const readOfficial = hostEnvApi.officialPlugins;
-    if (typeof readOfficial !== 'function') return undefined;
-    void readOfficial()
+    if (typeof hostEnvApi.officialPlugins !== 'function') return undefined;
+    void hostEnvApi
+      .officialPlugins()
       .then((items) => {
         if (!cancelled) {
           setOfficialItems(Array.isArray(items) ? items : []);
@@ -108,6 +115,22 @@ export function PluginsPanel({
         if (!cancelled) {
           setOfficialError(formatUiError(error, '读取官方推荐工具目录失败'));
         }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof hostEnvApi.safeModeStatus !== 'function') return undefined;
+    void hostEnvApi
+      .safeModeStatus()
+      .then((status) => {
+        if (!cancelled && status) setSafeMode(status);
+      })
+      .catch((error) => {
+        console.warn('[plugins-panel] 读取安全模式状态失败:', error instanceof Error ? error.message : String(error));
       });
     return () => {
       cancelled = true;
@@ -177,13 +200,28 @@ export function PluginsPanel({
     }
   };
 
-  const installFromSource = async (installSource?: string) => {
+  const installFromSource = async (
+    installSource?: string,
+    options?: { expectedDigest?: string; allowTagMove?: boolean },
+  ) => {
     if (installing) return;
+    if (installSource && !options && typeof hostEnvApi.pluginPreviewSource === 'function') {
+      setInstalling(true);
+      try {
+        setSourcePreview(await hostEnvApi.pluginPreviewSource(installSource));
+      } catch (error) {
+        toast.error('预览插件源失败', { description: formatUiError(error) });
+      } finally {
+        setInstalling(false);
+      }
+      return;
+    }
     setInstalling(true);
     try {
-      const result = await hostEnvApi.pluginInstall(installSource);
+      const result = await hostEnvApi.pluginInstall(installSource, options);
       if (result?.cancelled) return;
       setSource('');
+      setSourcePreview(null);
       if (result?.plugin) {
         toast.success(`已安装插件「${result.plugin.name}」`);
       } else {
@@ -199,12 +237,25 @@ export function PluginsPanel({
     }
   };
 
+  const handleAttentionAction = async (busyId: string, action: () => Promise<unknown>, failure: string) => {
+    if (attentionBusyId !== null) return;
+    setAttentionBusyId(busyId);
+    try {
+      await action();
+      onChanged();
+    } catch (error) {
+      toast.error(failure, { description: formatUiError(error) });
+    } finally {
+      setAttentionBusyId(null);
+    }
+  };
+
   const counts = useMemo(() => {
     return {
       all: plugins.length,
       running: plugins.filter((p) => p.status === 'running').length,
       pending: plugins.filter((p) => p.needsConfirmation.length > 0 || p.status === 'needs-configuration').length,
-      error: plugins.filter((p) => p.status === 'error').length,
+      error: plugins.filter((p) => p.status === 'error' || p.status === 'incompatible').length,
       host: plugins.filter((p) => p.runtime === 'host').length,
     };
   }, [plugins]);
@@ -216,7 +267,7 @@ export function PluginsPanel({
       if (filter === 'pending' && plugin.needsConfirmation.length === 0 && plugin.status !== 'needs-configuration') {
         return false;
       }
-      if (filter === 'error' && plugin.status !== 'error') return false;
+      if (filter === 'error' && plugin.status !== 'error' && plugin.status !== 'incompatible') return false;
       if (filter === 'host' && plugin.runtime !== 'host') return false;
       if (!q) return true;
       return `${plugin.id} ${plugin.name} ${plugin.description ?? ''}`.toLowerCase().includes(q);
@@ -280,6 +331,28 @@ export function PluginsPanel({
         插件均在可终止子进程中执行：受限 VM 进程只拦截越权 API 调用，并非 OS 安全沙箱；声明{' '}
         <code className="font-mono">host</code> 的插件拥有完整 Node 权限。只安装你信任的包。
       </p>
+
+      <PluginAttentionBanner
+        plugins={plugins}
+        safeMode={safeMode}
+        busyId={attentionBusyId}
+        onCheckUpdates={() =>
+          void handleAttentionAction('__updates__', () => hostEnvApi.pluginCheckUpdates(), '检查更新失败')
+        }
+        onUninstall={(plugin) =>
+          void handleAttentionAction(plugin.id, () => hostEnvApi.pluginUninstall(plugin.id), '卸载插件失败')
+        }
+        onRestoreEnable={(plugin) =>
+          void handleAttentionAction(plugin.id, () => hostEnvApi.pluginEnable(plugin.id), '恢复启用失败')
+        }
+        onExitSafeMode={() =>
+          void handleAttentionAction(
+            '__safe_mode__',
+            () => hostEnvApi.exitSafeModeAndRelaunch?.() ?? Promise.resolve(),
+            '退出安全模式重启失败',
+          )
+        }
+      />
 
       {loadError && (
         <Alert variant="destructive" data-slot="plugin-store-load-error">
@@ -615,6 +688,16 @@ export function PluginsPanel({
           </div>
         </CollapsibleContent>
       </Collapsible>
+
+      <PluginPreviewDialog
+        key={sourcePreview ? `${sourcePreview.source}:${sourcePreview.digest}` : 'closed'}
+        preview={sourcePreview}
+        installing={installing}
+        onClose={() => setSourcePreview(null)}
+        onConfirm={(opts) => {
+          if (sourcePreview) void installFromSource(sourcePreview.source, opts);
+        }}
+      />
 
       <Dialog
         open={preview !== null}

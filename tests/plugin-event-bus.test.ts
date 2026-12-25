@@ -381,6 +381,7 @@ test('PluginHost 崩溃后支持指数退避自动重连并受最大重试次数
   const { host, cleanup } = createTestPluginHost(root, {
     reconnectBaseMs: 40,
     maxReconnectAttempts: 2,
+    crashThreshold: 10,
   });
 
   try {

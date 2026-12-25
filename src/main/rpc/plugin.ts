@@ -22,7 +22,7 @@ export const pluginRpcEndpoints: RpcDomainTable = {
   'plugin.install': {
     kind: 'change',
     summary: '从本地路径或包源安装插件',
-    params: ['source'],
+    params: ['source', 'allowTagMove?'],
     gate: 'none',
     handler: (ctx) => {
       if (ctx.params.displaySource !== undefined) {
@@ -30,6 +30,7 @@ export const pluginRpcEndpoints: RpcDomainTable = {
       }
       return ctx.deps.plugins.install(ctx.str('source'), {
         adminCaller: 'agent-rpc',
+        allowTagMove: ctx.params.allowTagMove === true,
         signal: ctx.signal,
         deadlineAt: ctx.deadlineAt,
         connectionKey: ctx.connectionKey,
@@ -39,7 +40,7 @@ export const pluginRpcEndpoints: RpcDomainTable = {
   'plugin.update': {
     kind: 'change',
     summary: '更新已安装插件',
-    params: ['id'],
+    params: ['id', 'allowTagMove?'],
     gate: 'none',
     handler: (ctx) => {
       if (ctx.params.stagedSource !== undefined) {
@@ -47,6 +48,7 @@ export const pluginRpcEndpoints: RpcDomainTable = {
       }
       return ctx.deps.plugins.update(ctx.str('id'), {
         adminCaller: 'agent-rpc',
+        allowTagMove: ctx.params.allowTagMove === true,
         signal: ctx.signal,
         deadlineAt: ctx.deadlineAt,
         connectionKey: ctx.connectionKey,

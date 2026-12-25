@@ -29,6 +29,8 @@ export function createTestPluginHost(
     appVersion?: string;
     reconnectBaseMs?: number;
     maxReconnectAttempts?: number;
+    crashWindowMs?: number;
+    crashThreshold?: number;
     dbPath?: string;
     secretCipher?: SecretCipher;
     onChange?: () => void;
@@ -49,6 +51,8 @@ export function createTestPluginHost(
     secretCipher: options.secretCipher ?? createAesTestCipher(),
     reconnectBaseMs: options.reconnectBaseMs ?? 0,
     maxReconnectAttempts: options.maxReconnectAttempts,
+    crashWindowMs: options.crashWindowMs,
+    crashThreshold: options.crashThreshold,
     onChange: options.onChange,
     onSignal: options.onSignal,
   });

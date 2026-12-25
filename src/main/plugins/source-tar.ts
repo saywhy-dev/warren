@@ -28,7 +28,7 @@ function tarError(code: string, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
-export function sha256Buffer(buffer: Buffer): string {
+function sha256Buffer(buffer: Buffer): string {
   return createHash('sha256').update(buffer).digest('hex');
 }
 

@@ -12,7 +12,10 @@ import { createHandlers, dispatchHostCall } from './api/index.ts';
 import type { HostHandler } from './api/types.ts';
 import { currentCaller, currentEnvironmentId, currentLeaseId, runWithPluginContext } from './call-context.ts';
 import type { PluginEventBus } from './event-bus.ts';
-import { assertPluginStylesExist, hashPluginDir, pluginError } from './installer.ts';
+import { evaluatePluginCompatibility } from './compat.ts';
+import { assertPluginStylesExist, hashPluginDir, pluginError, readRawPluginPackageAt } from './installer-fs.ts';
+import { PluginCrashBreaker } from '../startup-safety.ts';
+import type { PluginProxyCleanupReason } from './plugin-proxy-cleanup.ts';
 import { filterOwnedExternalPids, readProcessTable, type PsProcessEntry } from './process-table.ts';
 import { tierOf, type Permission } from '../../shared/permissions.ts';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
@@ -82,7 +85,12 @@ export interface LifecycleDeps {
   /** 脱离创建子进程时的 ALS 持锁快照（防重连定时器误触 `PLUGIN_LOCK_REENTRANT`）。 */
   runDetached?: <T>(fn: () => T) => T;
   /** 在 worker 确认退出后回退该插件托管的环境代理/CA（PB5 PW1）。 */
-  restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
+  restoreProxiesForPlugin?: (id: string, reason?: PluginProxyCleanupReason) => Promise<string[]>;
+  /** 宿主版本号（用于启动/启用/重载前校验 `engines.warren`）。 */
+  appVersion?: string;
+  /** 单插件连续崩溃熔断窗口与阈值（默认 10s / 2 次）。 */
+  crashWindowMs?: number;
+  crashThreshold?: number;
   /** PB2：受控网络守卫与可注入代理会话请求通道。 */
   netGuard?: NetGuardOptions;
   proxyFetch?: (
@@ -104,7 +112,9 @@ export class PluginLifecycle {
   #externalPids = new Map<string, Set<number>>();
   #status = new Map<string, { status: PluginStatus; detail?: string }>();
   #crashed = new Map<string, CrashRecord>();
+  #autoDisabled = new Map<string, string>();
   #crashHistory = new Map<string, { count: number; lastAt: number }>();
+  #crashBreaker: PluginCrashBreaker;
   #reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   #bootstrapsPromise?: Promise<void>;
   #epoch = new Map<string, number>();
@@ -120,6 +130,43 @@ export class PluginLifecycle {
     this.#deps = deps;
     this.#hostBootstrapPath = path.join(deps.root, '.runtime', 'host-bootstrap.mjs');
     this.#sandboxBootstrapPath = path.join(deps.root, '.runtime', 'sandbox-bootstrap.mjs');
+    this.#crashBreaker = new PluginCrashBreaker({
+      windowMs: deps.crashWindowMs,
+      threshold: deps.crashThreshold,
+    });
+  }
+
+  autoDisabledReasonOf(id: string): string | undefined {
+    return this.#autoDisabled.get(id);
+  }
+
+  /** 清除崩溃记录与熔断状态（用于升级回滚恢复健康旧版时消除残标）。 */
+  clearCrashState(id: string): void {
+    this.#crashed.delete(id);
+    this.#autoDisabled.delete(id);
+    this.#crashHistory.delete(id);
+    this.#crashBreaker.reset(id);
+  }
+
+  async #ensureCompatible(id: string): Promise<boolean> {
+    if (!this.#deps.appVersion) return true;
+    const rawPkg = await readRawPluginPackageAt(this.#deps.dirFor(id));
+    const compat = evaluatePluginCompatibility(rawPkg, this.#deps.appVersion);
+    if (compat.compatible) return true;
+    const reason = compat.reason ?? `插件 ${id} 与当前宿主版本 ${this.#deps.appVersion} 不兼容`;
+    this.#clearReconnectTimer(id);
+    this.#status.set(id, { status: 'incompatible', detail: reason });
+    await this.#deps.log(id, 'warn', `兼容性检查未通过，已跳过启动并回退代理: ${reason}`);
+    if (this.#deps.restoreProxiesForPlugin) {
+      await this.#deps.restoreProxiesForPlugin(id, 'incompatible').catch((error) => {
+        console.warn(
+          `[plugins:compat] 回退不兼容插件 ${id} 托管配置失败:`,
+          error instanceof Error ? error.message : error,
+        );
+      });
+    }
+    this.#deps.onChange();
+    return false;
   }
 
   /** 进程内幂等写入两份 worker bootstrap，避免每个插件激活反复覆盖写盘。 */
@@ -177,6 +224,7 @@ export class PluginLifecycle {
       let task: Promise<void> | undefined;
       task = (async () => {
         try {
+          if (!(await this.#ensureCompatible(id))) return;
           const pkg = await this.#deps.readPackage(id);
           if (this.#disposed || this.#currentEpoch(id) !== epoch || !this.#deps.getState().enabled.includes(id)) {
             return;
@@ -238,6 +286,7 @@ export class PluginLifecycle {
       task = (async () => {
         try {
           await this.ensureBootstraps();
+          if (!(await this.#ensureCompatible(id))) return;
           const pkg = await this.#deps.readPackage(id);
           if (this.#disposed || this.#currentEpoch(id) !== epoch || !this.#deps.getState().enabled.includes(id)) {
             return;
@@ -277,7 +326,9 @@ export class PluginLifecycle {
   deleteStatus(id: string): void {
     this.#status.delete(id);
     this.#crashed.delete(id);
+    this.#autoDisabled.delete(id);
     this.#crashHistory.delete(id);
+    this.#crashBreaker.reset(id);
     this.#externalPids.delete(id);
   }
 
@@ -349,7 +400,9 @@ export class PluginLifecycle {
     this.#removeFromQueue(id);
     this.#clearReconnectTimer(id);
     this.#crashed.delete(id);
+    this.#autoDisabled.delete(id);
     this.#crashHistory.delete(id);
+    this.#crashBreaker.reset(id);
     const inflight = this.#activating.get(id);
     if (inflight) {
       await inflight.catch((err: unknown) => {
@@ -357,6 +410,9 @@ export class PluginLifecycle {
       });
     }
     await this.deactivate(id, 'reload');
+    if (!(await this.#ensureCompatible(id))) {
+      pluginError('PLUGIN_INCOMPATIBLE', this.#status.get(id)?.detail ?? `插件 ${id} 与当前宿主版本不兼容`);
+    }
     const pkg = await this.#deps.readPackage(id);
     const state = this.#deps.getState();
     if (!state.enabled.includes(id)) state.enabled.push(id);
@@ -397,11 +453,13 @@ export class PluginLifecycle {
     await this.deactivate(id, reason);
     // PB5 (PW1)：仅在确认 worker 退出（deactivate 完成）后，对主动停用执行托管代理/CA 快照回退
     if (reason === 'disable' && !options.skipProxyRestore && this.#deps.restoreProxiesForPlugin) {
-      await this.#deps.restoreProxiesForPlugin(id).catch((error) => {
+      await this.#deps.restoreProxiesForPlugin(id, 'disable').catch((error) => {
         console.warn(`[plugins:disable] 回退插件 ${id} 托管配置失败:`, error instanceof Error ? error.message : error);
       });
     }
-    if (this.#status.has(id)) this.#status.set(id, { status: 'disabled' });
+    if (reason !== 'error' && this.#status.has(id)) {
+      this.#status.set(id, { status: 'disabled' });
+    }
     this.#deps.onChange();
   }
 
@@ -416,6 +474,10 @@ export class PluginLifecycle {
     }
     const epoch = this.#bumpEpoch(id);
     this.#removeFromQueue(id);
+    if (!(await this.#ensureCompatible(id))) {
+      await this.deactivate(id, 'reload');
+      pluginError('PLUGIN_INCOMPATIBLE', this.#status.get(id)?.detail ?? `插件 ${id} 与当前宿主版本不兼容`);
+    }
     const pkg = await this.#deps.readPackage(id);
     const previous = this.#active.get(id);
     const candidateInstanceId = crypto.randomUUID();
@@ -470,6 +532,10 @@ export class PluginLifecycle {
       await inflight.catch((err: unknown) => {
         console.warn(`[plugins:reconnect] 等待进行中激活结束失败 plugin=${id}:`, err);
       });
+    }
+    if (!(await this.#ensureCompatible(id))) {
+      await this.deactivate(id, 'reload');
+      pluginError('PLUGIN_INCOMPATIBLE', this.#status.get(id)?.detail ?? `插件 ${id} 与当前宿主版本不兼容`);
     }
     const pkg = await this.#deps.readPackage(id);
     if (!this.#deps.getState().enabled.includes(id)) {
@@ -806,6 +872,36 @@ export class PluginLifecycle {
     const count = !prev || ranHealthy ? 1 : prev.count + 1;
     this.#crashHistory.set(id, { count, lastAt: now });
     this.#crashed.set(id, { count, lastAt: now, reason: info.reason, message: info.message });
+    const breaker = this.#crashBreaker.recordCrash(id, instance.startedAt, now);
+
+    if (breaker.trip) {
+      const reason = breaker.reason ?? `短时间内连续崩溃 ${breaker.count} 次，已自动熔断停用`;
+      this.#clearReconnectTimer(id);
+      this.#autoDisabled.set(id, reason);
+      const state = this.#deps.getState();
+      state.enabled = state.enabled.filter((entry) => entry !== id);
+      void this.#deps.saveState();
+      this.#status.set(id, { status: 'error', detail: `${reason}（最近错误: ${info.message}）` });
+      void this.#deps.log(id, 'error', `${reason}: ${info.message}`);
+      this.#deps.store.record({
+        id: crypto.randomUUID(),
+        type: 'plugin.auto_disabled',
+        actor: 'system',
+        message: `[${id}] ${reason}: ${info.message}`,
+        createdAt: new Date().toISOString(),
+      });
+      if (this.#deps.restoreProxiesForPlugin) {
+        void this.#deps.restoreProxiesForPlugin(id, 'crash-breaker').catch((error) => {
+          console.warn(
+            `[plugins:crash-breaker] 回退插件 ${id} 托管配置失败:`,
+            error instanceof Error ? error.message : error,
+          );
+        });
+      }
+      this.#deps.onChange();
+      return;
+    }
+
     this.#status.set(id, { status: 'error', detail: info.message });
 
     void this.#deps.log(id, 'error', `插件进程崩溃（${info.reason}）: ${info.message}`);
@@ -842,6 +938,10 @@ export class PluginLifecycle {
 
   async #autoReconnect(id: string): Promise<void> {
     const epoch = this.#bumpEpoch(id);
+    if (!(await this.#ensureCompatible(id))) {
+      await this.deactivate(id, 'reload');
+      return;
+    }
     const pkg = await this.#deps.readPackage(id);
     if (!this.#deps.getState().enabled.includes(id)) return;
     await this.deactivate(id, 'reload');

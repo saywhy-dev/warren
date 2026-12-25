@@ -20,11 +20,10 @@ import {
   extractTgzPureNode,
   isStrictlyInside,
   readPackageJsonFromTgz,
-  sha256Buffer,
   type ParsedTarEntry,
 } from './source-tar.ts';
 
-export { computeFileSha256, extractTgzPureNode, readPackageJsonFromTgz, sha256Buffer };
+export { computeFileSha256, extractTgzPureNode, readPackageJsonFromTgz };
 export type { ParsedTarEntry };
 
 const execFileAsync = promisify(execFile);
@@ -94,6 +93,33 @@ export function parsePluginSource(input: string): PluginSourceSpec {
   return { kind: 'path', value: raw, raw: `path:${raw}` };
 }
 
+const SUPPLY_CHAIN_RC_FILES = ['.npmrc', '.yarnrc', '.yarnrc.yml'] as const;
+
+/**
+ * 清除**临时**克隆或 `.tgz` 解包目录内的 `.npmrc` / `.yarnrc` / `.yarnrc.yml`，防止供应链投毒。
+ * 铁律：严禁对用户本地 `path:` 源码目录调用本函数！
+ */
+export async function stripSupplyChainRcFiles(tempDir: string): Promise<string[]> {
+  const removed: string[] = [];
+  for (const name of SUPPLY_CHAIN_RC_FILES) {
+    const candidate = path.join(tempDir, name);
+    try {
+      const st = await lstat(candidate);
+      if (st.isFile() || st.isSymbolicLink()) {
+        await rm(candidate, { force: true });
+        removed.push(name);
+      }
+    } catch (error) {
+      ignoreExpectedCleanupError(error, 'enoent', { context: `stripSupplyChainRc:${name}` });
+    }
+  }
+  return removed;
+}
+
+function resolveEmptyNpmUserConfig(): string {
+  return process.platform === 'win32' ? 'NUL' : '/dev/null';
+}
+
 /**
  * 为受管子命令构建稳定的环境变量：
  * macOS 打包版 `.app` 经 Finder/LaunchServices 启动时 `PATH` 只有 `/usr/bin:/bin:/usr/sbin:/sbin`，
@@ -122,6 +148,7 @@ export function buildToolEnv(executable: string, baseEnv: NodeJS.ProcessEnv = pr
     PATH: dirs.join(path.delimiter),
     npm_config_cache: NPM_CACHE,
     npm_config_logs_dir: path.join(NPM_CACHE, '_logs'),
+    npm_config_userconfig: resolveEmptyNpmUserConfig(),
     npm_config_ignore_scripts: 'true',
   };
 }
@@ -215,6 +242,8 @@ async function cloneGit(value: string, destination: string): Promise<{ dir: stri
     await run('git', ['fetch', '--depth', '1', '--', 'origin', ref], destination);
     await run('git', ['checkout', '--detach', 'FETCH_HEAD'], destination);
   }
+  // 供应链防投毒：克隆至临时目录后立即剥离 .npmrc / .yarnrc / .yarnrc.yml（绝不触碰用户本地 path: 源码）
+  await stripSupplyChainRcFiles(destination);
   const commit = (await run('git', ['rev-parse', 'HEAD'], destination)).trim();
   return { dir: destination, commit };
 }
@@ -324,6 +353,8 @@ async function extractArchive(
     throw error;
   }
   await assertNoUnsafeLinksRecursive(packageDir);
+  // 供应链防投毒：在临时解包目录中剥离可能混入归档的 .npmrc / .yarnrc / .yarnrc.yml
+  await stripSupplyChainRcFiles(packageDir);
   return packageDir;
 }
 

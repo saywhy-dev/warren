@@ -7,8 +7,11 @@ import type { PageKey } from './target.ts';
 /** 插件运行时。`sandbox` 是 vm 里的能力插件，`host` 是独立 Node 进程里的全权插件。 */
 export type PluginRuntime = 'sandbox' | 'host';
 
-/** 插件状态机。`starting` 表示后台激活中，`needs-configuration` 由插件自己抛 NeedsConfiguration 触发。 */
-export type PluginStatus = 'disabled' | 'starting' | 'running' | 'error' | 'needs-configuration';
+/** 插件状态机。`starting` 表示后台激活中，`needs-configuration` 由插件自己抛 NeedsConfiguration 触发，`incompatible` 表示版本/API 不兼容但保留卡片供检查更新或卸载。 */
+export type PluginStatus = 'disabled' | 'starting' | 'running' | 'error' | 'needs-configuration' | 'incompatible';
+
+/** 插件权威信任层级（仅后端计算下发）。 */
+export type PluginTrustTier = 'official' | 'third-party' | 'dev';
 
 export type PluginSettingType = 'string' | 'number' | 'boolean' | 'select' | 'secret';
 
@@ -145,6 +148,12 @@ export interface InstalledPlugin {
   skill?: PluginSkillSummary;
   status: PluginStatus;
   statusDetail?: string;
+  /** 不兼容原因（当 status === 'incompatible' 时填充）。 */
+  incompatibleReason?: string;
+  /** 由后端权威计算的信任层级（官方验签 / 开发直链 / 第三方未审核）。 */
+  trustTier?: PluginTrustTier;
+  /** 因连续崩溃熔断自动停用时的原因说明。 */
+  autoDisabledReason?: string;
   contributes: PluginContributes;
   settings: PluginSettingValue[];
   dir: string;
@@ -296,4 +305,46 @@ export interface PluginDevUnlinkResult {
   readonly unlinked: boolean;
   readonly restoredManaged: boolean;
   readonly plugin?: InstalledPlugin;
+}
+
+/** 第三方/本地/git 插件源装前零副作用预览摘要。 */
+export interface PluginSourcePreview {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly apiVersion: string;
+  readonly packageName: string;
+  readonly description?: string;
+  readonly runtime: PluginRuntime;
+  readonly hasApp: boolean;
+  readonly source: string;
+  readonly resolved: string;
+  readonly digest: string;
+  readonly trustTier: PluginTrustTier;
+  readonly permissions: string[];
+  readonly confirmPermissions: string[];
+  readonly deniedPermissions: string[];
+  readonly compatible: boolean;
+  readonly incompatibleReason?: string;
+  readonly alreadyInstalled: boolean;
+  readonly installedVersion?: string;
+  readonly installedResolved?: string;
+  readonly gitTagMoved?: {
+    readonly previousSha: string;
+    readonly nextSha: string;
+    readonly ref?: string;
+  };
+}
+
+/** 宿主安全模式状态（不修改 SQLite `plugins.enabled`）。 */
+export interface SafeModeStatus {
+  readonly active: boolean;
+  readonly reason?: 'cli' | 'env' | 'flag-file' | 'boot-crash-loop';
+  readonly consecutiveUnreadyBoots: number;
+  readonly detail?: string;
+}
+
+export interface PluginInstallOptions {
+  readonly expectedDigest?: string;
+  readonly allowTagMove?: boolean;
 }

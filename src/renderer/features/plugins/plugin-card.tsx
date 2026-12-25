@@ -15,6 +15,7 @@ import { formatUiError } from '@/lib/labels';
 import { cn, copyText, isImeEvent } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import { PERMISSION_TIERS } from '@shared/permissions';
+import { PluginTrustBadge } from './plugin-trust-badge';
 import type {
   InstalledPlugin,
   OverlayFormValues,
@@ -101,6 +102,7 @@ const STATUS_LABEL: Record<InstalledPlugin['status'], string> = {
   disabled: '已停用',
   error: '异常',
   'needs-configuration': '待配置',
+  incompatible: '不兼容',
 };
 
 const RUNTIME_HINT: Record<InstalledPlugin['runtime'], string> = {
@@ -111,7 +113,7 @@ const RUNTIME_HINT: Record<InstalledPlugin['runtime'], string> = {
 function statusVariant(status: InstalledPlugin['status']): 'success' | 'warning' | 'destructive' | 'outline' {
   if (status === 'running') return 'success';
   if (status === 'starting' || status === 'needs-configuration') return 'warning';
-  if (status === 'error') return 'destructive';
+  if (status === 'error' || status === 'incompatible') return 'destructive';
   return 'outline';
 }
 
@@ -280,6 +282,7 @@ function PluginHeaderMeta({ plugin, surfaces }: { plugin: InstalledPlugin; surfa
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-sm font-medium">{plugin.name}</span>
           <span className="text-[length:var(--font-size-micro)] text-muted-foreground">v{plugin.version}</span>
+          <PluginTrustBadge trustTier={plugin.trustTier} />
           {plugin.updateAvailable && <Badge variant="outline">可更新 {plugin.updateAvailable.version}</Badge>}
           {/* 不写「沙箱」以免暗示 OS 安全沙箱，只描述真实进程模型（见 AGENTS 硬约束 1）。 */}
           <Badge variant="outline" title={RUNTIME_HINT[plugin.runtime]}>
@@ -360,7 +363,7 @@ function PluginHeaderActions({
       ) : (
         <Button
           size="sm"
-          disabled={actionBusy}
+          disabled={actionBusy || plugin.status === 'incompatible'}
           onClick={() => onAct('enable', () => hostEnvApi.pluginEnable(plugin.id), '启用插件失败')}
         >
           {pendingAction === 'enable' ? '启用中…' : '启用'}
@@ -369,7 +372,7 @@ function PluginHeaderActions({
       <IconButton
         title="重载插件"
         aria-label="重载插件"
-        disabled={actionBusy}
+        disabled={actionBusy || plugin.status === 'incompatible'}
         onClick={() => onAct('reload', () => hostEnvApi.pluginReload(plugin.id), '重载插件失败')}
       >
         <Icon name="Refresh" />

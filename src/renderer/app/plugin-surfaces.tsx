@@ -7,6 +7,7 @@
 import { Component, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
 import { Icon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
+import { hostEnvApi } from '@/lib/host-bridge';
 import type { PluginSurfaceProps } from '@/lib/plugin-sdk-types';
 
 interface BoundaryProps {
@@ -45,9 +46,35 @@ export class PluginBoundary extends Component<BoundaryProps, BoundaryState> {
         <pre className="overflow-auto rounded-[var(--radius-md)] border border-border bg-muted/30 p-3 text-xs">
           {error.message}
         </pre>
-        <Button size="xs" variant="outline" className="self-start" onClick={() => this.setState({ error: undefined })}>
-          重试渲染
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="xs" variant="outline" onClick={() => this.setState({ error: undefined })}>
+            重试渲染
+          </Button>
+          <Button
+            size="xs"
+            variant="destructive"
+            data-slot="plugin-boundary-disable"
+            onClick={() => {
+              void hostEnvApi.pluginDisable(this.props.pluginId).catch((err) => {
+                console.warn(`[plugin:${this.props.pluginId}] 停用插件失败:`, err);
+              });
+            }}
+          >
+            停用此插件
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            data-slot="plugin-boundary-safe-mode"
+            onClick={() => {
+              void hostEnvApi.relaunchSafeMode?.().catch((err) => {
+                console.warn(`[plugin:${this.props.pluginId}] 安全模式重启失败:`, err);
+              });
+            }}
+          >
+            安全模式重启
+          </Button>
+        </div>
       </div>
     );
   }

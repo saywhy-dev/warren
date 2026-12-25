@@ -3,7 +3,9 @@ export const PLUGIN_API_VERSION = '4' as const;
 import semver from 'semver';
 import { isPermission, tierOf } from '../../shared/permissions.ts';
 import type { Permission } from '../../shared/permissions.ts';
+import { satisfiesEngines } from './compat.ts';
 import { validateCommandInputSchema } from './schema-validator.ts';
+export { satisfiesEngines };
 import type {
   PluginCommandDecl,
   PluginContributes,
@@ -82,19 +84,6 @@ export function isSafeRelativePath(entry: string): boolean {
     .toLowerCase();
   if (normalized === '_v' || normalized.startsWith('_v/')) return false;
   return true;
-}
-
-/**
- * 使用标准 SemVer 2.0 校验 `engines.warren` 区间（支持 `^0.3.5`、`~0.3.5`、`>=0.3.0 <1.0.0`、`*`）。
- */
-export function satisfiesEngines(range: string | undefined, version: string): boolean {
-  if (!range || range.trim() === '*') return true;
-  const trimmedRange = range.trim();
-  const validRange = semver.validRange(trimmedRange);
-  if (!validRange) return false;
-  const cleanVersion = semver.valid(version.trim());
-  if (!cleanVersion) return false;
-  return semver.satisfies(cleanVersion, validRange, { includePrerelease: false });
 }
 
 function objectAt(value: unknown): Record<string, unknown> | undefined {

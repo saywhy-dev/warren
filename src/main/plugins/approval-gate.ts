@@ -49,6 +49,8 @@ export interface ApprovalEvalInput {
   settingLabel?: string;
   settingValuePreview?: string;
   devLinkPath?: string;
+  /** P1-3 / P2-3：当 git: 同名引用提交 SHA 漂移时透传至审批卡风险提示。 */
+  gitTagMoved?: { previousSha: string; nextSha: string; ref?: string };
   /** 仅原生 `dialog.showOpenDialog` 且未挂载非官方前端时可跳过二次 `devLink` 审批卡。 */
   skipNativeDialogApproval?: boolean;
   canonicalArgs?: unknown;
@@ -173,6 +175,12 @@ function collectApprovalRiskWarnings(input: ApprovalEvalInput): string[] {
   }
   if (input.actionKind === 'config.set' && input.runtime === 'host') {
     riskWarnings.push('修改全权 Node 插件配置可能改变其可执行路径或行为，请仔细核对参数值');
+  }
+  if (input.gitTagMoved) {
+    const refLabel = input.gitTagMoved.ref ?? input.source ?? 'git ref';
+    riskWarnings.push(
+      `警告：检测到 Git 引用 ${refLabel} 指向的提交 SHA 发生漂移（${input.gitTagMoved.previousSha.slice(0, 8)} → ${input.gitTagMoved.nextSha.slice(0, 8)}），可能存在上游重指投毒风险`,
+    );
   }
   return riskWarnings;
 }

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { usageOf } from '../commands.mjs';
 import { formatPluginCommandLine, formatPluginLine, formatPluginLogLine, print } from '../formatters.mjs';
+import { handlePluginDoctor } from './plugin-doctor.mjs';
 import {
   formatSchemaHelpLines,
   normalizeInstallSource,
@@ -12,6 +13,8 @@ import {
   scaffoldPluginFiles,
   VALID_TEMPLATES,
 } from './plugin-helpers.mjs';
+import { handlePluginPack } from './plugin-pack.mjs';
+import { handlePluginSafeMode } from './plugin-safe-mode.mjs';
 
 async function printPluginRunIndex(call) {
   let plugins = [];
@@ -240,22 +243,29 @@ const PLUGIN_HANDLERS = {
     print(await call('plugin.list'), asJson, formatPluginLine);
     return 0;
   },
-  install: async ({ args, asJson, call }) => {
+  install: async ({ args, flags, asJson, call }) => {
     if (!args[2]) {
-      console.error('用法: warren plugin install <path:目录|npm:包名[@版本]|git:仓库#ref>');
+      console.error('用法: warren plugin install <path:目录|npm:包名[@版本]|git:仓库#ref> [--allow-tag-move]');
       return 1;
     }
-    print(await call('plugin.install', { source: normalizeInstallSource(args[2]) }), asJson);
+    const payload = { source: normalizeInstallSource(args[2]) };
+    if (flags['allow-tag-move']) payload.allowTagMove = true;
+    print(await call('plugin.install', payload), asJson);
     return 0;
   },
-  update: async ({ args, asJson, call }) => {
+  update: async ({ args, flags, asJson, call }) => {
     if (!args[2]) {
-      console.error('用法: warren plugin update <id>');
+      console.error('用法: warren plugin update <id> [--allow-tag-move]');
       return 1;
     }
-    print(await call('plugin.update', { id: args[2] }), asJson);
+    const payload = { id: args[2] };
+    if (flags['allow-tag-move']) payload.allowTagMove = true;
+    print(await call('plugin.update', payload), asJson);
     return 0;
   },
+  doctor: handlePluginDoctor,
+  pack: handlePluginPack,
+  'safe-mode': handlePluginSafeMode,
   create: handlePluginCreate,
   dev: handlePluginDev,
   enable: async ({ args, asJson, call }) => {

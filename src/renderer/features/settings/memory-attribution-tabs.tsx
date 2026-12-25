@@ -263,7 +263,13 @@ export function MemoryAttributionTabs({ snapshot, busyAction, onTogglePin, onRun
                       className="flex flex-wrap items-center gap-2 rounded-[var(--radius-md)] border border-border bg-canvas px-2.5 py-2 text-xs"
                     >
                       <StatusDot
-                        tone={plugin.status === 'running' ? 'success' : plugin.status === 'error' ? 'error' : 'idle'}
+                        tone={
+                          plugin.status === 'running'
+                            ? 'success'
+                            : plugin.status === 'error' || plugin.status === 'incompatible'
+                              ? 'error'
+                              : 'idle'
+                        }
                       />
                       <span className="font-medium">{plugin.name}</span>
                       <span className="font-mono text-[11px] text-muted-foreground">{plugin.id}</span>

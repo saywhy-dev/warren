@@ -9,6 +9,15 @@ import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { isSameFingerprint, type ApprovalFingerprint } from './approval-gate.ts';
 import { readOfficialArchiveSpec } from './official-catalog.ts';
 import { diffPermissions, needsUserConfirmation, satisfiesEngines, type PluginPackage } from './package.ts';
+import { detectGitTagMove } from './plugin-preview.ts';
+import type { PluginProxyCleanupReason } from './plugin-proxy-cleanup.ts';
+import {
+  cleanupPluginDataSnapshot,
+  createPluginDataSnapshot,
+  restorePluginDataSnapshot,
+  startUpgradeHealthWatch,
+  type PluginDataSnapshot,
+} from './installer-snapshot.ts';
 import { tierOf, type Permission } from '../../shared/permissions.ts';
 import type { PluginState } from './registry.ts';
 import { cleanupPreparedPlugin, movePreparedPlugin, preparePluginSource, type PreparedPlugin } from './source.ts';
@@ -49,6 +58,8 @@ export interface CommitPreparedOptions {
   adminCaller?: PluginAdminCaller;
   trustedDisplaySource?: string;
   skipFingerprintCheck?: boolean;
+  expectedDigest?: string;
+  allowTagMove?: boolean;
 }
 
 export interface CommitDeps {
@@ -56,7 +67,15 @@ export interface CommitDeps {
   store: Store;
   appVersion: string;
   officialCatalogDir?: string;
-  restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
+  restoreProxiesForPlugin?: (id: string, reason?: PluginProxyCleanupReason) => Promise<string[]>;
+  runLocked?: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
+  runDetached?: <T>(fn: () => T) => T;
+  clearCrashState?: (id: string) => void;
+  upgradeHealthWindowMs?: number;
+  onHealthWatchCreated?: (
+    id: string,
+    watch: { promise: Promise<'healthy' | 'rolled-back'>; cancel: () => void },
+  ) => void;
   getState: () => PluginState;
   saveState: () => Promise<void>;
   managedDirFor: (id: string) => string;
@@ -234,6 +253,8 @@ interface CommitContext {
   previousGranted: Permission[];
   previousRevoked: Permission[];
   previousEnabled: boolean;
+  keepEnabled: boolean;
+  dataDir: string;
   added: Permission[];
   addedConfirmPermissions: Permission[];
   runtimeEscalated: boolean;
@@ -255,6 +276,12 @@ async function prepareCommitContext(
   if (options.expectedId && id !== options.expectedId) {
     pluginError('PLUGIN_ID_MISMATCH', `更新源是 ${id}，不是 ${options.expectedId}`);
   }
+  if (options.expectedDigest && options.expectedDigest !== item.preparedDigest) {
+    pluginError(
+      'PLUGIN_PREVIEW_DIGEST_MISMATCH',
+      `插件 ${id} 内容摘要与预览不一致（期望 ${options.expectedDigest.slice(0, 12)}，实际 ${item.preparedDigest.slice(0, 12)}），已中止安装`,
+    );
+  }
   if (!options.skipFingerprintCheck) {
     const actualFp = await capturePluginFingerprint(id, item.preparedDigest, deps);
     if (!isSameFingerprint(expectedFingerprint, actualFp)) {
@@ -272,6 +299,13 @@ async function prepareCommitContext(
       `插件 ${id} 正在开发目录关联态（${previousInstall.devLinkPath}），请先解除关联后再安装或更新`,
     );
   }
+  const gitTagMoved = detectGitTagMove(previousInstall, item.prepared.source, item.prepared.resolved);
+  if (gitTagMoved && !options.allowTagMove) {
+    pluginError(
+      'PLUGIN_GIT_TAG_MOVED',
+      `检测到 git 引用 ${gitTagMoved.ref ?? item.prepared.source} 指向的提交发生漂移（${gitTagMoved.previousSha.slice(0, 8)} → ${gitTagMoved.nextSha.slice(0, 8)}），请核验后显式确认 allowTagMove`,
+    );
+  }
   const previousGranted = [...(state.granted[id] ?? [])];
   const previousRevoked = [...(state.revoked?.[id] ?? [])];
   const previousEnabled = state.enabled.includes(id);
@@ -282,6 +316,10 @@ async function prepareCommitContext(
     (permission) => !previousDeclared.has(permission) && !previousGranted.includes(permission),
   );
   const backupRoot = path.join(deps.root, '.backup');
+  const dataDir = path.join(path.dirname(deps.root), 'plugin-data', id);
+  const runtimeEscalated = previousPackage?.runtime === 'sandbox' && pkg.runtime === 'host';
+  const appAdded = existed && !previousPackage?.app && Boolean(pkg.app);
+  const permissionEscalated = existed && addedConfirmPermissions.length > 0;
   return {
     id,
     pkg,
@@ -295,11 +333,13 @@ async function prepareCommitContext(
     previousGranted,
     previousRevoked,
     previousEnabled,
+    keepEnabled: options.keepEnabled && previousEnabled && !runtimeEscalated && !appAdded && !permissionEscalated,
+    dataDir,
     added: diffPermissions(previousGranted, pkg.permissions).added,
     addedConfirmPermissions,
-    runtimeEscalated: previousPackage?.runtime === 'sandbox' && pkg.runtime === 'host',
-    appAdded: existed && !previousPackage?.app && Boolean(pkg.app),
-    permissionEscalated: existed && addedConfirmPermissions.length > 0,
+    runtimeEscalated,
+    appAdded,
+    permissionEscalated,
   };
 }
 
@@ -413,7 +453,27 @@ function recordCommitAuditEvents(ctx: CommitContext, store: Store): void {
   }
 }
 
-async function rollbackFailedCommit(ctx: CommitContext, deps: CommitDeps): Promise<void> {
+async function rollbackFailedCommit(
+  ctx: CommitContext,
+  deps: CommitDeps,
+  dataSnapshot?: PluginDataSnapshot,
+): Promise<void> {
+  // P1-4 硬顺序：① 第一步先 disable(id, 'error') 杀掉新 worker、清重连定时器并关闭 #pluginDb DatabaseSync 句柄
+  await deps.disable(ctx.id, 'error', { skipProxyRestore: true }).catch((disableErr) => {
+    console.warn(
+      `[plugins:rollback] 释放新版本实例 ${ctx.id} 失败:`,
+      disableErr instanceof Error ? disableErr.message : disableErr,
+    );
+  });
+  // ② 彻底清空目标 plugin-data/<id>（尤其新版本残留 data.db-wal / data.db-shm）并恢复备份快照
+  if (dataSnapshot) {
+    await restorePluginDataSnapshot(dataSnapshot).catch((snapErr) => {
+      console.warn(
+        `[plugins:rollback] 恢复插件 ${ctx.id} data.db 快照失败:`,
+        snapErr instanceof Error ? snapErr.message : snapErr,
+      );
+    });
+  }
   const state = deps.getState();
   await rm(ctx.target, { recursive: true, force: true });
   if (ctx.existed) await rename(ctx.backup, ctx.target);
@@ -427,6 +487,7 @@ async function rollbackFailedCommit(ctx: CommitContext, deps: CommitDeps): Promi
   state.enabled = state.enabled.filter((entry) => entry !== ctx.id);
   if (ctx.previousEnabled) state.enabled.push(ctx.id);
   await deps.saveState();
+  deps.clearCrashState?.(ctx.id);
   deps.invalidateMetadataCache(ctx.id);
   if (ctx.previousEnabled) {
     try {
@@ -438,8 +499,9 @@ async function rollbackFailedCommit(ctx: CommitContext, deps: CommitDeps): Promi
       );
     }
   }
+  deps.clearCrashState?.(ctx.id);
   if (deps.statusOf(ctx.id).status !== 'running' && deps.restoreProxiesForPlugin) {
-    await deps.restoreProxiesForPlugin(ctx.id).catch((restoreErr) => {
+    await deps.restoreProxiesForPlugin(ctx.id, 'update').catch((restoreErr) => {
       console.warn(
         `[plugins:rollback] 回退插件 ${ctx.id} 托管配置失败:`,
         restoreErr instanceof Error ? restoreErr.message : restoreErr,
@@ -449,7 +511,8 @@ async function rollbackFailedCommit(ctx: CommitContext, deps: CommitDeps): Promi
 }
 
 /**
- * 三段式安装 · 阶段三（锁内）：逐字段复验指纹、搬入同一产物、重算摘要防篡改、激活并按需回退代理。
+ * 三段式安装 · 阶段三（锁内）：逐字段复验指纹、搬入同一产物、重算摘要防篡改、
+ * APFS 数据快照 + 3s 健康观察窗双回滚与按需回退代理。
  */
 export async function commitPreparedInstall(
   item: PreparedInstall,
@@ -465,14 +528,71 @@ export async function commitPreparedInstall(
     );
   });
   await mkdir(ctx.backupRoot, { recursive: true });
+  // P1-4：仅在停旧 worker 后创建 APFS CoW 数据快照；无 data.db 时绝不创建空库
+  const dataSnapshot = ctx.existed ? await createPluginDataSnapshot(ctx.id, ctx.dataDir, ctx.backupRoot) : undefined;
   if (ctx.existed) await rename(ctx.target, ctx.backup);
 
   try {
     await applyPreparedStateAndActivate(ctx, item, options, deps);
-    if (ctx.existed) await rm(ctx.backup, { recursive: true, force: true });
+    const shouldWatchHealth = ctx.existed && ctx.keepEnabled && deps.statusOf(ctx.id).status === 'running';
+    if (shouldWatchHealth) {
+      let watchCancelled = false;
+      const runSerialized = async (fn: () => Promise<void>): Promise<void> => {
+        const execute = async () => {
+          if (watchCancelled) return;
+          await fn();
+        };
+        if (deps.runLocked) {
+          await deps.runLocked(ctx.id, execute);
+          return;
+        }
+        await execute();
+      };
+      const createWatch = () =>
+        startUpgradeHealthWatch({
+          windowMs: deps.upgradeHealthWindowMs,
+          isHealthy: () => {
+            if (watchCancelled) return true;
+            return deps.statusOf(ctx.id).status === 'running';
+          },
+          onHealthy: () =>
+            runSerialized(async () => {
+              await rm(ctx.backup, { recursive: true, force: true });
+              await cleanupPluginDataSnapshot(dataSnapshot);
+            }),
+          onUnhealthy: () =>
+            runSerialized(async () => {
+              // 持锁后二次核验观察窗未被 cancelUpgradeHealth 取消，且插件当前确实异常
+              if (watchCancelled || deps.statusOf(ctx.id).status === 'running') return;
+              await rollbackFailedCommit(ctx, deps, dataSnapshot);
+              await cleanupPluginDataSnapshot(dataSnapshot);
+              deps.store.record({
+                id: crypto.randomUUID(),
+                type: 'plugin.upgrade.rolled-back',
+                actor: 'system',
+                message: `[${ctx.id}] 升级后健康观察窗内异常退出，已原子双回滚代码与 data.db 快照`,
+                createdAt: new Date().toISOString(),
+              });
+              deps.onChange();
+            }),
+        });
+      // 脱离创建观察窗时的 ALS 持锁快照，防定时器回调调 runLocked 时误触 PLUGIN_LOCK_REENTRANT
+      const rawWatch = deps.runDetached ? deps.runDetached(createWatch) : createWatch();
+      const guardedWatch = {
+        promise: rawWatch.promise,
+        cancel: () => {
+          watchCancelled = true;
+          rawWatch.cancel();
+        },
+      };
+      deps.onHealthWatchCreated?.(ctx.id, guardedWatch);
+    } else {
+      if (ctx.existed) await rm(ctx.backup, { recursive: true, force: true });
+      await cleanupPluginDataSnapshot(dataSnapshot);
+    }
     // PB5 (PW1)：若 update 结束时插件未处于 running 态（如提权停用），回退其托管的环境代理/CA
     if (deps.statusOf(ctx.id).status !== 'running' && deps.restoreProxiesForPlugin) {
-      await deps.restoreProxiesForPlugin(ctx.id).catch((error) => {
+      await deps.restoreProxiesForPlugin(ctx.id, 'update').catch((error) => {
         console.warn(
           `[plugins:update] 回退插件 ${ctx.id} 托管配置失败:`,
           error instanceof Error ? error.message : error,
@@ -484,7 +604,8 @@ export async function commitPreparedInstall(
     recordCommitAuditEvents(ctx, deps.store);
     return deps.one(ctx.id);
   } catch (error) {
-    await rollbackFailedCommit(ctx, deps);
+    await rollbackFailedCommit(ctx, deps, dataSnapshot);
+    await cleanupPluginDataSnapshot(dataSnapshot);
     throw error;
   }
 }

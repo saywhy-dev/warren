@@ -17,6 +17,9 @@ import { PluginLockManager } from './lock.ts';
 import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from './net-guard.ts';
 import { loadOfficialCatalog, previewOfficialPlugin } from './official-catalog.ts';
 import { PluginCapabilityTokenLedger } from './plugin-capability-tokens.ts';
+import { detectGitTagMove, previewPluginSource } from './plugin-preview.ts';
+import { evaluatePluginCompatibility } from './compat.ts';
+import { readRawPluginPackageAt } from './installer-fs.ts';
 import { restoreProxiesForPlugin, type PluginProxyCleanupReason } from './plugin-proxy-cleanup.ts';
 import type { PsProcessEntry } from './process-table.ts';
 import type { Permission } from '../../shared/permissions.ts';
@@ -38,7 +41,9 @@ import type {
   PluginRpcResponse,
   PluginSettingDescriptor,
   PluginSkillDocument,
+  PluginSourcePreview,
   PluginStatus,
+  PluginTrustTier,
   PluginUninstallResult,
 } from '../../shared/types.ts';
 
@@ -76,12 +81,18 @@ export interface PluginHostOptions {
   onChange?: () => void;
   reconnectBaseMs?: number;
   maxReconnectAttempts?: number;
+  safeMode?: boolean;
+  upgradeHealthWindowMs?: number;
+  crashWindowMs?: number;
+  crashThreshold?: number;
 }
 
 export class PluginHost {
   #root: string;
   #db: DatabaseSync;
   #manager: EnvironmentManager;
+  #appVersion: string;
+  #safeMode: boolean;
   #officialCatalogDir?: string;
   #restoreProxiesOverride?: (id: string) => Promise<string[]>;
   #state: PluginState = { enabled: [], granted: {}, revoked: {}, installs: {} };
@@ -103,6 +114,8 @@ export class PluginHost {
     this.#root = options.root;
     this.#db = options.db;
     this.#manager = options.manager;
+    this.#appVersion = options.appVersion ?? '0.1.0';
+    this.#safeMode = options.safeMode === true;
     this.#officialCatalogDir = options.officialCatalogDir;
     this.#restoreProxiesOverride = options.restoreProxiesForPlugin;
     this.#cipher = options.secretCipher ?? createUnavailableCipher();
@@ -150,7 +163,13 @@ export class PluginHost {
       officialCatalogDir: options.officialCatalogDir,
       getCipher: () => this.#cipher,
       secretCache: this.#secretCache,
-      restoreProxiesForPlugin: (id) => this.#restoreProxies(id, 'disable'),
+      restoreProxiesForPlugin: (id, reason) => this.#restoreProxies(id, reason ?? 'disable'),
+      runLocked: (id, fn) => this.#lock.withPluginLock(id, fn),
+      runDetached: (fn) => this.#lock.runDetached(fn),
+      clearCrashState: (id) => this.#lifecycle.clearCrashState(id),
+      upgradeHealthWindowMs: options.upgradeHealthWindowMs,
+      trustTierOf: (id) => this.trustTierOf(id),
+      autoDisabledReasonOf: (id) => this.#lifecycle.autoDisabledReasonOf(id),
       getState,
       saveState,
       statusOf: (id) => this.#lifecycle.statusOf(id),
@@ -184,7 +203,10 @@ export class PluginHost {
       onChange,
       runLocked: (id, fn) => this.#lock.withPluginLock(id, fn),
       runDetached: (fn) => this.#lock.runDetached(fn),
-      restoreProxiesForPlugin: (id) => this.#restoreProxies(id, 'disable'),
+      restoreProxiesForPlugin: (id, reason) => this.#restoreProxies(id, reason ?? 'disable'),
+      appVersion: this.#appVersion,
+      crashWindowMs: options.crashWindowMs,
+      crashThreshold: options.crashThreshold,
       readProcessTable: options.readProcessTable,
       netGuard:
         options.netGuard || options.allowLoopbackPortsForTests
@@ -253,9 +275,39 @@ export class PluginHost {
     return install?.digest || install?.version || '';
   }
 
+  /** 由后端权威判定插件信任层级（仅验签通过的 official:<id> 为 'official'，devLink 为 'dev'，其余一律 'third-party'）。 */
+  trustTierOf(id: string): PluginTrustTier {
+    const install = this.#state.installs[id];
+    if (install?.devLinkPath) return 'dev';
+    if (this.#capabilityTokens.isVerifiedOfficial(id, install?.digest ?? '', this.#state)) return 'official';
+    return 'third-party';
+  }
+
+  /** 是否处于安全模式（跳过激活与前端能力令牌签发，绝不修改 SQLite `plugins.enabled`）。 */
+  isSafeMode(): boolean {
+    return this.#safeMode;
+  }
+
+  /** 等待升级后 3s 健康观察窗完成（供自动化单测验证双回滚）。 */
+  waitUpgradeHealth(id: string): Promise<'healthy' | 'rolled-back'> | undefined {
+    return this.#installer.waitUpgradeHealth(id);
+  }
+
+  /** 零副作用预览任意插件安装源（在 `withPluginLock` 锁外解包提取元数据，结束后清理临时目录）。 */
+  async previewSource(source: string): Promise<PluginSourcePreview> {
+    return previewPluginSource(source, {
+      root: this.#root,
+      appVersion: this.#appVersion,
+      officialCatalogDir: this.#officialCatalogDir,
+      getState: () => this.#state,
+    });
+  }
+
   /** 为指定渲染进程 `webContentsId` 签发每插件能力令牌（仅 `plugin:list` IPC 调用，RPC 不发）。 */
   issueCapabilityTokens(webContentsId: number, plugins: InstalledPlugin[]): InstalledPlugin[] {
-    return this.#capabilityTokens.issueCapabilityTokens(webContentsId, plugins, this.#state, (id) => this.revOf(id));
+    return this.#capabilityTokens.issueCapabilityTokens(webContentsId, plugins, this.#state, (id) => this.revOf(id), {
+      safeMode: this.#safeMode,
+    });
   }
 
   /** 凭 `(sender.id, capabilityToken)` 反查真实插件 ID，并就地核验当前生效 `rev`（H1）。 */
@@ -336,6 +388,8 @@ export class PluginHost {
     options: PluginAdminOptions & {
       displaySource?: string;
       expectedSha256?: string;
+      expectedDigest?: string;
+      allowTagMove?: boolean;
       offline?: boolean;
       expectedId?: string;
       keepEnabled: boolean;
@@ -356,6 +410,11 @@ export class PluginHost {
       const pkg = item.prepared.package;
       const targetId = options.expectedId ?? pkg.id;
       const fp = await this.#installer.captureFingerprint(targetId, item.preparedDigest);
+      const gitTagMoved = detectGitTagMove(
+        this.#state.installs[targetId],
+        item.prepared.source,
+        item.prepared.resolved,
+      );
       const canonicalArgs =
         actionKind === 'update' ? { id: targetId, source: item.prepared.source } : { source: item.prepared.source };
       await this.#approvalGate.request(
@@ -368,6 +427,7 @@ export class PluginHost {
           previousSource: params.previousSource?.(targetId),
           permissions: pkg.permissions,
           canonicalArgs,
+          ...(gitTagMoved ? { gitTagMoved } : {}),
         }),
       );
       return await this.#lock.withPluginLock(targetId, () =>
@@ -377,6 +437,8 @@ export class PluginHost {
           adminCaller,
           trustedDisplaySource: options.expectedId ? options.displaySource : item.trustedDisplaySource,
           skipFingerprintCheck: adminCaller === 'trusted-ui',
+          expectedDigest: options.expectedDigest,
+          allowTagMove: options.allowTagMove,
         }),
       );
     } finally {
@@ -395,11 +457,17 @@ export class PluginHost {
     this.#state = await loadPluginState(this.#db);
     await this.#capabilityTokens.refreshOfficialCatalogShas(this.#officialCatalogDir);
     await this.#devLinks.restoreOnLoad();
-    this.#lifecycle.markStarting(this.#state.enabled.filter((id) => this.#lifecycle.statusOf(id).status !== 'error'));
+    if (!this.#safeMode) {
+      this.#lifecycle.markStarting(this.#state.enabled.filter((id) => this.#lifecycle.statusOf(id).status !== 'error'));
+    }
   }
 
-  /** 第二阶段：后台有界并发激活全部已启用插件（跳过已在 loadState 标记错误诊断的离线开发插件）。 */
+  /** 第二阶段：后台有界并发激活全部已启用插件（安全模式下跳过，不修改 SQLite `plugins.enabled`）。 */
   async activateEnabled(options?: { concurrency?: number; notify?: boolean }): Promise<void> {
+    if (this.#safeMode) {
+      console.info('[plugins:host] 安全模式生效：跳过激活所有插件后台运行时（未改动 plugins.enabled）');
+      return;
+    }
     await this.#lifecycle.ensureBootstraps();
     const runnable = this.#state.enabled.filter((id) => this.#lifecycle.statusOf(id).status !== 'error');
     await this.#lifecycle.activateAll(runnable, options);
@@ -475,7 +543,13 @@ export class PluginHost {
   /** 安装一个 official / path / npm / git 包（锁外 prepare + 锁外审批 + 锁内复验原子提交）。 */
   async install(
     source: string,
-    options: PluginAdminOptions & { displaySource?: string; expectedSha256?: string; offline?: boolean } = {},
+    options: PluginAdminOptions & {
+      displaySource?: string;
+      expectedSha256?: string;
+      expectedDigest?: string;
+      allowTagMove?: boolean;
+      offline?: boolean;
+    } = {},
   ): Promise<InstalledPlugin> {
     const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     if (adminCaller === 'agent-rpc' && options.displaySource !== undefined) {
@@ -494,7 +568,13 @@ export class PluginHost {
   /** 按安装时记录的来源重新解析、安装；启用中的插件失败会回滚到旧版本。 */
   async update(
     id: string,
-    options: PluginAdminOptions & { stagedSource?: string; expectedSha256?: string; offline?: boolean } = {},
+    options: PluginAdminOptions & {
+      stagedSource?: string;
+      expectedSha256?: string;
+      expectedDigest?: string;
+      allowTagMove?: boolean;
+      offline?: boolean;
+    } = {},
   ): Promise<InstalledPlugin> {
     const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     if (adminCaller === 'agent-rpc' && options.stagedSource !== undefined) {
@@ -548,6 +628,35 @@ export class PluginHost {
   }
 
   async enable(id: string, options: PluginAdminOptions = {}): Promise<InstalledPlugin> {
+    // 若磁盘上为旧 apiVersion / 不兼容 engines，先触发兼容性判定与托管代理回退，再抛出 PLUGIN_INCOMPATIBLE
+    let rawPkg: unknown = null;
+    try {
+      rawPkg = await readRawPluginPackageAt(this.#installer.codeDirFor(id));
+    } catch (readErr) {
+      console.warn(
+        `[plugins:enable] 预读插件 ${id} 原始清单失败，交由标准流程处理:`,
+        readErr instanceof Error ? readErr.message : readErr,
+      );
+    }
+    if (rawPkg) {
+      const compat = evaluatePluginCompatibility(rawPkg, this.#appVersion);
+      if (!compat.compatible) {
+        this.#installer.cancelUpgradeHealth(id);
+        await this.#lifecycle.disable(id, 'error', { skipProxyRestore: true }).catch((disableErr: unknown) => {
+          console.warn(
+            `[plugins:enable] 停用不兼容插件 ${id} 失败:`,
+            disableErr instanceof Error ? disableErr.message : disableErr,
+          );
+        });
+        await this.#restoreProxies(id, 'incompatible').catch((err: unknown) => {
+          console.warn(`[plugins:enable] 回退不兼容插件 ${id} 托管配置失败:`, err);
+        });
+        const reason = compat.reason ?? `插件 ${id} 与当前宿主版本 ${this.#appVersion} 不兼容`;
+        this.#lifecycle.setStatus(id, { status: 'incompatible', detail: reason });
+        this.#onChange();
+        throw Object.assign(new Error(reason), { code: 'PLUGIN_INCOMPATIBLE' });
+      }
+    }
     const pkg = await this.#installer.readPackage(id);
     return this.#runApprovedAction(
       id,
@@ -559,6 +668,7 @@ export class PluginHost {
           canonicalArgs: { id },
         }),
       async (adminCaller) => {
+        this.#installer.cancelUpgradeHealth(id);
         try {
           await this.#devLinks.ensureWatchingForEnable(id);
           return await this.#lifecycle.enable(id, adminCaller === 'agent-rpc' ? 'agent' : 'human');
@@ -586,12 +696,14 @@ export class PluginHost {
             canonicalArgs: { id, reason: reason ?? 'disable' },
           }),
         async () => {
+          this.#installer.cancelUpgradeHealth(id);
           await this.#devLinks.unwatch(id);
           return this.#lifecycle.disable(id, reason);
         },
       );
     }
     return this.#lock.withPluginLock(id, async () => {
+      this.#installer.cancelUpgradeHealth(id);
       await this.#devLinks.unwatch(id);
       return this.#lifecycle.disable(id, reason);
     });
@@ -599,14 +711,21 @@ export class PluginHost {
 
   /** 重载：候选先起，成功再替换；失败保留旧实例。 */
   async reload(id: string): Promise<InstalledPlugin> {
-    return this.#lock.withPluginLock(id, () => this.#lifecycle.reload(id));
+    return this.#lock.withPluginLock(id, () => {
+      this.#installer.cancelUpgradeHealth(id);
+      return this.#lifecycle.reload(id);
+    });
   }
 
   async reconnect(id: string): Promise<InstalledPlugin> {
-    return this.#lock.withPluginLock(id, () => this.#lifecycle.reconnect(id));
+    return this.#lock.withPluginLock(id, () => {
+      this.#installer.cancelUpgradeHealth(id);
+      return this.#lifecycle.reconnect(id);
+    });
   }
 
   async dispose(): Promise<void> {
+    this.#installer.cancelAllUpgradeHealth();
     await this.#devLinks.closeAll();
     return this.#lifecycle.dispose();
   }
@@ -667,6 +786,7 @@ export class PluginHost {
           canonicalArgs: { path: realDir },
         }),
       async (caller) => {
+        this.#installer.cancelUpgradeHealth(pkg.id);
         const actor = caller === 'agent-rpc' ? 'agent' : 'human';
         await this.#devLinks.verifyAndActivateLink(realDir, pkg, initialDigest, actor);
         return this.#installer.one(pkg.id);

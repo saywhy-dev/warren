@@ -22,6 +22,7 @@ import type {
   PluginSettingDescriptor,
   PluginSkillDocument,
   PluginStatus,
+  PluginTrustTier,
   PluginUninstallResult,
 } from '../../shared/types.ts';
 import {
@@ -33,9 +34,12 @@ import {
   listPluginIds,
   pluginError,
   readPluginPackageAt,
+  readRawPluginPackageAt,
   RUNTIME_FILES,
   uninstallPlugin,
 } from './installer-fs.ts';
+import { buildIncompatiblePluginStub, evaluatePluginCompatibility } from './compat.ts';
+import type { PluginProxyCleanupReason } from './plugin-proxy-cleanup.ts';
 import {
   buildOfflineDevStub,
   devUnlink as unlinkDevPlugin,
@@ -73,7 +77,13 @@ export interface InstallerDeps {
   officialCatalogDir?: string;
   getCipher?: () => SecretCipher;
   secretCache?: SharedSecretCache;
-  restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
+  restoreProxiesForPlugin?: (id: string, reason?: PluginProxyCleanupReason) => Promise<string[]>;
+  runLocked?: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
+  runDetached?: <T>(fn: () => T) => T;
+  clearCrashState?: (id: string) => void;
+  upgradeHealthWindowMs?: number;
+  trustTierOf?: (id: string) => PluginTrustTier;
+  autoDisabledReasonOf?: (id: string) => string | undefined;
   getState: () => PluginState;
   saveState: () => Promise<void>;
   statusOf: (id: string) => { status: PluginStatus; detail?: string };
@@ -102,9 +112,28 @@ export class PluginInstaller {
   #packageCache = new Map<string, { pkg: PluginPackage; dir: string; installedAt: string }>();
   #dirEntriesCache?: string[];
   #limiter = new AgentPrepareLimiter();
+  #healthWatches = new Map<string, { promise: Promise<'healthy' | 'rolled-back'>; cancel: () => void }>();
 
   constructor(deps: InstallerDeps) {
     this.#deps = deps;
+  }
+
+  waitUpgradeHealth(id: string): Promise<'healthy' | 'rolled-back'> | undefined {
+    return this.#healthWatches.get(id)?.promise;
+  }
+
+  cancelUpgradeHealth(id: string): void {
+    const watch = this.#healthWatches.get(id);
+    if (!watch) return;
+    this.#healthWatches.delete(id);
+    watch.cancel();
+  }
+
+  cancelAllUpgradeHealth(): void {
+    for (const watch of this.#healthWatches.values()) {
+      watch.cancel();
+    }
+    this.#healthWatches.clear();
   }
 
   #commitDeps(): CommitDeps {
@@ -114,6 +143,17 @@ export class PluginInstaller {
       appVersion: this.#deps.appVersion,
       officialCatalogDir: this.#deps.officialCatalogDir,
       restoreProxiesForPlugin: this.#deps.restoreProxiesForPlugin,
+      runLocked: this.#deps.runLocked,
+      runDetached: this.#deps.runDetached,
+      clearCrashState: this.#deps.clearCrashState,
+      upgradeHealthWindowMs: this.#deps.upgradeHealthWindowMs,
+      onHealthWatchCreated: (id, watch) => {
+        this.cancelUpgradeHealth(id);
+        this.#healthWatches.set(id, watch);
+        void watch.promise.finally(() => {
+          if (this.#healthWatches.get(id) === watch) this.#healthWatches.delete(id);
+        });
+      },
       getState: this.#deps.getState,
       saveState: this.#deps.saveState,
       managedDirFor: (id) => this.managedDirFor(id),
@@ -247,6 +287,10 @@ export class PluginInstaller {
     const status = this.#deps.statusOf(pkg.id);
     const devRev = this.#deps.devRevOf?.(pkg.id);
     const crashed = this.#deps.crashOf?.(pkg.id);
+    const autoDisabledReason = this.#deps.autoDisabledReasonOf?.(pkg.id);
+    const trustTier: PluginTrustTier =
+      this.#deps.trustTierOf?.(pkg.id) ??
+      (install?.devLinkPath ? 'dev' : install?.officialSha256 ? 'official' : 'third-party');
     const { entry: skillEntry, skillExposed } = await this.#loadSkillFor(pkg.id, pkg, dir);
     return {
       id: pkg.id,
@@ -273,6 +317,9 @@ export class PluginInstaller {
       skill: this.#skillMetadata(skillEntry, skillExposed),
       status: status.status,
       statusDetail: status.detail,
+      ...(status.status === 'incompatible' && status.detail ? { incompatibleReason: status.detail } : {}),
+      trustTier,
+      ...(autoDisabledReason ? { autoDisabledReason } : {}),
       contributes: pkg.contributes,
       settings: settings.list(pkg.contributes.settings),
       dir,
@@ -296,6 +343,18 @@ export class PluginInstaller {
         const install = state.installs[id];
         const expectedDir = this.codeDirFor(id);
         try {
+          const rawPkg = await readRawPluginPackageAt(expectedDir);
+          const compat = evaluatePluginCompatibility(rawPkg, this.#deps.appVersion);
+          if (!compat.compatible) {
+            return buildIncompatiblePluginStub({
+              id,
+              rawPkg,
+              dir: expectedDir,
+              state,
+              reason: compat.reason ?? `插件 ${id} 与当前版本不兼容`,
+              trustTier: this.#deps.trustTierOf?.(id),
+            });
+          }
           let cached = this.#packageCache.get(id);
           if (!cached || cached.dir !== expectedDir || Boolean(install?.devLinkPath)) {
             const pkg = await this.readPackage(id);
@@ -430,6 +489,7 @@ export class PluginInstaller {
     id: string,
     options: { purgeData?: boolean; adminCaller?: PluginAdminCaller } = {},
   ): Promise<PluginUninstallResult> {
+    this.cancelUpgradeHealth(id);
     return uninstallPlugin(id, options, {
       root: this.#deps.root,
       db: this.#deps.db,
@@ -574,8 +634,13 @@ export class PluginInstaller {
     const items = await Promise.all(
       allIds.map(async (id): Promise<PluginSkillEntry | null> => {
         try {
+          const dir = this.codeDirFor(id);
+          const rawPkg = await readRawPluginPackageAt(dir);
+          if (!evaluatePluginCompatibility(rawPkg, this.#deps.appVersion).compatible) {
+            return null;
+          }
           const pkg = await this.readPackage(id);
-          return (await this.#loadSkillFor(id, pkg, this.codeDirFor(id))).entry;
+          return (await this.#loadSkillFor(id, pkg, dir)).entry;
         } catch (err) {
           console.warn(`[plugins:installer] skip unreadable plugin skill dir ${id}:`, err);
           return null;

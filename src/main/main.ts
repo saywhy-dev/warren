@@ -35,6 +35,13 @@ import { PluginApprovalGate } from './plugins/approval-gate.ts';
 import { PluginHost } from './plugins/host';
 import { createSafeStorageCipher } from './plugins/secret-cipher.ts';
 import {
+  clearSafeModeFlag,
+  createBootStabilityTimer,
+  evaluateStartupSafety,
+  markBootStable,
+  writeSafeModeFlag,
+} from './startup-safety.ts';
+import {
   createShortcutDeduper,
   PluginShortcutRegistry,
   type PluginShortcutMatchPayload,
@@ -48,7 +55,7 @@ import { OverlayHost } from './ui/overlay-host.ts';
 import { PopoverHost } from './ui/popover-host.ts';
 import { TooltipHost } from './ui/tooltip-host.ts';
 import { DEFAULT_SKIN_ID, resolveSkinPalette } from '../shared/skin.ts';
-import type { AppInvalidationEvent, AppSettings, WorkspaceDelta } from '../shared/types.ts';
+import type { AppInvalidationEvent, AppSettings, SafeModeStatus, WorkspaceDelta } from '../shared/types.ts';
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
@@ -155,6 +162,28 @@ let tray: Tray | undefined;
 let quitting = false;
 let suspensionBlocker: number | undefined;
 let restoreOverlayFocusToPage = false;
+let bootStabilityTimer: { cancel: () => void } | undefined;
+let safeModeStatus: SafeModeStatus = { active: false, consecutiveUnreadyBoots: 0 };
+
+async function relaunchWithSafeMode(enable: boolean): Promise<{ ok: boolean }> {
+  bootStabilityTimer?.cancel();
+  bootStabilityTimer = undefined;
+  if (enable) {
+    writeSafeModeFlag(paths.home, true, 'manual-restart');
+  } else {
+    clearSafeModeFlag(paths.home);
+    markBootStable(paths.home);
+  }
+  const nextArgs = process.argv.slice(1).filter((arg) => arg !== '--safe-mode');
+  if (enable) nextArgs.push('--safe-mode');
+  quitting = true;
+  await plugins?.dispose().catch(() => undefined);
+  await rpc?.close().catch(() => undefined);
+  app.releaseSingleInstanceLock();
+  app.relaunch({ args: nextArgs });
+  app.exit(0);
+  return { ok: true };
+}
 
 function safeSend(wc: Electron.WebContents | undefined, channel: string, payload?: unknown): void {
   if (!wc || wc.isDestroyed()) return;
@@ -519,6 +548,23 @@ app.whenReady().then(async () => {
 
   await store.load();
 
+  const safetyEval = evaluateStartupSafety({
+    homeDir: paths.home,
+    argv: process.argv,
+    env: process.env,
+    recordAttempt: true,
+  });
+  safeModeStatus = {
+    active: safetyEval.active,
+    ...(safetyEval.reason ? { reason: safetyEval.reason } : {}),
+    consecutiveUnreadyBoots: safetyEval.consecutiveUnreadyBoots,
+    ...(safetyEval.detail ? { detail: safetyEval.detail } : {}),
+  };
+  if (safeModeStatus.active) {
+    logger.warn('startup-safety', safeModeStatus.detail ?? '安全模式已启用');
+    store.record(makeEvent('core.safe_mode', safeModeStatus.detail ?? 'safe mode active', 'system'));
+  }
+
   registerAppProtocol({
     protocol,
     rootDir: path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}`),
@@ -742,6 +788,7 @@ app.whenReady().then(async () => {
     store,
     db: store.database,
     appVersion: app.getVersion(),
+    safeMode: safeModeStatus.active,
     approvalGate,
     onSignal: (pluginId, channel, payload) => {
       window?.webContents.send('plugin:signal', { pluginId, channel, payload });
@@ -796,8 +843,16 @@ app.whenReady().then(async () => {
     broadcastAppInvalidated,
     broadcastPluginChanged,
     rescheduleUpdateTimer,
+    getSafeModeStatus: () => safeModeStatus,
+    relaunchSafeMode: () => relaunchWithSafeMode(true),
+    exitSafeModeAndRelaunch: () => relaunchWithSafeMode(false),
   });
   syncPowerSaveBlocker();
+
+  window.webContents.once('did-finish-load', () => {
+    bootStabilityTimer?.cancel();
+    bootStabilityTimer = createBootStabilityTimer({ homeDir: paths.home });
+  });
 
   loadMainWindow(window);
 

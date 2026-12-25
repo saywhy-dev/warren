@@ -161,8 +161,14 @@ const api: EnvApi = {
   pluginDevLink: (dir) =>
     dir ? ipcRenderer.invoke('plugin:devLink', dir) : ipcRenderer.invoke('plugin:devLinkFromDialog'),
   pluginDevUnlink: (id) => ipcRenderer.invoke('plugin:devUnlink', id),
-  pluginInstall: (source) =>
-    source ? ipcRenderer.invoke('plugin:installSource', source) : ipcRenderer.invoke('plugin:installFromDialog'),
+  pluginInstall: (source, options) =>
+    source
+      ? ipcRenderer.invoke('plugin:installSource', source, options)
+      : ipcRenderer.invoke('plugin:installFromDialog'),
+  pluginPreviewSource: (source) => ipcRenderer.invoke('plugin:previewSource', source),
+  safeModeStatus: () => ipcRenderer.invoke('system:safeModeStatus'),
+  relaunchSafeMode: () => ipcRenderer.invoke('system:relaunchSafeMode'),
+  exitSafeModeAndRelaunch: () => ipcRenderer.invoke('system:exitSafeModeAndRelaunch'),
   pluginReload: (id) => ipcRenderer.invoke('plugin:reload', id),
   pluginCheckUpdates: () => ipcRenderer.invoke('plugin:checkUpdates'),
   pluginUpdate: (id) => ipcRenderer.invoke('plugin:update', id),

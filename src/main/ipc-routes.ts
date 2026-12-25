@@ -20,6 +20,7 @@ import type {
   OverlayRequest,
   OverlayTooltipRequest,
   PageKey,
+  PluginInstallOptions,
   PluginUninstallOptions,
   PopoverActionEvent,
   PopoverId,
@@ -27,6 +28,7 @@ import type {
   PopoverUpdateOptions,
   PreviewCaptureMode,
   PreviewRequest,
+  SafeModeStatus,
   ShieldDockAnchor,
   SnapshotRequestOptions,
   SpaceId,
@@ -79,6 +81,9 @@ export interface IpcRoutesDeps {
   getWorkspaceSnapshot: () => WorkspaceSnapshot;
   broadcastAppInvalidated: (event: AppInvalidationEvent) => void;
   broadcastPluginChanged: (reason?: string) => void;
+  getSafeModeStatus?: () => SafeModeStatus;
+  relaunchSafeMode?: () => Promise<{ ok: boolean }>;
+  exitSafeModeAndRelaunch?: () => Promise<{ ok: boolean }>;
 }
 
 export function isAuthorizedShellSender(
@@ -906,11 +911,24 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     await requireUnofficialGovernanceConfirm(`运行插件 ${id} 命令 ${command}`);
     return deps.getPlugins().run(id, command, { environmentId: environmentId ?? '', caller: 'ui' });
   });
-  handle('plugin:installSource', async (source: string) => {
+  handle('plugin:installSource', async (source: string, options?: PluginInstallOptions) => {
     await requireUnofficialGovernanceConfirm(`安装插件源 ${source}`);
-    const plugin = await pluginsChanged(() => deps.getPlugins().install(source, { adminCaller: 'trusted-ui' }));
+    const plugin = await pluginsChanged(() =>
+      deps.getPlugins().install(source, {
+        adminCaller: 'trusted-ui',
+        ...(options?.expectedDigest ? { expectedDigest: options.expectedDigest } : {}),
+        ...(options?.allowTagMove ? { allowTagMove: true } : {}),
+      }),
+    );
     return { cancelled: false, plugin };
   });
+  handle('plugin:previewSource', (source: string) => deps.getPlugins().previewSource(source));
+  handleShell(
+    'system:safeModeStatus',
+    () => deps.getSafeModeStatus?.() ?? { active: false, consecutiveUnreadyBoots: 0 },
+  );
+  handle('system:relaunchSafeMode', () => deps.relaunchSafeMode?.() ?? Promise.resolve({ ok: false }));
+  handle('system:exitSafeModeAndRelaunch', () => deps.exitSafeModeAndRelaunch?.() ?? Promise.resolve({ ok: false }));
   handle('plugin:installFromDialog', async () => {
     await requireUnofficialGovernanceConfirm('从本地目录安装插件');
     const win = deps.getWindow();

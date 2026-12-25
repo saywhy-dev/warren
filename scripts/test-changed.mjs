@@ -70,8 +70,9 @@ const PATH_RULES = [
   },
   { match: /^src\/main\/net\//, unit: allUnitTests.filter((t) => /net-|trusted-ca/.test(t)) },
   {
-    match: /^src\/main\/(plugins\/|plugin-protocol\.ts|skills\/|agent-integration\.ts)|^packages\/plugin-sdk\//,
-    unit: allUnitTests.filter((t) => /plugin|skill|account-manager|wave0/.test(t)),
+    match:
+      /^src\/main\/(plugins\/|plugin-protocol\.ts|skills\/|agent-integration\.ts|startup-safety\.ts)|^packages\/plugin-sdk\//,
+    unit: allUnitTests.filter((t) => /plugin|skill|account-manager|eco-w1|wave0/.test(t)),
   },
   {
     match: /^plugins\/(whistle|account-manager)\//,
@@ -107,6 +108,7 @@ const PATH_RULES = [
       'tests/bin-cli-commands.test.ts',
       'tests/cli-command-dispatch.test.ts',
       'tests/cli-help.test.ts',
+      'tests/eco-w1-plugin-safety.test.ts',
       'tests/rpc-dispatch.test.ts',
       'tests/memory-management.test.ts',
       'tests/wave0-hardening.test.ts',

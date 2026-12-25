@@ -97,15 +97,19 @@ async function lstatIfExists(targetPath: string): Promise<Awaited<ReturnType<typ
   }
 }
 
-/** 从指定插件目录读取并校验 `package.json`。 */
-export async function readPluginPackageAt(dir: string): Promise<PluginPackage> {
+/** 读取插件目录下原始 `package.json` JSON 对象（不做 apiVersion / engines 校验，供兼容性评估使用）。 */
+export async function readRawPluginPackageAt(dir: string): Promise<unknown> {
   const file = path.join(dir, 'package.json');
-  let raw: unknown;
   try {
-    raw = JSON.parse(await readFile(file, 'utf8'));
+    return JSON.parse(await readFile(file, 'utf8'));
   } catch {
     pluginError('PLUGIN_PACKAGE_MISSING', `读取 ${file} 失败`);
   }
+}
+
+/** 从指定插件目录读取并校验 `package.json`。 */
+export async function readPluginPackageAt(dir: string): Promise<PluginPackage> {
+  const raw = await readRawPluginPackageAt(dir);
   const validation = validatePluginPackage(raw);
   if (!validation.ok || !validation.package) {
     pluginError('PLUGIN_PACKAGE_INVALID', validation.errors.join('; '));
