@@ -5,6 +5,7 @@ import { Icon } from '@/components/icons';
 import { IconButton } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { addressSecurity, resolveAddressInput } from '@/lib/address-input';
+import { useEnvironmentState } from '@/state/environment-store';
 import type {
   PluginInspectorTab,
   PluginPopoverSurface,
@@ -23,6 +24,7 @@ import type {
   ViewportRect,
 } from '@shared/types';
 import { AddressBarRightControls } from './address-bar-controls';
+import { egressLabel } from './sidebar-env-row';
 
 function splitUrlDisplay(raw: string): { prefix: string; host: string; rest: string } | null {
   if (!raw) return null;
@@ -57,6 +59,8 @@ const PRESET_BADGE: Record<ViewportPresetId, string | null> = {
 
 interface Props {
   envId?: string;
+  /** 可选出口代理覆写；缺省从环境状态库按 envId 派生。 */
+  proxy?: string;
   spaceId: SpaceId;
   url: string;
   loading: boolean;
@@ -102,6 +106,7 @@ interface Props {
  */
 export function EnvironmentAddressBar({
   envId,
+  proxy,
   spaceId,
   url,
   loading,
@@ -135,6 +140,8 @@ export function EnvironmentAddressBar({
   onOpenPluginSurface,
   registerPluginAnchor,
 }: Props) {
+  const { environments } = useEnvironmentState();
+  const resolvedProxy = proxy ?? (envId ? environments.find((env) => env.id === envId)?.proxy : undefined);
   const inputEditable = editable || canStartOnSubmit;
   const [draft, setDraft] = useState(url);
   const [editing, setEditing] = useState(false);
@@ -502,8 +509,8 @@ export function EnvironmentAddressBar({
         <div ref={boxRef} className="group/omnibox relative w-full max-w-[820px] min-w-0">
           <div
             className={cn(
-              'flex h-[var(--control-size-md)] min-w-0 items-center gap-2 rounded-[var(--radius-lg)] border-0 bg-control px-2.5 transition-none',
-              'focus-within:bg-control-active focus-within:[box-shadow:inset_0_0_0_1px_var(--border-grouped)]',
+              'flex h-[var(--control-size-md)] min-w-0 items-center gap-2 rounded-[var(--radius-lg)] border border-border bg-control/75 px-2.5 transition-none',
+              'hover:bg-control focus-within:border-border-strong focus-within:bg-control',
               !inputEditable && 'opacity-70',
             )}
           >
@@ -604,6 +611,15 @@ export function EnvironmentAddressBar({
               />
             </div>
             {loading && <Spinner className="ml-auto shrink-0" />}
+            {!editing && envId && (
+              <span
+                data-slot="address-egress-label"
+                title={`当前出口：${egressLabel(resolvedProxy)}`}
+                className="max-w-[140px] shrink-0 truncate rounded-full bg-surface-fog px-2 py-0.5 font-mono text-[length:var(--font-size-micro)] leading-4 text-muted-foreground"
+              >
+                {egressLabel(resolvedProxy)}
+              </span>
+            )}
             {!loading && !editing && url.length > 0 && (
               <ActionTooltip label={copiedUrl ? '已复制当前 URL' : '复制当前 URL'} side="top">
                 <button

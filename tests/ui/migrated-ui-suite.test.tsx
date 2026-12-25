@@ -104,24 +104,18 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
     expect(document.querySelectorAll('[data-slot="list-row"]').length).toBe(1);
   });
 
-  it('7.3–7.8 顶栏全局入口、我的空间零接管噪音、Agent 空间控制胶囊与接管/交还流转', () => {
+  it('7.3–7.8 精简顶栏无冗余全局入口、我的空间零接管噪音、Agent 空间控制胶囊与接管/交还流转', () => {
     const env = makeEnvs(1)[0];
     const onTakeover = vi.fn();
     const onRelease = vi.fn();
     const onSpaceSelect = vi.fn();
 
     const baseProps = {
-      route: 'environments' as const,
       environment: env,
-      groups: [],
       tabs: env.spaces![0].tabs,
       activeTabId: 'p1',
       running: true,
       canNavigate: true,
-      sidebarOpen: true,
-      railPages: [],
-      pluginActions: [],
-      onToggleSidebar: vi.fn(),
       onSpaceSelect,
       onTabSelect: vi.fn(),
       onTabClose: vi.fn(),
@@ -132,17 +126,8 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
       onTabCloseRight: vi.fn(),
       onTabReorder: vi.fn(),
       onTabToggleMute: vi.fn(),
-      onStart: vi.fn(),
-      onStop: vi.fn(),
-      onRemove: vi.fn(),
-      onMoveToGroup: vi.fn(),
-      onRunPluginAction: vi.fn(),
       onTakeover,
       onRelease,
-      onOpenCommandBar: vi.fn(),
-      onOpenSettings: vi.fn(),
-      onOpenPluginPage: vi.fn(),
-      onBackToEnvironments: vi.fn(),
     };
 
     const { rerender } = render(
@@ -151,9 +136,10 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
       </TooltipProvider>,
     );
 
-    expect(screen.getByRole('button', { name: '扩展与全局页' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '设置' })).toBeTruthy();
-    expect(document.querySelector('[data-slot="env-capsule"]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: '扩展与全局页' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
+    expect(document.querySelector('[data-slot="env-capsule"]')).toBeNull();
+    expect(document.querySelector('[data-slot="command-bar-trigger"]')).toBeNull();
     expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
 
     // 切到 Agent Space（空闲时人工可自由操作，同时提供「暂停 AI」锁定按钮）

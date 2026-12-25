@@ -27,25 +27,24 @@ import type { NavigationAction, SpaceId, TabRef } from '@shared/types';
 const SettingsPage = lazy(() => import('@/features/settings/settings-page').then((m) => ({ default: m.SettingsPage })));
 
 /**
- * OpenBot 三态侧栏几何阶梯：
- * - expanded：默认 248px（可拖拽 176–400px，双击复位）
- * - compact：72px 紧凑图标轨道（拖拽越过 110px 迟滞吸附，拖出 118px 弹回展开）
- * - closed：0px 完全收起（⌘B 或顶栏按钮切换）
+ * 统一缎面外壳双态常驻左环境轨几何阶梯：
+ * - expanded：默认 232px（可拖拽 176–360px，双击复位）
+ * - compact：62px 紧凑图标轨道（拖拽越过 102px 迟滞吸附，拖出 112px 弹回展开）
  */
 const SIDEBAR_WIDTH = {
-  default: 248,
+  default: 232,
   min: 176,
-  max: 400,
-  compact: 72,
-  collapseThreshold: 110,
-  expandThreshold: 118,
+  max: 360,
+  compact: 62,
+  collapseThreshold: 102,
+  expandThreshold: 112,
   autoCompactViewport: 920,
 } as const;
 
 const SIDEBAR_WIDTH_KEY = 'warren.sidebar.width';
 const SIDEBAR_COMPACT_KEY = 'warren.sidebar.compact';
 
-type SidebarOpenMode = 'expanded' | 'compact';
+type SidebarMode = 'expanded' | 'compact';
 
 function readInitialSidebarWidth(): number {
   try {
@@ -76,7 +75,6 @@ export function App() {
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
   const [sidebarCompactPref, setSidebarCompactPref] = useState<boolean>(readInitialSidebarCompact);
-  const [sidebarClosed, setSidebarClosed] = useState<boolean>(false);
   const [autoCompact, setAutoCompact] = useState<boolean>(
     () =>
       typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < SIDEBAR_WIDTH.autoCompactViewport,
@@ -87,7 +85,7 @@ export function App() {
   const stageRef = useRef<HTMLDivElement>(null);
   const workbenchGridRef = useRef<HTMLDivElement>(null);
 
-  // 窄窗口自动降为 72px 紧凑图标轨道（不覆盖用户显式关闭或偏好）
+  // 窄窗口自动降为 62px 紧凑图标轨道
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth <= 0) return;
@@ -114,12 +112,8 @@ export function App() {
     }
   }, []);
 
-  const sidebarMode: SidebarOpenMode | 'closed' = sidebarClosed
-    ? 'closed'
-    : sidebarCompactPref || autoCompact
-      ? 'compact'
-      : 'expanded';
-  const leftPanelPx = sidebarMode === 'closed' ? 0 : sidebarMode === 'compact' ? SIDEBAR_WIDTH.compact : sidebarWidth;
+  const sidebarMode: SidebarMode = sidebarCompactPref || autoCompact ? 'compact' : 'expanded';
+  const leftPanelPx = sidebarMode === 'compact' ? SIDEBAR_WIDTH.compact : sidebarWidth;
 
   // 插件面被停用 / 卸载后就不该再算「当前视图」——派生出来，不用 effect 去清 state
   const activePluginPage =
@@ -167,12 +161,18 @@ export function App() {
       });
   }, []);
 
+  // ⌘B 与按钮统一在 expanded (232px) ↔ compact (62px) 之间切换，永不丢失环境入口
   const toggleSidebar = useCallback(() => {
-    setSidebarClosed((prev) => !prev);
-  }, []);
+    if (sidebarMode === 'compact') {
+      setAutoCompact(false);
+      setSidebarCompact(false);
+      return;
+    }
+    setSidebarCompact(true);
+  }, [sidebarMode, setSidebarCompact]);
 
   const expandSidebarAndFocusSearch = useCallback(() => {
-    setSidebarClosed(false);
+    setAutoCompact(false);
     setSidebarCompact(false);
     setSidebarSearchFocusToken((token) => token + 1);
   }, [setSidebarCompact]);
@@ -193,14 +193,12 @@ export function App() {
     });
   }, []);
 
-  // ⌘B 切换环境侧栏；插件全屏页按 Esc 返回环境工作台
+  // ⌘B 切换 expanded ↔ compact；插件全屏页按 Esc 返回环境工作台
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
-        if (!stageReplaced) {
-          event.preventDefault();
-          toggleSidebar();
-        }
+        event.preventDefault();
+        toggleSidebar();
         return;
       }
       if (event.key === 'Escape' && activePluginPage) {
@@ -212,7 +210,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stageReplaced, activePluginPage, toggleSidebar]);
+  }, [activePluginPage, toggleSidebar]);
 
   /*
    * 主窗里的 DOM 模态（插件用 Dialog / AlertDialog）也走 portal 居中，同样会被原生视图盖住。
@@ -334,144 +332,144 @@ export function App() {
       : {}),
   } as CSSProperties;
 
+  const replacedTopPaddingClass =
+    sidebarMode === 'compact' && window.envApi.platform === 'darwin'
+      ? 'pt-[var(--shell-top-row-height)]'
+      : 'pt-[var(--shell-frame-lip)]';
+
   return (
     <TooltipProvider>
       <SidebarProvider style={shellStyle} className="block h-svh min-h-0 w-full overflow-clip">
         <div
+          ref={workbenchGridRef}
           data-slot="app-frame"
           data-sidebar-mode={sidebarMode}
-          className="flex h-full w-full min-w-0 flex-col overflow-clip bg-frame px-[var(--shell-frame-lip)] pb-[var(--shell-frame-lip)] text-foreground select-none"
           data-compact-topbar={settings.compactTopbar ? 'true' : 'false'}
+          className={cn(
+            'grid h-full w-full min-w-0 overflow-clip bg-frame pr-[var(--shell-frame-lip)] pb-[var(--shell-frame-lip)] text-foreground select-none',
+            'transition-[grid-template-columns] duration-[var(--panel-resize-duration)] ease-[var(--ease-panel)]',
+          )}
+          style={{
+            gridTemplateColumns: 'var(--left-panel-width) 0px minmax(0, 1fr)',
+          }}
         >
-          <AppTitlebar
-            route={effectiveRoute}
-            environment={current}
-            groups={groups}
-            activeSpaceId={activeSpaceId}
-            tabs={tabs}
-            activeTabId={activeTabId}
-            running={Boolean(running)}
-            locked={locked}
-            canNavigate={canNavigate}
-            sidebarOpen={sidebarMode !== 'closed'}
-            railPages={registry.railPages}
-            activePluginPage={activePluginPage}
-            pluginActions={registry.envActions}
-            onToggleSidebar={toggleSidebar}
-            onSpaceSelect={(id, space) => void environmentActions.selectSpace(id, space)}
-            onTabSelect={(id, space, ref) => void environmentActions.tabSelect(id, space, ref)}
-            onTabClose={(id, space, ref) => void environmentActions.tabClose(id, space, ref)}
-            onTabCreate={(id, space) => void environmentActions.tabCreate(id, space)}
-            onTabReload={(ref) => reloadTab(ref, false)}
-            onTabHardReload={(ref) => reloadTab(ref, true)}
-            onTabCloseOthers={(id, space, ref) => void environmentActions.tabCloseOthers(id, space, ref)}
-            onTabCloseRight={(id, space, ref) => void environmentActions.tabCloseRight(id, space, ref)}
-            onTabReorder={(id, space, from, to) => void environmentActions.tabReorder(id, space, from, to)}
-            onTabToggleMute={(id, space, ref, muted) => void environmentActions.tabMute(id, space, ref, muted)}
-            onTabSleep={(id, space, ref) => void environmentActions.tabSleep(id, space, ref)}
-            onStart={(id) => void environmentActions.start(id)}
-            onStop={(id) => void environmentActions.stop(id)}
-            onHibernate={(id) => void environmentActions.hibernate(id)}
-            onClearCache={(id) => void environmentActions.clearCache(id)}
-            onRemove={(id) => void environmentActions.remove(id)}
-            onMoveToGroup={(id, groupId) => void environmentActions.moveToGroup(id, groupId)}
-            onRunPluginAction={(pluginId, command, envId) => void pluginActions.runAction(pluginId, command, envId)}
-            onTakeover={(id) => void environmentActions.takeover(id)}
-            onRelease={(id) => void environmentActions.release(id)}
-            onFinishAgentSession={(id) => void environmentActions.finishAgentSession(id)}
-            onOpenCommandBar={openCommandBar}
-            onOpenSettings={(section) => openSettings(section)}
-            onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
-            onBackToEnvironments={openEnvironments}
+          {/* 常驻外层左环境轨：浏览、插件页与设置全态可见可交互 */}
+          <div
+            id="warren-sidebar-pane"
+            data-slot="sidebar-pane"
+            data-mode={sidebarMode}
+            className="h-full min-h-0 min-w-0 overflow-hidden bg-sidebar pr-[var(--shell-frame-lip)]"
+          >
+            <EnvironmentSidebar
+              environments={environments}
+              groups={groups}
+              selected={selected}
+              ready={environmentsReady}
+              activeRoute={effectiveRoute}
+              railPages={registry.railPages}
+              activePluginPage={activePluginPage}
+              onSelect={(id) => {
+                if (effectiveRoute !== 'environments') openEnvironments();
+                void environmentActions.select(id);
+              }}
+              onStart={(id) => void environmentActions.start(id)}
+              onStop={(id) => void environmentActions.stop(id)}
+              onHibernate={(id) => void environmentActions.hibernate(id)}
+              onClearCache={(id) => void environmentActions.clearCache(id)}
+              onRemove={(id) => void environmentActions.remove(id)}
+              onTakeover={(id) => void environmentActions.takeover(id)}
+              onRelease={(id) => void environmentActions.release(id)}
+              onOpenCommandBar={openCommandBar}
+              onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
+              onOpenSettings={(section) => openSettings(section)}
+              onRenameGroup={(id, name) => void environmentActions.renameGroup(id, name)}
+              onRemoveGroup={(id) => void environmentActions.removeGroup(id)}
+              onToggleGroup={(id, collapsed) => void environmentActions.toggleGroup(id, collapsed)}
+              onMoveToGroup={(id, groupId) => void environmentActions.moveToGroup(id, groupId)}
+              pluginActions={registry.envActions}
+              onRunPluginAction={(pluginId, command, envId) => void pluginActions.runAction(pluginId, command, envId)}
+              pluginBadges={pluginBadges}
+              compact={sidebarMode === 'compact'}
+              searchFocusToken={sidebarSearchFocusToken}
+              onExpandFromCompact={expandSidebarAndFocusSearch}
+              onToggleCompact={toggleSidebar}
+            />
+          </div>
+
+          <PanelResizer
+            label="调整环境侧栏宽度"
+            controls="warren-sidebar-pane"
+            direction="left"
+            value={sidebarWidth}
+            defaultValue={SIDEBAR_WIDTH.default}
+            min={SIDEBAR_WIDTH.min}
+            max={SIDEBAR_WIDTH.max}
+            onResize={setSidebarWidth}
+            onResizeEnd={persistSidebarWidth}
+            onReset={() => {
+              setAutoCompact(false);
+              setSidebarCompact(false);
+              setSidebarWidth(SIDEBAR_WIDTH.default);
+              persistSidebarWidth(SIDEBAR_WIDTH.default);
+            }}
+            snap={{
+              compactValue: SIDEBAR_WIDTH.compact,
+              compact: sidebarMode === 'compact',
+              collapseThreshold: SIDEBAR_WIDTH.collapseThreshold,
+              expandThreshold: SIDEBAR_WIDTH.expandThreshold,
+              onCompactChange: (nextCompact) => {
+                if (!nextCompact) setAutoCompact(false);
+                setSidebarCompact(nextCompact);
+              },
+            }}
           />
 
-          {/* OpenBot 单一主工作区圆角卡片（14px radius + 1px 发丝边，承接侧栏 + 舞台 + 伴随抽屉 / 全局页） */}
+          {/* 右侧独立舞台列：浏览态为融合真 Tab 顶栏 + 圆角浏览卡片；全屏页只替换卡片内容 */}
           <div
-            data-slot="workbench-card"
-            className="relative flex min-h-0 flex-1 overflow-hidden rounded-[var(--shell-card-radius)] border border-border bg-canvas"
+            data-slot="stage-column"
+            className={cn(
+              'flex h-full min-h-0 min-w-0 flex-col overflow-hidden',
+              stageReplaced && replacedTopPaddingClass,
+            )}
           >
-            {/* 工作区常驻挂载不卸载，全局页覆盖在其上，切回时保留侧栏搜索、滚动与宽度 */}
+            {!stageReplaced && (
+              <AppTitlebar
+                environment={current}
+                activeSpaceId={activeSpaceId}
+                tabs={tabs}
+                activeTabId={activeTabId}
+                running={Boolean(running)}
+                locked={locked}
+                canNavigate={canNavigate}
+                sidebarCompact={sidebarMode === 'compact'}
+                onSpaceSelect={(id, space) => void environmentActions.selectSpace(id, space)}
+                onTabSelect={(id, space, ref) => void environmentActions.tabSelect(id, space, ref)}
+                onTabClose={(id, space, ref) => void environmentActions.tabClose(id, space, ref)}
+                onTabCreate={(id, space) => void environmentActions.tabCreate(id, space)}
+                onTabReload={(ref) => reloadTab(ref, false)}
+                onTabHardReload={(ref) => reloadTab(ref, true)}
+                onTabCloseOthers={(id, space, ref) => void environmentActions.tabCloseOthers(id, space, ref)}
+                onTabCloseRight={(id, space, ref) => void environmentActions.tabCloseRight(id, space, ref)}
+                onTabReorder={(id, space, from, to) => void environmentActions.tabReorder(id, space, from, to)}
+                onTabToggleMute={(id, space, ref, muted) => void environmentActions.tabMute(id, space, ref, muted)}
+                onTabSleep={(id, space, ref) => void environmentActions.tabSleep(id, space, ref)}
+                onTakeover={(id) => void environmentActions.takeover(id)}
+                onRelease={(id) => void environmentActions.release(id)}
+                onFinishAgentSession={(id) => void environmentActions.finishAgentSession(id)}
+              />
+            )}
+
             <div
-              ref={workbenchGridRef}
-              className={cn(
-                'grid h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden',
-                'transition-[grid-template-columns] duration-[var(--panel-resize-duration)] ease-[var(--ease-panel)]',
-                stageReplaced && 'invisible pointer-events-none',
-              )}
-              style={{
-                gridTemplateColumns: 'var(--left-panel-width) 0px minmax(0, 1fr)',
-              }}
-              inert={stageReplaced}
+              data-slot="workbench-card"
+              className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--shell-card-radius)] border border-border bg-canvas"
             >
               <div
-                id="warren-sidebar-pane"
-                data-slot="sidebar-pane"
-                data-mode={sidebarMode}
                 className={cn(
-                  'h-full min-h-0 min-w-0 overflow-hidden bg-sidebar',
-                  sidebarMode !== 'closed' && 'border-r border-border',
+                  'flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                  stageReplaced && 'invisible pointer-events-none',
                 )}
+                inert={stageReplaced}
               >
-                <EnvironmentSidebar
-                  environments={environments}
-                  groups={groups}
-                  selected={selected}
-                  ready={environmentsReady}
-                  onSelect={(id) => void environmentActions.select(id)}
-                  onStart={(id) => void environmentActions.start(id)}
-                  onStop={(id) => void environmentActions.stop(id)}
-                  onHibernate={(id) => void environmentActions.hibernate(id)}
-                  onClearCache={(id) => void environmentActions.clearCache(id)}
-                  onRemove={(id) => void environmentActions.remove(id)}
-                  onTakeover={(id) => void environmentActions.takeover(id)}
-                  onRelease={(id) => void environmentActions.release(id)}
-                  onRenameGroup={(id, name) => void environmentActions.renameGroup(id, name)}
-                  onRemoveGroup={(id) => void environmentActions.removeGroup(id)}
-                  onToggleGroup={(id, collapsed) => void environmentActions.toggleGroup(id, collapsed)}
-                  onMoveToGroup={(id, groupId) => void environmentActions.moveToGroup(id, groupId)}
-                  pluginActions={registry.envActions}
-                  onRunPluginAction={(pluginId, command, envId) =>
-                    void pluginActions.runAction(pluginId, command, envId)
-                  }
-                  pluginBadges={pluginBadges}
-                  compact={sidebarMode === 'compact'}
-                  closed={sidebarMode === 'closed'}
-                  paused={stageReplaced}
-                  searchFocusToken={sidebarSearchFocusToken}
-                  onExpandFromCompact={expandSidebarAndFocusSearch}
-                  onToggleCompact={() => setSidebarCompact(sidebarMode !== 'compact')}
-                />
-              </div>
-
-              {sidebarMode !== 'closed' ? (
-                <PanelResizer
-                  label="调整环境侧栏宽度"
-                  controls="warren-sidebar-pane"
-                  direction="left"
-                  value={sidebarWidth}
-                  defaultValue={SIDEBAR_WIDTH.default}
-                  min={SIDEBAR_WIDTH.min}
-                  max={SIDEBAR_WIDTH.max}
-                  onResize={setSidebarWidth}
-                  onResizeEnd={persistSidebarWidth}
-                  onReset={() => {
-                    setSidebarCompact(false);
-                    setSidebarWidth(SIDEBAR_WIDTH.default);
-                    persistSidebarWidth(SIDEBAR_WIDTH.default);
-                  }}
-                  snap={{
-                    compactValue: SIDEBAR_WIDTH.compact,
-                    compact: sidebarMode === 'compact',
-                    collapseThreshold: SIDEBAR_WIDTH.collapseThreshold,
-                    expandThreshold: SIDEBAR_WIDTH.expandThreshold,
-                    onCompactChange: setSidebarCompact,
-                  }}
-                />
-              ) : (
-                <div aria-hidden="true" />
-              )}
-
-              <div className="h-full min-h-0 min-w-0 overflow-hidden">
                 <EnvironmentStage
                   current={current}
                   events={events}
@@ -502,49 +500,49 @@ export function App() {
                   pluginRailPages={registry.railPages}
                 />
               </div>
-            </div>
 
-            {settingsOpen && (
-              <div className="warren-page-enter absolute inset-0 z-20 flex min-h-0 flex-col bg-canvas">
-                <Suspense fallback={null}>
-                  <SettingsPage
-                    section={settingsSection}
-                    onSectionChange={(next) => setSettingsSection(next as SettingsSection)}
-                    onChanged={() => void pluginActions.refreshAll()}
-                    onClose={openEnvironments}
-                    pluginSections={registry.settingsSections}
-                    pluginErrors={registry.errors}
-                    plugins={plugins}
-                    environments={environments}
+              {settingsOpen && (
+                <div className="warren-page-enter absolute inset-0 z-20 flex min-h-0 flex-col bg-canvas">
+                  <Suspense fallback={null}>
+                    <SettingsPage
+                      section={settingsSection}
+                      onSectionChange={(next) => setSettingsSection(next as SettingsSection)}
+                      onChanged={() => void pluginActions.refreshAll()}
+                      onClose={openEnvironments}
+                      pluginSections={registry.settingsSections}
+                      pluginErrors={registry.errors}
+                      plugins={plugins}
+                      environments={environments}
+                    />
+                  </Suspense>
+                </div>
+              )}
+
+              {!settingsOpen && activePluginPage && (
+                <div className="warren-page-enter absolute inset-0 z-20 h-full overflow-auto bg-canvas">
+                  <PluginSurfaceHost
+                    pluginId={activePluginPage.pluginId}
+                    title={activePluginPage.title}
+                    Component={activePluginPage.component}
+                    props={{
+                      pluginId: activePluginPage.pluginId,
+                      environmentId: selected,
+                      space: activeSpaceId,
+                      url: nav?.url || current?.currentUrl || '',
+                      openPluginPage: (surfaceId) =>
+                        openPluginPage(activePluginPage.pluginId, surfaceId ?? activePluginPage.id),
+                      openInspectorTab: (surfaceId) => {
+                        const targetId =
+                          surfaceId ?? registry.inspectorTabs.find((t) => t.pluginId === activePluginPage.pluginId)?.id;
+                        if (!targetId) return;
+                        openEnvironments();
+                        requestPluginInspector(activePluginPage.pluginId, targetId);
+                      },
+                    }}
                   />
-                </Suspense>
-              </div>
-            )}
-
-            {!settingsOpen && activePluginPage && (
-              <div className="warren-page-enter absolute inset-0 z-20 h-full overflow-auto bg-canvas">
-                <PluginSurfaceHost
-                  pluginId={activePluginPage.pluginId}
-                  title={activePluginPage.title}
-                  Component={activePluginPage.component}
-                  props={{
-                    pluginId: activePluginPage.pluginId,
-                    environmentId: selected,
-                    space: activeSpaceId,
-                    url: nav?.url || current?.currentUrl || '',
-                    openPluginPage: (surfaceId) =>
-                      openPluginPage(activePluginPage.pluginId, surfaceId ?? activePluginPage.id),
-                    openInspectorTab: (surfaceId) => {
-                      const targetId =
-                        surfaceId ?? registry.inspectorTabs.find((t) => t.pluginId === activePluginPage.pluginId)?.id;
-                      if (!targetId) return;
-                      openEnvironments();
-                      requestPluginInspector(activePluginPage.pluginId, targetId);
-                    },
-                  }}
-                />
-              </div>
-            )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </SidebarProvider>

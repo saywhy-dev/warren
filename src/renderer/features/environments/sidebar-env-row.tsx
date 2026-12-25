@@ -219,7 +219,7 @@ export function SidebarEnvRow({
             </div>
           </ListRowBody>
         </ListRowMain>
-        <ListRowActions alwaysVisible>
+        <ListRowActions alwaysVisible={env.status === 'starting'}>
           {env.status === 'starting' ? (
             <ListRowActionButton size="icon-sm" disabled title="启动中…" aria-label="启动中">
               <Spinner className="size-3.5" />
@@ -230,7 +230,6 @@ export function SidebarEnvRow({
               tone="destructive"
               title="停止环境"
               aria-label="停止"
-              className="opacity-75 group-hover/env-row:opacity-100"
               onClick={() => onStop(env.id)}
             >
               <Icon name="Stop" className="size-3.5" />
@@ -241,9 +240,6 @@ export function SidebarEnvRow({
               tone="success"
               title={env.status === 'dormant' ? '唤醒环境（保留登录态）' : '启动环境'}
               aria-label={env.status === 'dormant' ? '唤醒' : '启动'}
-              className={cn(
-                selected ? 'opacity-75 group-hover/env-row:opacity-100' : 'opacity-45 group-hover/env-row:opacity-100',
-              )}
               onClick={() => onStart(env.id)}
             >
               <Icon name="Play" className="size-3.5" />

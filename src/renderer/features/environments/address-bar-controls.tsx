@@ -164,7 +164,7 @@ export function AddressBarRightControls({
               }}
               onContextMenu={(event) => onOpenQuickSlotContextMenu(event, pop.pluginId)}
               className={cn(
-                'inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] border border-border-strong bg-control px-2 text-xs text-foreground outline-none transition-none hover:bg-control-hover focus-visible:border-focus focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] active:scale-[0.97]',
+                'inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] border border-border bg-control/80 px-2 text-xs text-foreground outline-none transition-none hover:border-border-strong hover:bg-control-hover focus-visible:border-focus focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] active:scale-[0.97]',
                 isActive && 'border-accent-strong bg-accent-soft text-foreground',
               )}
             >

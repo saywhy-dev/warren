@@ -66,21 +66,21 @@ export const DEFAULT_SKIN_ID = 'neutral' as const;
 
 /**
  * 内置预设皮肤库（纯数据，可抽离/替换，不携带任何非颜色 Token）。
- * 默认 `neutral` 严格遵循零色偏中性碳黑 / 柔白阶梯。
+ * 默认 `neutral` 采用深缎面碳黑 / 暖宣纸浅色阶梯，外框与左环境轨一体低噪，主画布卡片柔和抬升。
  */
 export const BUILTIN_SKINS: readonly SkinDefinition[] = [
   {
     id: 'neutral',
     name: '纯中性',
-    description: '零色偏碳黑与柔白阶梯，克制低噪的工作台默认配色',
+    description: '深缎面暗色与宣纸浅色阶梯，克制低噪的工作台默认配色',
     dark: {
-      frame: '#0d0d0d',
-      canvas: '#1a1a1a',
-      sidebar: '#1a1a1a',
-      surface: '#212121',
-      text: '#ffffff',
-      textMuted: '#979797',
-      border: '#38383a',
+      frame: '#111113',
+      canvas: '#19191b',
+      sidebar: '#111113',
+      surface: '#222225',
+      text: '#f3f3f5',
+      textMuted: '#96969c',
+      border: '#36363a',
       accent: '#007cf7',
       accentForeground: '#ffffff',
       success: '#31cf76',
@@ -88,13 +88,13 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       danger: '#fd2f3b',
     },
     light: {
-      frame: '#e8e8eb',
-      canvas: '#f5f5f6',
-      sidebar: '#f5f5f6',
+      frame: '#eae9e5',
+      canvas: '#faf9f6',
+      sidebar: '#eae9e5',
       surface: '#ffffff',
-      text: '#141414',
-      textMuted: '#6b6b70',
-      border: '#c7c7cc',
+      text: '#1c1b19',
+      textMuted: '#68655e',
+      border: '#ccc8bf',
       accent: '#007cf7',
       accentForeground: '#ffffff',
       success: '#1fa85a',

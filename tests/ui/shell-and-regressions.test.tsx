@@ -116,26 +116,20 @@ describe('图一：Tooltip 浅色/深色对比度与 reduced-transparency 契约
   });
 });
 
-describe('图二：顶栏多标签 + Agent 控制胶囊横向防溢出与红绿灯避让', () => {
-  it('多标签与 Agent 控制胶囊同时出现时顶栏具备完整防溢出约束且保留红绿灯留位', () => {
+describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨壳层', () => {
+  it('多标签与 Agent 控制胶囊同时出现时顶栏具备防溢出约束，移除旧红绿灯 84px 留白与冗余入口', () => {
     const env = makeEnv({ activeSpaceId: 'agent' });
     const tabs = makeTabs(6);
-    render(
+    const { rerender } = render(
       <TooltipProvider>
         <AppTitlebar
-          route="environments"
           environment={env}
-          groups={[]}
           activeSpaceId="agent"
           tabs={tabs}
           activeTabId="tab-1"
           running
           locked
           canNavigate={false}
-          sidebarOpen
-          railPages={[]}
-          pluginActions={[]}
-          onToggleSidebar={vi.fn()}
           onSpaceSelect={vi.fn()}
           onTabSelect={vi.fn()}
           onTabClose={vi.fn()}
@@ -146,24 +140,16 @@ describe('图二：顶栏多标签 + Agent 控制胶囊横向防溢出与红绿�
           onTabCloseRight={vi.fn()}
           onTabReorder={vi.fn()}
           onTabToggleMute={vi.fn()}
-          onStart={vi.fn()}
-          onStop={vi.fn()}
-          onRemove={vi.fn()}
-          onMoveToGroup={vi.fn()}
-          onRunPluginAction={vi.fn()}
           onTakeover={vi.fn()}
           onRelease={vi.fn()}
-          onOpenCommandBar={vi.fn()}
-          onOpenSettings={vi.fn()}
-          onOpenPluginPage={vi.fn()}
-          onBackToEnvironments={vi.fn()}
         />
       </TooltipProvider>,
     );
 
     const header = document.querySelector<HTMLElement>('[data-slot="app-header"]');
     expect(header).not.toBeNull();
-    expect(header?.className).toContain('pl-[84px]');
+    expect(header?.className).not.toContain('pl-[84px]');
+    expect(header?.className).toContain('pl-2');
     expect(header?.className).toContain('w-full');
     expect(header?.className).toContain('min-w-0');
     expect(header?.className).toContain('overflow-hidden');
@@ -175,31 +161,70 @@ describe('图二：顶栏多标签 + Agent 控制胶囊横向防溢出与红绿�
     expect(strip?.parentElement?.className).toContain('overflow-hidden');
     expect(strip?.parentElement?.className).toContain('min-w-0');
 
-    expect(document.querySelector('[data-slot="sidebar-toggle"]')).not.toBeNull();
-    expect(document.querySelector('[data-slot="env-capsule"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="sidebar-toggle"]')).toBeNull();
+    expect(document.querySelector('[data-slot="env-capsule"]')).toBeNull();
+    expect(document.querySelector('[data-slot="global-plugins-trigger"]')).toBeNull();
+    expect(document.querySelector('[data-slot="settings-trigger"]')).toBeNull();
+    expect(document.querySelector('[data-slot="command-bar-trigger"]')).toBeNull();
     expect(document.querySelector('[data-slot="control-pill"]')).not.toBeNull();
     expect(document.querySelectorAll('[data-slot="surface-tab"]').length).toBe(6);
+
+    rerender(
+      <TooltipProvider>
+        <AppTitlebar
+          environment={env}
+          activeSpaceId="agent"
+          tabs={tabs}
+          activeTabId="tab-1"
+          running
+          locked
+          canNavigate={false}
+          sidebarCompact
+          onSpaceSelect={vi.fn()}
+          onTabSelect={vi.fn()}
+          onTabClose={vi.fn()}
+          onTabCreate={vi.fn()}
+          onTabReload={vi.fn()}
+          onTabHardReload={vi.fn()}
+          onTabCloseOthers={vi.fn()}
+          onTabCloseRight={vi.fn()}
+          onTabReorder={vi.fn()}
+          onTabToggleMute={vi.fn()}
+          onTakeover={vi.fn()}
+          onRelease={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    expect(document.querySelector<HTMLElement>('[data-slot="app-header"]')?.className).toContain('pl-[18px]');
   });
 
-  it('App.tsx 外层壳使用 bg-frame + overflow-clip + 单一 14px 圆角工作区卡片', () => {
+  it('App.tsx 外层壳将常驻左环境轨置于 workbench-card 之外，右侧仅用 14px 圆角卡片承载舞台与全屏页', () => {
     const appSrc = readFileSync(path.join(ROOT, 'src/renderer/app/App.tsx'), 'utf8');
     expect(appSrc).toContain('data-slot="app-frame"');
     expect(appSrc).toContain('overflow-clip bg-frame');
+    expect(appSrc).toContain('data-slot="sidebar-pane"');
+    expect(appSrc).toContain('data-slot="stage-column"');
     expect(appSrc).toContain('data-slot="workbench-card"');
     expect(appSrc).toContain('rounded-[var(--shell-card-radius)] border border-border bg-canvas');
+    expect(appSrc.indexOf('data-slot="sidebar-pane"')).toBeLessThan(appSrc.indexOf('data-slot="workbench-card"'));
+    expect(appSrc).not.toContain('sidebarClosed');
   });
 });
 
 describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）与隐形分割条', () => {
-  it('地址栏、侧栏头部输入框与分隔条符合扁平发丝边框契约', () => {
+  it('地址栏、侧栏头部搜索+⌘K/窗口区、底部 Dock 与分隔条符合扁平缎面契约', () => {
+    const onOpenCommandBar = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onToggleCompact = vi.fn();
     render(
       <TooltipProvider>
         <SidebarProvider>
           <EnvironmentSidebar
-            environments={[makeEnv()]}
+            environments={[makeEnv({ proxy: 'http://jp.proxy:8899' })]}
             groups={[]}
             selected="cap"
             compact={false}
+            activeRoute="settings"
             pluginActions={[]}
             onSelect={vi.fn()}
             onStart={vi.fn()}
@@ -207,6 +232,9 @@ describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）�
             onRemove={vi.fn()}
             onTakeover={vi.fn()}
             onRelease={vi.fn()}
+            onOpenCommandBar={onOpenCommandBar}
+            onOpenSettings={onOpenSettings}
+            onToggleCompact={onToggleCompact}
             onRenameGroup={vi.fn()}
             onRemoveGroup={vi.fn()}
             onToggleGroup={vi.fn()}
@@ -216,6 +244,7 @@ describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）�
         </SidebarProvider>
         <EnvironmentAddressBar
           envId="cap"
+          proxy="http://jp.proxy:8899"
           spaceId="person"
           url="http://127.0.0.1:8899/cap/form.html"
           loading={false}
@@ -251,6 +280,16 @@ describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）�
     const addressBar = document.querySelector<HTMLElement>('[data-slot="address-bar"]');
     expect(addressBar?.className).toContain('bg-canvas');
     expect(addressBar?.className).not.toContain('border-b');
+    expect(document.querySelector('[data-slot="address-egress-label"]')?.textContent).toBe('jp.proxy:8899');
+
+    const input = screen.getByRole('combobox', { name: '地址栏' });
+    fireEvent.focus(input);
+    expect(document.querySelector('[data-slot="address-egress-label"]')).toBeNull();
+    fireEvent.blur(input);
+    expect(document.querySelector('[data-slot="address-egress-label"]')?.textContent).toBe('jp.proxy:8899');
+
+    expect(document.querySelector('[data-slot="sidebar-window-bar"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="env-rail-corner-glow"]')).not.toBeNull();
 
     const sidebarHeader = document.querySelector<HTMLElement>('[data-slot="sidebar-header"]');
     expect(sidebarHeader?.className).toContain('h-[var(--shell-address-row-height)]');
@@ -260,6 +299,19 @@ describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）�
     expect(sidebarInput?.className).toContain('bg-control');
     expect(sidebarInput?.className).toContain('h-[var(--control-size-md)]');
     expect(sidebarInput?.className).toContain('rounded-full');
+
+    fireEvent.click(document.querySelector('[data-slot="command-bar-trigger"]')!);
+    expect(onOpenCommandBar).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(document.querySelector('[data-slot="sidebar-toggle"]')!);
+    expect(onToggleCompact).toHaveBeenCalledTimes(1);
+
+    const settingsBtn = document.querySelector<HTMLElement>(
+      '[data-slot="sidebar-dock"] [data-slot="settings-trigger"]',
+    )!;
+    expect(settingsBtn.getAttribute('aria-current')).toBe('page');
+    fireEvent.click(settingsBtn);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
     const createBtn = document.querySelector<HTMLElement>('[data-slot="sidebar-create-env"]');
     expect(createBtn?.className).toContain('size-[var(--control-size-md)]');
@@ -436,14 +488,33 @@ describe('图五：侧栏环境行比例与 ListRowBody 紧凑排版', () => {
 
     const row = document.querySelector<HTMLElement>('[data-slot="list-row"]');
     const chip = document.querySelector<HTMLElement>('[data-slot="env-identity-chip"]');
+    const actions = document.querySelector<HTMLElement>('[data-slot="list-row-actions"]');
     expect(chip?.className).toContain('size-7');
     expect(row?.style.getPropertyValue('--list-row-body-gap')).toBe('1px');
     expect(row?.style.getPropertyValue('--list-row-gap')).toBe('0.625rem');
+    // 运行中/停机行操作按钮默认收起，仅 hover / focus-within 时显露
+    expect(actions?.hasAttribute('data-always-visible')).toBe(false);
 
     fireEvent.click(document.querySelector('[data-slot="list-row-main"]')!);
     expect(onSelect).toHaveBeenCalledWith('cap');
     fireEvent.click(screen.getByRole('button', { name: '停止' }));
     expect(onStop).toHaveBeenCalledWith('cap');
+
+    // 启动中状态需保持加载指示可见
+    rerender(
+      <ul>
+        <SidebarEnvRow
+          env={makeEnv({ status: 'starting' })}
+          selected
+          compact={false}
+          onSelect={onSelect}
+          onStart={vi.fn()}
+          onStop={onStop}
+          onContextMenu={vi.fn()}
+        />
+      </ul>,
+    );
+    expect(document.querySelector('[data-slot="list-row-actions"]')?.hasAttribute('data-always-visible')).toBe(true);
 
     rerender(
       <ul>

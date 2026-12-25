@@ -649,3 +649,16 @@ html[data-theme-sweep='active']::view-transition-old(root) {
     transparent 68%
   );
 }
+
+/* 左环境轨顶角极克制微光晕（按当前选中环境身份色相派生） */
+.env-rail-corner-glow {
+  background-image: var(--env-rail-glow);
+  background-repeat: no-repeat;
+  transition: opacity var(--duration-normal) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .env-rail-corner-glow {
+    transition: none;
+  }
+}
