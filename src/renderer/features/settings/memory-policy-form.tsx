@@ -140,6 +140,265 @@ interface Props {
   onSave: (patch: Partial<AppSettings>, notice?: string) => Promise<void | boolean | { ok: boolean; error?: unknown }>;
 }
 
+function EnvOverrideBadges({ override }: { override?: SettingsEnvOverride }) {
+  if (!override) return null;
+  if (!override.isInvalid) {
+    return (
+      <Badge variant="warning" className="font-mono text-[10px]">
+        由 {override.envVar} 接管（只读）
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="warning" className="text-[10px]">
+      环境变量非法（已忽略）
+    </Badge>
+  );
+}
+
+function InvalidEnvOverrideOutput({
+  settingKey,
+  override,
+}: {
+  settingKey: 'maxRunning' | 'idleHibernateMinutes';
+  override?: SettingsEnvOverride;
+}) {
+  if (!override?.isInvalid) return null;
+  return (
+    <output
+      data-slot={`env-override-invalid-${settingKey}`}
+      className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
+    >
+      <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
+      <span>
+        非法环境变量 {override.envVar}={override.rawValue || '""'} 已被忽略
+        {override.invalidReason ? `（${override.invalidReason}）` : ''}；当前仍按用户设置值生效。
+      </span>
+    </output>
+  );
+}
+
+function resolveIdleSelectValue(settings: AppSettings, locked: boolean, override?: SettingsEnvOverride): string {
+  if (!locked || !override) return String(settings.idleHibernateMinutes ?? 10);
+  if (override.effectiveMs !== undefined && override.effectiveMs > 0 && override.effectiveMs % 60_000 !== 0) {
+    return `ms:${override.effectiveMs}`;
+  }
+  return String(override.effectiveValue);
+}
+
+function MemoryAdvancedControls({
+  settings,
+  maxRunningOverride,
+  idleHibernateOverride,
+  maxRunningLocked,
+  idleHibernateLocked,
+  onSaveSafe,
+}: {
+  settings: AppSettings;
+  maxRunningOverride?: SettingsEnvOverride;
+  idleHibernateOverride?: SettingsEnvOverride;
+  maxRunningLocked: boolean;
+  idleHibernateLocked: boolean;
+  onSaveSafe: (patch: Partial<AppSettings>, notice?: string) => Promise<{ ok: boolean; error?: unknown }>;
+}) {
+  return (
+    <div className="mt-3 flex flex-col gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div
+          data-setting-id={SOFT_LIMIT_META.id}
+          tabIndex={-1}
+          className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+        >
+          <span className="text-xs font-medium">{SOFT_LIMIT_META.title}</span>
+          <Select
+            value={String(settings.memorySoftLimitMb ?? 6144)}
+            onValueChange={(value) => void onSaveSafe({ memorySoftLimitMb: Number(value) })}
+          >
+            <SelectTrigger data-slot="memory-soft-limit">
+              <SelectValue>{(value) => formatLimitMb(Number(value))}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {SOFT_LIMIT_OPTIONS.map((opt) => (
+                <SelectItem key={opt} value={opt}>
+                  {formatLimitMb(Number(opt))}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="text-[11px] text-muted-foreground">{SOFT_LIMIT_META.description}</span>
+        </div>
+
+        <div
+          data-setting-id={MAX_RUNNING_META.id}
+          tabIndex={-1}
+          className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium">{MAX_RUNNING_META.title}</span>
+            <EnvOverrideBadges override={maxRunningOverride} />
+          </div>
+          <Select
+            disabled={maxRunningLocked}
+            value={String(
+              maxRunningLocked && maxRunningOverride ? maxRunningOverride.effectiveValue : (settings.maxRunning ?? 8),
+            )}
+            onValueChange={(value) => void onSaveSafe({ maxRunning: Number(value) })}
+          >
+            <SelectTrigger data-slot="memory-max-running">
+              <SelectValue>
+                {(value) => (String(value) === '0' ? '不限制' : `最多 ${String(value)} 个环境`)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {MAX_RUNNING_OPTIONS.map((opt) => (
+                <SelectItem key={opt} value={opt}>
+                  {opt === '0' ? '不限制' : `${opt} 个环境`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {maxRunningLocked && maxRunningOverride ? (
+            <span data-slot="env-override-lock-maxRunning" className="text-[11px] text-muted-foreground">
+              已由启动环境变量 {maxRunningOverride.envVar}={maxRunningOverride.rawValue} 锁定；已保存的用户值{' '}
+              {formatSettingValue('maxRunning', settings.maxRunning)} 将在移除该环境变量重启后生效。
+            </span>
+          ) : (
+            <span className="text-[11px] text-muted-foreground">{MAX_RUNNING_META.description}</span>
+          )}
+          <InvalidEnvOverrideOutput settingKey="maxRunning" override={maxRunningOverride} />
+        </div>
+
+        <div
+          data-setting-id={IDLE_HIBERNATE_META.id}
+          tabIndex={-1}
+          className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium">{IDLE_HIBERNATE_META.title}</span>
+            <EnvOverrideBadges override={idleHibernateOverride} />
+          </div>
+          <Select
+            disabled={idleHibernateLocked}
+            value={resolveIdleSelectValue(settings, idleHibernateLocked, idleHibernateOverride)}
+            onValueChange={(value) => void onSaveSafe({ idleHibernateMinutes: Number(value) })}
+          >
+            <SelectTrigger data-slot="memory-idle-hibernate">
+              <SelectValue>
+                {(value) => {
+                  if (idleHibernateLocked && idleHibernateOverride) {
+                    return formatEnvOverrideEffective(idleHibernateOverride);
+                  }
+                  return String(value) === '0' ? '关闭自动休眠' : `${String(value)} 分钟`;
+                }}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {IDLE_MINUTES_OPTIONS.map((opt) => (
+                <SelectItem key={opt} value={opt}>
+                  {opt === '0' ? '关闭自动休眠' : `${opt} 分钟`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {idleHibernateLocked && idleHibernateOverride ? (
+            <span data-slot="env-override-lock-idleHibernateMinutes" className="text-[11px] text-muted-foreground">
+              已由启动环境变量 {idleHibernateOverride.envVar}={idleHibernateOverride.rawValue} 锁定（当前生效：
+              {formatEnvOverrideEffective(idleHibernateOverride)}）；已保存的用户值{' '}
+              {formatSettingValue('idleHibernateMinutes', settings.idleHibernateMinutes)} 将在移除该环境变量重启后生效。
+            </span>
+          ) : (
+            <span className="text-[11px] text-muted-foreground">休眠会释放浏览器内存，{HONEST_HIBERNATE_SUMMARY}</span>
+          )}
+          <InvalidEnvOverrideOutput settingKey="idleHibernateMinutes" override={idleHibernateOverride} />
+        </div>
+
+        <div
+          data-setting-id={TAB_SLEEP_META.id}
+          tabIndex={-1}
+          className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
+        >
+          <span className="text-xs font-medium">{TAB_SLEEP_META.title}</span>
+          <Select
+            value={String(settings.tabSleepMinutes ?? 20)}
+            onValueChange={(value) => void onSaveSafe({ tabSleepMinutes: Number(value) })}
+          >
+            <SelectTrigger>
+              <SelectValue>{(value) => (String(value) === '0' ? '关闭标签休眠' : `${String(value)} 分钟`)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {TAB_SLEEP_OPTIONS.map((opt) => (
+                <SelectItem key={opt} value={opt}>
+                  {opt === '0' ? '关闭标签休眠' : `${opt} 分钟`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="text-[11px] text-muted-foreground">{TAB_SLEEP_META.description}</span>
+        </div>
+
+        <div
+          data-setting-id={LRU_EVICT_META.id}
+          tabIndex={-1}
+          className={cn(settingTargetClass, 'flex flex-col gap-1.5 sm:col-span-2')}
+        >
+          <span className="text-xs font-medium">{LRU_EVICT_META.title}</span>
+          <Select
+            value={settings.lruEvictAction ?? 'hibernate'}
+            onValueChange={(value) => void onSaveSafe({ lruEvictAction: value as LruEvictAction })}
+          >
+            <SelectTrigger>
+              <SelectValue>
+                {(value) =>
+                  value === 'stop' ? '直接停止环境' : '优先休眠（推荐：保留登录状态与标签网址，唤醒时页面会重新加载）'
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="hibernate">优先休眠（推荐：保留登录状态与标签网址，唤醒时页面会重新加载）</SelectItem>
+              <SelectItem value="stop">直接停止环境</SelectItem>
+            </SelectContent>
+          </Select>
+          <span className="text-[11px] text-muted-foreground">{LRU_EVICT_META.description}</span>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3 border-t border-border pt-3">
+        <div
+          data-setting-id={LAZY_RESTORE_META.id}
+          tabIndex={-1}
+          className={cn(settingTargetClass, 'flex items-center justify-between gap-4')}
+        >
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs font-medium">{LAZY_RESTORE_META.title}</span>
+            <span className="text-[11px] text-muted-foreground">{LAZY_RESTORE_META.description}</span>
+          </div>
+          <Switch
+            aria-label={LAZY_RESTORE_META.title}
+            checked={settings.lazyRestoreTabs ?? true}
+            onCheckedChange={(checked) => void onSaveSafe({ lazyRestoreTabs: checked })}
+          />
+        </div>
+
+        <div
+          data-setting-id={THROTTLE_BG_META.id}
+          tabIndex={-1}
+          className={cn(settingTargetClass, 'flex items-center justify-between gap-4')}
+        >
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs font-medium">{THROTTLE_BG_META.title}</span>
+            <span className="text-[11px] text-muted-foreground">{THROTTLE_BG_META.description}</span>
+          </div>
+          <Switch
+            aria-label={THROTTLE_BG_META.title}
+            checked={settings.throttleBackgroundTabs ?? true}
+            onCheckedChange={(checked) => void onSaveSafe({ throttleBackgroundTabs: checked })}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 内存策略预设与可折叠高级阈值：默认展示三档推荐预设，高级参数一键展开微调。 */
 export function MemoryPolicyForm({ settings, envOverrides = [], expandAdvancedNonce = null, onSave }: Props) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -151,11 +410,8 @@ export function MemoryPolicyForm({ settings, envOverrides = [], expandAdvancedNo
 
   const maxRunningOverride = envOverrides.find((ov) => ov.setting === 'maxRunning');
   const maxRunningLocked = Boolean(maxRunningOverride && !maxRunningOverride.isInvalid);
-  const maxRunningInvalid = Boolean(maxRunningOverride?.isInvalid);
-
   const idleHibernateOverride = envOverrides.find((ov) => ov.setting === 'idleHibernateMinutes');
   const idleHibernateLocked = Boolean(idleHibernateOverride && !idleHibernateOverride.isInvalid);
-  const idleHibernateInvalid = Boolean(idleHibernateOverride?.isInvalid);
 
   const activePreset = POLICY_PRESETS.find((preset) => matchesPreset(settings, preset));
   const isDefaultBalanced = matchesPreset(settings, BALANCED_PRESET);
@@ -176,9 +432,7 @@ export function MemoryPolicyForm({ settings, envOverrides = [], expandAdvancedNo
       }
       return { ok: true };
     } catch (error) {
-      toast.error('保存内存策略失败', {
-        description: formatUiError(error),
-      });
+      toast.error('保存内存策略失败', { description: formatUiError(error) });
       return { ok: false, error };
     }
   };
@@ -194,7 +448,7 @@ export function MemoryPolicyForm({ settings, envOverrides = [], expandAdvancedNo
             variant="ghost"
             data-slot="memory-reset-default"
             disabled={isDefaultBalanced}
-            onClick={() => saveSafe(BALANCED_PRESET.patch, '已恢复默认「均衡」内存策略')}
+            onClick={() => void saveSafe(BALANCED_PRESET.patch, '已恢复默认「均衡」内存策略')}
           >
             恢复默认策略
           </Button>
@@ -257,267 +511,14 @@ export function MemoryPolicyForm({ settings, envOverrides = [], expandAdvancedNo
               </button>
 
               {advancedOpen && (
-                <div className="mt-3 flex flex-col gap-4">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div
-                      data-setting-id={SOFT_LIMIT_META.id}
-                      tabIndex={-1}
-                      className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
-                    >
-                      <span className="text-xs font-medium">{SOFT_LIMIT_META.title}</span>
-                      <Select
-                        value={String(settings.memorySoftLimitMb ?? 6144)}
-                        onValueChange={(value) => saveSafe({ memorySoftLimitMb: Number(value) })}
-                      >
-                        <SelectTrigger data-slot="memory-soft-limit">
-                          <SelectValue>{(value) => formatLimitMb(Number(value))}</SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {SOFT_LIMIT_OPTIONS.map((opt) => (
-                            <SelectItem key={opt} value={opt}>
-                              {formatLimitMb(Number(opt))}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <span className="text-[11px] text-muted-foreground">{SOFT_LIMIT_META.description}</span>
-                    </div>
-
-                    <div
-                      data-setting-id={MAX_RUNNING_META.id}
-                      tabIndex={-1}
-                      className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-medium">{MAX_RUNNING_META.title}</span>
-                        {maxRunningLocked && maxRunningOverride && (
-                          <Badge variant="warning" className="font-mono text-[10px]">
-                            由 {maxRunningOverride.envVar} 接管（只读）
-                          </Badge>
-                        )}
-                        {maxRunningInvalid && (
-                          <Badge variant="warning" className="text-[10px]">
-                            环境变量非法（已忽略）
-                          </Badge>
-                        )}
-                      </div>
-                      <Select
-                        disabled={maxRunningLocked}
-                        value={String(
-                          maxRunningLocked && maxRunningOverride
-                            ? maxRunningOverride.effectiveValue
-                            : (settings.maxRunning ?? 8),
-                        )}
-                        onValueChange={(value) => saveSafe({ maxRunning: Number(value) })}
-                      >
-                        <SelectTrigger data-slot="memory-max-running">
-                          <SelectValue>
-                            {(value) => (String(value) === '0' ? '不限制' : `最多 ${String(value)} 个环境`)}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {MAX_RUNNING_OPTIONS.map((opt) => (
-                            <SelectItem key={opt} value={opt}>
-                              {opt === '0' ? '不限制' : `${opt} 个环境`}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {maxRunningLocked && maxRunningOverride ? (
-                        <span data-slot="env-override-lock-maxRunning" className="text-[11px] text-muted-foreground">
-                          已由启动环境变量 {maxRunningOverride.envVar}={maxRunningOverride.rawValue}{' '}
-                          锁定；已保存的用户值 {formatSettingValue('maxRunning', settings.maxRunning)}{' '}
-                          将在移除该环境变量重启后生效。
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-muted-foreground">{MAX_RUNNING_META.description}</span>
-                      )}
-                      {maxRunningInvalid && maxRunningOverride && (
-                        <output
-                          data-slot="env-override-invalid-maxRunning"
-                          className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
-                        >
-                          <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
-                          <span>
-                            非法环境变量 {maxRunningOverride.envVar}={maxRunningOverride.rawValue || '""'} 已被忽略
-                            {maxRunningOverride.invalidReason ? `（${maxRunningOverride.invalidReason}）` : ''}
-                            ；当前仍按用户设置值生效。
-                          </span>
-                        </output>
-                      )}
-                    </div>
-
-                    <div
-                      data-setting-id={IDLE_HIBERNATE_META.id}
-                      tabIndex={-1}
-                      className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-medium">{IDLE_HIBERNATE_META.title}</span>
-                        {idleHibernateLocked && idleHibernateOverride && (
-                          <Badge variant="warning" className="font-mono text-[10px]">
-                            由 {idleHibernateOverride.envVar} 接管（只读）
-                          </Badge>
-                        )}
-                        {idleHibernateInvalid && (
-                          <Badge variant="warning" className="text-[10px]">
-                            环境变量非法（已忽略）
-                          </Badge>
-                        )}
-                      </div>
-                      <Select
-                        disabled={idleHibernateLocked}
-                        value={
-                          idleHibernateLocked && idleHibernateOverride
-                            ? idleHibernateOverride.effectiveMs !== undefined &&
-                              idleHibernateOverride.effectiveMs > 0 &&
-                              idleHibernateOverride.effectiveMs % 60_000 !== 0
-                              ? `ms:${idleHibernateOverride.effectiveMs}`
-                              : String(idleHibernateOverride.effectiveValue)
-                            : String(settings.idleHibernateMinutes ?? 10)
-                        }
-                        onValueChange={(value) => saveSafe({ idleHibernateMinutes: Number(value) })}
-                      >
-                        <SelectTrigger data-slot="memory-idle-hibernate">
-                          <SelectValue>
-                            {(value) => {
-                              if (idleHibernateLocked && idleHibernateOverride) {
-                                return formatEnvOverrideEffective(idleHibernateOverride);
-                              }
-                              return String(value) === '0' ? '关闭自动休眠' : `${String(value)} 分钟`;
-                            }}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {IDLE_MINUTES_OPTIONS.map((opt) => (
-                            <SelectItem key={opt} value={opt}>
-                              {opt === '0' ? '关闭自动休眠' : `${opt} 分钟`}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {idleHibernateLocked && idleHibernateOverride ? (
-                        <span
-                          data-slot="env-override-lock-idleHibernateMinutes"
-                          className="text-[11px] text-muted-foreground"
-                        >
-                          已由启动环境变量 {idleHibernateOverride.envVar}={idleHibernateOverride.rawValue}{' '}
-                          锁定（当前生效：
-                          {formatEnvOverrideEffective(idleHibernateOverride)}）；已保存的用户值{' '}
-                          {formatSettingValue('idleHibernateMinutes', settings.idleHibernateMinutes)}{' '}
-                          将在移除该环境变量重启后生效。
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-muted-foreground">
-                          休眠会释放浏览器内存，{HONEST_HIBERNATE_SUMMARY}
-                        </span>
-                      )}
-                      {idleHibernateInvalid && idleHibernateOverride && (
-                        <output
-                          data-slot="env-override-invalid-idleHibernateMinutes"
-                          className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-warning/40 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text"
-                        >
-                          <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
-                          <span>
-                            非法环境变量 {idleHibernateOverride.envVar}={idleHibernateOverride.rawValue || '""'}{' '}
-                            已被忽略
-                            {idleHibernateOverride.invalidReason ? `（${idleHibernateOverride.invalidReason}）` : ''}
-                            ；当前仍按用户设置值生效。
-                          </span>
-                        </output>
-                      )}
-                    </div>
-
-                    <div
-                      data-setting-id={TAB_SLEEP_META.id}
-                      tabIndex={-1}
-                      className={cn(settingTargetClass, 'flex flex-col gap-1.5')}
-                    >
-                      <span className="text-xs font-medium">{TAB_SLEEP_META.title}</span>
-                      <Select
-                        value={String(settings.tabSleepMinutes ?? 20)}
-                        onValueChange={(value) => saveSafe({ tabSleepMinutes: Number(value) })}
-                      >
-                        <SelectTrigger>
-                          <SelectValue>
-                            {(value) => (String(value) === '0' ? '关闭标签休眠' : `${String(value)} 分钟`)}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {TAB_SLEEP_OPTIONS.map((opt) => (
-                            <SelectItem key={opt} value={opt}>
-                              {opt === '0' ? '关闭标签休眠' : `${opt} 分钟`}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <span className="text-[11px] text-muted-foreground">{TAB_SLEEP_META.description}</span>
-                    </div>
-
-                    <div
-                      data-setting-id={LRU_EVICT_META.id}
-                      tabIndex={-1}
-                      className={cn(settingTargetClass, 'flex flex-col gap-1.5 sm:col-span-2')}
-                    >
-                      <span className="text-xs font-medium">{LRU_EVICT_META.title}</span>
-                      <Select
-                        value={settings.lruEvictAction ?? 'hibernate'}
-                        onValueChange={(value) => saveSafe({ lruEvictAction: value as LruEvictAction })}
-                      >
-                        <SelectTrigger>
-                          <SelectValue>
-                            {(value) =>
-                              value === 'stop'
-                                ? '直接停止环境'
-                                : '优先休眠（推荐：保留登录状态与标签网址，唤醒时页面会重新加载）'
-                            }
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="hibernate">
-                            优先休眠（推荐：保留登录状态与标签网址，唤醒时页面会重新加载）
-                          </SelectItem>
-                          <SelectItem value="stop">直接停止环境</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <span className="text-[11px] text-muted-foreground">{LRU_EVICT_META.description}</span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-3 border-t border-border pt-3">
-                    <div
-                      data-setting-id={LAZY_RESTORE_META.id}
-                      tabIndex={-1}
-                      className={cn(settingTargetClass, 'flex items-center justify-between gap-4')}
-                    >
-                      <div className="flex flex-col gap-0.5">
-                        <span className="text-xs font-medium">{LAZY_RESTORE_META.title}</span>
-                        <span className="text-[11px] text-muted-foreground">{LAZY_RESTORE_META.description}</span>
-                      </div>
-                      <Switch
-                        aria-label={LAZY_RESTORE_META.title}
-                        checked={settings.lazyRestoreTabs ?? true}
-                        onCheckedChange={(checked) => saveSafe({ lazyRestoreTabs: checked })}
-                      />
-                    </div>
-
-                    <div
-                      data-setting-id={THROTTLE_BG_META.id}
-                      tabIndex={-1}
-                      className={cn(settingTargetClass, 'flex items-center justify-between gap-4')}
-                    >
-                      <div className="flex flex-col gap-0.5">
-                        <span className="text-xs font-medium">{THROTTLE_BG_META.title}</span>
-                        <span className="text-[11px] text-muted-foreground">{THROTTLE_BG_META.description}</span>
-                      </div>
-                      <Switch
-                        aria-label={THROTTLE_BG_META.title}
-                        checked={settings.throttleBackgroundTabs ?? true}
-                        onCheckedChange={(checked) => saveSafe({ throttleBackgroundTabs: checked })}
-                      />
-                    </div>
-                  </div>
-                </div>
+                <MemoryAdvancedControls
+                  settings={settings}
+                  maxRunningOverride={maxRunningOverride}
+                  idleHibernateOverride={idleHibernateOverride}
+                  maxRunningLocked={maxRunningLocked}
+                  idleHibernateLocked={idleHibernateLocked}
+                  onSaveSafe={saveSafe}
+                />
               )}
             </div>
           </div>

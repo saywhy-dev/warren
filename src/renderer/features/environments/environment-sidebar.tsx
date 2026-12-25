@@ -1,4 +1,3 @@
-import { toast } from 'sonner';
 import {
   useCallback,
   useEffect,
@@ -14,50 +13,35 @@ import {
 } from 'react';
 import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
-import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { IconButton } from '@/components/ui/button';
-import { Kbd } from '@/components/ui/kbd';
-import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarInput } from '@/components/ui/sidebar';
+import { Sidebar, SidebarContent } from '@/components/ui/sidebar';
 import { Skeleton } from '@/components/ui/skeleton';
-import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { getEnvIdentity } from '@/lib/env-identity';
-import { formatMemoryKb } from '@/lib/format';
-import { formatUiError } from '@/lib/labels';
+import { hostEnvApi } from '@/lib/host-bridge';
 import type { PluginBadgeSnapshot } from '@/lib/plugin-badges';
 import type { PluginEnvAction, PluginRailPage } from '@/lib/plugin-sdk-types';
 import { cn, isImeEvent } from '@/lib/utils';
 import type { SettingsSection, StageRoute } from '@/state/navigation-store';
-import { controlRingFocusClass, listItemInteractiveClass } from '@/theme/surface';
-import { redactProxyUrl, redactUrl } from '@shared/redact';
-import type { Environment, Group, MemorySnapshot, OverlayFormValues } from '@shared/types';
-import { GROUP_NAME_MAX } from '@shared/validation';
+import { controlRingFocusClass } from '@/theme/surface';
+import type { Environment, Group, MemorySnapshot } from '@shared/types';
+import { SidebarDockFooter, SidebarSearchHeader } from './sidebar-dock';
 import { SidebarEnvRow } from './sidebar-env-row';
 import { SidebarGroupHeader } from './sidebar-group-header';
 import { SidebarLoadError } from './sidebar-load-error';
 import { openEnvironmentContextMenu, openGroupContextMenu } from './sidebar-menus';
-import { hostEnvApi } from '@/lib/host-bridge';
+import {
+  buildBucketsSinglePass,
+  buildSidebarLogicalRows,
+  computeVisibleRowIndices,
+  DEFAULT_SIDEBAR_VIEWPORT_HEIGHT,
+  DRAG_ENV_MIME,
+  matchesSidebarQuery,
+  persistUngroupedCollapsed,
+  readUngroupedCollapsed,
+} from './sidebar-model';
 
 const DRAG_CLASS = 'select-none [app-region:drag] [-webkit-app-region:drag]';
 const NO_DRAG_CLASS = '[app-region:no-drag] [-webkit-app-region:no-drag]';
-
-async function createGroup(): Promise<void> {
-  const values = await hostEnvApi.openOverlay<OverlayFormValues>({
-    kind: 'form',
-    title: '新建分组',
-    description: '分组只影响侧栏的组织方式，不影响运行时。',
-    submitLabel: '创建',
-    fields: [
-      { type: 'text', key: 'name', label: '分组名', placeholder: '生产', required: true, maxLength: GROUP_NAME_MAX },
-    ],
-  });
-  const name = typeof values?.name === 'string' ? values.name.trim() : '';
-  if (!name) return;
-  try {
-    await hostEnvApi.groupCreate(name);
-  } catch (error) {
-    toast.error('新建分组失败', { description: formatUiError(error) });
-  }
-}
 
 export interface EnvironmentSidebarHandle {
   scrollToEnv: (id: string) => void;
@@ -106,205 +90,12 @@ interface Props {
   scrollToEnvId?: string;
 }
 
-const UNGROUPED = '__ungrouped__';
-const UNGROUPED_COLLAPSED_KEY = 'warren.sidebar.ungroupedCollapsed';
-const DEFAULT_SIDEBAR_VIEWPORT_HEIGHT = 640;
-const SIDEBAR_OVERSCAN_ROWS = 6;
-const SIDEBAR_GROUP_HEADER_HEIGHT = 32;
-const SIDEBAR_ENV_ROW_HEIGHT = 48;
-const SIDEBAR_COMPACT_ENV_ROW_HEIGHT = 44;
-const SIDEBAR_EMPTY_GROUP_HEIGHT = 28;
-const DRAG_ENV_MIME = 'text/warren-env-id';
-
-function readUngroupedCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(UNGROUPED_COLLAPSED_KEY) === '1';
-  } catch (error) {
-    console.warn('[sidebar] 读取未分组折叠状态失败:', error instanceof Error ? error.message : String(error));
-    return false;
-  }
-}
-
-interface Bucket {
-  key: string;
-  group?: Group;
-  environments: Environment[];
-  allEnvironments: Environment[];
-  runningCount: number;
-}
-
-type SidebarLogicalRow =
-  | {
-      kind: 'group-header';
-      key: string;
-      bucketKey: string;
-      group?: Group;
-      title: string;
-      count: number;
-      runningCount: number;
-      collapsed: boolean;
-      allEnvs: Environment[];
-      top: number;
-      height: number;
-    }
-  | {
-      kind: 'env';
-      key: string;
-      envId: string;
-      env: Environment;
-      bucketKey: string;
-      groupId?: string;
-      top: number;
-      height: number;
-    }
-  | {
-      kind: 'empty-group';
-      key: string;
-      bucketKey: string;
-      groupId?: string;
-      top: number;
-      height: number;
-    };
-
-function matchesSidebarQuery(env: Environment, lowerQuery: string, groupName?: string): boolean {
-  if (!lowerQuery) return true;
-  if (env.id.toLowerCase().includes(lowerQuery)) return true;
-  if (env.name.toLowerCase().includes(lowerQuery)) return true;
-  if (groupName && groupName.toLowerCase().includes(lowerQuery)) return true;
-  if (env.title && env.title.toLowerCase().includes(lowerQuery)) return true;
-  if (env.proxy && redactProxyUrl(env.proxy).toLowerCase().includes(lowerQuery)) return true;
-  if (env.currentUrl && redactUrl(env.currentUrl).toLowerCase().includes(lowerQuery)) return true;
-  return false;
-}
-
-/** 单次 O(N) 遍历完成搜索过滤、分组分桶、组内排序与运行计数（彻底消灭 G × N 重复 filter）。 */
-function buildBucketsSinglePass(
-  environments: readonly Environment[],
-  groups: readonly Group[],
-  query: string,
-): { buckets: Bucket[]; runningTotal: number; matchedCount: number } {
-  const lowerQuery = query.trim().toLowerCase();
-  const hasQuery = lowerQuery.length > 0;
-  const groupNameById = new Map<string, string>();
-  const filteredByGroup = new Map<string, Environment[]>();
-  const allByGroup = new Map<string, Environment[]>();
-  const runningByGroup = new Map<string, number>();
-  for (const group of groups) {
-    groupNameById.set(group.id, group.name);
-    filteredByGroup.set(group.id, []);
-    allByGroup.set(group.id, []);
-    runningByGroup.set(group.id, 0);
-  }
-  const filteredOrphans: Environment[] = [];
-  const allOrphans: Environment[] = [];
-  let orphanRunning = 0;
-  let runningTotal = 0;
-  let matchedCount = 0;
-
-  for (const env of environments) {
-    const isRunning = env.status === 'running';
-    if (isRunning) runningTotal += 1;
-
-    const bucketList = env.groupId ? allByGroup.get(env.groupId) : undefined;
-    if (bucketList) {
-      bucketList.push(env);
-    } else {
-      allOrphans.push(env);
-    }
-
-    const groupName = env.groupId ? groupNameById.get(env.groupId) : undefined;
-    if (!matchesSidebarQuery(env, lowerQuery, groupName)) continue;
-    matchedCount += 1;
-
-    const targetGroupId = env.groupId && filteredByGroup.has(env.groupId) ? env.groupId : undefined;
-    if (targetGroupId) {
-      filteredByGroup.get(targetGroupId)!.push(env);
-      if (isRunning) runningByGroup.set(targetGroupId, (runningByGroup.get(targetGroupId) ?? 0) + 1);
-    } else {
-      filteredOrphans.push(env);
-      if (isRunning) orphanRunning += 1;
-    }
-  }
-
-  const buckets: Bucket[] = [];
-  for (const group of groups) {
-    const list = filteredByGroup.get(group.id)!;
-    if (list.length > 1) list.sort((a, b) => a.order - b.order);
-    if (!hasQuery || list.length > 0) {
-      buckets.push({
-        key: group.id,
-        group,
-        environments: list,
-        allEnvironments: allByGroup.get(group.id)!,
-        runningCount: runningByGroup.get(group.id) ?? 0,
-      });
-    }
-  }
-
-  if (filteredOrphans.length > 1) filteredOrphans.sort((a, b) => a.order - b.order);
-  if (filteredOrphans.length > 0) {
-    buckets.push({
-      key: UNGROUPED,
-      environments: filteredOrphans,
-      allEnvironments: allOrphans,
-      runningCount: orphanRunning,
-    });
-  }
-
-  return { buckets, runningTotal, matchedCount };
-}
-
-function findFirstVisibleRowIndex(rows: readonly SidebarLogicalRow[], viewportTop: number): number {
-  let lo = 0;
-  let hi = rows.length - 1;
-  let ans = rows.length;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const row = rows[mid]!;
-    if (row.top + row.height > viewportTop) {
-      ans = mid;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  return ans;
-}
-
-function findLastVisibleRowIndex(rows: readonly SidebarLogicalRow[], viewportBottom: number): number {
-  let lo = 0;
-  let hi = rows.length - 1;
-  let ans = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (rows[mid]!.top < viewportBottom) {
-      ans = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return ans;
-}
-
-function dockItemClass(active: boolean, wrap = false): string {
-  return cn(
-    controlRingFocusClass,
-    'inline-flex h-[var(--control-height-icon)] items-center justify-center gap-1 rounded-[var(--control-radius)] border px-1.5 text-xs transition-none select-none',
-    wrap ? 'min-w-0 flex-1 basis-[calc(50%-2px)]' : 'min-w-0 flex-1 basis-0',
-    active
-      ? 'border-surface-selected-border bg-surface-selected font-medium text-foreground'
-      : 'border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
-  );
-}
-
-function compactDockItemClass(active: boolean): string {
-  return cn(
-    controlRingFocusClass,
-    'relative inline-flex size-8 items-center justify-center rounded-[var(--control-radius)] border transition-none',
-    active
-      ? 'border-surface-selected-border bg-surface-selected text-foreground'
-      : 'border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
+function queryRowFocusable(container: HTMLElement | null, envId: string): HTMLElement | null {
+  const escaped = CSS.escape(envId);
+  return (
+    container?.querySelector<HTMLElement>(
+      `[data-env-id="${escaped}"] [data-slot="list-row-main"], [data-env-id="${escaped}"] [data-slot="sidebar-compact-env"], [data-env-id="${escaped}"] button`,
+    ) ?? null
   );
 }
 
@@ -354,6 +145,7 @@ export function EnvironmentSidebar({
   const [dragEnvId, setDragEnvId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [pendingFocusVersion, setPendingFocusVersion] = useState(0);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
   const sidebarRootRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -364,18 +156,12 @@ export function EnvironmentSidebar({
   const lastScrollToEnvIdRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(UNGROUPED_COLLAPSED_KEY, ungroupedCollapsed ? '1' : '0');
-    } catch (error) {
-      console.warn('[sidebar] 保存未分组折叠状态失败:', error instanceof Error ? error.message : String(error));
-    }
+    persistUngroupedCollapsed(ungroupedCollapsed);
   }, [ungroupedCollapsed]);
 
   useEffect(() => {
     if (!searchFocusToken || compact) return;
-    const frame = window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
+    const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, [searchFocusToken, compact]);
 
@@ -407,7 +193,7 @@ export function EnvironmentSidebar({
     };
   }, []);
 
-  const openMemoryQuickPopover = (event: MouseEvent<HTMLButtonElement>) => {
+  const openMemoryQuickPopover = useCallback((event: MouseEvent<HTMLButtonElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     void hostEnvApi.openPopover({
       id: 'memory-quick',
@@ -422,11 +208,7 @@ export function EnvironmentSidebar({
       focusable: true,
       props: {},
     });
-  };
-
-  const memoryTone: StatusDotTone =
-    memorySnap?.pressure === 'high' ? 'error' : memorySnap?.pressure === 'elevated' ? 'warning' : 'idle';
-  const memoryStatusText = memorySnap ? (memorySnap.pressure === 'normal' ? '内存正常' : '内存偏高') : '内存';
+  }, []);
 
   const hasEnvs = environments.length > 0;
   useEffect(() => {
@@ -460,137 +242,57 @@ export function EnvironmentSidebar({
     matchedCount,
   } = useMemo(() => buildBucketsSinglePass(environments, groups, query), [environments, groups, query]);
 
-  // 扁平化逻辑行数组与精确偏移表：折叠分组直接跳过子项
-  const { logicalRows, envIndexById, visibleEnvIds, totalHeight } = useMemo(() => {
-    const rows: SidebarLogicalRow[] = [];
-    const indexMap = new Map<string, number>();
-    const envIds: string[] = [];
-    let top = 0;
-
-    for (const bucket of visibleBuckets) {
-      const group = bucket.group;
-      const isCollapsedSetting = group ? group.collapsed : ungroupedCollapsed;
-      const forceExpandForSearch = hasQuery && bucket.environments.length > 0;
-      const collapsed = !compact && isCollapsedSetting && !forceExpandForSearch;
-
-      if (!compact) {
-        rows.push({
-          kind: 'group-header',
-          key: `group:${bucket.key}`,
-          bucketKey: bucket.key,
-          group,
-          title: group?.name ?? '未分组',
-          count: bucket.environments.length,
-          runningCount: bucket.runningCount,
-          collapsed,
-          allEnvs: bucket.allEnvironments,
-          top,
-          height: SIDEBAR_GROUP_HEADER_HEIGHT,
-        });
-        top += SIDEBAR_GROUP_HEADER_HEIGHT;
-      }
-
-      if (collapsed) continue;
-
-      const rowHeight = compact ? SIDEBAR_COMPACT_ENV_ROW_HEIGHT : SIDEBAR_ENV_ROW_HEIGHT;
-      for (const env of bucket.environments) {
-        indexMap.set(env.id, rows.length);
-        envIds.push(env.id);
-        rows.push({
-          kind: 'env',
-          key: `env:${env.id}`,
-          envId: env.id,
-          env,
-          bucketKey: bucket.key,
-          groupId: group?.id,
-          top,
-          height: rowHeight,
-        });
-        top += rowHeight;
-      }
-
-      if (!compact && bucket.environments.length === 0) {
-        rows.push({
-          kind: 'empty-group',
-          key: `empty:${bucket.key}`,
-          bucketKey: bucket.key,
-          groupId: group?.id,
-          top,
-          height: SIDEBAR_EMPTY_GROUP_HEIGHT,
-        });
-        top += SIDEBAR_EMPTY_GROUP_HEIGHT;
-      }
-    }
-
-    return { logicalRows: rows, envIndexById: indexMap, visibleEnvIds: envIds, totalHeight: top };
-  }, [visibleBuckets, ungroupedCollapsed, hasQuery, compact]);
+  const { logicalRows, envIndexById, visibleEnvIds, totalHeight } = useMemo(
+    () => buildSidebarLogicalRows(visibleBuckets, ungroupedCollapsed, hasQuery, compact),
+    [visibleBuckets, ungroupedCollapsed, hasQuery, compact],
+  );
 
   const effectiveViewportHeight = viewportHeight > 0 ? viewportHeight : DEFAULT_SIDEBAR_VIEWPORT_HEIGHT;
-  const maxScrollTop = Math.max(0, totalHeight - effectiveViewportHeight);
-  const clampedScrollTop = Math.min(scrollTop, maxScrollTop);
-
-  const visibleRange = useMemo(() => {
-    if (logicalRows.length === 0) return { startIdx: 0, endIdx: -1, indices: [] as number[] };
-    const firstVisible = findFirstVisibleRowIndex(logicalRows, clampedScrollTop);
-    const lastVisible = findLastVisibleRowIndex(logicalRows, clampedScrollTop + effectiveViewportHeight);
-    if (firstVisible > lastVisible) return { startIdx: 0, endIdx: -1, indices: [] as number[] };
-
-    const startIdx = Math.max(0, firstVisible - SIDEBAR_OVERSCAN_ROWS);
-    const endIdx = Math.min(logicalRows.length - 1, lastVisible + SIDEBAR_OVERSCAN_ROWS);
-    const indices: number[] = [];
-    for (let i = startIdx; i <= endIdx; i += 1) {
-      indices.push(i);
-    }
-
-    // 最多额外保留 1 个当前键盘焦点或拖拽锚点行，保证视口外交互不断裂
-    const anchorEnvId = dragEnvId ?? focusedEnvId;
-    if (anchorEnvId) {
-      const anchorIdx = envIndexById.get(anchorEnvId);
-      if (anchorIdx !== undefined && (anchorIdx < startIdx || anchorIdx > endIdx)) {
-        if (anchorIdx < startIdx) indices.unshift(anchorIdx);
-        else indices.push(anchorIdx);
-      }
-    }
-
-    return { startIdx, endIdx, indices };
-  }, [logicalRows, clampedScrollTop, effectiveViewportHeight, dragEnvId, focusedEnvId, envIndexById]);
+  const clampedScrollTop = Math.min(scrollTop, Math.max(0, totalHeight - effectiveViewportHeight));
+  const visibleRange = useMemo(
+    () =>
+      computeVisibleRowIndices(
+        logicalRows,
+        clampedScrollTop,
+        effectiveViewportHeight,
+        dragEnvId ?? focusedEnvId,
+        envIndexById,
+      ),
+    [logicalRows, clampedScrollTop, effectiveViewportHeight, dragEnvId, focusedEnvId, envIndexById],
+  );
 
   const scrollToEnv = useCallback(
     (envId: string, focusAfter = false) => {
       const rowIdx = envIndexById.get(envId);
       if (rowIdx === undefined) {
         const env = environments.find((item) => item.id === envId);
-        if (env) {
-          const lowerQuery = query.trim().toLowerCase();
-          if (lowerQuery && !matchesSidebarQuery(env, lowerQuery)) {
-            pendingScrollTargetRef.current = null;
-            return;
-          }
-          // 保留待滚动目标：分组展开并重建 logicalRows 后由 effect 完成滚入视口与聚焦
-          pendingScrollTargetRef.current = { envId, focusAfter };
-          const knownGroup = env.groupId ? groups.find((group) => group.id === env.groupId) : undefined;
-          if (knownGroup) {
-            if (knownGroup.collapsed) onToggleGroup(knownGroup.id, false);
-          } else if (ungroupedCollapsed) {
-            setUngroupedCollapsed(false);
-          }
+        if (!env) return;
+        const lowerQuery = query.trim().toLowerCase();
+        if (lowerQuery && !matchesSidebarQuery(env, lowerQuery)) {
+          pendingScrollTargetRef.current = null;
+          return;
+        }
+        // 保留待滚动目标：分组展开并重建 logicalRows 后由 effect 完成滚入视口与聚焦
+        pendingScrollTargetRef.current = { envId, focusAfter };
+        const knownGroup = env.groupId ? groups.find((group) => group.id === env.groupId) : undefined;
+        if (knownGroup) {
+          if (knownGroup.collapsed) onToggleGroup(knownGroup.id, false);
+        } else if (ungroupedCollapsed) {
+          setUngroupedCollapsed(false);
         }
         return;
       }
       pendingScrollTargetRef.current = null;
       const row = logicalRows[rowIdx]!;
       let nextTop = clampedScrollTop;
-      if (row.top < clampedScrollTop) {
-        nextTop = row.top;
-      } else if (row.top + row.height > clampedScrollTop + effectiveViewportHeight) {
+      if (row.top < clampedScrollTop) nextTop = row.top;
+      else if (row.top + row.height > clampedScrollTop + effectiveViewportHeight) {
         nextTop = Math.max(0, row.top + row.height - effectiveViewportHeight);
       }
       if (scrollContainerRef.current && scrollContainerRef.current.scrollTop !== nextTop) {
         scrollContainerRef.current.scrollTop = nextTop;
       }
-      if (nextTop !== scrollTop) {
-        setScrollTop(nextTop);
-      }
+      if (nextTop !== scrollTop) setScrollTop(nextTop);
       if (focusAfter) {
         focusedEnvIdRef.current = envId;
         setFocusedEnvId(envId);
@@ -618,9 +320,7 @@ export function EnvironmentSidebar({
     const pending = pendingScrollTargetRef.current;
     if (!pending) return;
     if (!envIndexById.has(pending.envId)) {
-      if (!environments.some((item) => item.id === pending.envId)) {
-        pendingScrollTargetRef.current = null;
-      }
+      if (!environments.some((item) => item.id === pending.envId)) pendingScrollTargetRef.current = null;
       return;
     }
     pendingScrollTargetRef.current = null;
@@ -637,11 +337,7 @@ export function EnvironmentSidebar({
   useEffect(() => {
     const targetId = pendingFocusEnvIdRef.current;
     if (!targetId) return;
-    const scroller = scrollContainerRef.current;
-    const escaped = CSS.escape(targetId);
-    const btn = scroller?.querySelector<HTMLElement>(
-      `[data-env-id="${escaped}"] [data-slot="list-row-main"], [data-env-id="${escaped}"] [data-slot="sidebar-compact-env"], [data-env-id="${escaped}"] button`,
-    );
+    const btn = queryRowFocusable(scrollContainerRef.current, targetId);
     if (btn) {
       pendingFocusEnvIdRef.current = null;
       btn.focus({ preventScroll: true });
@@ -657,66 +353,51 @@ export function EnvironmentSidebar({
     if (pendingScrollTargetRef.current?.envId === currentFocusedId) return;
     const activeEl = document.activeElement;
     if (activeEl && activeEl !== document.body && activeEl !== document.documentElement) return;
-
     const prevIndex = prevIds.indexOf(currentFocusedId);
     const nextId =
       visibleEnvIds.length > 0 ? visibleEnvIds[Math.min(Math.max(prevIndex, 0), visibleEnvIds.length - 1)] : undefined;
     if (nextId) {
-      const escaped = CSS.escape(nextId);
-      const nextEl = scrollContainerRef.current?.querySelector<HTMLElement>(
-        `[data-env-id="${escaped}"] [data-slot="list-row-main"], [data-env-id="${escaped}"] [data-slot="sidebar-compact-env"], [data-env-id="${escaped}"] button`,
-      );
+      const nextEl = queryRowFocusable(scrollContainerRef.current, nextId);
       if (nextEl) {
         focusedEnvIdRef.current = nextId;
         nextEl.focus({ preventScroll: true });
         return;
       }
       const nextRowIdx = envIndexById.get(nextId);
-      if (nextRowIdx !== undefined) {
-        const nextRow = logicalRows[nextRowIdx]!;
+      if (nextRowIdx !== undefined && scrollContainerRef.current) {
         focusedEnvIdRef.current = nextId;
         pendingFocusEnvIdRef.current = nextId;
-        if (scrollContainerRef.current) {
-          const nextTop = Math.max(0, nextRow.top);
-          scrollContainerRef.current.scrollTop = nextTop;
-          window.requestAnimationFrame(() => {
-            const targetBtn = scrollContainerRef.current?.querySelector<HTMLElement>(
-              `[data-env-id="${escaped}"] [data-slot="list-row-main"], [data-env-id="${escaped}"] [data-slot="sidebar-compact-env"], [data-env-id="${escaped}"] button`,
-            );
-            if (targetBtn) {
-              pendingFocusEnvIdRef.current = null;
-              targetBtn.focus({ preventScroll: true });
-            }
-          });
-        }
+        scrollContainerRef.current.scrollTop = Math.max(0, logicalRows[nextRowIdx]!.top);
+        window.requestAnimationFrame(() => {
+          const targetBtn = queryRowFocusable(scrollContainerRef.current, nextId);
+          if (targetBtn) {
+            pendingFocusEnvIdRef.current = null;
+            targetBtn.focus({ preventScroll: true });
+          }
+        });
         return;
       }
     }
-
     focusedEnvIdRef.current = null;
-    if (searchInputRef.current && searchInputRef.current.isConnected) {
+    if (searchInputRef.current?.isConnected) {
       searchInputRef.current.focus();
       return;
     }
-    const fallback = sidebarRootRef.current?.querySelector<HTMLElement>(
-      '[data-slot="sidebar-create-env"], [data-slot="sidebar-compact-search"]',
-    );
-    fallback?.focus();
+    sidebarRootRef.current
+      ?.querySelector<HTMLElement>('[data-slot="sidebar-create-env"], [data-slot="sidebar-compact-search"]')
+      ?.focus();
   }, [visibleEnvIds, envIndexById, logicalRows, compact]);
 
   const handleViewportKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isImeEvent(event)) return;
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    if (isImeEvent(event) || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
     const activeTarget = event.target as HTMLElement | null;
     if (activeTarget?.closest('input, textarea')) return;
-
     const currentEnvId = activeTarget?.closest<HTMLElement>('[data-env-id]')?.dataset.envId ?? focusedEnvId ?? selected;
     const envIndices: number[] = [];
     for (let i = 0; i < logicalRows.length; i += 1) {
       if (logicalRows[i]!.kind === 'env') envIndices.push(i);
     }
     if (envIndices.length === 0) return;
-
     const currentRowIdx = currentEnvId ? (envIndexById.get(currentEnvId) ?? -1) : -1;
     const pos = envIndices.indexOf(currentRowIdx);
     const nextPos =
@@ -741,11 +422,6 @@ export function EnvironmentSidebar({
     event.dataTransfer.setData('text/plain', envId);
   };
 
-  const handleRowDragEnd = () => {
-    setDragEnvId(null);
-    setDropTargetKey(null);
-  };
-
   const handleBucketDragOver = (event: DragEvent, bucketKey: string) => {
     if (!dragEnvId && !event.dataTransfer.types.includes(DRAG_ENV_MIME)) return;
     event.preventDefault();
@@ -758,13 +434,10 @@ export function EnvironmentSidebar({
     const envId = event.dataTransfer.getData(DRAG_ENV_MIME) || dragEnvId;
     setDragEnvId(null);
     setDropTargetKey(null);
-    if (!envId) return;
-    onMoveToGroup(envId, groupId);
+    if (envId) onMoveToGroup(envId, groupId);
   };
 
   const fleetActive = activeRoute === 'fleet';
-  const settingsActive = activeRoute === 'settings';
-  const dockWrap = railPages.length > 2;
 
   return (
     <Sidebar
@@ -827,118 +500,17 @@ export function EnvironmentSidebar({
         )}
       </div>
 
-      <SidebarHeader
-        className={cn(
-          'relative z-[1] flex shrink-0 items-center py-0',
-          compact
-            ? 'h-auto flex-col justify-center gap-1.5 px-1.5 pb-1.5'
-            : 'h-[var(--shell-address-row-height)] flex-row px-2',
-        )}
-      >
-        {compact ? (
-          <div className="flex w-full flex-col items-center justify-center gap-1">
-            {onToggleFleetWall && (
-              <ActionTooltip label="实时巡检墙" shortcut="⌘E" side="right">
-                <IconButton
-                  variant={fleetActive ? 'secondary' : 'ghost'}
-                  size="icon"
-                  data-slot="fleet-wall-trigger"
-                  data-active={fleetActive ? 'true' : undefined}
-                  aria-label="实时巡检墙"
-                  aria-pressed={fleetActive}
-                  className={cn(
-                    'size-8',
-                    fleetActive && 'border-surface-selected-border bg-surface-selected text-foreground',
-                  )}
-                  onClick={onToggleFleetWall}
-                >
-                  <Icon name="Desktop" />
-                </IconButton>
-              </ActionTooltip>
-            )}
-            <ActionTooltip label="展开并搜索环境" side="right">
-              <IconButton
-                variant="ghost"
-                size="icon-md"
-                data-slot="sidebar-compact-search"
-                aria-label="展开并搜索环境"
-                className="rounded-full bg-control text-muted-foreground hover:bg-control-active hover:text-foreground"
-                onClick={onExpandFromCompact ?? onToggleCompact}
-              >
-                <Icon name="Search" />
-              </IconButton>
-            </ActionTooltip>
-          </div>
-        ) : (
-          <div className="flex w-full items-center gap-1.5">
-            <div className="@container relative min-w-0 flex-1">
-              <Icon
-                name="Search"
-                className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground"
-              />
-              <SidebarInput
-                ref={searchInputRef}
-                size="md"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (isImeEvent(event)) return;
-                  if (event.key === 'Escape' && query) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setQuery('');
-                  }
-                }}
-                placeholder="搜索环境…"
-                aria-label="搜索环境"
-                className={cn(
-                  'h-[var(--control-size-md)] rounded-full border-0 bg-control pl-8 text-[13px] shadow-none hover:bg-control-active focus-visible:bg-control-active focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-grouped)]',
-                  query ? 'pr-7' : 'pr-3 @[146px]:pr-12',
-                )}
-              />
-              {query ? (
-                <button
-                  type="button"
-                  aria-label="清空环境搜索"
-                  onClick={() => setQuery('')}
-                  className="absolute top-1/2 right-2 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-none hover:bg-surface-hover hover:text-foreground"
-                >
-                  <Icon name="X" className="size-3" />
-                </button>
-              ) : (
-                onOpenCommandBar && (
-                  <ActionTooltip label="命令栏与全局搜索" shortcut="⌘K" side="bottom">
-                    <button
-                      type="button"
-                      data-slot="command-bar-trigger"
-                      aria-label="命令栏 (⌘K)"
-                      onClick={onOpenCommandBar}
-                      className={cn(
-                        controlRingFocusClass,
-                        'absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center rounded-full px-1 py-0.5 text-muted-foreground transition-none hover:bg-surface-hover hover:text-foreground @[146px]:inline-flex',
-                      )}
-                    >
-                      <Kbd>⌘K</Kbd>
-                    </button>
-                  </ActionTooltip>
-                )
-              )}
-            </div>
-            <ActionTooltip label="新建环境" side="bottom">
-              <IconButton
-                variant="default"
-                size="icon-md"
-                data-slot="sidebar-create-env"
-                aria-label="新建环境"
-                className="rounded-full"
-                onClick={() => void hostEnvApi.openOverlay({ kind: 'create-env' })}
-              >
-                <Icon name="Plus" className="size-4" />
-              </IconButton>
-            </ActionTooltip>
-          </div>
-        )}
-      </SidebarHeader>
+      <SidebarSearchHeader
+        compact={compact}
+        fleetActive={fleetActive}
+        query={query}
+        searchInputRef={searchInputRef}
+        onQueryChange={setQuery}
+        onToggleFleetWall={onToggleFleetWall}
+        onExpandFromCompact={onExpandFromCompact}
+        onToggleCompact={onToggleCompact}
+        onOpenCommandBar={onOpenCommandBar}
+      />
 
       <SidebarContent
         ref={scrollContainerRef}
@@ -1074,7 +646,10 @@ export function EnvironmentSidebar({
                   data-row-kind="env"
                   draggable
                   onDragStart={(event) => handleRowDragStart(event, env.id)}
-                  onDragEnd={handleRowDragEnd}
+                  onDragEnd={() => {
+                    setDragEnvId(null);
+                    setDropTargetKey(null);
+                  }}
                   onDragOver={(event) => handleBucketDragOver(event, row.bucketKey)}
                   onDrop={(event) => handleBucketDrop(event, row.groupId)}
                   style={{ position: 'absolute', top: row.top, left: 0, right: 0, height: row.height }}
@@ -1112,195 +687,20 @@ export function EnvironmentSidebar({
         )}
       </SidebarContent>
 
-      <SidebarFooter
-        className={cn('relative z-[1] border-t border-border', compact ? 'px-1.5 py-2' : 'gap-1.5 px-2 py-2')}
-      >
-        {compact ? (
-          <div className="flex flex-col items-center gap-1">
-            <ActionTooltip label="新建环境" side="right">
-              <IconButton
-                variant="ghost"
-                data-slot="sidebar-create-env"
-                aria-label="新建环境"
-                className="size-8"
-                onClick={() => void hostEnvApi.openOverlay({ kind: 'create-env' })}
-              >
-                <Icon name="Plus" />
-              </IconButton>
-            </ActionTooltip>
-            <ActionTooltip
-              label={memorySnap ? `${memoryStatusText} · ${formatMemoryKb(memorySnap.totalMemoryKb)}` : '查看内存占用'}
-              side="right"
-            >
-              <button
-                type="button"
-                data-slot="sidebar-memory-capsule"
-                aria-label="查看内存占用与一键休眠"
-                onClick={openMemoryQuickPopover}
-                className={cn(
-                  listItemInteractiveClass,
-                  'relative inline-flex size-8 items-center justify-center text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <Icon name="Activity" className="size-4" />
-                <StatusDot tone={memoryTone} className="absolute top-1.5 right-1.5 ring-1 ring-sidebar" />
-              </button>
-            </ActionTooltip>
-
-            {(railPages.length > 0 || onOpenSettings) && (
-              <>
-                <span className="my-0.5 h-px w-5 bg-border" aria-hidden />
-                <nav data-slot="sidebar-dock" aria-label="全局导航" className="flex flex-col items-center gap-1">
-                  {railPages.map((page) => {
-                    const active =
-                      activeRoute === 'pluginPage' &&
-                      activePluginPage?.pluginId === page.pluginId &&
-                      activePluginPage?.id === page.id;
-                    return (
-                      <ActionTooltip key={`${page.pluginId}:${page.id}`} label={page.title} side="right">
-                        <button
-                          type="button"
-                          data-slot="dock-plugin-page"
-                          data-plugin-id={page.pluginId}
-                          data-surface-id={page.id}
-                          aria-label={page.title}
-                          aria-current={active ? 'page' : undefined}
-                          onClick={() => onOpenPluginPage?.(page.pluginId, page.id)}
-                          className={compactDockItemClass(active)}
-                        >
-                          <PluginBrandGlyph
-                            pluginId={page.pluginId}
-                            icon={page.icon}
-                            size={16}
-                            className={cn(!active && 'opacity-80')}
-                          />
-                        </button>
-                      </ActionTooltip>
-                    );
-                  })}
-
-                  {onOpenSettings && (
-                    <ActionTooltip label="设置" side="right">
-                      <button
-                        type="button"
-                        data-slot="settings-trigger"
-                        aria-label="设置"
-                        aria-current={settingsActive ? 'page' : undefined}
-                        onClick={() => onOpenSettings()}
-                        className={compactDockItemClass(settingsActive)}
-                      >
-                        <Icon name="Settings" className="size-4" />
-                      </button>
-                    </ActionTooltip>
-                  )}
-                </nav>
-              </>
-            )}
-
-            {onToggleCompact ? (
-              <ActionTooltip label="展开侧栏" shortcut="⌘B" side="right">
-                <IconButton
-                  variant="ghost"
-                  data-slot="sidebar-toggle"
-                  aria-label="展开侧栏"
-                  aria-expanded={false}
-                  className="size-8"
-                  onClick={onToggleCompact}
-                >
-                  <Icon name="PanelLeftOpen" />
-                </IconButton>
-              </ActionTooltip>
-            ) : null}
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center px-1 text-[length:var(--font-size-micro)] leading-4 text-subtle-foreground tabular-nums">
-              <span>
-                {!ready && environments.length === 0
-                  ? '正在加载环境…'
-                  : `${runningCount} 运行 / ${environments.length} 环境`}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                data-slot="sidebar-memory-capsule"
-                title="查看内存占用与一键休眠"
-                aria-label="查看内存占用与一键休眠"
-                onClick={openMemoryQuickPopover}
-                className={cn(
-                  listItemInteractiveClass,
-                  'inline-flex h-[var(--control-height-icon)] min-w-0 flex-1 items-center gap-1.5 border border-border bg-control/80 px-2 text-[length:var(--font-size-micro)] text-muted-foreground hover:bg-control-hover hover:text-foreground',
-                )}
-              >
-                <StatusDot tone={memoryTone} />
-                <span className="min-w-0 truncate">{memoryStatusText}</span>
-                {memorySnap && (
-                  <span className="ml-auto shrink-0 font-mono tabular-nums text-subtle-foreground">
-                    {formatMemoryKb(memorySnap.totalMemoryKb)}
-                  </span>
-                )}
-              </button>
-              <ActionTooltip label="新建分组" side="top">
-                <IconButton variant="ghost" aria-label="新建分组" onClick={() => void createGroup()}>
-                  <Icon name="FolderPlus" />
-                </IconButton>
-              </ActionTooltip>
-            </div>
-
-            {(railPages.length > 0 || onOpenSettings) && (
-              <nav
-                data-slot="sidebar-dock"
-                aria-label="全局导航"
-                className={cn('flex items-center gap-1 pt-0.5', dockWrap && 'flex-wrap')}
-              >
-                {railPages.map((page) => {
-                  const active =
-                    activeRoute === 'pluginPage' &&
-                    activePluginPage?.pluginId === page.pluginId &&
-                    activePluginPage?.id === page.id;
-                  return (
-                    <button
-                      key={`${page.pluginId}:${page.id}`}
-                      type="button"
-                      data-slot="dock-plugin-page"
-                      data-plugin-id={page.pluginId}
-                      data-surface-id={page.id}
-                      aria-label={page.title}
-                      aria-current={active ? 'page' : undefined}
-                      title={page.title}
-                      onClick={() => onOpenPluginPage?.(page.pluginId, page.id)}
-                      className={dockItemClass(active, dockWrap)}
-                    >
-                      <PluginBrandGlyph
-                        pluginId={page.pluginId}
-                        icon={page.icon}
-                        size={14}
-                        className={cn(!active && 'opacity-80')}
-                      />
-                      <span className="truncate">{page.title}</span>
-                    </button>
-                  );
-                })}
-                {onOpenSettings && (
-                  <button
-                    type="button"
-                    data-slot="settings-trigger"
-                    aria-label="设置"
-                    aria-current={settingsActive ? 'page' : undefined}
-                    onClick={() => onOpenSettings()}
-                    className={dockItemClass(settingsActive, dockWrap)}
-                  >
-                    <Icon name="Settings" className="size-3.5 shrink-0" />
-                    <span className="truncate">设置</span>
-                  </button>
-                )}
-              </nav>
-            )}
-          </>
-        )}
-      </SidebarFooter>
+      <SidebarDockFooter
+        compact={compact}
+        ready={ready}
+        environmentCount={environments.length}
+        runningCount={runningCount}
+        memorySnap={memorySnap}
+        activeRoute={activeRoute}
+        railPages={railPages}
+        activePluginPage={activePluginPage}
+        onOpenMemoryQuick={openMemoryQuickPopover}
+        onOpenPluginPage={onOpenPluginPage}
+        onOpenSettings={onOpenSettings}
+        onToggleCompact={onToggleCompact}
+      />
     </Sidebar>
   );
 }

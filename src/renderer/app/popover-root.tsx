@@ -636,7 +636,9 @@ export function MemoryQuickView() {
         .then((next) => {
           if (active && next) setSnapshot(next);
         })
-        .catch(() => undefined);
+        .catch((error) => {
+          console.debug('[popover-root] 后台刷新内存快照跳过:', error instanceof Error ? error.message : String(error));
+        });
     };
     load();
     const timer = window.setInterval(load, 3000);

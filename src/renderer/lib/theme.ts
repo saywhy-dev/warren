@@ -7,6 +7,7 @@ import {
   type SkinColorOverrides,
 } from '@shared/skin';
 import type { ThemePreference } from '@shared/types';
+import { ignoreExpectedCleanupError } from '@shared/expected-error';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 export type ResolvedTheme = 'dark' | 'light';
@@ -120,10 +121,14 @@ function commitWithOptionalSweep(
       commitDocumentThemeAndSkin(isDark, skinId, overrides);
     });
     // 连续快速换肤会中止前一次 ViewTransition（抛 AbortError），必须双捕 ready 与 finished，且仅最新序号清理标记。
-    void transition?.ready?.catch(() => undefined);
+    void transition?.ready?.catch((err) => {
+      ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'theme.viewTransition.ready' });
+    });
     if (transition?.finished) {
       void transition.finished
-        .catch(() => undefined)
+        .catch((err) => {
+          ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'theme.viewTransition.finished' });
+        })
         .finally(() => {
           if (seq === sweepSeq) {
             delete root.dataset.themeSweep;

@@ -30,17 +30,13 @@ import { AddressBarRightControls } from './address-bar-controls';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 function splitUrlDisplay(raw: string): { prefix: string; host: string; rest: string } | null {
-  if (!raw) return null;
-  try {
-    const parsed = new URL(raw);
-    if (!parsed.host) return null;
-    const prefix = `${parsed.protocol}//`;
-    const host = parsed.host;
-    const rest = `${parsed.pathname === '/' && !parsed.search && !parsed.hash ? '' : parsed.pathname}${parsed.search}${parsed.hash}`;
-    return { prefix, host, rest };
-  } catch {
-    return null;
-  }
+  if (!raw || !URL.canParse(raw)) return null;
+  const parsed = new URL(raw);
+  if (!parsed.host) return null;
+  const prefix = `${parsed.protocol}//`;
+  const host = parsed.host;
+  const rest = `${parsed.pathname === '/' && !parsed.search && !parsed.hash ? '' : parsed.pathname}${parsed.search}${parsed.hash}`;
+  return { prefix, host, rest };
 }
 
 const SECURITY_ICON = {
@@ -316,7 +312,8 @@ export function EnvironmentAddressBar({
           setHistory(entries);
           setHighlighted(-1);
         })
-        .catch(() => {
+        .catch((err) => {
+          console.debug('[address-bar] 读取历史建议跳过:', err instanceof Error ? err.message : String(err));
           if (!cancelled) setHistory([]);
         });
     }, 60);

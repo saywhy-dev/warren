@@ -55,13 +55,10 @@ export function resolveAddressInput(raw: string): string | null {
 
   // 已经带协议：放行 http/https 与只读内置页 warren://newtab、warren://demo
   if (EXPLICIT_SCHEME_PATTERN.test(input)) {
-    try {
-      const url = new URL(input);
-      if (url.protocol === 'warren:') return resolveWarrenInternalUrl(url);
-      return ALLOWED_PROTOCOLS.has(url.protocol) ? url.toString() : null;
-    } catch {
-      return null;
-    }
+    if (!URL.canParse(input)) return null;
+    const url = new URL(input);
+    if (url.protocol === 'warren:') return resolveWarrenInternalUrl(url);
+    return ALLOWED_PROTOCOLS.has(url.protocol) ? url.toString() : null;
   }
 
   const authority = authorityOf(input);
@@ -71,23 +68,18 @@ export function resolveAddressInput(raw: string): string | null {
   if (!looksLikeHost) return null;
 
   const scheme = isLocalHost(host) ? 'http://' : 'https://';
-  try {
-    return new URL(`${scheme}${input}`).toString();
-  } catch {
-    return null;
-  }
+  const candidate = `${scheme}${input}`;
+  if (!URL.canParse(candidate)) return null;
+  return new URL(candidate).toString();
 }
 
 export type AddressSecurity = 'secure' | 'insecure' | 'none';
 
 /** omnibox 左侧图标的三态来源。 */
 export function addressSecurity(url: string): AddressSecurity {
-  try {
-    const protocol = new URL(url).protocol;
-    if (protocol === 'https:') return 'secure';
-    if (protocol === 'http:') return 'insecure';
-  } catch {
-    return 'none';
-  }
+  if (!URL.canParse(url)) return 'none';
+  const protocol = new URL(url).protocol;
+  if (protocol === 'https:') return 'secure';
+  if (protocol === 'http:') return 'insecure';
   return 'none';
 }

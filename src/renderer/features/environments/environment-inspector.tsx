@@ -219,6 +219,253 @@ function resolveEffectiveInspectorTab(activeTab: string, pluginTabs: PluginInspe
   return activeTab;
 }
 
+function InspectorTabOverflowMenu({
+  builtinTabItems,
+  pluginTabs,
+  activeTab,
+  running,
+  tabsOverflowing,
+  dock,
+  onTabChange,
+}: {
+  builtinTabItems: ReadonlyArray<{ id: string; label: string; disabled: boolean; badge: React.ReactNode }>;
+  pluginTabs: PluginInspectorTab[];
+  activeTab: string;
+  running: boolean;
+  tabsOverflowing: boolean;
+  dock: 'bottom' | 'right';
+  onTabChange: (tab: string) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <IconButton
+            size="icon-xs"
+            variant={tabsOverflowing || dock === 'right' ? 'secondary' : 'ghost'}
+            data-slot="inspector-tab-overflow-trigger"
+            data-overflow={tabsOverflowing ? 'true' : 'false'}
+            aria-label="全部工作台面板"
+            title="切换全部工作台面板"
+          />
+        }
+      >
+        <Icon name="ChevronDown" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" data-inspector-overflow-menu="" className="min-w-44">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>内置调试</DropdownMenuLabel>
+          {builtinTabItems.map((item) => (
+            <DropdownMenuItem
+              key={item.id}
+              disabled={item.disabled}
+              onClick={() => onTabChange(item.id)}
+              className="justify-between gap-2"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <span className="truncate">{item.label}</span>
+                {item.badge}
+              </span>
+              {activeTab === item.id && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+        {pluginTabs.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>插件伴随</DropdownMenuLabel>
+              {pluginTabs.map((tab) => {
+                const value = getPluginTabValue(tab);
+                return (
+                  <DropdownMenuItem
+                    key={value}
+                    disabled={tab.requiresRunning !== false && !running}
+                    onClick={() => onTabChange(value)}
+                    className="justify-between gap-2"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      <PluginBrandGlyph pluginId={tab.pluginId} icon={tab.icon} size={15} />
+                      <span className="truncate">{tab.title}</span>
+                    </span>
+                    {activeTab === value && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuGroup>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function resolveSnapshotSourceLabel(
+  effectiveSnapshot: VersionedSnapshotResult | undefined,
+  effectiveSnapshotError: string | undefined,
+  snapshotLoading: boolean,
+  space: SpaceId,
+  activeTabId?: string,
+): string {
+  const srcSpace = effectiveSnapshot?.actualKey?.spaceId ?? space;
+  const parts = [srcSpace === 'agent' ? 'Agent 空间' : '我的空间'];
+  const srcTab = effectiveSnapshot?.actualKey?.tabId ?? activeTabId;
+  if (srcTab) parts.push(`标签 ${srcTab}`);
+  if (effectiveSnapshot?.capturedAt) {
+    const clock = formatLocalTime(effectiveSnapshot.capturedAt);
+    if (clock) parts.push(`采集于 ${clock}`);
+  } else if (effectiveSnapshotError) {
+    parts.push(effectiveSnapshotError);
+  } else if (snapshotLoading) {
+    parts.push('正在采集…');
+  } else {
+    parts.push('尚未采集');
+  }
+  return parts.join(' · ');
+}
+
+function doesSnapshotMatchTarget(
+  snapshot: VersionedSnapshotResult | undefined,
+  expectedEnvId: string | undefined,
+  space: SpaceId,
+  activeTabId?: string,
+  documentVersion?: number,
+): boolean {
+  if (!snapshot) return true;
+  if (!snapshot.actualKey) return activeTabId === undefined && documentVersion === undefined;
+  if (expectedEnvId && snapshot.actualKey.envId !== expectedEnvId) return false;
+  if (snapshot.actualKey.spaceId !== space) return false;
+  if (activeTabId && snapshot.actualKey.tabId !== activeTabId) return false;
+  if (documentVersion !== undefined && snapshot.actualKey.documentVersion !== documentVersion) return false;
+  return true;
+}
+
+function buildBuiltinTabItems(opts: {
+  running: boolean;
+  errorCount: number;
+  networkErrorCount: number;
+  networkCount: number;
+  netRulesCount: number;
+  cookiesCount: number;
+}) {
+  const { running, errorCount, networkErrorCount, networkCount, netRulesCount, cookiesCount } = opts;
+  return [
+    { id: 'events', label: 'Agent 轨迹', disabled: false, badge: null as React.ReactNode },
+    { id: 'snapshot', label: '快照', disabled: !running, badge: null },
+    {
+      id: 'console',
+      label: '控制台',
+      disabled: !running,
+      badge:
+        errorCount > 0 ? (
+          <Badge
+            variant="destructive"
+            data-slot="inspector-console-errors"
+            className="h-4 min-w-4 gap-1 px-1.5 text-[10px] tabular-nums"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-danger" />
+            {errorCount}
+          </Badge>
+        ) : null,
+    },
+    {
+      id: 'network',
+      label: '网络请求',
+      disabled: !running,
+      badge:
+        networkErrorCount > 0 ? (
+          <Badge
+            variant="destructive"
+            data-slot="inspector-network-errors"
+            title={`共 ${networkCount} 条请求，其中 ${networkErrorCount} 条异常`}
+            className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums"
+          >
+            {networkErrorCount}
+          </Badge>
+        ) : networkCount > 0 ? (
+          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
+            {networkCount}
+          </Badge>
+        ) : null,
+    },
+    {
+      id: 'rules',
+      label: '拦截规则',
+      disabled: !running,
+      badge:
+        netRulesCount > 0 ? (
+          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
+            {netRulesCount}
+          </Badge>
+        ) : null,
+    },
+    {
+      id: 'storage',
+      label: '存储',
+      disabled: !running,
+      badge:
+        cookiesCount > 0 ? (
+          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
+            {cookiesCount}
+          </Badge>
+        ) : null,
+    },
+  ];
+}
+
+function buildEffectiveInspectorMeta(opts: {
+  snapshot?: VersionedSnapshotResult;
+  snapshotError?: string;
+  snapshotLoading: boolean;
+  targetEnvId?: string;
+  space: SpaceId;
+  activeTabId?: string;
+  documentVersion?: number;
+  consoleHistoryTruncated?: boolean;
+  networkHistoryTruncated?: boolean;
+  telemetryStats?: TelemetryEnvStats;
+  telemetryHealth?: TelemetryHealthState;
+  liveTelemetry?: {
+    consoleHistoryTruncated: boolean;
+    networkHistoryTruncated: boolean;
+    telemetryStats?: TelemetryEnvStats;
+    telemetryHealth?: TelemetryHealthState;
+  };
+}) {
+  const effectiveStats = opts.telemetryStats ?? opts.liveTelemetry?.telemetryStats;
+  const effectiveHealth = opts.telemetryHealth ?? effectiveStats?.health ?? opts.liveTelemetry?.telemetryHealth;
+  const hasTruncated = (effectiveStats?.truncatedCount ?? 0) > 0;
+  const effectiveConsoleTruncated =
+    (opts.consoleHistoryTruncated ?? opts.liveTelemetry?.consoleHistoryTruncated ?? false) || hasTruncated;
+  const effectiveNetworkTruncated =
+    (opts.networkHistoryTruncated ?? opts.liveTelemetry?.networkHistoryTruncated ?? false) || hasTruncated;
+  const matches = doesSnapshotMatchTarget(
+    opts.snapshot,
+    opts.targetEnvId,
+    opts.space,
+    opts.activeTabId,
+    opts.documentVersion,
+  );
+  const effectiveSnapshot = matches ? opts.snapshot : undefined;
+  const effectiveSnapshotError = opts.snapshot && !matches ? '页面已切换或更新，请重新读取快照' : opts.snapshotError;
+  const snapshotSourceLabel = resolveSnapshotSourceLabel(
+    effectiveSnapshot,
+    effectiveSnapshotError,
+    opts.snapshotLoading,
+    opts.space,
+    opts.activeTabId,
+  );
+  return {
+    effectiveStats,
+    effectiveHealth,
+    effectiveConsoleTruncated,
+    effectiveNetworkTruncated,
+    effectiveSnapshot,
+    effectiveSnapshotError,
+    snapshotSourceLabel,
+  };
+}
+
 /**
  * 结构化检查器（支持默认底部宽屏与右侧抽屉两种停靠形态）：
  * - CSS mask-image 左右边缘滚动渐隐（无翻页箭头噪音），右侧窄抽屉支持滚轮横滚与溢出快切菜单；
@@ -267,14 +514,28 @@ export function EnvironmentInspector({
   const telemetry = useTelemetryState();
   const targetEnvId = current?.id ?? environmentId;
   const liveTelemetry = targetEnvId && telemetry.envId === targetEnvId ? telemetry : undefined;
-  const effectiveStats = telemetryStats ?? liveTelemetry?.telemetryStats;
-  const effectiveHealth = telemetryHealth ?? effectiveStats?.health ?? liveTelemetry?.telemetryHealth;
-  const effectiveConsoleTruncated =
-    (consoleHistoryTruncated ?? liveTelemetry?.consoleHistoryTruncated ?? false) ||
-    (effectiveStats?.truncatedCount ?? 0) > 0;
-  const effectiveNetworkTruncated =
-    (networkHistoryTruncated ?? liveTelemetry?.networkHistoryTruncated ?? false) ||
-    (effectiveStats?.truncatedCount ?? 0) > 0;
+  const {
+    effectiveStats,
+    effectiveHealth,
+    effectiveConsoleTruncated,
+    effectiveNetworkTruncated,
+    effectiveSnapshot,
+    effectiveSnapshotError,
+    snapshotSourceLabel,
+  } = buildEffectiveInspectorMeta({
+    snapshot,
+    snapshotError,
+    snapshotLoading,
+    targetEnvId,
+    space,
+    activeTabId,
+    documentVersion,
+    consoleHistoryTruncated,
+    networkHistoryTruncated,
+    telemetryStats,
+    telemetryHealth,
+    liveTelemetry,
+  });
 
   const [confirmClearEnvId, setConfirmClearEnvId] = useState<string | null>(null);
   const [clearingTelemetry, setClearingTelemetry] = useState(false);
@@ -284,11 +545,8 @@ export function EnvironmentInspector({
     if (!targetEnvId) return;
     setClearingTelemetry(true);
     try {
-      if (onClearTelemetry) {
-        await onClearTelemetry(targetEnvId);
-      } else {
-        await telemetryActions.clearEnvTelemetry(targetEnvId);
-      }
+      if (onClearTelemetry) await onClearTelemetry(targetEnvId);
+      else await telemetryActions.clearEnvTelemetry(targetEnvId);
       setConfirmClearEnvId(null);
     } finally {
       setClearingTelemetry(false);
@@ -298,56 +556,20 @@ export function EnvironmentInspector({
   const handleRetryWrites = useCallback(async () => {
     setRetryingWrites(true);
     try {
-      if (onRetryTelemetryWrites) {
-        await onRetryTelemetryWrites();
-      } else {
-        await telemetryActions.retryTelemetryWrites();
-      }
+      if (onRetryTelemetryWrites) await onRetryTelemetryWrites();
+      else await telemetryActions.retryTelemetryWrites();
     } finally {
       setRetryingWrites(false);
     }
   }, [onRetryTelemetryWrites]);
 
-  const running = current?.status === 'running';
+  const running = Boolean(current?.status === 'running');
   const effectiveActiveTab = resolveEffectiveInspectorTab(activeTab, pluginTabs, running);
   const wide = dock === 'bottom' || maximized;
   const errorCount = consoleEntries.filter((entry) => entry.level === 'error').length;
   const networkErrorCount = networkEntries.filter((entry) => entry.status === 0 || entry.status >= 400).length;
   const spaceLabel = space === 'agent' ? 'Agent 空间' : '我的空间';
   const refreshSnapshotLabel = space === 'agent' ? '刷新 Agent 快照' : '刷新我的空间快照';
-  const snapshotMatchesTarget = useMemo(() => {
-    if (!snapshot) return true;
-    if (!snapshot.actualKey) {
-      return activeTabId === undefined && documentVersion === undefined;
-    }
-    const expectedEnvId = current?.id ?? environmentId;
-    if (expectedEnvId && snapshot.actualKey.envId !== expectedEnvId) return false;
-    if (snapshot.actualKey.spaceId !== space) return false;
-    if (activeTabId && snapshot.actualKey.tabId !== activeTabId) return false;
-    if (documentVersion !== undefined && snapshot.actualKey.documentVersion !== documentVersion) return false;
-    return true;
-  }, [snapshot, current?.id, environmentId, space, activeTabId, documentVersion]);
-  const effectiveSnapshot = snapshotMatchesTarget ? snapshot : undefined;
-  const effectiveSnapshotError =
-    snapshot && !snapshotMatchesTarget ? '页面已切换或更新，请重新读取快照' : snapshotError;
-  const snapshotSourceLabel = useMemo(() => {
-    const srcSpace = effectiveSnapshot?.actualKey?.spaceId ?? space;
-    const srcSpaceText = srcSpace === 'agent' ? 'Agent 空间' : '我的空间';
-    const srcTab = effectiveSnapshot?.actualKey?.tabId ?? activeTabId;
-    const parts = [srcSpaceText];
-    if (srcTab) parts.push(`标签 ${srcTab}`);
-    if (effectiveSnapshot?.capturedAt) {
-      const clock = formatLocalTime(effectiveSnapshot.capturedAt);
-      if (clock) parts.push(`采集于 ${clock}`);
-    } else if (effectiveSnapshotError) {
-      parts.push(effectiveSnapshotError);
-    } else if (snapshotLoading) {
-      parts.push('正在采集…');
-    } else {
-      parts.push('尚未采集');
-    }
-    return parts.join(' · ');
-  }, [effectiveSnapshot, effectiveSnapshotError, snapshotLoading, space, activeTabId]);
   const tabsListRef = useRef<HTMLDivElement>(null);
   const [tabsOverflowing, setTabsOverflowing] = useState(false);
   const [eventActorFilter, setEventActorFilter] = useState<'all' | 'agent' | 'human' | 'system'>('all');
@@ -421,68 +643,14 @@ export function EnvironmentInspector({
       });
   }, [events, eventActorFilter, eventQuery, onlyCurrentEnv, current]);
 
-  const builtinTabItems = [
-    { id: 'events', label: 'Agent 轨迹', disabled: false, badge: null as React.ReactNode },
-    { id: 'snapshot', label: '快照', disabled: !running, badge: null },
-    {
-      id: 'console',
-      label: '控制台',
-      disabled: !running,
-      badge:
-        errorCount > 0 ? (
-          <Badge
-            variant="destructive"
-            data-slot="inspector-console-errors"
-            className="h-4 min-w-4 gap-1 px-1.5 text-[10px] tabular-nums"
-          >
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-danger" />
-            {errorCount}
-          </Badge>
-        ) : null,
-    },
-    {
-      id: 'network',
-      label: '网络请求',
-      disabled: !running,
-      badge:
-        networkErrorCount > 0 ? (
-          <Badge
-            variant="destructive"
-            data-slot="inspector-network-errors"
-            title={`共 ${networkEntries.length} 条请求，其中 ${networkErrorCount} 条异常`}
-            className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums"
-          >
-            {networkErrorCount}
-          </Badge>
-        ) : networkEntries.length > 0 ? (
-          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
-            {networkEntries.length}
-          </Badge>
-        ) : null,
-    },
-    {
-      id: 'rules',
-      label: '拦截规则',
-      disabled: !running,
-      badge:
-        netRules.length > 0 ? (
-          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
-            {netRules.length}
-          </Badge>
-        ) : null,
-    },
-    {
-      id: 'storage',
-      label: '存储',
-      disabled: !running,
-      badge:
-        cookies && cookies.length > 0 ? (
-          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
-            {cookies.length}
-          </Badge>
-        ) : null,
-    },
-  ];
+  const builtinTabItems = buildBuiltinTabItems({
+    running,
+    errorCount,
+    networkErrorCount,
+    networkCount: networkEntries.length,
+    netRulesCount: netRules.length,
+    cookiesCount: cookies?.length ?? 0,
+  });
 
   return (
     <Tabs
@@ -585,66 +753,15 @@ export function EnvironmentInspector({
             </ActionTooltip>
           )}
 
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <IconButton
-                  size="icon-xs"
-                  variant={tabsOverflowing || dock === 'right' ? 'secondary' : 'ghost'}
-                  data-slot="inspector-tab-overflow-trigger"
-                  data-overflow={tabsOverflowing ? 'true' : 'false'}
-                  aria-label="全部工作台面板"
-                  title="切换全部工作台面板"
-                />
-              }
-            >
-              <Icon name="ChevronDown" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" data-inspector-overflow-menu="" className="min-w-44">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>内置调试</DropdownMenuLabel>
-                {builtinTabItems.map((item) => (
-                  <DropdownMenuItem
-                    key={item.id}
-                    disabled={item.disabled}
-                    onClick={() => onTabChange(item.id)}
-                    className="justify-between gap-2"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5 truncate">
-                      <span className="truncate">{item.label}</span>
-                      {item.badge}
-                    </span>
-                    {activeTab === item.id && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-              {pluginTabs.length > 0 && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel>插件伴随</DropdownMenuLabel>
-                    {pluginTabs.map((tab) => {
-                      const value = getPluginTabValue(tab);
-                      return (
-                        <DropdownMenuItem
-                          key={value}
-                          disabled={tab.requiresRunning !== false && !running}
-                          onClick={() => onTabChange(value)}
-                          className="justify-between gap-2"
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5 truncate">
-                            <PluginBrandGlyph pluginId={tab.pluginId} icon={tab.icon} size={15} />
-                            <span className="truncate">{tab.title}</span>
-                          </span>
-                          {activeTab === value && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
-                        </DropdownMenuItem>
-                      );
-                    })}
-                  </DropdownMenuGroup>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <InspectorTabOverflowMenu
+            builtinTabItems={builtinTabItems}
+            pluginTabs={pluginTabs}
+            activeTab={activeTab}
+            running={running}
+            tabsOverflowing={tabsOverflowing}
+            dock={dock}
+            onTabChange={onTabChange}
+          />
 
           {onToggleDock && (
             <ActionTooltip label={dock === 'bottom' ? '切到右侧停靠' : '切到底部停靠'} side="bottom">

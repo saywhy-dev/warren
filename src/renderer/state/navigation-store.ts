@@ -43,7 +43,8 @@ const INSPECTOR_DOCK_KEY = 'warren.inspector.dock';
 function readInitialInspectorTab(): string {
   try {
     return localStorage.getItem(INSPECTOR_TAB_KEY) || 'events';
-  } catch {
+  } catch (err) {
+    console.warn('[warren] read inspector tab failed', err);
     return 'events';
   }
 }
@@ -51,7 +52,8 @@ function readInitialInspectorTab(): string {
 function readInitialInspectorDock(): InspectorDockMode {
   try {
     return localStorage.getItem(INSPECTOR_DOCK_KEY) === 'right' ? 'right' : 'bottom';
-  } catch {
+  } catch (err) {
+    console.warn('[warren] read inspector dock failed', err);
     return 'bottom';
   }
 }
@@ -199,8 +201,8 @@ export function setInspectorTab(inspectorTab: string): void {
   if (state.inspectorTab === inspectorTab) return;
   try {
     localStorage.setItem(INSPECTOR_TAB_KEY, inspectorTab);
-  } catch {
-    // 忽略隐私模式或配额错误
+  } catch (err) {
+    console.warn('[warren] persist inspector tab failed', err);
   }
   state = { ...state, inspectorTab };
   emit();
@@ -238,8 +240,8 @@ export function requestPluginInspector(pluginId: string, surfaceId: string): voi
   const inspectorTab = `plugin:${pluginId}:${surfaceId}`;
   try {
     localStorage.setItem(INSPECTOR_TAB_KEY, inspectorTab);
-  } catch {
-    // 忽略隐私模式或配额错误
+  } catch (err) {
+    console.warn('[warren] persist inspector tab failed', err);
   }
   state = {
     ...state,

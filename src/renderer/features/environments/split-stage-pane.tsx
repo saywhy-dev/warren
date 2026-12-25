@@ -23,6 +23,135 @@ interface Props {
   onRejectControl?: (id: string) => void;
 }
 
+function SplitAgentActions({
+  effectiveControlState,
+  showActiveControls,
+  controlSummary,
+  onRelease,
+  onApproveControl,
+  onRejectControl,
+  onTakeover,
+  onFinishSession,
+}: {
+  effectiveControlState: string;
+  showActiveControls: boolean;
+  controlSummary?: Environment['controlSummary'];
+  onRelease: () => void;
+  onApproveControl: () => void;
+  onRejectControl: () => void;
+  onTakeover: () => void;
+  onFinishSession: () => void;
+}) {
+  if (effectiveControlState === 'human-takeover') {
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        data-slot="split-agent-release"
+        className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
+        title={controlSummary ? formatAgentRecoverHint(controlSummary.canAgentRecover) : undefined}
+        onClick={onRelease}
+      >
+        <Icon name="Release" className="size-3" />
+        交还给 Agent
+      </Button>
+    );
+  }
+  if (effectiveControlState === 'awaiting-approval') {
+    return (
+      <>
+        <Button
+          size="xs"
+          variant="default"
+          data-slot="split-agent-approve-control"
+          className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
+          onClick={onApproveControl}
+        >
+          <Icon name="Check" className="size-3" />
+          批准接管
+        </Button>
+        <Button
+          size="xs"
+          variant="outline"
+          data-slot="split-agent-reject-control"
+          className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
+          onClick={onRejectControl}
+        >
+          <Icon name="X" className="size-3" />
+          拒绝
+        </Button>
+      </>
+    );
+  }
+  if (!showActiveControls) return null;
+  return (
+    <>
+      <Button
+        size="xs"
+        variant="secondary"
+        data-slot="split-agent-takeover"
+        className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
+        onClick={onTakeover}
+      >
+        <Icon name="Grab" className="size-3" />
+        由我接管页面
+      </Button>
+      <Button
+        size="xs"
+        variant="ghost"
+        data-slot="split-agent-finish"
+        className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
+        onClick={onFinishSession}
+      >
+        仅结束本次托管
+      </Button>
+    </>
+  );
+}
+
+function resolveSplitDotTone(state: string): 'warning' | 'success' | 'idle' | 'info' {
+  if (state === 'awaiting-approval' || state === 'inactive-warning') return 'warning';
+  if (state === 'human-takeover') return 'success';
+  if (state === 'idle') return 'idle';
+  return 'info';
+}
+
+function deriveSplitAgentMeta(current: Environment) {
+  const personSpace = (current.spaces ?? []).find((space) => space.id === 'person');
+  const agentSpace = (current.spaces ?? []).find((space) => space.id === 'agent');
+  const controlSummary = current.controlSummary;
+  const agentOperating = Boolean(
+    agentSpace?.owner === 'agent' || (agentSpace?.agentSession?.active ?? current.agentSession?.active),
+  );
+  const agentTakenOver = Boolean(
+    controlSummary?.state === 'human-takeover' || current.owner === 'human' || agentSpace?.owner === 'human',
+  );
+  const effectiveControlState =
+    controlSummary?.state ?? (agentTakenOver ? 'human-takeover' : agentOperating ? 'acting' : 'idle');
+  const personTabUrl =
+    personSpace?.tabs.find((tab) => tab.id === personSpace.activeTabId)?.url || personSpace?.tabs[0]?.url || '';
+  const stateText = controlSummary
+    ? controlStateLabel(controlSummary.state)
+    : agentOperating
+      ? '托管中'
+      : agentTakenOver
+        ? '接管中'
+        : '空闲';
+  const stateDetail = controlSummary?.callerLabel
+    ? `${controlSummary.callerLabel}${controlSummary.currentOrLastAction ? ` · ${controlSummary.currentOrLastAction}` : ''}`
+    : controlSummary?.currentOrLastAction;
+  return {
+    personSpace,
+    agentSpace,
+    controlSummary,
+    agentOperating,
+    effectiveControlState,
+    safePersonUrl: personTabUrl ? redactUrl(personTabUrl) : '',
+    stateText,
+    stateDetail,
+  };
+}
+
 /**
  * 双面同屏舞台：左侧固定承载「我的空间」人工浏览视口，右侧实时镜像「Agent 空间」并提供接管/审批/结束托管/交还控制。
  */
@@ -38,92 +167,54 @@ export function SplitStagePane({
   onApproveControl,
   onRejectControl,
 }: Props) {
-  const personSpace = (current.spaces ?? []).find((space) => space.id === 'person');
-  const agentSpace = (current.spaces ?? []).find((space) => space.id === 'agent');
-  const controlSummary = current.controlSummary;
-  const agentOperating = Boolean(
-    agentSpace?.owner === 'agent' || (agentSpace?.agentSession?.active ?? current.agentSession?.active),
-  );
-  const agentTakenOver = Boolean(
-    current.controlSummary?.state === 'human-takeover' || current.owner === 'human' || agentSpace?.owner === 'human',
-  );
-  const effectiveControlState =
-    controlSummary?.state ?? (agentTakenOver ? 'human-takeover' : agentOperating ? 'acting' : 'idle');
+  const {
+    personSpace,
+    agentSpace,
+    controlSummary,
+    agentOperating,
+    effectiveControlState,
+    safePersonUrl,
+    stateText,
+    stateDetail,
+  } = deriveSplitAgentMeta(current);
   const showActiveControls = effectiveControlState !== 'idle' && effectiveControlState !== 'human-takeover';
   const showWarningStrip = effectiveControlState === 'inactive-warning';
-  const dotTone =
-    effectiveControlState === 'awaiting-approval' || effectiveControlState === 'inactive-warning'
-      ? 'warning'
-      : effectiveControlState === 'human-takeover'
-        ? 'success'
-        : effectiveControlState === 'idle'
-          ? 'idle'
-          : 'info';
-
-  // 仅读取「我的空间」自身标签 URL，空态时不回退串显 Agent 空间或全局 currentUrl
-  const personTabUrl =
-    personSpace?.tabs.find((tab) => tab.id === personSpace.activeTabId)?.url || personSpace?.tabs[0]?.url || '';
-  const safePersonUrl = personTabUrl ? redactUrl(personTabUrl) : '';
-
-  const handleRelease = () => {
-    if (onRelease) {
-      onRelease(current.id);
-      return;
-    }
-    void hostEnvApi.release(current.id, 'agent').catch((err) => {
-      console.warn('[warren] release agent space failed:', err instanceof Error ? err.message : String(err));
-    });
-  };
-
-  const handleFinishSession = () => {
-    if (onFinishSession) {
-      onFinishSession(current.id);
-      return;
-    }
-    void hostEnvApi.finishAgentSession(current.id).catch((err) => {
-      console.warn('[warren] finish agent session failed:', err instanceof Error ? err.message : String(err));
-    });
-  };
-
+  const dotTone = resolveSplitDotTone(effectiveControlState);
   const agentExpectedKey = getAgentExpectedKey(current);
 
+  const handleRelease = () => {
+    if (onRelease) onRelease(current.id);
+    else {
+      void hostEnvApi.release(current.id, 'agent').catch((err) => {
+        console.warn('[warren] release agent space failed:', err instanceof Error ? err.message : String(err));
+      });
+    }
+  };
+  const handleFinishSession = () => {
+    if (onFinishSession) onFinishSession(current.id);
+    else {
+      void hostEnvApi.finishAgentSession(current.id).catch((err) => {
+        console.warn('[warren] finish agent session failed:', err instanceof Error ? err.message : String(err));
+      });
+    }
+  };
   const handleTakeover = () => {
     const options = agentExpectedKey ? { expectedKey: agentExpectedKey } : undefined;
-    if (onTakeover) {
-      onTakeover(current.id, options);
-      return;
+    if (onTakeover) onTakeover(current.id, options);
+    else {
+      void hostEnvApi.takeover(current.id, 'agent', options).catch((err) => {
+        console.warn('[warren] takeover agent space failed:', err instanceof Error ? err.message : String(err));
+      });
     }
-    void hostEnvApi.takeover(current.id, 'agent', options).catch((err) => {
-      console.warn('[warren] takeover agent space failed:', err instanceof Error ? err.message : String(err));
-    });
   };
-
   const handleApproveControl = () => {
-    if (onApproveControl) {
-      onApproveControl(current.id);
-      return;
-    }
-    void environmentActions.approveAgentControl(current.id);
+    if (onApproveControl) onApproveControl(current.id);
+    else void environmentActions.approveAgentControl(current.id);
   };
-
   const handleRejectControl = () => {
-    if (onRejectControl) {
-      onRejectControl(current.id);
-      return;
-    }
-    void environmentActions.rejectAgentControl(current.id);
+    if (onRejectControl) onRejectControl(current.id);
+    else void environmentActions.rejectAgentControl(current.id);
   };
-
-  const stateText = controlSummary
-    ? controlStateLabel(controlSummary.state)
-    : agentOperating
-      ? '托管中'
-      : agentTakenOver
-        ? '接管中'
-        : '空闲';
-  const stateDetail = controlSummary?.callerLabel
-    ? `${controlSummary.callerLabel}${controlSummary.currentOrLastAction ? ` · ${controlSummary.currentOrLastAction}` : ''}`
-    : controlSummary?.currentOrLastAction;
 
   return (
     <div data-slot="split-stage" className="flex h-full min-h-0 w-full min-w-0 gap-[6px]">
@@ -201,64 +292,16 @@ export function SplitStagePane({
             </span>
           </span>
           <div className="flex shrink-0 items-center gap-1">
-            {effectiveControlState === 'human-takeover' ? (
-              <Button
-                size="xs"
-                variant="outline"
-                data-slot="split-agent-release"
-                className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
-                title={controlSummary ? formatAgentRecoverHint(controlSummary.canAgentRecover) : undefined}
-                onClick={handleRelease}
-              >
-                <Icon name="Release" className="size-3" />
-                交还给 Agent
-              </Button>
-            ) : effectiveControlState === 'awaiting-approval' ? (
-              <>
-                <Button
-                  size="xs"
-                  variant="default"
-                  data-slot="split-agent-approve-control"
-                  className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
-                  onClick={handleApproveControl}
-                >
-                  <Icon name="Check" className="size-3" />
-                  批准接管
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  data-slot="split-agent-reject-control"
-                  className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
-                  onClick={handleRejectControl}
-                >
-                  <Icon name="X" className="size-3" />
-                  拒绝
-                </Button>
-              </>
-            ) : showActiveControls ? (
-              <>
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  data-slot="split-agent-takeover"
-                  className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
-                  onClick={handleTakeover}
-                >
-                  <Icon name="Grab" className="size-3" />
-                  由我接管页面
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  data-slot="split-agent-finish"
-                  className="h-5 rounded-full px-2 text-[11px] whitespace-nowrap"
-                  onClick={handleFinishSession}
-                >
-                  仅结束本次托管
-                </Button>
-              </>
-            ) : null}
+            <SplitAgentActions
+              effectiveControlState={effectiveControlState}
+              showActiveControls={showActiveControls}
+              controlSummary={controlSummary}
+              onRelease={handleRelease}
+              onApproveControl={handleApproveControl}
+              onRejectControl={handleRejectControl}
+              onTakeover={handleTakeover}
+              onFinishSession={handleFinishSession}
+            />
           </div>
         </div>
         {effectiveControlState === 'human-takeover' && controlSummary && (

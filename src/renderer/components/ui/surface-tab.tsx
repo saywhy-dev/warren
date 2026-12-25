@@ -42,6 +42,170 @@ export type SurfaceTabProps = Readonly<{
   labelClassName?: string;
 }>;
 
+function ChromeTabContent({
+  label,
+  active,
+  hasIcon,
+  icon,
+  iconAction,
+  trailingAction,
+  iconOnly,
+  canClose,
+  closeLabel,
+  isPreview,
+  labelClassName,
+  tabTriggerProps,
+  onClose,
+}: {
+  label: string;
+  active: boolean;
+  hasIcon: boolean;
+  icon?: ReactNode;
+  iconAction?: ReactNode;
+  trailingAction?: ReactNode;
+  iconOnly: boolean;
+  canClose: boolean;
+  closeLabel?: string;
+  isPreview: boolean;
+  labelClassName?: string;
+  tabTriggerProps: Record<string, unknown>;
+  onClose?: () => void;
+}) {
+  return (
+    <>
+      <div
+        {...tabTriggerProps}
+        className={cn(
+          controlRingFocusClass,
+          'flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-sm)]',
+        )}
+      >
+        {hasIcon && (
+          <span
+            data-surface-tab-icon=""
+            className={cn(
+              'flex size-4 shrink-0 items-center justify-center transition-opacity duration-[var(--duration-fast)] [&_svg]:size-3.5',
+              active ? 'opacity-100' : 'opacity-80 group-hover/surface-tab:opacity-100',
+            )}
+            aria-hidden
+          >
+            {icon}
+          </span>
+        )}
+        {iconOnly ? (
+          <span className="sr-only">{label}</span>
+        ) : (
+          <ChromeTabLabel label={label} isPreview={isPreview} className={labelClassName} />
+        )}
+      </div>
+      {iconAction}
+      {(trailingAction || canClose) && (
+        <span className="flex shrink-0 items-center">
+          {trailingAction}
+          {canClose && (
+            <ChromeTabCloseSlot
+              label={closeLabel ?? label}
+              alwaysVisible={active}
+              onClick={(event) => {
+                event.stopPropagation();
+                onClose?.();
+              }}
+            />
+          )}
+        </span>
+      )}
+    </>
+  );
+}
+
+function ChipTabContent({
+  label,
+  hasIcon,
+  icon,
+  iconAction,
+  trailingAction,
+  iconOnly,
+  canClose,
+  closeLabel,
+  isPreview,
+  labelClassName,
+  tabTriggerProps,
+  onClose,
+}: {
+  label: string;
+  hasIcon: boolean;
+  icon?: ReactNode;
+  iconAction?: ReactNode;
+  trailingAction?: ReactNode;
+  iconOnly: boolean;
+  canClose: boolean;
+  closeLabel?: string;
+  isPreview: boolean;
+  labelClassName?: string;
+  tabTriggerProps: Record<string, unknown>;
+  onClose?: () => void;
+}) {
+  return (
+    <>
+      {canClose && hasIcon ? (
+        <SurfaceTabAction
+          label={closeLabel ?? label}
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose?.();
+          }}
+        >
+          <span className="flex items-center justify-center transition-opacity group-hover/surface-tab:opacity-0 group-focus-within/surface-tab:opacity-0">
+            {icon}
+          </span>
+          <Icon
+            name="X"
+            className="absolute size-3.5 shrink-0 opacity-0 transition-opacity group-hover/surface-tab:opacity-100 group-focus-within/surface-tab:opacity-100"
+          />
+        </SurfaceTabAction>
+      ) : hasIcon ? (
+        <span className="flex size-3.5 shrink-0 items-center justify-center [&_svg]:size-3.5" aria-hidden>
+          {icon}
+        </span>
+      ) : null}
+      {iconAction}
+      <div
+        {...tabTriggerProps}
+        className={cn(
+          controlRingFocusClass,
+          'flex min-w-0 flex-1 items-center rounded-[var(--radius-sm)] text-left',
+          isPreview && 'italic',
+          labelClassName,
+        )}
+      >
+        {iconOnly ? <span className="sr-only">{label}</span> : <span className="truncate">{label}</span>}
+      </div>
+      {trailingAction}
+      {canClose && !hasIcon && (
+        <SurfaceTabAction
+          label={closeLabel ?? label}
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose?.();
+          }}
+        >
+          <Icon name="X" className="size-3.5" />
+        </SurfaceTabAction>
+      )}
+    </>
+  );
+}
+
+function resolveTabPaddingClass(iconOnly: boolean, isChrome: boolean, canClose: boolean, hasIcon: boolean, active: boolean): string {
+  if (iconOnly) return surfaceTabChipIconOnlyClass;
+  if (isChrome) {
+    if (!canClose) return 'px-2.5';
+    return active ? 'pl-2.5 pr-1.5' : 'pl-2.5 pr-2.5 hover:pr-1.5 focus-within:pr-1.5';
+  }
+  if (!canClose) return 'px-2.5';
+  return hasIcon ? 'gap-1.5 pl-2 pr-2.5' : 'gap-1.5 pl-2.5 pr-1.5';
+}
+
 export function SurfaceTab({
   label,
   active = false,
@@ -63,24 +227,17 @@ export function SurfaceTab({
   const selectedOnPointerDownRef = useRef(false);
   const hasIcon = icon !== undefined && icon !== null;
   const canClose = onClose !== undefined;
-  const resolvedTitle = title ?? label;
   const isChrome = variant === 'chrome';
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!onSelect || isSurfaceTabActionTarget(event.target)) {
-      selectedOnPointerDownRef.current = false;
-      return;
-    }
-    if (event.pointerType === 'mouse' && event.button !== 0) {
+    if (!onSelect || isSurfaceTabActionTarget(event.target) || (event.pointerType === 'mouse' && event.button !== 0)) {
       selectedOnPointerDownRef.current = false;
       return;
     }
     // chrome 标签需要让父级标签条接管指针拖拽排序，不能阻断 pointerdown 冒泡
-    if (!isChrome) {
-      event.stopPropagation();
-    }
+    if (!isChrome) event.stopPropagation();
     selectedOnPointerDownRef.current = true;
-    onSelect?.();
+    onSelect();
   };
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -89,40 +246,17 @@ export function SurfaceTab({
       event.stopPropagation();
       return;
     }
-    if (!onSelect || isSurfaceTabActionTarget(event.target)) {
-      return;
-    }
+    if (!onSelect || isSurfaceTabActionTarget(event.target)) return;
     event.stopPropagation();
-    onSelect?.();
+    onSelect();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isSurfaceTabActionTarget(event.target) || !onSelect) {
-      return;
-    }
-    if (event.key !== 'Enter' && event.key !== ' ') {
-      return;
-    }
+    if (isSurfaceTabActionTarget(event.target) || !onSelect) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
     event.stopPropagation();
-    onSelect?.();
-  };
-
-  const handleDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!onPin || isSurfaceTabActionTarget(event.target)) {
-      return;
-    }
-    event.stopPropagation();
-    onPin();
-  };
-
-  const handleAuxClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (event.button !== 1 || !canClose || isSurfaceTabActionTarget(event.target)) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    onClose?.();
+    onSelect();
   };
 
   const tabTriggerProps = {
@@ -135,7 +269,7 @@ export function SurfaceTab({
   return (
     <div
       role="presentation"
-      title={resolvedTitle}
+      title={title ?? label}
       data-slot="surface-tab"
       data-variant={variant}
       data-state={active ? 'active' : 'idle'}
@@ -152,19 +286,7 @@ export function SurfaceTab({
                   : 'text-muted-foreground',
             )
           : cn(surfaceTabChipClass, active && surfaceTabChipActiveClass),
-        iconOnly && surfaceTabChipIconOnlyClass,
-        !iconOnly &&
-          (isChrome
-            ? canClose
-              ? active
-                ? 'pl-2.5 pr-1.5'
-                : 'pl-2.5 pr-2.5 hover:pr-1.5 focus-within:pr-1.5'
-              : 'px-2.5'
-            : canClose && hasIcon
-              ? 'gap-1.5 pl-2 pr-2.5'
-              : canClose && !hasIcon
-                ? 'gap-1.5 pl-2.5 pr-1.5'
-                : 'px-2.5'),
+        resolveTabPaddingClass(iconOnly, isChrome, canClose, hasIcon, active),
         onSelect ? 'cursor-pointer' : isChrome && 'cursor-default',
         className,
       )}
@@ -172,99 +294,50 @@ export function SurfaceTab({
       onFocus={onPrewarm}
       onPointerDown={handlePointerDown}
       onClick={handleClick}
-      onAuxClick={handleAuxClick}
-      onDoubleClick={handleDoubleClick}
+      onAuxClick={(event) => {
+        if (event.button !== 1 || !canClose || isSurfaceTabActionTarget(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+      onDoubleClick={(event) => {
+        if (!onPin || isSurfaceTabActionTarget(event.target)) return;
+        event.stopPropagation();
+        onPin();
+      }}
       onKeyDown={handleKeyDown}
     >
       {isChrome ? (
-        <>
-          <div
-            {...tabTriggerProps}
-            className={cn(
-              controlRingFocusClass,
-              'flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-sm)]',
-            )}
-          >
-            {hasIcon ? (
-              <span
-                data-surface-tab-icon=""
-                className={cn(
-                  'flex size-4 shrink-0 items-center justify-center transition-opacity duration-[var(--duration-fast)] [&_svg]:size-3.5',
-                  active ? 'opacity-100' : 'opacity-80 group-hover/surface-tab:opacity-100',
-                )}
-                aria-hidden
-              >
-                {icon}
-              </span>
-            ) : null}
-            {iconOnly ? <span className="sr-only">{label}</span> : null}
-            {!iconOnly ? <ChromeTabLabel label={label} isPreview={isPreview} className={labelClassName} /> : null}
-          </div>
-          {iconAction}
-          {trailingAction || canClose ? (
-            <span className="flex shrink-0 items-center">
-              {trailingAction}
-              {canClose ? (
-                <ChromeTabCloseSlot
-                  label={closeLabel ?? label}
-                  alwaysVisible={active}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onClose();
-                  }}
-                />
-              ) : null}
-            </span>
-          ) : null}
-        </>
+        <ChromeTabContent
+          label={label}
+          active={active}
+          hasIcon={hasIcon}
+          icon={icon}
+          iconAction={iconAction}
+          trailingAction={trailingAction}
+          iconOnly={iconOnly}
+          canClose={canClose}
+          closeLabel={closeLabel}
+          isPreview={isPreview}
+          labelClassName={labelClassName}
+          tabTriggerProps={tabTriggerProps}
+          onClose={onClose}
+        />
       ) : (
-        <>
-          {canClose && hasIcon ? (
-            <SurfaceTabAction
-              label={closeLabel ?? label}
-              onClick={(event) => {
-                event.stopPropagation();
-                onClose();
-              }}
-            >
-              <span className="flex items-center justify-center transition-opacity group-hover/surface-tab:opacity-0 group-focus-within/surface-tab:opacity-0">
-                {icon}
-              </span>
-              <Icon
-                name="X"
-                className="absolute size-3.5 shrink-0 opacity-0 transition-opacity group-hover/surface-tab:opacity-100 group-focus-within/surface-tab:opacity-100"
-              />
-            </SurfaceTabAction>
-          ) : hasIcon ? (
-            <span className="flex size-3.5 shrink-0 items-center justify-center [&_svg]:size-3.5" aria-hidden>
-              {icon}
-            </span>
-          ) : null}
-          {iconAction}
-          <div
-            {...tabTriggerProps}
-            className={cn(
-              controlRingFocusClass,
-              'flex min-w-0 flex-1 items-center rounded-[var(--radius-sm)] text-left',
-              isPreview && 'italic',
-              labelClassName,
-            )}
-          >
-            {iconOnly ? <span className="sr-only">{label}</span> : <span className="truncate">{label}</span>}
-          </div>
-          {trailingAction}
-          {canClose && !hasIcon ? (
-            <SurfaceTabAction
-              label={closeLabel ?? label}
-              onClick={(event) => {
-                event.stopPropagation();
-                onClose();
-              }}
-            >
-              <Icon name="X" className="size-3.5" />
-            </SurfaceTabAction>
-          ) : null}
-        </>
+        <ChipTabContent
+          label={label}
+          hasIcon={hasIcon}
+          icon={icon}
+          iconAction={iconAction}
+          trailingAction={trailingAction}
+          iconOnly={iconOnly}
+          canClose={canClose}
+          closeLabel={closeLabel}
+          isPreview={isPreview}
+          labelClassName={labelClassName}
+          tabTriggerProps={tabTriggerProps}
+          onClose={onClose}
+        />
       )}
     </div>
   );

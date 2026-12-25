@@ -140,6 +140,102 @@ export function OverlayCard({
   );
 }
 
+function validateCreateEnvFields(input: {
+  name: string;
+  committedName: string;
+  id: string;
+  idManual: boolean;
+  proxy: string;
+  startUrl: string;
+  existingIds: ReadonlySet<string>;
+}) {
+  const trimmedName = input.name.trim();
+  const trimmedCommittedName = input.committedName.trim();
+  const autoId = trimmedCommittedName ? suggestEnvironmentId(trimmedCommittedName) : '';
+  const effectiveId = (input.idManual ? input.id : autoId).trim().toLowerCase();
+  const nameTooLong = trimmedName.length > ENVIRONMENT_NAME_MAX;
+  const idTooLong = effectiveId.length > ENVIRONMENT_ID_MAX;
+  const idInvalid =
+    Boolean(effectiveId) &&
+    !idTooLong &&
+    (!ENVIRONMENT_ID_RE.test(effectiveId) || effectiveId === '.' || effectiveId === '..');
+  const idConflict = Boolean(effectiveId) && !idTooLong && !idInvalid && input.existingIds.has(effectiveId);
+  const proxyState = getProxyFieldState(input.proxy);
+  const startUrlTooLong = input.startUrl.trim().length > START_URL_MAX;
+  const hasValidationError =
+    nameTooLong ||
+    idTooLong ||
+    idInvalid ||
+    idConflict ||
+    proxyState.tooLong ||
+    Boolean(proxyState.error) ||
+    startUrlTooLong;
+  return {
+    trimmedName,
+    autoId,
+    effectiveId,
+    nameTooLong,
+    idTooLong,
+    idInvalid,
+    idConflict,
+    proxyState,
+    startUrlTooLong,
+    hasValidationError,
+  };
+}
+
+function CreateEnvGroupField({
+  groups,
+  targetGroupId,
+  staleGroupId,
+  onSelectGroup,
+}: {
+  groups: Group[];
+  targetGroupId: string;
+  staleGroupId: string | null;
+  onSelectGroup: (groupId: string) => void;
+}) {
+  const groupSelectValue = targetGroupId || UNGROUPED_VALUE;
+  const hasStaleSelected = Boolean(staleGroupId && targetGroupId === staleGroupId);
+  return (
+    <Field>
+      <FieldLabel htmlFor="overlay-new-env-group">所属分组</FieldLabel>
+      <Select
+        value={groupSelectValue}
+        onValueChange={(value) => onSelectGroup(value === UNGROUPED_VALUE ? '' : String(value))}
+      >
+        <SelectTrigger id="overlay-new-env-group" aria-label="所属分组">
+          <SelectValue>
+            {(value) => {
+              const key = String(value ?? UNGROUPED_VALUE);
+              if (key === UNGROUPED_VALUE) return '不分组';
+              const matched = groups.find((item) => item.id === key);
+              if (matched) return matched.name;
+              return staleGroupId === key ? `${key}（已删除）` : key;
+            }}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={UNGROUPED_VALUE}>不分组</SelectItem>
+          {groups.map((group) => (
+            <SelectItem key={group.id} value={group.id}>
+              {group.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {hasStaleSelected && (
+        <div className="flex items-center justify-between gap-2 text-[11px] text-warning-text">
+          <span>原选分组已不存在，请重新选择或改为「不分组」。</span>
+          <Button type="button" size="xs" variant="outline" onClick={() => onSelectGroup('')}>
+            改选不分组
+          </Button>
+        </div>
+      )}
+    </Field>
+  );
+}
+
 export function CreateEnvCard({
   initialGroupId,
   onDirtyChange,
@@ -186,9 +282,7 @@ export function CreateEnvCard({
       .then((list) => {
         if (!cancelled && Array.isArray(list)) setGroups(list);
       })
-      .catch((err) => {
-        console.warn('[create-env] 加载分组列表失败:', formatUiError(err));
-      });
+      .catch((err) => console.warn('[create-env] 加载分组列表失败:', formatUiError(err)));
     void hostEnvApi
       .list()
       .then((envs) => {
@@ -196,9 +290,7 @@ export function CreateEnvCard({
           setExistingIds(new Set(envs.map((item) => item.id.toLowerCase())));
         }
       })
-      .catch((err) => {
-        console.warn('[create-env] 加载环境列表失败:', formatUiError(err));
-      });
+      .catch((err) => console.warn('[create-env] 加载环境列表失败:', formatUiError(err)));
     return () => {
       cancelled = true;
     };
@@ -224,26 +316,11 @@ export function CreateEnvCard({
     startUrl.trim() !== DEFAULT_START_URL ||
     !headed ||
     targetGroupId !== (initialGroupId ?? '');
-
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
 
-  const trimmedName = name.trim();
-  const trimmedCommittedName = committedName.trim();
-  const autoId = trimmedCommittedName ? suggestEnvironmentId(trimmedCommittedName) : '';
-  const effectiveId = (idManual ? id : autoId).trim().toLowerCase();
-  const nameTooLong = trimmedName.length > ENVIRONMENT_NAME_MAX;
-  const idTooLong = effectiveId.length > ENVIRONMENT_ID_MAX;
-  const idInvalid =
-    Boolean(effectiveId) &&
-    !idTooLong &&
-    (!ENVIRONMENT_ID_RE.test(effectiveId) || effectiveId === '.' || effectiveId === '..');
-  const idConflict = Boolean(effectiveId) && !idTooLong && !idInvalid && existingIds.has(effectiveId);
-  const { tooLong: proxyTooLong, error: proxyError, hasCreds: proxyHasCreds } = getProxyFieldState(proxy);
-  const startUrlTooLong = startUrl.trim().length > START_URL_MAX;
-  const hasValidationError =
-    nameTooLong || idTooLong || idInvalid || idConflict || proxyTooLong || Boolean(proxyError) || startUrlTooLong;
+  const v = validateCreateEnvFields({ name, committedName, id, idManual, proxy, startUrl, existingIds });
 
   const cancel = () => {
     if (onRequestClose) onRequestClose();
@@ -259,31 +336,15 @@ export function CreateEnvCard({
     bumpOperationId();
   };
 
-  const pickAvailableId = () => {
-    const candidate = nextAvailableEnvironmentId(effectiveId || autoId || 'env', existingIds);
-    setIdManual(true);
-    setId(candidate);
-    setError(null);
-    bumpOperationId();
-  };
-
-  const resetAutoId = () => {
-    setIdManual(false);
-    setId('');
-    setCommittedName(name);
-    setError(null);
-    bumpOperationId();
-  };
-
   const submit = async () => {
-    if (!effectiveId || hasValidationError || submittingRef.current) return;
+    if (!v.effectiveId || v.hasValidationError || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
       const created = await hostEnvApi.create({
-        id: effectiveId,
-        name: trimmedName || effectiveId,
+        id: v.effectiveId,
+        name: v.trimmedName || v.effectiveId,
         proxy: proxy.trim() || undefined,
         startUrl: startUrl.trim() || undefined,
         headed,
@@ -310,9 +371,6 @@ export function CreateEnvCard({
     }
   };
 
-  const groupSelectValue = targetGroupId || UNGROUPED_VALUE;
-  const hasStaleSelected = Boolean(staleGroupId && targetGroupId === staleGroupId);
-
   return (
     <OverlayCard
       title="新建环境"
@@ -327,7 +385,7 @@ export function CreateEnvCard({
           <Button type="button" variant="ghost" onClick={cancel} disabled={submitting}>
             取消
           </Button>
-          <Button type="submit" disabled={!effectiveId || hasValidationError || submitting}>
+          <Button type="submit" disabled={!v.effectiveId || v.hasValidationError || submitting}>
             {submitting ? '创建中…' : '创建'}
           </Button>
         </>
@@ -340,7 +398,7 @@ export function CreateEnvCard({
             <span
               className={cn(
                 'text-[11px] tabular-nums',
-                nameTooLong ? 'font-medium text-destructive' : 'text-subtle-foreground',
+                v.nameTooLong ? 'font-medium text-destructive' : 'text-subtle-foreground',
               )}
             >
               {name.length}/{ENVIRONMENT_NAME_MAX}
@@ -351,7 +409,7 @@ export function CreateEnvCard({
             id="overlay-new-env-name"
             value={name}
             maxLength={ENVIRONMENT_NAME_MAX}
-            aria-invalid={nameTooLong || undefined}
+            aria-invalid={v.nameTooLong || undefined}
             onKeyDown={blockImeEnter}
             onCompositionStart={() => {
               nameComposingRef.current = true;
@@ -366,16 +424,14 @@ export function CreateEnvCard({
             onChange={(event) => {
               const next = event.target.value;
               setName(next);
-              if (!nameComposingRef.current && !isImeEvent(event)) {
-                setCommittedName(next);
-              }
+              if (!nameComposingRef.current && !isImeEvent(event)) setCommittedName(next);
               bumpOperationId();
             }}
             placeholder="例如 北京门店01 / shop-us-01"
           />
-          {nameTooLong && (
+          {v.nameTooLong && (
             <p role="alert" className="text-[11px] text-destructive">
-              环境名称不能超过 {ENVIRONMENT_NAME_MAX} 个字符（当前 {trimmedName.length} 个）。
+              环境名称不能超过 {ENVIRONMENT_NAME_MAX} 个字符（当前 {v.trimmedName.length} 个）。
             </p>
           )}
         </Field>
@@ -389,7 +445,13 @@ export function CreateEnvCard({
                 variant="ghost"
                 data-slot="env-id-reset-auto"
                 className="h-5 px-1.5 text-[11px]"
-                onClick={resetAutoId}
+                onClick={() => {
+                  setIdManual(false);
+                  setId('');
+                  setCommittedName(name);
+                  setError(null);
+                  bumpOperationId();
+                }}
               >
                 恢复自动生成
               </Button>
@@ -397,8 +459,8 @@ export function CreateEnvCard({
           </div>
           <Input
             id="overlay-new-env-id"
-            value={idManual ? id : autoId}
-            aria-invalid={idInvalid || idTooLong || idConflict || undefined}
+            value={idManual ? id : v.autoId}
+            aria-invalid={v.idInvalid || v.idTooLong || v.idConflict || undefined}
             onKeyDown={blockImeEnter}
             onCompositionStart={() => {
               idComposingRef.current = true;
@@ -418,29 +480,34 @@ export function CreateEnvCard({
             placeholder="例如 env-01-7k3m9a（根据名称自动生成，可手动修改）"
             className="font-mono text-xs"
           />
-          {idTooLong && (
+          {v.idTooLong && (
             <p role="alert" data-slot="env-id-too-long" className="text-[11px] text-destructive">
-              环境标识不能超过 {ENVIRONMENT_ID_MAX} 个字符（当前 {effectiveId.length} 个）。
+              环境标识不能超过 {ENVIRONMENT_ID_MAX} 个字符（当前 {v.effectiveId.length} 个）。
             </p>
           )}
-          {idInvalid && (
+          {v.idInvalid && (
             <p role="alert" className="text-[11px] text-destructive">
               仅支持以小写字母或数字开头，包含小写字母、数字、点、下划线或短横线。
             </p>
           )}
-          {idConflict && (
+          {v.idConflict && (
             <div
               data-slot="env-id-conflict"
               role="alert"
               className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-warning-text"
             >
-              <span>标识「{effectiveId}」已存在，请更换或点击自动避重。</span>
+              <span>标识「{v.effectiveId}」已存在，请更换或点击自动避重。</span>
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
                 data-slot="env-id-pick-available"
-                onClick={pickAvailableId}
+                onClick={() => {
+                  setIdManual(true);
+                  setId(nextAvailableEnvironmentId(v.effectiveId || v.autoId || 'env', existingIds));
+                  setError(null);
+                  bumpOperationId();
+                }}
               >
                 换一个可用标识
               </Button>
@@ -448,49 +515,20 @@ export function CreateEnvCard({
           )}
         </Field>
         {(groups.length > 0 || Boolean(initialGroupId) || Boolean(staleGroupId)) && (
-          <Field>
-            <FieldLabel htmlFor="overlay-new-env-group">所属分组</FieldLabel>
-            <Select
-              value={groupSelectValue}
-              onValueChange={(value) => selectGroup(value === UNGROUPED_VALUE ? '' : String(value))}
-            >
-              <SelectTrigger id="overlay-new-env-group" aria-label="所属分组">
-                <SelectValue>
-                  {(value) => {
-                    const key = String(value ?? UNGROUPED_VALUE);
-                    if (key === UNGROUPED_VALUE) return '不分组';
-                    const matched = groups.find((item) => item.id === key);
-                    if (matched) return matched.name;
-                    return staleGroupId === key ? `${key}（已删除）` : key;
-                  }}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={UNGROUPED_VALUE}>不分组</SelectItem>
-                {groups.map((group) => (
-                  <SelectItem key={group.id} value={group.id}>
-                    {group.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {hasStaleSelected && (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-warning-text">
-                <span>原选分组已不存在，请重新选择或改为「不分组」。</span>
-                <Button type="button" size="xs" variant="outline" onClick={() => selectGroup('')}>
-                  改选不分组
-                </Button>
-              </div>
-            )}
-          </Field>
+          <CreateEnvGroupField
+            groups={groups}
+            targetGroupId={targetGroupId}
+            staleGroupId={staleGroupId}
+            onSelectGroup={selectGroup}
+          />
         )}
         <ProxyField
           id="overlay-new-env-proxy"
           value={proxy}
           placeholder="http://host:port（留空直连）"
-          tooLong={proxyTooLong}
-          error={proxyError}
-          hasCreds={proxyHasCreds}
+          tooLong={v.proxyState.tooLong}
+          error={v.proxyState.error}
+          hasCreds={v.proxyState.hasCreds}
           onKeyDown={blockImeEnter}
           onChange={(next) => {
             setProxy(next);
@@ -502,7 +540,7 @@ export function CreateEnvCard({
           <Input
             id="overlay-new-env-start-url"
             value={startUrl}
-            aria-invalid={startUrlTooLong || undefined}
+            aria-invalid={v.startUrlTooLong || undefined}
             onKeyDown={blockImeEnter}
             onChange={(event) => {
               setStartUrl(event.target.value);
@@ -510,7 +548,7 @@ export function CreateEnvCard({
             }}
             placeholder={START_URL_PLACEHOLDER}
           />
-          {startUrlTooLong && (
+          {v.startUrlTooLong && (
             <p role="alert" data-slot="env-start-url-too-long" className="text-[11px] text-destructive">
               启动 URL 不能超过 {START_URL_MAX} 个字符（当前 {startUrl.trim().length} 个）。
             </p>

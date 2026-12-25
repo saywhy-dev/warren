@@ -272,6 +272,156 @@ export interface PluginUninstallResidualNotice {
   paths: string[];
 }
 
+function PluginHeaderMeta({ plugin, surfaces }: { plugin: InstalledPlugin; surfaces: string[] }) {
+  return (
+    <div className="flex min-w-0 flex-1 items-start gap-3">
+      <PluginBrandGlyph pluginId={plugin.id} icon={plugin.icon} variant="chip" size={32} className="mt-0.5" />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-sm font-medium">{plugin.name}</span>
+          <span className="text-[length:var(--font-size-micro)] text-muted-foreground">v{plugin.version}</span>
+          {plugin.updateAvailable && <Badge variant="outline">可更新 {plugin.updateAvailable.version}</Badge>}
+          {/* 不写「沙箱」以免暗示 OS 安全沙箱，只描述真实进程模型（见 AGENTS 硬约束 1）。 */}
+          <Badge variant="outline" title={RUNTIME_HINT[plugin.runtime]}>
+            {plugin.runtime === 'host' ? 'Node 宿主进程' : '受限 VM 进程'}
+          </Badge>
+          <Badge variant={statusVariant(plugin.status)}>{STATUS_LABEL[plugin.status]}</Badge>
+          {plugin.devLinkPath && (
+            <Badge variant="warning" data-slot="plugin-dev-badge" title={plugin.devLinkPath}>
+              开发热联调
+            </Badge>
+          )}
+          {plugin.crashed && (
+            <Badge variant="destructive" data-slot="plugin-crashed-badge" title={plugin.crashed.message}>
+              已崩溃 ×{plugin.crashed.count}
+            </Badge>
+          )}
+          {plugin.skill && (
+            <Badge
+              variant="outline"
+              title={plugin.skill.hasExplicitSkill ? '插件自带 SKILL.md' : '由命令清单自动生成的 Skill 摘要'}
+            >
+              {plugin.skill.hasExplicitSkill ? '自带 Skill' : '自动 Skill'}
+            </Badge>
+          )}
+        </div>
+        {plugin.description && <p className="mt-1 text-xs text-muted-foreground">{plugin.description}</p>}
+        {plugin.statusDetail && (
+          <p className="mt-1 text-[length:var(--font-size-micro)] text-destructive">{plugin.statusDetail}</p>
+        )}
+        {plugin.devLinkPath && (
+          <p
+            className="mt-1 truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
+            title={plugin.devLinkPath}
+          >
+            开发目录：{plugin.devLinkPath}
+          </p>
+        )}
+        {surfaces.length > 0 && (
+          <p className="mt-1 text-[length:var(--font-size-micro)] text-muted-foreground">
+            挂载界面：{surfaces.join('、')}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PluginHeaderActions({
+  plugin,
+  pendingAction,
+  actionBusy,
+  loadingLogs,
+  hasLogs,
+  onAct,
+  onToggleLogs,
+  onUninstall,
+}: {
+  plugin: InstalledPlugin;
+  pendingAction: string | null;
+  actionBusy: boolean;
+  loadingLogs: boolean;
+  hasLogs: boolean;
+  onAct: (key: string, action: () => Promise<unknown>, failure: string) => void;
+  onToggleLogs: () => void;
+  onUninstall: () => void;
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      {plugin.enabled ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={actionBusy}
+          onClick={() => onAct('disable', () => hostEnvApi.pluginDisable(plugin.id), '停用插件失败')}
+        >
+          {pendingAction === 'disable' ? '停用中…' : '停用'}
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          disabled={actionBusy}
+          onClick={() => onAct('enable', () => hostEnvApi.pluginEnable(plugin.id), '启用插件失败')}
+        >
+          {pendingAction === 'enable' ? '启用中…' : '启用'}
+        </Button>
+      )}
+      <IconButton
+        title="重载插件"
+        aria-label="重载插件"
+        disabled={actionBusy}
+        onClick={() => onAct('reload', () => hostEnvApi.pluginReload(plugin.id), '重载插件失败')}
+      >
+        <Icon name="Refresh" />
+      </IconButton>
+      {plugin.updateAvailable && (
+        <Button
+          size="sm"
+          disabled={actionBusy}
+          onClick={() => onAct('update', () => hostEnvApi.pluginUpdate(plugin.id), '更新插件失败')}
+        >
+          {pendingAction === 'update' ? '更新中…' : '更新'}
+        </Button>
+      )}
+      <IconButton
+        title={hasLogs ? '收起日志' : '查看日志'}
+        aria-label="查看日志"
+        disabled={loadingLogs}
+        onClick={onToggleLogs}
+      >
+        <Icon name="Code" />
+      </IconButton>
+      {plugin.devLinkPath && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={actionBusy}
+          data-slot="plugin-dev-unlink"
+          onClick={() =>
+            onAct(
+              'dev-unlink',
+              async () => {
+                const res = await hostEnvApi.pluginDevUnlink(plugin.id);
+                toast.success(
+                  res.restoredManaged
+                    ? `已解除「${plugin.name}」开发关联并恢复托管版本`
+                    : `已解除「${plugin.name}」开发关联（源码目录未改动）`,
+                );
+              },
+              '解除开发关联失败',
+            )
+          }
+        >
+          {pendingAction === 'dev-unlink' ? '解除中…' : '解除开发关联'}
+        </Button>
+      )}
+      <IconButton title="卸载插件" aria-label={`卸载插件 ${plugin.name}`} disabled={actionBusy} onClick={onUninstall}>
+        <Icon name="Trash" />
+      </IconButton>
+    </div>
+  );
+}
+
 export function PluginCard({
   plugin,
   pluginPolicy = 'ask',
@@ -301,9 +451,7 @@ export function PluginCard({
       await action();
       onChanged();
     } catch (error) {
-      toast.error(failure, {
-        description: formatUiError(error),
-      });
+      toast.error(failure, { description: formatUiError(error) });
     } finally {
       setPendingAction(null);
     }
@@ -313,12 +461,9 @@ export function PluginCard({
     if (loadingLogs) return;
     setLoadingLogs(true);
     try {
-      const next = await hostEnvApi.pluginLogs(plugin.id, 100);
-      setLogs(next);
+      setLogs(await hostEnvApi.pluginLogs(plugin.id, 100));
     } catch (error) {
-      toast.error('读取插件日志失败', {
-        description: formatUiError(error),
-      });
+      toast.error('读取插件日志失败', { description: formatUiError(error) });
     } finally {
       setLoadingLogs(false);
     }
@@ -328,13 +473,10 @@ export function PluginCard({
     if (loadingSkill) return;
     setLoadingSkill(true);
     try {
-      const doc = await hostEnvApi.pluginReadSkill(plugin.id);
-      setSkillDoc(doc);
+      setSkillDoc(await hostEnvApi.pluginReadSkill(plugin.id));
       setSkillOpen(true);
     } catch (error) {
-      toast.error('读取 Skill 失败', {
-        description: formatUiError(error),
-      });
+      toast.error('读取 Skill 失败', { description: formatUiError(error) });
     } finally {
       setLoadingSkill(false);
     }
@@ -379,11 +521,9 @@ export function PluginCard({
             ? `已自动恢复 ${restoredProxyEnvIds.length} 个环境的代理设置（${restoredProxyEnvIds.join('、')}）`
             : undefined;
         if (residuals.length > 0) {
-          if (onUninstallResidual) {
+          if (onUninstallResidual)
             onUninstallResidual({ pluginId: plugin.id, pluginName: plugin.name, paths: residuals });
-          } else {
-            setResidualPaths(residuals);
-          }
+          else setResidualPaths(residuals);
           toast.warning(`已卸载插件「${plugin.name}」，但部分数据文件未能删除`, {
             description: restoredNote
               ? `${restoredNote}；${residuals.length} 个路径被占用，请前往数据目录手动清理`
@@ -412,8 +552,9 @@ export function PluginCard({
   const filteredLogs = useMemo(() => {
     if (!logs) return [];
     const q = logFilter.trim().toLowerCase();
-    if (!q) return logs;
-    return logs.filter((entry) => entry.message.toLowerCase().includes(q) || entry.level.toLowerCase().includes(q));
+    return q
+      ? logs.filter((entry) => entry.message.toLowerCase().includes(q) || entry.level.toLowerCase().includes(q))
+      : logs;
   }, [logs, logFilter]);
 
   const skillInjected = plugin.enabled && plugin.skillExposed;
@@ -424,148 +565,30 @@ export function PluginCard({
   const revokedList = plugin.revoked ?? [];
   const isConfirmEnabled = (permission: string): boolean => {
     if (revokedList.includes(permission)) return false;
-    if (plugin.granted.includes(permission)) return true;
-    return pluginPolicy === 'auto';
+    return plugin.granted.includes(permission) || pluginPolicy === 'auto';
   };
 
   return (
     <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')} data-plugin={plugin.id}>
       <div className="flex items-start justify-between gap-2.5">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
-          <PluginBrandGlyph pluginId={plugin.id} icon={plugin.icon} variant="chip" size={32} className="mt-0.5" />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-sm font-medium">{plugin.name}</span>
-              <span className="text-[length:var(--font-size-micro)] text-muted-foreground">v{plugin.version}</span>
-              {plugin.updateAvailable && <Badge variant="outline">可更新 {plugin.updateAvailable.version}</Badge>}
-              {/* 不写「沙箱」以免暗示 OS 安全沙箱，只描述真实进程模型（见 AGENTS 硬约束 1）。 */}
-              <Badge variant="outline" title={RUNTIME_HINT[plugin.runtime]}>
-                {plugin.runtime === 'host' ? 'Node 宿主进程' : '受限 VM 进程'}
-              </Badge>
-              <Badge variant={statusVariant(plugin.status)}>{STATUS_LABEL[plugin.status]}</Badge>
-              {plugin.devLinkPath && (
-                <Badge variant="warning" data-slot="plugin-dev-badge" title={plugin.devLinkPath}>
-                  开发热联调
-                </Badge>
-              )}
-              {plugin.crashed && (
-                <Badge variant="destructive" data-slot="plugin-crashed-badge" title={plugin.crashed.message}>
-                  已崩溃 ×{plugin.crashed.count}
-                </Badge>
-              )}
-              {plugin.skill && (
-                <Badge
-                  variant="outline"
-                  title={plugin.skill.hasExplicitSkill ? '插件自带 SKILL.md' : '由命令清单自动生成的 Skill 摘要'}
-                >
-                  {plugin.skill.hasExplicitSkill ? '自带 Skill' : '自动 Skill'}
-                </Badge>
-              )}
-            </div>
-            {plugin.description && <p className="mt-1 text-xs text-muted-foreground">{plugin.description}</p>}
-            {plugin.statusDetail && (
-              <p className="mt-1 text-[length:var(--font-size-micro)] text-destructive">{plugin.statusDetail}</p>
-            )}
-            {plugin.devLinkPath && (
-              <p
-                className="mt-1 truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
-                title={plugin.devLinkPath}
-              >
-                开发目录：{plugin.devLinkPath}
-              </p>
-            )}
-            {surfaces.length > 0 && (
-              <p className="mt-1 text-[length:var(--font-size-micro)] text-muted-foreground">
-                挂载界面：{surfaces.join('、')}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {plugin.enabled ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={actionBusy}
-              onClick={() => void act('disable', () => hostEnvApi.pluginDisable(plugin.id), '停用插件失败')}
-            >
-              {pendingAction === 'disable' ? '停用中…' : '停用'}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              disabled={actionBusy}
-              onClick={() => void act('enable', () => hostEnvApi.pluginEnable(plugin.id), '启用插件失败')}
-            >
-              {pendingAction === 'enable' ? '启用中…' : '启用'}
-            </Button>
-          )}
-          <IconButton
-            title="重载插件"
-            aria-label="重载插件"
-            disabled={actionBusy}
-            onClick={() => void act('reload', () => hostEnvApi.pluginReload(plugin.id), '重载插件失败')}
-          >
-            <Icon name="Refresh" />
-          </IconButton>
-          {plugin.updateAvailable && (
-            <Button
-              size="sm"
-              disabled={actionBusy}
-              onClick={() => void act('update', () => hostEnvApi.pluginUpdate(plugin.id), '更新插件失败')}
-            >
-              {pendingAction === 'update' ? '更新中…' : '更新'}
-            </Button>
-          )}
-          <IconButton
-            title={logs ? '收起日志' : '查看日志'}
-            aria-label="查看日志"
-            disabled={loadingLogs}
-            onClick={() => {
-              if (logs) {
-                setLogs(undefined);
-                setLogFilter('');
-                return;
-              }
+        <PluginHeaderMeta plugin={plugin} surfaces={surfaces} />
+        <PluginHeaderActions
+          plugin={plugin}
+          pendingAction={pendingAction}
+          actionBusy={actionBusy}
+          loadingLogs={loadingLogs}
+          hasLogs={Boolean(logs)}
+          onAct={(k, fn, msg) => void act(k, fn, msg)}
+          onToggleLogs={() => {
+            if (logs) {
+              setLogs(undefined);
+              setLogFilter('');
+            } else {
               void fetchLogs();
-            }}
-          >
-            <Icon name="Code" />
-          </IconButton>
-          {plugin.devLinkPath && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={actionBusy}
-              data-slot="plugin-dev-unlink"
-              onClick={() =>
-                void act(
-                  'dev-unlink',
-                  async () => {
-                    const res = await hostEnvApi.pluginDevUnlink(plugin.id);
-                    toast.success(
-                      res.restoredManaged
-                        ? `已解除「${plugin.name}」开发关联并恢复托管版本`
-                        : `已解除「${plugin.name}」开发关联（源码目录未改动）`,
-                    );
-                  },
-                  '解除开发关联失败',
-                )
-              }
-            >
-              {pendingAction === 'dev-unlink' ? '解除中…' : '解除开发关联'}
-            </Button>
-          )}
-          <IconButton
-            title="卸载插件"
-            aria-label={`卸载插件 ${plugin.name}`}
-            disabled={actionBusy}
-            onClick={() => void uninstallPlugin()}
-          >
-            <Icon name="Trash" />
-          </IconButton>
-        </div>
+            }
+          }}
+          onUninstall={() => void uninstallPlugin()}
+        />
       </div>
 
       <div className="flex flex-wrap items-center gap-1">

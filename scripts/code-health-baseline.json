@@ -2,13 +2,9 @@
   "version": 1,
   "maxFileLines": 1000,
   "maxComplexity": 35,
-  "maxTotalErrorIgnores": 364,
+  "maxTotalErrorIgnores": 352,
   "largeFiles": {
-    "plugins/whistle/ui/shared.js": 1441,
-    "src/renderer/app/App.tsx": 1038,
-    "src/renderer/features/environments/environment-fleet-wall.tsx": 2459,
-    "src/renderer/features/environments/environment-sidebar.tsx": 1222,
-    "src/renderer/features/environments/environment-stage.tsx": 1673
+    "plugins/whistle/ui/shared.js": 1441
   },
   "highComplexityFns": {
     "plugins/account-manager/src/app-service.js::fill": 98,
@@ -18,19 +14,6 @@
     "plugins/account-manager/ui/dialogs-page.js::AccountsPage": 44,
     "plugins/whistle/ui/inspector.js::WhistleInspectorTab": 36,
     "plugins/whistle/ui/proxy-page.js::ProxyPage": 50,
-    "src/renderer/app/App.tsx::App": 83,
-    "src/renderer/app/overlay-dialogs.tsx::CreateEnvCard": 46,
-    "src/renderer/components/ui/surface-tab.tsx::SurfaceTab": 42,
-    "src/renderer/features/environments/environment-fleet-wall.tsx::renderPreviewCard": 79,
-    "src/renderer/features/environments/environment-inspector.tsx::EnvironmentInspector": 54,
-    "src/renderer/features/environments/environment-sidebar.tsx::EnvironmentSidebar": 61,
-    "src/renderer/features/environments/environment-stage.tsx::<anon:<anon:EnvironmentStage>>": 36,
-    "src/renderer/features/environments/environment-stage.tsx::EnvironmentStage": 165,
-    "src/renderer/features/environments/split-stage-pane.tsx::SplitStagePane": 42,
-    "src/renderer/features/environments/stage-overlays.tsx::StageEmptyPlaceholder": 62,
-    "src/renderer/features/plugins/plugin-card.tsx::PluginCard": 43,
-    "src/renderer/features/settings/memory-policy-form.tsx::MemoryPolicyForm": 41,
-    "src/renderer/lib/plugin-runtime.ts::loadPluginApps": 61,
     "src/shared/form-schema.ts::normalizeField": 40
   },
   "silentCatches": {
@@ -105,14 +88,6 @@
     "src/main/ui/background-host.ts": 5,
     "src/main/ui/layer-manager.ts": 3,
     "src/preload/page-preload.ts": 1,
-    "src/renderer/app/popover-root.tsx": 1,
-    "src/renderer/features/environments/environment-address-bar.tsx": 1,
-    "src/renderer/features/environments/environment-fleet-wall.tsx": 1,
-    "src/renderer/lib/address-input.ts": 3,
-    "src/renderer/lib/plugin-runtime.ts": 1,
-    "src/renderer/lib/theme.ts": 1,
-    "src/renderer/state/navigation-store.ts": 4,
-    "src/renderer/state/telemetry-store.ts": 2,
     "src/shared/redact.ts": 1,
     "src/shared/skin.ts": 1,
     "src/shared/validation.ts": 1
@@ -124,7 +99,7 @@
     "enoent": 14,
     "esrch": 4,
     "sqlite-no-active-tx": 3,
-    "stream-aborted": 9
+    "stream-aborted": 11
   },
   "escapes": {
     "asAny": 0,
@@ -140,7 +115,7 @@
     "typescript/no-base-to-string": 99,
     "typescript/no-floating-promises": 743,
     "typescript/no-meaningless-void-operator": 6,
-    "typescript/no-misused-promises": 15,
+    "typescript/no-misused-promises": 7,
     "typescript/no-misused-spread": 1,
     "typescript/no-redundant-type-constituents": 17,
     "typescript/only-throw-error": 2,

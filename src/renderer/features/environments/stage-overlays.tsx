@@ -312,6 +312,201 @@ export function AgentConnectionDiagnosticsCard({
   );
 }
 
+function StagePlaceholderHeader({
+  stageState,
+  current,
+  effectiveLoadError,
+}: {
+  stageState: StageStateKind;
+  current?: Environment;
+  effectiveLoadError?: string;
+}) {
+  if (stageState === 'loading') {
+    return (
+      <>
+        <EmptyTitle>正在加载工作区…</EmptyTitle>
+        <EmptyDescription>正在同步隔离环境与空间状态，请稍候。</EmptyDescription>
+      </>
+    );
+  }
+  if (stageState === 'load-error') {
+    return (
+      <>
+        <EmptyTitle>环境列表加载失败</EmptyTitle>
+        <div className="mt-1 flex flex-col items-center gap-2">
+          <EmptyDescription>未能从主进程获取环境列表，请重试加载。</EmptyDescription>
+          <p
+            role="alert"
+            data-slot="stage-load-error"
+            className="max-w-[460px] rounded-[var(--radius-md)] border border-danger-border/60 bg-danger-soft px-3 py-1.5 text-xs text-danger-text"
+          >
+            {effectiveLoadError}
+          </p>
+        </div>
+      </>
+    );
+  }
+  if (stageState === 'empty-workspace') {
+    return (
+      <>
+        <EmptyTitle>开始第一次人机协作</EmptyTitle>
+        <EmptyDescription className="max-w-[460px]">
+          把浏览器任务放心交给 AI：共享登录态、双空间独立操作、随时一键接管
+        </EmptyDescription>
+      </>
+    );
+  }
+  if (stageState === 'no-selection') {
+    return (
+      <>
+        <EmptyTitle>请从左侧选择一个环境</EmptyTitle>
+        <EmptyDescription>从左侧环境列表选择已有环境，或新建一个隔离环境。</EmptyDescription>
+      </>
+    );
+  }
+  if (stageState === 'running' || !current) {
+    return (
+      <>
+        <EmptyTitle>这个空间还没有标签</EmptyTitle>
+        <EmptyDescription>新建标签页开始浏览，或在上方地址栏直接输入网址。</EmptyDescription>
+      </>
+    );
+  }
+  const isStarting = current.status === 'starting';
+  const isDormant = current.status === 'dormant';
+  const isError = current.status === 'error';
+  const title = isStarting
+    ? `环境「${current.name}」正在启动…`
+    : isDormant
+      ? `环境「${current.name}」已休眠`
+      : isError
+        ? `环境「${current.name}」启动异常`
+        : `环境「${current.name}」未启动`;
+  return (
+    <>
+      <EmptyTitle>{title}</EmptyTitle>
+      <div className="mt-1 flex flex-col items-center gap-2">
+        {isDormant && <EmptyDescription>{HONEST_HIBERNATE_SUMMARY}</EmptyDescription>}
+        {isError && current.error && (
+          <p
+            role="alert"
+            className="max-w-[460px] rounded-[var(--radius-md)] border border-danger-border/60 bg-danger-soft px-3 py-1.5 text-xs text-danger-text"
+          >
+            {current.error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
+            <span>标识</span>
+            <code data-slot="stage-env-id" className="font-mono font-medium text-foreground">
+              {current.id}
+            </code>
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
+            <span>网络出口</span>
+            <span className="font-mono font-medium text-foreground">{redactProxyUrl(current.proxy) || '直连'}</span>
+          </span>
+          {current.startUrl && (
+            <span className="inline-flex max-w-[420px] items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
+              <span className="shrink-0">默认页</span>
+              <span className="truncate font-mono font-medium text-foreground">{current.startUrl}</span>
+            </span>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function StoppedEnvActions({
+  current,
+  isPinned,
+  isDemoTarget,
+  effectiveDemoError,
+  onStart,
+  onTogglePin,
+  onRunDemo,
+  onClearDemoError,
+}: {
+  current: Environment;
+  isPinned?: boolean;
+  isDemoTarget: boolean;
+  effectiveDemoError: string | null;
+  onStart: (id: string) => void;
+  onTogglePin?: (id: string, pinned: boolean, name?: string) => void;
+  onRunDemo: () => void;
+  onClearDemoError: () => void;
+}) {
+  const isStarting = current.status === 'starting';
+  const isDormant = current.status === 'dormant';
+  const isError = current.status === 'error';
+  const actionLabel = isStarting
+    ? '启动中…'
+    : isDormant
+      ? `唤醒「${current.name}」`
+      : isError
+        ? `重试启动「${current.name}」`
+        : `启动「${current.name}」`;
+
+  return (
+    <div className="flex flex-col items-center gap-3">
+      {isDemoTarget && effectiveDemoError && (
+        <Alert variant="destructive" data-slot="stage-demo-error" className="max-w-[520px] text-left">
+          <Icon name="AlertTriangle" />
+          <AlertTitle>协作示例未能启动</AlertTitle>
+          <AlertDescription className="w-full">
+            <span>{effectiveDemoError}</span>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Button type="button" size="xs" variant="outline" onClick={onRunDemo}>
+                重试示例
+              </Button>
+              <Button type="button" size="xs" variant="ghost" onClick={onClearDemoError}>
+                知道了
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <Button
+          data-slot="stage-start-button"
+          className="max-w-[320px]"
+          disabled={isStarting}
+          onClick={() => onStart(current.id)}
+        >
+          {isStarting ? <Spinner className="size-3.5 shrink-0" /> : <Icon name="Play" className="shrink-0" />}
+          <span className="max-w-[260px] truncate">{actionLabel}</span>
+        </Button>
+        <Button
+          variant="outline"
+          data-slot="stage-edit-button"
+          onClick={() => void hostEnvApi.openOverlay({ kind: 'edit-env', environment: current })}
+        >
+          <Icon name="Pencil" />
+          编辑配置
+        </Button>
+        {onTogglePin && (
+          <Button
+            variant={isPinned ? 'secondary' : 'outline'}
+            data-slot="stage-pin-button"
+            aria-pressed={isPinned}
+            title={isPinned ? '取消固定（允许自动休眠与 LRU 回收）' : '固定环境（免自动休眠与 LRU 回收）'}
+            onClick={() => onTogglePin(current.id, !isPinned, current.name)}
+          >
+            <Icon name="Lock" />
+            {isPinned ? '已固定（免自动休眠）' : '固定环境'}
+          </Button>
+        )}
+      </div>
+      {!isStarting && (
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          按 <Kbd>Enter</Kbd> {isDormant ? '立即唤醒' : '立即启动'}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function StageEmptyPlaceholder({
   current,
   running,
@@ -357,18 +552,13 @@ export function StageEmptyPlaceholder({
   const effectiveDemoResult = demoResult ?? activeDemoResult;
   const effectiveDemoError = demoError ?? storeDemoError ?? null;
   const handleRetryLoad = onRetryLoad ?? (() => void retryLoadEnvironments());
-
-  const isStarting = current?.status === 'starting';
-  const isDormant = current?.status === 'dormant';
-  const isError = current?.status === 'error';
   const isDemoTarget = Boolean(
     current && (current.id === 'warren-demo' || (effectiveDemoResult && current.id === effectiveDemoResult.envId)),
   );
-
   const stageState: StageStateKind = current
     ? running
       ? 'running'
-      : isDormant
+      : current.status === 'dormant'
         ? 'dormant'
         : 'stopped'
     : effectiveLoadError
@@ -385,9 +575,7 @@ export function StageEmptyPlaceholder({
     setDemoError(null);
     try {
       const outcome = await environmentActions.runOnboardingDemo();
-      if (!outcome.ok) {
-        setDemoError(outcome.error);
-      }
+      if (!outcome.ok) setDemoError(outcome.error);
     } finally {
       setDemoRunning(false);
     }
@@ -406,97 +594,7 @@ export function StageEmptyPlaceholder({
             <WarrenMark className="size-11" />
           </div>
         </EmptyMedia>
-
-        {stageState === 'loading' && (
-          <>
-            <EmptyTitle>正在加载工作区…</EmptyTitle>
-            <EmptyDescription>正在同步隔离环境与空间状态，请稍候。</EmptyDescription>
-          </>
-        )}
-
-        {stageState === 'load-error' && (
-          <>
-            <EmptyTitle>环境列表加载失败</EmptyTitle>
-            <div className="mt-1 flex flex-col items-center gap-2">
-              <EmptyDescription>未能从主进程获取环境列表，请重试加载。</EmptyDescription>
-              <p
-                role="alert"
-                data-slot="stage-load-error"
-                className="max-w-[460px] rounded-[var(--radius-md)] border border-danger-border/60 bg-danger-soft px-3 py-1.5 text-xs text-danger-text"
-              >
-                {effectiveLoadError}
-              </p>
-            </div>
-          </>
-        )}
-
-        {stageState === 'empty-workspace' && (
-          <>
-            <EmptyTitle>开始第一次人机协作</EmptyTitle>
-            <EmptyDescription className="max-w-[460px]">
-              把浏览器任务放心交给 AI：共享登录态、双空间独立操作、随时一键接管
-            </EmptyDescription>
-          </>
-        )}
-
-        {stageState === 'no-selection' && (
-          <>
-            <EmptyTitle>请从左侧选择一个环境</EmptyTitle>
-            <EmptyDescription>从左侧环境列表选择已有环境，或新建一个隔离环境。</EmptyDescription>
-          </>
-        )}
-
-        {stageState === 'running' && (
-          <>
-            <EmptyTitle>这个空间还没有标签</EmptyTitle>
-            <EmptyDescription>新建标签页开始浏览，或在上方地址栏直接输入网址。</EmptyDescription>
-          </>
-        )}
-
-        {(stageState === 'stopped' || stageState === 'dormant') && current && (
-          <>
-            <EmptyTitle>
-              {isStarting
-                ? `环境「${current.name}」正在启动…`
-                : isDormant
-                  ? `环境「${current.name}」已休眠`
-                  : isError
-                    ? `环境「${current.name}」启动异常`
-                    : `环境「${current.name}」未启动`}
-            </EmptyTitle>
-            <div className="mt-1 flex flex-col items-center gap-2">
-              {isDormant && <EmptyDescription>{HONEST_HIBERNATE_SUMMARY}</EmptyDescription>}
-              {isError && current.error && (
-                <p
-                  role="alert"
-                  className="max-w-[460px] rounded-[var(--radius-md)] border border-danger-border/60 bg-danger-soft px-3 py-1.5 text-xs text-danger-text"
-                >
-                  {current.error}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
-                  <span>标识</span>
-                  <code data-slot="stage-env-id" className="font-mono font-medium text-foreground">
-                    {current.id}
-                  </code>
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
-                  <span>网络出口</span>
-                  <span className="font-mono font-medium text-foreground">
-                    {redactProxyUrl(current.proxy) || '直连'}
-                  </span>
-                </span>
-                {current.startUrl && (
-                  <span className="inline-flex max-w-[420px] items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
-                    <span className="shrink-0">默认页</span>
-                    <span className="truncate font-mono font-medium text-foreground">{current.startUrl}</span>
-                  </span>
-                )}
-              </div>
-            </div>
-          </>
-        )}
+        <StagePlaceholderHeader stageState={stageState} current={current} effectiveLoadError={effectiveLoadError} />
       </EmptyHeader>
 
       {stageState === 'loading' && (
@@ -505,7 +603,6 @@ export function StageEmptyPlaceholder({
           <span>读取环境配置中…</span>
         </div>
       )}
-
       {stageState === 'load-error' && (
         <div className="flex items-center gap-2">
           <Button data-slot="stage-retry-load-button" onClick={handleRetryLoad}>
@@ -522,7 +619,6 @@ export function StageEmptyPlaceholder({
           </Button>
         </div>
       )}
-
       {stageState === 'empty-workspace' && (
         <div className="flex w-full max-w-[600px] flex-col items-center gap-3">
           <div className="flex flex-wrap items-center justify-center gap-2">
@@ -547,7 +643,6 @@ export function StageEmptyPlaceholder({
               自定义新建环境
             </Button>
           </div>
-
           {effectiveDemoError && (
             <Alert variant="destructive" data-slot="stage-demo-error" className="max-w-[520px] text-left">
               <Icon name="AlertTriangle" />
@@ -566,7 +661,6 @@ export function StageEmptyPlaceholder({
               </AlertDescription>
             </Alert>
           )}
-
           {diagnosticsOpen && (
             <AgentConnectionDiagnosticsCard
               demoCompleted={Boolean(effectiveDemoResult)}
@@ -575,7 +669,6 @@ export function StageEmptyPlaceholder({
           )}
         </div>
       )}
-
       {stageState === 'no-selection' && (
         <div className="flex w-full max-w-[600px] flex-col items-center gap-3">
           <div className="flex flex-wrap items-center justify-center gap-2">
@@ -603,86 +696,26 @@ export function StageEmptyPlaceholder({
           )}
         </div>
       )}
-
       {stageState === 'running' && current && !locked && (
         <Button onClick={() => onTabCreate(current.id, activeSpaceId)}>
           <Icon name="Plus" />
           新建标签页
         </Button>
       )}
-
       {(stageState === 'stopped' || stageState === 'dormant') && current && (
-        <div className="flex flex-col items-center gap-3">
-          {isDemoTarget && effectiveDemoError && (
-            <Alert variant="destructive" data-slot="stage-demo-error" className="max-w-[520px] text-left">
-              <Icon name="AlertTriangle" />
-              <AlertTitle>协作示例未能启动</AlertTitle>
-              <AlertDescription className="w-full">
-                <span>{effectiveDemoError}</span>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <Button type="button" size="xs" variant="outline" onClick={() => void handleRunDemo()}>
-                    重试示例
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => {
-                      setDemoError(null);
-                      environmentActions.clearDemoError();
-                    }}
-                  >
-                    知道了
-                  </Button>
-                </div>
-              </AlertDescription>
-            </Alert>
-          )}
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button
-              data-slot="stage-start-button"
-              className="max-w-[320px]"
-              disabled={isStarting}
-              onClick={() => onStart(current.id)}
-            >
-              {isStarting ? <Spinner className="size-3.5 shrink-0" /> : <Icon name="Play" className="shrink-0" />}
-              <span className="max-w-[260px] truncate">
-                {isStarting
-                  ? '启动中…'
-                  : isDormant
-                    ? `唤醒「${current.name}」`
-                    : isError
-                      ? `重试启动「${current.name}」`
-                      : `启动「${current.name}」`}
-              </span>
-            </Button>
-            <Button
-              variant="outline"
-              data-slot="stage-edit-button"
-              onClick={() => void hostEnvApi.openOverlay({ kind: 'edit-env', environment: current })}
-            >
-              <Icon name="Pencil" />
-              编辑配置
-            </Button>
-            {onTogglePin && (
-              <Button
-                variant={isPinned ? 'secondary' : 'outline'}
-                data-slot="stage-pin-button"
-                aria-pressed={isPinned}
-                title={isPinned ? '取消固定（允许自动休眠与 LRU 回收）' : '固定环境（免自动休眠与 LRU 回收）'}
-                onClick={() => onTogglePin(current.id, !isPinned, current.name)}
-              >
-                <Icon name="Lock" />
-                {isPinned ? '已固定（免自动休眠）' : '固定环境'}
-              </Button>
-            )}
-          </div>
-          {!isStarting && (
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              按 <Kbd>Enter</Kbd> {isDormant ? '立即唤醒' : '立即启动'}
-            </span>
-          )}
-        </div>
+        <StoppedEnvActions
+          current={current}
+          isPinned={isPinned}
+          isDemoTarget={isDemoTarget}
+          effectiveDemoError={effectiveDemoError}
+          onStart={onStart}
+          onTogglePin={onTogglePin}
+          onRunDemo={() => void handleRunDemo()}
+          onClearDemoError={() => {
+            setDemoError(null);
+            environmentActions.clearDemoError();
+          }}
+        />
       )}
     </Empty>
   );

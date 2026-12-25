@@ -461,7 +461,11 @@ async function probeRevisionConflict(url: string, errorMessage: string): Promise
   try {
     const resp = await fetch(url, { method: 'HEAD', cache: 'no-store' });
     return resp.status === 409;
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[plugin-runtime] probeRevisionConflict HEAD failed:',
+      err instanceof Error ? err.message : String(err),
+    );
     return false;
   }
 }
@@ -538,63 +542,65 @@ export function resetPluginRuntimeForTests(): void {
   removePluginStyleElements();
 }
 
-/**
- * 载入「启用 + 有前端 + 拿到 ui.mount」的插件。
- * - `mode === 'main'`：增量缓存复用 `(rev, hasUiMount, capabilityToken)` 未变的插件，不重跑 `register(app)`；
- * - `mode === 'popover'`：仅按需加载 `onlyPluginId` 指定的单个插件，`envBadge` 返回 no-op。
- */
-export async function loadPluginApps(
-  plugins: InstalledPlugin[],
-  options: LoadPluginAppsOptions = {},
-): Promise<PluginRegistry> {
-  const mode: PluginLoadMode = options.mode ?? 'main';
-  const mounted = mountedMapFor(mode);
-  const registry = emptyRegistry();
-  const activeBadgePlugins = new Set<string>();
-  const liveIds = new Set<string>();
-  const targets: Array<{ plugin: InstalledPlugin; rev: string; key: string; reused?: MountedEntry }> = [];
+interface PluginLoadTarget {
+  plugin: InstalledPlugin;
+  rev: string;
+  key: string;
+  reused?: MountedEntry;
+}
 
-  for (const plugin of plugins) {
-    const prevSettings = latestSettingsByPlugin.get(plugin.id);
-    latestSettingsByPlugin.set(plugin.id, plugin.settings);
-    if (prevSettings !== plugin.settings && JSON.stringify(prevSettings) !== JSON.stringify(plugin.settings)) {
-      notifySettingsSubscribers(plugin.id, plugin.settings);
-    }
-    if (options.onlyPluginId && plugin.id !== options.onlyPluginId) continue;
-
-    if (plugin.enabled && mode === 'main') {
-      for (const surface of plugin.contributes.surfaces) {
-        if (surface.kind === 'envAction' && surface.command) {
-          registry.envActions.push({
-            pluginId: plugin.id,
-            id: surface.id,
-            title: surface.title,
-            icon: surface.icon,
-            command: surface.command,
-          });
-        } else if (surface.kind === 'commandBarAction' && surface.command) {
-          const exists = registry.commandBarActions.some(
-            (item) => item.pluginId === plugin.id && item.id === surface.id,
-          );
-          if (!exists) {
-            registry.commandBarActions.push({
-              kind: 'commandBarAction',
-              pluginId: plugin.id,
-              id: surface.id,
-              title: surface.title,
-              description: surface.description,
-              icon: surface.icon,
-              shortcut: surface.shortcut,
-              command: surface.command,
-            });
-          }
-        }
+function collectManifestActions(plugin: InstalledPlugin, registry: PluginRegistry): void {
+  for (const surface of plugin.contributes.surfaces) {
+    if (surface.kind === 'envAction' && surface.command) {
+      registry.envActions.push({
+        pluginId: plugin.id,
+        id: surface.id,
+        title: surface.title,
+        icon: surface.icon,
+        command: surface.command,
+      });
+    } else if (surface.kind === 'commandBarAction' && surface.command) {
+      const exists = registry.commandBarActions.some((item) => item.pluginId === plugin.id && item.id === surface.id);
+      if (!exists) {
+        registry.commandBarActions.push({
+          kind: 'commandBarAction',
+          pluginId: plugin.id,
+          id: surface.id,
+          title: surface.title,
+          description: surface.description,
+          icon: surface.icon,
+          shortcut: surface.shortcut,
+          command: surface.command,
+        });
       }
     }
+  }
+}
 
+function syncPluginSettings(plugin: InstalledPlugin): void {
+  const prevSettings = latestSettingsByPlugin.get(plugin.id);
+  latestSettingsByPlugin.set(plugin.id, plugin.settings);
+  if (prevSettings !== plugin.settings && JSON.stringify(prevSettings) !== JSON.stringify(plugin.settings)) {
+    notifySettingsSubscribers(plugin.id, plugin.settings);
+  }
+}
+
+function collectPluginTargets(
+  plugins: InstalledPlugin[],
+  mode: PluginLoadMode,
+  options: LoadPluginAppsOptions,
+  mounted: Map<string, MountedEntry>,
+  registry: PluginRegistry,
+): { targets: PluginLoadTarget[]; liveIds: Set<string> } {
+  const liveIds = new Set<string>();
+  const targets: PluginLoadTarget[] = [];
+
+  for (const plugin of plugins) {
+    syncPluginSettings(plugin);
+    if (options.onlyPluginId && plugin.id !== options.onlyPluginId) continue;
+    if (plugin.enabled && mode === 'main') collectManifestActions(plugin, registry);
     if (!plugin.enabled || !plugin.app) continue;
-    const hasUiMount = plugin.granted.includes('ui.mount');
-    if (!hasUiMount) {
+    if (!plugin.granted.includes('ui.mount')) {
       registry.errors.push({ pluginId: plugin.id, message: '没有 ui.mount 权限，界面没有加载' });
       continue;
     }
@@ -603,16 +609,20 @@ export async function loadPluginApps(
     const token = plugin.capabilityToken ?? '';
     liveIds.add(plugin.id);
     const prev = mounted.get(plugin.id);
-    if (prev && prev.rev === rev && prev.hasUiMount === hasUiMount && prev.capabilityToken === token) {
-      targets.push({ plugin, rev, key, reused: prev });
-    } else {
-      targets.push({ plugin, rev, key });
-    }
+    const reused = prev && prev.rev === rev && prev.hasUiMount && prev.capabilityToken === token ? prev : undefined;
+    targets.push({ plugin, rev, key, reused });
   }
+  return { targets, liveIds };
+}
 
-  // 停用 / 卸载 / 权限撤销的插件：执行 cleanup、移除 <link data-warren-plugin-style> 并清除 bundleCache
+async function cleanupUnmountedPlugins(
+  mounted: Map<string, MountedEntry>,
+  liveIds: Set<string>,
+  mode: PluginLoadMode,
+  onlyPluginId?: string,
+): Promise<void> {
   for (const [id, entry] of [...mounted.entries()]) {
-    if (options.onlyPluginId && id !== options.onlyPluginId) {
+    if (onlyPluginId && id !== onlyPluginId) {
       if (mode === 'popover') {
         mounted.delete(id);
         for (const el of entry.styleEls) el.remove();
@@ -639,6 +649,63 @@ export async function loadPluginApps(
       if (!liveIds.has(owner)) link.remove();
     }
   }
+}
+
+async function disposeMountedEntry(
+  mounted: Map<string, MountedEntry>,
+  pluginId: string,
+  nextKey: string,
+): Promise<void> {
+  const prev = mounted.get(pluginId);
+  if (!prev) return;
+  mounted.delete(pluginId);
+  if (prev.key !== nextKey) bundleCache.delete(prev.key);
+  for (const el of prev.styleEls) el.remove();
+  removePluginStyleElements(pluginId);
+  try {
+    await prev.cleanup?.();
+  } catch (error) {
+    console.warn(`[plugin:${pluginId}] 旧实例 cleanup 失败:`, error);
+  }
+}
+
+function recordBundleLoadError(
+  pluginId: string,
+  reason: unknown,
+  registry: PluginRegistry,
+  onRevisionConflict?: (pluginId: string) => void,
+): void {
+  const msg = (reason as Error).message ?? String(reason);
+  const isConflict =
+    (reason as { code?: string })?.code === 'PLUGIN_REVISION_CONFLICT' || /\b409\b|revision conflict/i.test(msg);
+  if (isConflict) {
+    clearPluginBundleCache(pluginId);
+    const now = Date.now();
+    const last = conflictRetryTimestamps.get(pluginId) ?? 0;
+    if (onRevisionConflict && now - last >= CONFLICT_RETRY_COOLDOWN_MS) {
+      conflictRetryTimestamps.set(pluginId, now);
+      onRevisionConflict(pluginId);
+    }
+  }
+  registry.errors.push({ pluginId, message: msg });
+}
+
+/**
+ * 载入「启用 + 有前端 + 拿到 ui.mount」的插件。
+ * - `mode === 'main'`：增量缓存复用 `(rev, hasUiMount, capabilityToken)` 未变的插件，不重跑 `register(app)`；
+ * - `mode === 'popover'`：仅按需加载 `onlyPluginId` 指定的单个插件，`envBadge` 返回 no-op。
+ */
+export async function loadPluginApps(
+  plugins: InstalledPlugin[],
+  options: LoadPluginAppsOptions = {},
+): Promise<PluginRegistry> {
+  const mode: PluginLoadMode = options.mode ?? 'main';
+  const mounted = mountedMapFor(mode);
+  const registry = emptyRegistry();
+  const activeBadgePlugins = new Set<string>();
+  const { targets, liveIds } = collectPluginTargets(plugins, mode, options, mounted, registry);
+
+  await cleanupUnmountedPlugins(mounted, liveIds, mode, options.onlyPluginId);
 
   const toFetch = targets.filter((t) => !t.reused);
   const fetchedMap = new Map<string, PromiseSettledResult<LoadedBundle>>();
@@ -649,43 +716,17 @@ export async function loadPluginApps(
     }
   }
 
-  for (const target of targets) {
-    const { plugin, rev, key, reused } = target;
+  for (const { plugin, rev, key, reused } of targets) {
     if (reused) {
       if (mode === 'main') activeBadgePlugins.add(plugin.id);
       appendSlice(registry, reused.slice);
       continue;
     }
 
-    const prev = mounted.get(plugin.id);
-    if (prev) {
-      mounted.delete(plugin.id);
-      if (prev.key !== key) bundleCache.delete(prev.key);
-      for (const el of prev.styleEls) el.remove();
-      removePluginStyleElements(plugin.id);
-      try {
-        await prev.cleanup?.();
-      } catch (error) {
-        console.warn(`[plugin:${plugin.id}] 旧实例 cleanup 失败:`, error);
-      }
-    }
-
+    await disposeMountedEntry(mounted, plugin.id, key);
     const settled = fetchedMap.get(plugin.id)!;
     if (settled.status === 'rejected') {
-      const msg = (settled.reason as Error).message ?? String(settled.reason);
-      const isConflict =
-        (settled.reason as { code?: string })?.code === 'PLUGIN_REVISION_CONFLICT' ||
-        /\b409\b|revision conflict/i.test(msg);
-      if (isConflict) {
-        clearPluginBundleCache(plugin.id);
-        const now = Date.now();
-        const last = conflictRetryTimestamps.get(plugin.id) ?? 0;
-        if (options.onRevisionConflict && now - last >= CONFLICT_RETRY_COOLDOWN_MS) {
-          conflictRetryTimestamps.set(plugin.id, now);
-          options.onRevisionConflict(plugin.id);
-        }
-      }
-      registry.errors.push({ pluginId: plugin.id, message: msg });
+      recordBundleLoadError(plugin.id, settled.reason, registry, options.onRevisionConflict);
       continue;
     }
 
@@ -715,9 +756,7 @@ export async function loadPluginApps(
     }
   }
 
-  if (mode === 'main') {
-    prunePluginBadges(activeBadgePlugins);
-  }
+  if (mode === 'main') prunePluginBadges(activeBadgePlugins);
   return registry;
 }
 

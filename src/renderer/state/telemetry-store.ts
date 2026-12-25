@@ -198,9 +198,33 @@ async function pullNavOnly(): Promise<void> {
     if (target.envId !== envId || target.space !== space || !target.running) return;
     state = { ...state, envId, space, nav };
     emit();
-  } catch {
-    // 导航态获取失败时保持现有态，等待下次同步
+  } catch (err) {
+    console.debug('[telemetry-store] 导航态同步跳过:', err instanceof Error ? err.message : String(err));
   }
+}
+
+async function fetchInspectorTabSlice(envId: string, inspectorTab: string) {
+  const consolePromise =
+    inspectorTab !== 'console'
+      ? Promise.resolve(null)
+      : typeof hostEnvApi.consolePage === 'function'
+        ? hostEnvApi.consolePage(envId, { limit: 300 })
+        : hostEnvApi.console(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }));
+  const networkPromise =
+    inspectorTab !== 'network'
+      ? Promise.resolve(null)
+      : typeof hostEnvApi.networkPage === 'function'
+        ? hostEnvApi.networkPage(envId, { limit: 300 })
+        : hostEnvApi.network(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }));
+  const rulesPromise = inspectorTab === 'rules' ? hostEnvApi.netRules(envId) : Promise.resolve(null);
+  const hitsPromise = inspectorTab === 'rules' ? hostEnvApi.netHits(envId, 100) : Promise.resolve(state.hits);
+  const [consoleResult, networkResult, rulesResult, hits] = await Promise.all([
+    consolePromise,
+    networkPromise,
+    rulesPromise,
+    hitsPromise,
+  ]);
+  return { consoleResult, networkResult, rulesResult, hits };
 }
 
 async function pullTelemetry(telemetryOnly = false): Promise<void> {
@@ -208,16 +232,7 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
   const { envId, running, space, activeTabId, inspectorOpen, inspectorTab } = target;
   if (!envId || !running) {
     if (state.logs.length || state.requests.length || state.rules.length || state.hits.length || state.nav) {
-      state = {
-        ...state,
-        envId,
-        space,
-        logs: [],
-        requests: [],
-        rules: [],
-        hits: [],
-        nav: undefined,
-      };
+      state = { ...state, envId, space, logs: [], requests: [], rules: [], hits: [], nav: undefined };
       emit();
     }
     return;
@@ -233,43 +248,31 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
       return;
     }
 
-    const [nav, consoleResult, networkResult, rulesResult, hits] = await Promise.all([
-      navPromise,
-      inspectorTab === 'console'
-        ? typeof hostEnvApi.consolePage === 'function'
-          ? hostEnvApi.consolePage(envId, { limit: 300 })
-          : hostEnvApi.console(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
-        : Promise.resolve(null),
-      inspectorTab === 'network'
-        ? typeof hostEnvApi.networkPage === 'function'
-          ? hostEnvApi.networkPage(envId, { limit: 300 })
-          : hostEnvApi.network(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
-        : Promise.resolve(null),
-      inspectorTab === 'rules' ? hostEnvApi.netRules(envId) : Promise.resolve(null),
-      inspectorTab === 'rules' ? hostEnvApi.netHits(envId, 100) : Promise.resolve(state.hits),
-    ]);
-    if (seq !== pullSeq) return;
-    if (target.envId !== envId || !target.running) return;
+    const [nav, slice] = await Promise.all([navPromise, fetchInspectorTabSlice(envId, inspectorTab)]);
+    if (seq !== pullSeq || target.envId !== envId || !target.running) return;
     const sameNavTarget = target.space === space && target.activeTabId === activeTabId;
-    const nextStats = consoleResult?.stats ?? networkResult?.stats ?? state.telemetryStats;
-    const nextHealth = nextStats?.health ?? state.telemetryHealth;
+    const nextStats = slice.consoleResult?.stats ?? slice.networkResult?.stats ?? state.telemetryStats;
     state = {
       ...state,
       envId,
       space: target.space,
       nav: sameNavTarget ? (nav ?? undefined) : state.nav,
-      logs: consoleResult ? consoleResult.entries : state.logs,
-      requests: networkResult ? networkResult.entries : state.requests,
-      rules: rulesResult ? rulesResult.rules : state.rules,
-      hits,
-      consoleHistoryTruncated: consoleResult ? consoleResult.historyTruncated : state.consoleHistoryTruncated,
-      networkHistoryTruncated: networkResult ? networkResult.historyTruncated : state.networkHistoryTruncated,
+      logs: slice.consoleResult ? slice.consoleResult.entries : state.logs,
+      requests: slice.networkResult ? slice.networkResult.entries : state.requests,
+      rules: slice.rulesResult ? slice.rulesResult.rules : state.rules,
+      hits: slice.hits,
+      consoleHistoryTruncated: slice.consoleResult
+        ? slice.consoleResult.historyTruncated
+        : state.consoleHistoryTruncated,
+      networkHistoryTruncated: slice.networkResult
+        ? slice.networkResult.historyTruncated
+        : state.networkHistoryTruncated,
       telemetryStats: nextStats,
-      telemetryHealth: nextHealth,
+      telemetryHealth: nextStats?.health ?? state.telemetryHealth,
     };
     emit();
-  } catch {
-    // 遥测轮询失败时不打扰用户
+  } catch (err) {
+    console.debug('[telemetry-store] 遥测轮询跳过:', err instanceof Error ? err.message : String(err));
   }
 }
 

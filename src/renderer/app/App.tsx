@@ -1,5 +1,15 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { toast } from 'sonner';
+import { useAppShortcuts } from '@/app/app-shortcuts';
+import {
+  computeShellBudget,
+  deriveAppRoute,
+  deriveAppTarget,
+  deriveSplitState,
+  SIDEBAR_WIDTH,
+  useAppShellState,
+  useNativeViewportSync,
+} from '@/app/app-shell-state';
 import { AppTitlebar } from '@/app/app-titlebar';
 import { PluginSurfaceHost } from '@/app/plugin-surfaces';
 import { PanelResizer } from '@/components/ui/panel-resizer';
@@ -10,17 +20,14 @@ import { DirtyHibernateDialog } from '@/features/environments/dirty-hibernate-di
 import { EnvironmentFleetWall, type FleetWallViewState } from '@/features/environments/environment-fleet-wall';
 import { EnvironmentSidebar } from '@/features/environments/environment-sidebar';
 import { EnvironmentStage } from '@/features/environments/environment-stage';
+import { hostEnvApi } from '@/lib/host-bridge';
 import { usePluginBadges } from '@/lib/plugin-badges';
-import { cn, isImeEvent } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { environmentActions, useEnvironmentState } from '@/state/environment-store';
 import {
   openEnvironments,
   openPluginPage,
-  openSettings,
   requestPluginInspector,
-  requestPluginPopover,
-  setInspectorOpen,
-  setInspectorTab,
   setSettingsSection,
   toggleFleetWall,
   toggleSettings,
@@ -29,61 +36,53 @@ import {
 } from '@/state/navigation-store';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { configureTelemetryTarget, telemetryActions, useTelemetryState } from '@/state/telemetry-store';
-import { computeThreeColumnHorizontalBudget, MAIN_STAGE_MIN_WIDTH } from '@/state/workbench-layout';
-import type {
-  NavigationAction,
-  OverlayCommandBarResult,
-  PageKey,
-  SpaceId,
-  SpaceLayoutMode,
-  TabRef,
-} from '@shared/types';
-import { hostEnvApi } from '@/lib/host-bridge';
+import type { NavigationAction, SpaceLayoutMode, TabRef } from '@shared/types';
 
 const SettingsPage = lazy(() => import('@/features/settings/settings-page').then((m) => ({ default: m.SettingsPage })));
 
-/**
- * 统一缎面外壳双态常驻左环境轨几何阶梯：
- * - expanded：默认 232px（可拖拽 176–360px，双击复位）
- * - compact：62px 紧凑图标轨道（拖拽越过 102px 迟滞吸附，拖出 112px 弹回展开）
- */
-const SIDEBAR_WIDTH = {
-  default: 232,
-  min: 176,
-  max: 360,
-  compact: 62,
-  collapseThreshold: 102,
-  expandThreshold: 112,
-  autoCompactViewport: 920,
-} as const;
-
-const SIDEBAR_WIDTH_KEY = 'warren.sidebar.width';
-const SIDEBAR_COMPACT_KEY = 'warren.sidebar.compact';
-const SPLIT_MIN_WIDTH = 960;
-const RIGHT_INSPECTOR_MIN_WIDTH = 280;
-const RIGHT_INSPECTOR_DEFAULT_WIDTH = 360;
-
-type SidebarMode = 'expanded' | 'compact';
-
-function readInitialSidebarWidth(): number {
-  try {
-    const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
-    if (Number.isFinite(saved) && saved >= SIDEBAR_WIDTH.min && saved <= SIDEBAR_WIDTH.max) {
-      return Math.round(saved);
-    }
-  } catch (err) {
-    console.warn('[warren] read sidebar width failed:', err instanceof Error ? err.message : String(err));
-  }
-  return SIDEBAR_WIDTH.default;
+function deriveTelemetrySlice(
+  telemetry: ReturnType<typeof useTelemetryState>,
+  selected: string | undefined,
+  running: boolean | undefined,
+  activeSpaceId: ReturnType<typeof deriveAppTarget>['activeSpaceId'],
+) {
+  const isSelected = telemetry.envId === selected;
+  const live = isSelected && running ? telemetry : undefined;
+  return {
+    liveTelemetry: live,
+    nav: live?.space === activeSpaceId ? live.nav : undefined,
+    snapshot: isSelected ? telemetry.snapshot : undefined,
+    cookies: isSelected ? telemetry.cookies : undefined,
+    cookiesLoading: isSelected && telemetry.cookiesLoading,
+    cookiesError: isSelected ? telemetry.cookiesError : undefined,
+  };
 }
 
-function readInitialSidebarCompact(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_COMPACT_KEY) === '1';
-  } catch (err) {
-    console.warn('[warren] read sidebar compact failed:', err instanceof Error ? err.message : String(err));
-    return false;
+function reloadTabInApp(
+  current: ReturnType<typeof useEnvironmentState>['environments'][number] | undefined,
+  activeSpaceId: ReturnType<typeof deriveAppTarget>['activeSpaceId'],
+  tabs: ReturnType<typeof deriveAppTarget>['tabs'],
+  activeTabId: string | undefined,
+  ref: TabRef | undefined,
+  hard: boolean,
+) {
+  if (!current) return;
+  const targetRef = ref ?? activeTabId;
+  if (targetRef === undefined) {
+    void environmentActions.navigate(current.id, activeSpaceId, { kind: hard ? 'hardReload' : 'reload' });
+    return;
   }
+  const targetTab = tabs.find((tab) => tab.id === targetRef || tab.shortRef === targetRef);
+  const options: { hard?: boolean; expectedDocumentVersion?: number } = {
+    ...(hard ? { hard: true } : {}),
+    ...(targetTab?.documentVersion !== undefined ? { expectedDocumentVersion: targetTab.documentVersion } : {}),
+  };
+  void environmentActions.tabReload(
+    current.id,
+    activeSpaceId,
+    targetRef,
+    Object.keys(options).length > 0 ? options : undefined,
+  );
 }
 
 export function App() {
@@ -102,22 +101,24 @@ export function App() {
   const telemetry = useTelemetryState();
   const pluginBadges = usePluginBadges();
 
-  const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
-  const [sidebarCompactPref, setSidebarCompactPref] = useState<boolean>(readInitialSidebarCompact);
-  const [windowWidth, setWindowWidth] = useState<number>(() =>
-    typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0,
-  );
-  const [autoCompact, setAutoCompact] = useState<boolean>(
-    () =>
-      typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < SIDEBAR_WIDTH.autoCompactViewport,
-  );
-  const [rightInspectorWidth, setRightInspectorWidth] = useState<number>(0);
-  const [sidebarSearchFocusToken, setSidebarSearchFocusToken] = useState(0);
+  const shell = useAppShellState(registry.commandBarActions, selected);
+  const {
+    sidebarWidth,
+    setSidebarWidth,
+    persistSidebarWidth,
+    sidebarMode,
+    setSidebarCompact,
+    setAutoCompact,
+    windowWidth,
+  } = shell;
+
+  const [rightInspectorWidth, setRightInspectorWidth] = useState(0);
   const [inspectorMaximized, setInspectorMaximized] = useState(false);
   const [dirtyDialogBusy, setDirtyDialogBusy] = useState(false);
   const [spaceLayoutMode, setSpaceLayoutMode] = useState<SpaceLayoutMode>('single');
   const [stageWidth, setStageWidth] = useState(0);
   const [devToolsDocked, setDevToolsDocked] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
   const [fleetViewState, setFleetViewState] = useState<FleetWallViewState>({
     filter: 'all',
     query: '',
@@ -142,35 +143,12 @@ export function App() {
     openInspectorHandlerRef.current = handler;
   }, []);
 
-  // 窄窗口自动降为 62px 紧凑图标轨道，并同步窗口宽度以保障三栏水平预算
-  useEffect(() => {
-    const onResize = () => {
-      if (window.innerWidth <= 0) return;
-      setWindowWidth(window.innerWidth);
-      setAutoCompact(window.innerWidth < SIDEBAR_WIDTH.autoCompactViewport);
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  const persistSidebarWidth = useCallback((nextWidth: number) => {
-    try {
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(nextWidth)));
-    } catch (err) {
-      console.warn('[warren] persist sidebar width failed:', err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const setSidebarCompact = useCallback((nextCompact: boolean) => {
-    setSidebarCompactPref(nextCompact);
-    try {
-      localStorage.setItem(SIDEBAR_COMPACT_KEY, nextCompact ? '1' : '0');
-    } catch (err) {
-      console.warn('[warren] persist sidebar compact failed:', err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
   // 插件面被停用 / 卸载后就不该再算「当前视图」——派生出来，不用 effect 去清 state
+  const { settingsOpen, fleetOpen, effectiveRoute, stageReplaced } = deriveAppRoute(
+    route,
+    requestedPage,
+    registry.railPages,
+  );
   const activePluginPage =
     route === 'pluginPage' && requestedPage
       ? registry.railPages.find(
@@ -178,110 +156,53 @@ export function App() {
         )
       : undefined;
 
-  const settingsOpen = route === 'settings';
-  const fleetOpen = route === 'fleet';
-  const effectiveRoute = settingsOpen
-    ? 'settings'
-    : fleetOpen
-      ? 'fleet'
-      : activePluginPage
-        ? 'pluginPage'
-        : 'environments';
-  const stageReplaced = effectiveRoute !== 'environments';
-
-  const rightInspectorActive = !stageReplaced && inspectorOpen && inspectorDock === 'right' && !inspectorMaximized;
-  const requestedRightPanelWidth = rightInspectorActive
-    ? rightInspectorWidth > 0
-      ? rightInspectorWidth
-      : RIGHT_INSPECTOR_DEFAULT_WIDTH
-    : 0;
-  const effectiveMaxSidebarWidth =
-    windowWidth > 0
-      ? Math.max(
-          SIDEBAR_WIDTH.min,
-          Math.min(
-            SIDEBAR_WIDTH.max,
-            windowWidth - MAIN_STAGE_MIN_WIDTH - (rightInspectorActive ? RIGHT_INSPECTOR_MIN_WIDTH : 0),
-          ),
-        )
-      : SIDEBAR_WIDTH.max;
-
-  const sidebarMode: SidebarMode = sidebarCompactPref || autoCompact ? 'compact' : 'expanded';
-  const clampedSidebarWidth = Math.min(sidebarWidth, effectiveMaxSidebarWidth);
-  const leftPanelPx = sidebarMode === 'compact' ? SIDEBAR_WIDTH.compact : clampedSidebarWidth;
-
-  const horizontalBudget =
-    windowWidth > 0
-      ? computeThreeColumnHorizontalBudget({
-          windowWidth,
-          sidebarWidth: leftPanelPx,
-          rightPanelWidth: requestedRightPanelWidth,
-          minRightPanelWidth: rightInspectorActive ? RIGHT_INSPECTOR_MIN_WIDTH : 0,
-          minStageWidth: MAIN_STAGE_MIN_WIDTH,
-        })
-      : null;
-
-  const maxRightInspectorWidth =
-    windowWidth > 0 ? Math.max(0, windowWidth - leftPanelPx - MAIN_STAGE_MIN_WIDTH) : undefined;
+  const { effectiveMaxSidebarWidth, clampedSidebarWidth, leftPanelPx, horizontalBudget, maxRightInspectorWidth } =
+    computeShellBudget({
+      stageReplaced,
+      inspectorOpen,
+      inspectorDock,
+      inspectorMaximized,
+      rightInspectorWidth,
+      windowWidth,
+      sidebarWidth,
+      sidebarMode,
+    });
 
   const current = environments.find((env) => env.id === selected);
-  const running = current?.status === 'running';
-  const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
-
-  const runningKey = `${selected ?? ''}:${running ? 1 : 0}`;
+  const runningKey = `${selected ?? ''}:${current?.status === 'running' ? 1 : 0}`;
   const [prevRunningKey, setPrevRunningKey] = useState(runningKey);
   if (prevRunningKey !== runningKey) {
     setPrevRunningKey(runningKey);
-    if (!running && spaceLayoutMode === 'split') {
-      setSpaceLayoutMode('single');
-    }
+    if (current?.status !== 'running' && spaceLayoutMode === 'split') setSpaceLayoutMode('single');
   }
 
-  const effectiveStageWidth = stageWidth > 0 ? stageWidth : typeof window !== 'undefined' ? window.innerWidth : 0;
-  const splitBlockedByWidth = effectiveStageWidth > 0 && effectiveStageWidth < SPLIT_MIN_WIDTH;
-  const canSplit = Boolean(running) && !splitBlockedByWidth && !devToolsDocked;
-  const splitDisabledReason = !running
-    ? '请先启动环境'
-    : devToolsDocked
-      ? '停靠 DevTools 时暂不可用双面同屏'
-      : '窗口宽度 ≥960px 可启用双面同屏';
-  const effectiveLayoutMode: SpaceLayoutMode = spaceLayoutMode === 'split' && canSplit && running ? 'split' : 'single';
+  const { canSplit, splitDisabledReason, effectiveLayoutMode } = deriveSplitState(
+    current,
+    stageWidth,
+    devToolsDocked,
+    spaceLayoutMode,
+  );
 
-  // 双面同屏时顶栏标签与地址栏锚定「我的空间」，不随 Agent 托管锁死左侧人工操作
-  const activeSpaceId: SpaceId = effectiveLayoutMode === 'split' ? 'person' : rawActiveSpaceId;
-  const activeSpace = (current?.spaces ?? []).find((space) => space.id === activeSpaceId);
-  const tabs = activeSpace?.tabs ?? (activeSpaceId === rawActiveSpaceId ? current?.tabs : undefined) ?? [];
-  const activeTabId =
-    activeSpace?.activeTabId ?? (activeSpaceId === rawActiveSpaceId ? current?.activeTabId : undefined);
-  const activeTab =
-    activeSpace?.tabs.find((tab) => tab.id === activeTabId) ??
-    (activeSpaceId === rawActiveSpaceId ? current?.tabs?.find((tab) => tab.id === activeTabId) : undefined) ??
-    activeSpace?.tabs[0];
-  const activeTabDocumentVersion = activeTab?.documentVersion;
-  const activePageKey: PageKey | undefined =
-    current && activeTabId
-      ? {
-          envId: current.id,
-          ...(current.runtime?.runId ? { runId: current.runtime.runId } : {}),
-          spaceId: activeSpaceId,
-          tabId: activeTabId,
-          documentVersion: activeTabDocumentVersion ?? 1,
-        }
-      : undefined;
-  const locked =
-    activeSpaceId === 'agent' &&
-    (activeSpace?.owner === 'agent' || Boolean(activeSpace?.agentSession?.active ?? current?.agentSession?.active));
-  const canNavigate = Boolean(running) && !locked;
+  const target = deriveAppTarget(current, effectiveLayoutMode);
+  const {
+    running,
+    rawActiveSpaceId,
+    activeSpaceId,
+    tabs,
+    activeTabId,
+    activeTabDocumentVersion,
+    activePageKey,
+    locked,
+    canNavigate,
+  } = target;
 
   useEffect(() => {
-    canSplitRef.current = canSplit && Boolean(running);
+    canSplitRef.current = Boolean(canSplit && running);
   }, [canSplit, running]);
 
   const handleDevToolsDockedChange = useCallback((docked: boolean) => {
     setDevToolsDocked(docked);
-    if (docked) {
-      setSpaceLayoutMode((prev) => (prev === 'split' ? 'single' : prev));
-    }
+    if (docked) setSpaceLayoutMode((prev) => (prev === 'split' ? 'single' : prev));
   }, []);
 
   const isDuplicateShortcut = useCallback((name: 'toggleSplit' | 'fleetWall') => {
@@ -306,108 +227,12 @@ export function App() {
   }, [effectiveRoute, effectiveLayoutMode, canSplit, splitDisabledReason]);
 
   const handleToggleSplitShortcut = useCallback(() => {
-    if (isDuplicateShortcut('toggleSplit')) return;
-    handleToggleSplit();
+    if (!isDuplicateShortcut('toggleSplit')) handleToggleSplit();
   }, [isDuplicateShortcut, handleToggleSplit]);
 
   const handleFleetShortcut = useCallback(() => {
-    if (isDuplicateShortcut('fleetWall')) return;
-    toggleFleetWall();
+    if (!isDuplicateShortcut('fleetWall')) toggleFleetWall();
   }, [isDuplicateShortcut]);
-
-  const openCommandBar = useCallback(() => {
-    void hostEnvApi.openOverlay<OverlayCommandBarResult | null>({ kind: 'command-bar' }).then((result) => {
-      if (result?.command === 'openSettings') {
-        openSettings(result.section as SettingsSection | undefined);
-      } else if (result?.command === 'openPluginPage' && result.pluginId && result.surfaceId) {
-        openPluginPage(result.pluginId, result.surfaceId);
-      } else if (result?.command === 'openPluginPopover' && result.pluginId && result.surfaceId) {
-        openEnvironments();
-        requestPluginPopover(result.pluginId, result.surfaceId);
-      } else if (result?.command === 'openPluginInspectorTab' && result.pluginId && result.surfaceId) {
-        openEnvironments();
-        requestPluginInspector(result.pluginId, result.surfaceId);
-      } else if (
-        result?.command === 'pluginRunCommand' &&
-        result.pluginId &&
-        'pluginCommand' in result &&
-        result.pluginCommand
-      ) {
-        void hostEnvApi
-          .pluginRun(result.pluginId, result.pluginCommand, result.environmentId ?? selected)
-          .catch((error) => {
-            toast.error('插件动作执行失败', {
-              description: error instanceof Error ? error.message : String(error),
-            });
-          });
-      } else if (result?.command === 'triggerPluginCommandBarAction' && result.pluginId && result.surfaceId) {
-        const action = registry.commandBarActions.find(
-          (item) => item.pluginId === result.pluginId && item.id === result.surfaceId,
-        );
-        void Promise.resolve(action?.onTrigger?.(result.environmentId ?? selected)).catch((error) => {
-          toast.error('插件动作执行失败', {
-            description: error instanceof Error ? error.message : String(error),
-          });
-        });
-      }
-    });
-  }, [registry.commandBarActions, selected]);
-
-  // ⌘B 与按钮统一在 expanded (232px) ↔ compact (62px) 之间切换，永不丢失环境入口
-  const toggleSidebar = useCallback(() => {
-    if (sidebarMode === 'compact') {
-      setAutoCompact(false);
-      setSidebarCompact(false);
-      return;
-    }
-    setSidebarCompact(true);
-  }, [sidebarMode, setSidebarCompact]);
-
-  const expandSidebarAndFocusSearch = useCallback(() => {
-    setAutoCompact(false);
-    setSidebarCompact(false);
-    setSidebarSearchFocusToken((token) => token + 1);
-  }, [setSidebarCompact]);
-
-  useEffect(() => {
-    return hostEnvApi.onPluginShortcut((payload) => {
-      if (payload.kind !== 'commandBarAction') return;
-      if (payload.command) {
-        void hostEnvApi.pluginRun(payload.pluginId, payload.command, selected).catch((error) => {
-          toast.error('插件动作执行失败', {
-            description: error instanceof Error ? error.message : String(error),
-          });
-        });
-        return;
-      }
-      const action = registry.commandBarActions.find(
-        (item) => item.pluginId === payload.pluginId && item.id === payload.surfaceId,
-      );
-      void Promise.resolve(action?.onTrigger?.(selected)).catch((error) => {
-        toast.error('插件动作执行失败', {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      });
-    });
-  }, [registry.commandBarActions, selected]);
-
-  // ⌘K 全局命令栏 / ⌘\ 双面同屏 / ⌘E 实时巡检墙
-  useEffect(() => {
-    return hostEnvApi.onBrowserShortcut((shortcut) => {
-      if (shortcut === 'commandBar') openCommandBar();
-      else if (shortcut === 'toggleSplit') handleToggleSplitShortcut();
-      else if (shortcut === 'fleetWall') handleFleetShortcut();
-    });
-  }, [openCommandBar, handleToggleSplitShortcut, handleFleetShortcut]);
-
-  // 响应侧栏内存速览 Popover 的「打开完整内存面板」动作
-  useEffect(() => {
-    return hostEnvApi.onPopoverAction((event) => {
-      if (event.id === 'memory-quick' && event.action === 'openMemoryPanel') {
-        openSettings('memory');
-      }
-    });
-  }, []);
 
   const selectEnvFromView = useCallback(
     (id: string) => {
@@ -417,67 +242,23 @@ export function App() {
     [selected],
   );
 
-  // 响应原生 Agent 灵动岛「查看完整轨迹」：切回环境工作台并路由至统一检查器互斥打开逻辑
-  useEffect(() => {
-    return hostEnvApi.onOpenInspector((payload) => {
-      if (payload.envId) {
-        selectEnvFromView(payload.envId);
-      }
-      openEnvironments();
-      const targetTab = payload.tab || 'events';
-      if (openInspectorHandlerRef.current) {
-        openInspectorHandlerRef.current(targetTab, payload.envId);
-      } else {
-        setInspectorTab(targetTab);
-        setInspectorOpen(true);
-      }
-    });
-  }, [selectEnvFromView]);
-
-  // ⌘B / Ctrl+B 切换 expanded ↔ compact；⌘\ / Ctrl+\ 双面同屏兜底；⌘E / Ctrl+E 巡检墙兜底；插件全屏页/巡检墙按 Esc 返回环境工作台
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isImeEvent(event)) return;
-      const target = event.target;
-      const inEditable = Boolean(
-        target instanceof Element &&
-        target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"]'),
-      );
-      const isDarwin = hostEnvApi.platform === 'darwin';
-      const primaryMod = isDarwin ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!inEditable && primaryMod && !event.shiftKey && !event.altKey) {
-        const key = event.key.toLowerCase();
-        if (key === 'b') {
-          event.preventDefault();
-          toggleSidebar();
-          return;
-        }
-        if (key === '\\') {
-          event.preventDefault();
-          handleToggleSplitShortcut();
-          return;
-        }
-        if (key === 'e') {
-          event.preventDefault();
-          handleFleetShortcut();
-          return;
-        }
-      }
-      if (event.key === 'Escape' && (activePluginPage || fleetOpen)) {
-        if (inEditable) return;
-        event.preventDefault();
-        openEnvironments();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activePluginPage, fleetOpen, toggleSidebar, handleToggleSplitShortcut, handleFleetShortcut]);
+  useAppShortcuts({
+    selected,
+    commandBarActions: registry.commandBarActions,
+    activePluginPageVisible: Boolean(activePluginPage),
+    fleetOpen,
+    openCommandBar: shell.openCommandBar,
+    toggleSidebar: shell.toggleSidebar,
+    handleToggleSplitShortcut,
+    handleFleetShortcut,
+    selectEnvFromView,
+    openInspectorHandlerRef,
+  });
 
   /*
    * 主窗里的 DOM 模态（插件用 Dialog / AlertDialog）也走 portal 居中，同样会被原生视图盖住。
    * 侦测到打开就一起让开视图，否则弹窗「点了没反应」。
    */
-  const [modalOpen, setModalOpen] = useState(false);
   useEffect(() => {
     const sync = () =>
       setModalOpen(
@@ -488,11 +269,7 @@ export function App() {
         ),
       );
     const observer = new MutationObserver(sync);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributeFilter: ['data-open'],
-    });
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['data-open'] });
     sync();
     return () => observer.disconnect();
   }, []);
@@ -500,186 +277,24 @@ export function App() {
   // 全屏设置 / 巡检墙 / 插件页 / 检查器最大化 / 模态浮层时，隐藏原生 WebContentsView 避免压盖 DOM
   const hideNativeView = stageReplaced || inspectorMaximized || modalOpen;
 
-  // 监测右侧舞台宽度：低于 960px 时自动回落单面模式，且拉宽后不再意外弹回双面
-  useEffect(() => {
-    const card = workbenchCardRef.current;
-    if (!card) return;
-    const syncWidth = () => {
-      const width = Math.round(card.getBoundingClientRect().width);
-      if (width > 0) {
-        setStageWidth((prev) => (prev === width ? prev : width));
-        if (width < SPLIT_MIN_WIDTH) {
-          setSpaceLayoutMode((prev) => (prev === 'split' ? 'single' : prev));
-        }
-      }
-    };
-    syncWidth();
-    const observer = new ResizeObserver(syncWidth);
-    observer.observe(card);
-    window.addEventListener('resize', syncWidth);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', syncWidth);
-    };
-  }, []);
-
-  // 订阅主进程权威 spaceLayoutMode 广播，作废在途过期同步请求，确保原子对齐
-  useEffect(() => {
-    return hostEnvApi.onSpaceLayoutMode((mode) => {
-      const next: SpaceLayoutMode = mode === 'split' ? 'split' : 'single';
-      layoutSyncSeqRef.current += 1;
-      prevLayoutModeRef.current = next;
-      setSpaceLayoutMode(next);
-    });
-  }, []);
-
-  // 仅在有效布局模式真正变化时同步给主进程；在途请求被新广播或新请求作废时丢弃过期校正，失败时回滚切换前状态
-  useEffect(() => {
-    if (prevLayoutModeRef.current === effectiveLayoutMode) return;
-    const previous = prevLayoutModeRef.current;
-    const requested = effectiveLayoutMode;
-    const seq = ++layoutSyncSeqRef.current;
-    prevLayoutModeRef.current = requested;
-    const syncTask = hostEnvApi
-      .setSpaceLayoutMode(requested)
-      .then((res): SpaceLayoutMode | undefined => {
-        if (seq !== layoutSyncSeqRef.current) return undefined;
-        if (res && (res.mode === 'split' || res.mode === 'single') && res.mode !== requested) {
-          prevLayoutModeRef.current = res.mode;
-          setSpaceLayoutMode(res.mode);
-          return res.mode;
-        }
-        return requested;
-      })
-      .catch((err): SpaceLayoutMode | undefined => {
-        console.warn('[warren] setSpaceLayoutMode failed:', err instanceof Error ? err.message : String(err));
-        if (seq !== layoutSyncSeqRef.current) return undefined;
-        const rollback: SpaceLayoutMode = previous === 'split' && canSplitRef.current ? 'split' : 'single';
-        prevLayoutModeRef.current = rollback;
-        setSpaceLayoutMode(rollback);
-        return rollback;
-      });
-    layoutSyncPromiseRef.current = syncTask;
-  }, [effectiveLayoutMode]);
-
-  /*
-   * WebContentsView 是原生视图，不遵守 DOM 布局；把占位区的实际矩形实时报给主进程。
-   * 切回浏览态时严格等待布局同步完成且拿到非 0×0 矩形完成上报后，才调用 setViewVisible(true)，杜绝旧坐标闪跳。
-   */
-  useEffect(() => {
-    const grid = workbenchGridRef.current;
-    if (hideNativeView) {
-      void hostEnvApi.setViewVisible(false).catch((err) => {
-        console.warn('[warren] setViewVisible(false) failed:', err instanceof Error ? err.message : String(err));
-      });
-      return;
-    }
-
-    let cancelled = false;
-    let visibleNotified = false;
-    const report = async (): Promise<boolean> => {
-      if (effectiveLayoutMode === 'split') {
-        const personNode = personStageRef.current;
-        const agentNode = agentStageRef.current;
-        if (!personNode || !agentNode) return false;
-        const primaryRect = personNode.getBoundingClientRect();
-        const secondaryRect = agentNode.getBoundingClientRect();
-        if (
-          primaryRect.width <= 0 ||
-          primaryRect.height <= 0 ||
-          secondaryRect.width <= 0 ||
-          secondaryRect.height <= 0
-        ) {
-          return false;
-        }
-        try {
-          await hostEnvApi.setSplitViewport({
-            primary: {
-              x: Math.round(primaryRect.x),
-              y: Math.round(primaryRect.y),
-              width: Math.round(primaryRect.width),
-              height: Math.round(primaryRect.height),
-            },
-            secondary: {
-              x: Math.round(secondaryRect.x),
-              y: Math.round(secondaryRect.y),
-              width: Math.round(secondaryRect.width),
-              height: Math.round(secondaryRect.height),
-            },
-          });
-          return true;
-        } catch (err) {
-          console.warn('[warren] setSplitViewport failed:', err instanceof Error ? err.message : String(err));
-          return false;
-        }
-      }
-      const node = stageRef.current;
-      if (!node) return false;
-      const rect = node.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      try {
-        await hostEnvApi.setViewport({
-          x: Math.round(rect.x),
-          y: Math.round(rect.y),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        });
-        return true;
-      } catch (err) {
-        console.warn('[warren] setViewport failed:', err instanceof Error ? err.message : String(err));
-        return false;
-      }
-    };
-
-    const reportAndReveal = async (): Promise<void> => {
-      await pendingSelectPromiseRef.current;
-      const syncedMode = await layoutSyncPromiseRef.current;
-      if (cancelled || (syncedMode && syncedMode !== effectiveLayoutMode)) return;
-      const reported = await report();
-      if (!cancelled && reported && !visibleNotified) {
-        visibleNotified = true;
-        void hostEnvApi.setViewVisible(true).catch((err) => {
-          console.warn('[warren] setViewVisible(true) failed:', err instanceof Error ? err.message : String(err));
-        });
-      }
-    };
-
-    void reportAndReveal();
-    let raf2 = 0;
-    const raf1 = window.requestAnimationFrame(() => {
-      void reportAndReveal();
-      raf2 = window.requestAnimationFrame(() => {
-        void reportAndReveal();
-      });
-    });
-    const observer = new ResizeObserver(() => {
-      void reportAndReveal();
-    });
-    if (effectiveLayoutMode === 'split') {
-      if (personStageRef.current) observer.observe(personStageRef.current);
-      if (agentStageRef.current) observer.observe(agentStageRef.current);
-    } else if (stageRef.current) {
-      observer.observe(stageRef.current);
-    }
-    const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === grid && event.propertyName === 'grid-template-columns') {
-        void reportAndReveal();
-      }
-    };
-    const onResize = () => {
-      void reportAndReveal();
-    };
-    grid?.addEventListener('transitionend', onTransitionEnd);
-    window.addEventListener('resize', onResize);
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(raf1);
-      if (raf2) window.cancelAnimationFrame(raf2);
-      observer.disconnect();
-      grid?.removeEventListener('transitionend', onTransitionEnd);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [hideNativeView, leftPanelPx, effectiveLayoutMode, running]);
+  useNativeViewportSync({
+    workbenchGridRef,
+    workbenchCardRef,
+    stageRef,
+    personStageRef,
+    agentStageRef,
+    hideNativeView,
+    leftPanelPx,
+    effectiveLayoutMode,
+    running: Boolean(running),
+    canSplitRef,
+    prevLayoutModeRef,
+    layoutSyncSeqRef,
+    layoutSyncPromiseRef,
+    pendingSelectPromiseRef,
+    setSpaceLayoutMode,
+    setStageWidth,
+  });
 
   // 将观测焦点同步给 TelemetryStore：收起检查器时完全停掉 1.5s 轮询
   useEffect(() => {
@@ -703,55 +318,23 @@ export function App() {
     inspectorTab,
   ]);
 
-  const liveTelemetry = telemetry.envId === selected && running ? telemetry : undefined;
-  const consoleEntries = liveTelemetry?.logs ?? [];
-  const networkEntries = liveTelemetry?.requests ?? [];
-  const netRules = liveTelemetry?.rules ?? [];
-  const netHits = liveTelemetry?.hits ?? [];
-  const nav = liveTelemetry?.space === activeSpaceId ? liveTelemetry?.nav : undefined;
-  const snapshot = telemetry.envId === selected ? telemetry.snapshot : undefined;
-  const cookies = telemetry.envId === selected ? telemetry.cookies : undefined;
-  const cookiesLoading = telemetry.envId === selected ? telemetry.cookiesLoading : false;
-  const cookiesError = telemetry.envId === selected ? telemetry.cookiesError : undefined;
-
-  const navigate = (action: NavigationAction) => {
-    if (!current) return;
-    void environmentActions.navigate(current.id, activeSpaceId, action);
-  };
-
-  /** 刷新指定标签（含普通刷新与强制刷新）：直调 `tab:reload` 原位刷新，绝不先切激活标签。 */
-  const reloadTab = (ref: TabRef | undefined, hard: boolean) => {
-    if (!current) return;
-    const targetRef = ref ?? activeTabId;
-    if (targetRef !== undefined) {
-      const targetTab = tabs.find((tab) => tab.id === targetRef || tab.shortRef === targetRef);
-      const options: { hard?: boolean; expectedDocumentVersion?: number } = {
-        ...(hard ? { hard: true } : {}),
-        ...(targetTab?.documentVersion !== undefined ? { expectedDocumentVersion: targetTab.documentVersion } : {}),
-      };
-      void environmentActions.tabReload(
-        current.id,
-        activeSpaceId,
-        targetRef,
-        Object.keys(options).length > 0 ? options : undefined,
-      );
-      return;
-    }
-    void environmentActions.navigate(current.id, activeSpaceId, { kind: hard ? 'hardReload' : 'reload' });
-  };
-
   const shellStyle: CSSProperties = {
     '--sidebar-width': `${leftPanelPx}px`,
     '--left-panel-width': `${leftPanelPx}px`,
-    ...(settings.compactTopbar
-      ? {
-          '--shell-top-row-height': '34px',
-          '--shell-address-row-height': '38px',
-        }
-      : {}),
+    ...(settings.compactTopbar ? { '--shell-top-row-height': '34px', '--shell-address-row-height': '38px' } : {}),
   } as CSSProperties;
-
   const showReplacedCompactDragBar = stageReplaced && sidebarMode === 'compact' && hostEnvApi.platform === 'darwin';
+  const { liveTelemetry, nav, snapshot, cookies, cookiesLoading, cookiesError } = deriveTelemetrySlice(
+    telemetry,
+    selected,
+    running,
+    activeSpaceId,
+  );
+  const navigate = (action: NavigationAction) => {
+    if (current) void environmentActions.navigate(current.id, activeSpaceId, action);
+  };
+  const reloadTab = (ref: TabRef | undefined, hard: boolean) =>
+    reloadTabInApp(current, activeSpaceId, tabs, activeTabId, ref, hard);
 
   return (
     <TooltipProvider>
@@ -766,9 +349,7 @@ export function App() {
             'grid h-full w-full min-w-0 overflow-clip bg-frame pr-[var(--shell-frame-lip)] pb-[var(--shell-frame-lip)] text-foreground select-none',
             'transition-[grid-template-columns] duration-[var(--panel-resize-duration)] ease-[var(--ease-panel)]',
           )}
-          style={{
-            gridTemplateColumns: 'var(--left-panel-width) 0px minmax(0, 1fr)',
-          }}
+          style={{ gridTemplateColumns: 'var(--left-panel-width) 0px minmax(0, 1fr)' }}
         >
           {/* 常驻外层左环境轨：浏览、插件页与设置全态可见可交互 */}
           <div
@@ -799,7 +380,7 @@ export function App() {
               onRemove={(id) => void environmentActions.remove(id)}
               onTakeover={(id) => void environmentActions.takeover(id)}
               onRelease={(id) => void environmentActions.release(id)}
-              onOpenCommandBar={openCommandBar}
+              onOpenCommandBar={shell.openCommandBar}
               onToggleFleetWall={handleFleetShortcut}
               onOpenPluginPage={(pluginId, surfaceId) => {
                 if (
@@ -821,9 +402,9 @@ export function App() {
               onRunPluginAction={(pluginId, command, envId) => void pluginActions.runAction(pluginId, command, envId)}
               pluginBadges={pluginBadges}
               compact={sidebarMode === 'compact'}
-              searchFocusToken={sidebarSearchFocusToken}
-              onExpandFromCompact={expandSidebarAndFocusSearch}
-              onToggleCompact={toggleSidebar}
+              searchFocusToken={shell.sidebarSearchFocusToken}
+              onExpandFromCompact={shell.expandSidebarAndFocusSearch}
+              onToggleCompact={shell.toggleSidebar}
             />
           </div>
 
@@ -883,14 +464,14 @@ export function App() {
                 canNavigate={canNavigate}
                 sidebarCompact={sidebarMode === 'compact'}
                 splitActive={effectiveLayoutMode === 'split'}
-                canSplit={canSplit}
+                canSplit={Boolean(canSplit)}
                 splitDisabledReason={splitDisabledReason}
                 onSpaceSelect={(id, space) => {
                   if (effectiveLayoutMode === 'split') {
                     const seq = ++layoutSyncSeqRef.current;
                     prevLayoutModeRef.current = 'single';
                     setSpaceLayoutMode('single');
-                    const selectTask = environmentActions
+                    layoutSyncPromiseRef.current = environmentActions
                       .selectSpace(id, space)
                       .then((ok): SpaceLayoutMode | undefined => {
                         if (!ok) {
@@ -903,7 +484,6 @@ export function App() {
                         }
                         return 'single';
                       });
-                    layoutSyncPromiseRef.current = selectTask;
                     return;
                   }
                   void environmentActions.selectSpace(id, space);
@@ -949,10 +529,10 @@ export function App() {
                   cookiesLoading={cookiesLoading}
                   cookiesError={cookiesError}
                   onReadCookies={(id) => void telemetryActions.readCookies(id)}
-                  consoleEntries={consoleEntries}
-                  networkEntries={networkEntries}
-                  netRules={netRules}
-                  netHits={netHits}
+                  consoleEntries={liveTelemetry?.logs ?? []}
+                  networkEntries={liveTelemetry?.requests ?? []}
+                  netRules={liveTelemetry?.rules ?? []}
+                  netHits={liveTelemetry?.hits ?? []}
                   onNetRuleToggle={(id, ruleId, enabled) => void telemetryActions.toggleNetRule(id, ruleId, enabled)}
                   stageRef={stageRef}
                   personStageRef={personStageRef}
