@@ -14,6 +14,7 @@ import {
   accountError,
   evaluateDomainPolicy,
   evaluateDomainRestriction,
+  expandEquivalentDomains,
   extractUrlMeta,
   idOf,
   isHttpDowngradeForPolicy,
@@ -23,7 +24,15 @@ import {
 import { canonicalOriginOf } from './host-parser.js';
 import { allowAutoField, computeTotp, pickTarget, scoreAccountForTarget } from './matching.js';
 import { toPublicAccount, trustedCallerOf } from './projection.js';
-import { listAccountRowsByDeleted, recordAccountUseRow, rowOf, toAccount, updateAccountRow } from './store.js';
+import {
+  listAccountRowsByDeleted,
+  loadEquivalentDomains,
+  recordAccountUseRow,
+  rowOf,
+  toAccount,
+  updateAccountRow,
+} from './store.js';
+import { doesUrlSatisfyMatchMode } from './uri-match.js';
 
 const FR_FILL_FIELDS = ['username', 'password'];
 const FR_TOTP_ROLLOVER_THRESHOLD_SEC = 2;
@@ -92,7 +101,7 @@ export async function pruneDeletedEnvIds(host, rows) {
   return nextRows;
 }
 
-function resolveSpaceOption(ctx, input) {
+export function resolveSpaceOption(ctx, input) {
   if (!input || input.space === undefined || input.space === null || input.space === '') return undefined;
   const space = String(input.space);
   if (space !== 'person' && space !== 'agent') {
@@ -124,7 +133,7 @@ function frAttachExpectedOrigin(opts, rawUrl) {
   opts.expectedUrl = String(rawUrl).trim();
 }
 
-function frAssertAgentNoCrossOriginOverride(caller, input) {
+export function frAssertAgentNoCrossOriginOverride(caller, input) {
   if (caller === 'ui' || !input) return;
   if (input.allowCrossOrigin || input.allowCrossOriginPage || input.allowCrossOriginFrame) {
     throw accountError('PATH_DENIED', 'Agent 通道禁止使用跨源填充豁免参数');
@@ -154,6 +163,7 @@ export async function matchAccounts(ctx, input) {
   }
 
   const targetMeta = extractUrlMeta(targetUrl || targetHostInput);
+  const equivalentGroups = await loadEquivalentDomains(host);
   const rawRows = await listAccountRowsByDeleted(host, includeDeleted);
   const rows = await pruneDeletedEnvIds(host, rawRows);
 
@@ -166,6 +176,7 @@ export async function matchAccounts(ctx, input) {
       environmentId,
       query,
       caller,
+      { equivalentGroups },
     );
     if (score <= 0 && !includeUnmatched) continue;
     scored.push({
@@ -254,10 +265,12 @@ export async function detectFields(ctx, input) {
   return frBuildDetectResponse(detected, title);
 }
 
-function frBuildFillBaseOptions(ctx, input, rawRow) {
+function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
   const caller = trustedCallerOf(ctx);
   frAssertAgentNoCrossOriginOverride(caller, input);
   const space = resolveSpaceOption(ctx, input);
+  const account = toAccount(rawRow);
+  const matchMode = account.matchMode || 'auto';
   const domainPolicy = evaluateDomainPolicy(rawRow);
   if (domainPolicy.domainRestriction === 'invalid') {
     throw accountError(
@@ -274,14 +287,33 @@ function frBuildFillBaseOptions(ctx, input, rawRow) {
   if (allowCrossOriginPage) opts.allowCrossOriginPage = true;
   if (allowCrossOriginFrame) opts.allowCrossOriginFrame = true;
   if (!allowCrossOriginPage && domainPolicy.domainRestriction === 'restricted') {
-    if (domainPolicy.hostAllowedDomains.length > 0) {
-      opts.allowedDomains = domainPolicy.hostAllowedDomains;
+    const allowsEquivalent = matchMode === 'auto' || matchMode === 'baseDomain';
+    const isStrictMode = matchMode === 'host' || matchMode === 'exact' || matchMode === 'startsWith';
+    const effectiveDomains = allowsEquivalent
+      ? expandEquivalentDomains(domainPolicy.hostAllowedDomains, equivalentGroups)
+      : domainPolicy.hostAllowedDomains;
+    if (effectiveDomains.length > 0) {
+      opts.allowedDomains = effectiveDomains;
+    }
+    if (isStrictMode) {
+      opts.strictOriginOnly = true;
     }
     if (domainPolicy.allowedOrigins.length > 0) {
-      opts.allowedOrigins = domainPolicy.allowedOrigins;
+      const partnerDomains = allowsEquivalent
+        ? effectiveDomains.filter((d) => !domainPolicy.hostAllowedDomains.includes(d))
+        : [];
+      const allHttps = domainPolicy.httpsEntries.length > 0 && domainPolicy.httpEntries.length === 0;
+      if (allowsEquivalent && partnerDomains.length > 0 && allHttps) {
+        opts.allowedOrigins = [
+          ...new Set([...domainPolicy.allowedOrigins, ...partnerDomains.map((d) => `https://${d}`)]),
+        ];
+        opts.blockHttpDowngrade = true;
+      } else {
+        opts.allowedOrigins = domainPolicy.allowedOrigins;
+      }
     }
   }
-  return { opts, space, domainPolicy, allowCrossOriginPage, allowCrossOriginFrame };
+  return { opts, space, domainPolicy, matchMode, allowCrossOriginPage, allowCrossOriginFrame };
 }
 
 async function frResolveFillRequestContext(ctx, input) {
@@ -304,7 +336,14 @@ async function frResolveFillRequestContext(ctx, input) {
 
   const row = await rowOf(host, id);
   const account = toAccount(row);
-  const { opts: fillOpts, space, domainPolicy, allowCrossOriginPage } = frBuildFillBaseOptions(ctx, input, row);
+  const equivalentGroups = await loadEquivalentDomains(host);
+  const {
+    opts: fillOpts,
+    space,
+    domainPolicy,
+    matchMode,
+    allowCrossOriginPage,
+  } = frBuildFillBaseOptions(ctx, input, row, equivalentGroups);
   const submitRequested = Boolean(input && input.submit === true);
   const isExplicitOnly = hasExplicitFields && explicitKeys.length > 0 && !autoDetectRequested;
   return {
@@ -312,6 +351,8 @@ async function frResolveFillRequestContext(ctx, input) {
     id,
     environmentId,
     account,
+    equivalentGroups,
+    matchMode,
     fillOpts,
     space,
     domainPolicy,
@@ -389,7 +430,7 @@ function frAssertOrAdoptPageKey(lockedPageKey, nextPageKey, fillOpts) {
 }
 
 async function frDetectAndLockFillTarget(fillCtx, input) {
-  const { fillOpts, domainPolicy, allowCrossOriginPage } = fillCtx;
+  const { account, fillOpts, domainPolicy, matchMode, equivalentGroups, allowCrossOriginPage } = fillCtx;
   const detected = await frRunFieldDetectionForFill(fillCtx);
   let lockedPageKey = input && isPlainObject(input.expectedKey) ? { ...input.expectedKey } : undefined;
   if (lockedPageKey) fillOpts.expectedKey = lockedPageKey;
@@ -398,12 +439,31 @@ async function frDetectAndLockFillTarget(fillCtx, input) {
   if (detected && isPlainObject(detected.pageKey)) {
     lockedPageKey = frAssertOrAdoptPageKey(lockedPageKey, detected.pageKey, fillOpts);
   }
+  const targetUrlForPolicy = fillOpts.expectedUrl || fillOpts.expectedOrigin || '';
   if (
     !allowCrossOriginPage &&
     fillOpts.expectedOrigin &&
-    isHttpDowngradeForPolicy(fillOpts.expectedOrigin, domainPolicy)
+    isHttpDowngradeForPolicy(fillOpts.expectedOrigin, domainPolicy, equivalentGroups)
   ) {
     fillOpts.blockHttpDowngrade = true;
+  }
+  if (
+    !allowCrossOriginPage &&
+    domainPolicy.domainRestriction === 'restricted' &&
+    (matchMode === 'host' || matchMode === 'exact' || matchMode === 'startsWith')
+  ) {
+    if (!targetUrlForPolicy) {
+      throw accountError(
+        'PATH_DENIED',
+        `ACCOUNT_DOMAIN_MISMATCH: 无法获取当前页面 URL，已阻断严格 matchMode=${matchMode} 账号填充（fail-closed）`,
+      );
+    }
+    if (!doesUrlSatisfyMatchMode(account, targetUrlForPolicy, matchMode, equivalentGroups)) {
+      throw accountError(
+        'PATH_DENIED',
+        `ACCOUNT_DOMAIN_MISMATCH: 当前页面来源或路径不满足账号 matchMode=${matchMode} 严格匹配约束（${fillOpts.expectedOrigin || targetUrlForPolicy}）`,
+      );
+    }
   }
   const detectedFields = detected && isPlainObject(detected.fields) ? detected.fields : {};
   const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
@@ -711,9 +771,13 @@ export async function autoFill(ctx, input) {
 
   if (!targetId) {
     const matchRes = await matchAccounts(ctx, { environmentId, space, limit: 20 });
-    // 安全铁律：unrestricted 账号与 HTTPS→HTTP 降级账号绝不得在未指定 id 的 autoFill 中被自动选中
+    // 安全铁律：unrestricted 账号、matchMode=never 与 HTTPS→HTTP 降级账号绝不得在未指定 id 的 autoFill 中被自动选中
     const eligible = matchRes.matches.filter(
-      (m) => m.account.domainRestriction === 'restricted' && !m.protocolDowngrade,
+      (m) =>
+        m.score > 0 &&
+        m.account.domainRestriction === 'restricted' &&
+        !m.protocolDowngrade &&
+        m.account.matchMode !== 'never',
     );
     if (!eligible.length) {
       const hasDowngrade = matchRes.matches.some((m) => m.protocolDowngrade);

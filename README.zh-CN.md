@@ -170,7 +170,7 @@
       <br />
       <strong>全局 Whistle 多实例代理台（<code>com.warren.whistle</code>）</strong>
       <br />
-      <sub>为环境绑定独立 <code>whistle@2.10.15</code> 实例，实时管理 Mock / 故障注入规则组、语法校验、Diff 对比与 <code>ruleTest</code> 命中诊断。</sub>
+      <sub>为环境绑定独立 <code>whistle@2.10.16</code> 实例，实时管理 Mock / 故障注入 / 局部改写规则组、语法校验、Diff 对比与 <code>ruleTest</code> 命中诊断。</sub>
     </td>
   </tr>
   <tr>
@@ -433,8 +433,8 @@ Warren 插件是独立 npm 包，清单声明在 `package.json#warren`（仅支�
 
 | 插件 | ID | 运行时 | 说明 |
 |---|---|---|---|
-| **Whistle 代理** | `com.warren.whistle` | `host` | 为每个环境托管独立 `whistle@2.10.15` 实例（`46` 条命令、`7` 处协同界面）：HTTPS 抓包、受控 `quickMock` / `injectFault` / `mapLocal` 意图组、脱敏重放 Diff、cURL 导出与规则诊断。 |
-| **账号管理** | `com.warren.accounts` | `sandbox` | 站点智能匹配、零手写选择器自动登录填充与 RFC 6238 动态 TOTP（`16` 条命令、`5` 处界面）。**明确产品例外**：仅用于测试 / 可丢弃开发账号，按设计在独立 `plugin-data/com.warren.accounts/data.db` 明文存储并持续展示警示（通用插件秘密使用 `type: 'secret'` + `SecretCipher` / `safeStorage`，经 `--stdin` 或 `OverlayHost` 录入）；域名绑定采用 Agent-first（未配置时允许填充并标未设域名限制，已配置非空域名时宿主严格校验目标域名，非法域名输入拒绝保存）；`caller !== 'ui'` 禁操作 Person Space 且永不返回明文密码、TOTP 种子或明文用户名。 |
+| **Whistle 代理** | `com.warren.whistle` | `host` | 为每个环境托管独立 `whistle@2.10.16` 实例（`52` 条命令、`7` 处协同界面）：默认仅本机回环监听与全链路 AI 脱敏、HTTPS 抓包、`trafficSummary`、受控 `quickMock` / `injectFault` / `mapLocal` / `patchTraffic` 意图组、`toSnippet`、`ensureBound`、脱敏重放 Diff、cURL 导出与规则诊断。 |
+| **账号管理** | `com.warren.accounts` | `sandbox` | 站点智能匹配、零手写选择器自动登录、多步 `autoLogin`、全量 PSL 与 RFC 6238 动态 TOTP（`19` 条命令、`5` 处界面）。**明确产品例外**：仅用于测试 / 可丢弃开发账号，按设计在独立 `plugin-data/com.warren.accounts/data.db` 明文存储并持续展示警示（通用插件秘密使用 `type: 'secret'` + `SecretCipher` / `safeStorage`，经 `--stdin` 或 `OverlayHost` 录入）；域名绑定采用 Agent-first（未配置时标记为 `unrestricted` 并经宿主独立安全浮层人工确认，已配置非空域名时宿主严格校验目标域名，非法域名输入拒绝保存）；`caller !== 'ui'` 禁操作 Person Space 且永不返回明文密码、TOTP 种子或明文用户名。 |
 | **记忆** | `com.example.notes` | `sandbox` | 按环境或全局沉淀任务待办与上下文摘要（`9` 条命令、`5` 处界面）。 |
 | **示例插件组** | `com.example.{login,cookies,hosty}` | `sandbox` / `host` | 演示 `vault.fill`、只搬运不返回 Cookie 值的 `storage.cookie.port` 受控通道以及 `host` 运行时用法。 |
 

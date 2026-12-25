@@ -2,6 +2,8 @@
  * 全屏 Whistle 代理工作台（railPage，对齐 Wave 1 缎面外壳与 07 屏布局）
  * 与 Whistle 使用说明设置分节（settingsSection）。
  */
+import { createIntentForms } from './intent-forms.js';
+
 export function createProxyPageViews(ctx, tabs) {
   const {
     h,
@@ -45,6 +47,7 @@ export function createProxyPageViews(ctx, tabs) {
     NewInstanceFormButton,
   } = ctx;
   const { useCallback, useRef, useState } = React;
+  const { MultiEnvBadge } = createIntentForms(ctx);
   const { RulesTab, ValuesTab, PresetsTab, TrafficTab, DoctorTab } = tabs;
 
   function renderInstanceSwitcherMenu({
@@ -316,6 +319,9 @@ export function createProxyPageViews(ctx, tabs) {
           { variant: 'secondary', className: 'font-mono text-[11px] font-normal text-muted-foreground' },
           versionText,
         ),
+        current && Array.isArray(current.environments) && current.environments.length >= 2
+          ? h(MultiEnvBadge, { instance: current })
+          : null,
       ),
       h(
         'div',
@@ -856,13 +862,14 @@ export function createProxyPageViews(ctx, tabs) {
         open: confirmClearIntents,
         onOpenChange: setConfirmClearIntents,
         title: '清空临时调试规则？',
-        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控调试组（保留已有 Mock Value）。',
+        description:
+          '将停用并清空 warren-mock / warren-fault / warren-local / warren-patch 受控调试组及其临时 warren-mock-* / warren-patch-* Values（不触碰自定义 Values）。',
         confirmLabel: '确认清空',
         busy,
         onConfirm: async () => {
           if (!current?.storage) return;
           await run(
-            () => rpc.call('clearIntents', { storage: current.storage, removeValues: false }),
+            () => rpc.call('clearIntents', { storage: current.storage, removeValues: true }),
             '清空临时调试规则失败',
             '已清空临时调试规则',
           );
@@ -938,7 +945,7 @@ export function createProxyPageViews(ctx, tabs) {
         h(
           'p',
           null,
-          'quickMock / injectFault / mapLocal 写入受控调试组（warren-mock / warren-fault / warren-local），绝不覆盖用户主规则，可一键清空；启用本插件时，plugins/whistle/SKILL.md 会自动注入到 Warren Agent Skill 索引。',
+          'quickMock / injectFault / mapLocal / patchTraffic 写入受控调试组（warren-mock / warren-fault / warren-local / warren-patch），绝不覆盖用户主规则，可一键清空；启用本插件时，plugins/whistle/SKILL.md 会自动注入到 Warren Agent Skill 索引。',
         ),
       ),
     );

@@ -2,7 +2,10 @@
  * Whistle Composer 合成、敏感占位符还原与请求重放差分。
  */
 import { diffResponses, isSensitiveHeader, isSensitiveJsonKey } from '../intents.mjs';
+import { isLanListenEnabled } from './lan-guard.mjs';
+import { assertComposeTargetSafe, assertReplayTargetSafe, assertTemporaryRulesSafe } from './net-safety.mjs';
 import { redactJson, redactStringSecrets, redactUrl } from './redact.mjs';
+import { assertSafeRulesWrite } from './rules-presets.mjs';
 import { COMPOSE_TIMEOUT_MS, fail, requireInstance } from './shared.mjs';
 import { decodeBody, redactHeaderMap, tryGetSessionsViaAgentApi } from './traffic-normalize.mjs';
 import { callJson, requireRunningInstance, statusOf } from './w2-client.mjs';
@@ -26,17 +29,34 @@ function composerResponse(data) {
   };
 }
 
-export async function compose(host, input) {
+export async function compose(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
   if (!(await statusOf(instance.port))) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   const url = String((input && input.url) || '').trim();
   if (!/^https?:\/\//i.test(url)) fail('BAD_REQUEST', 'compose 需要 http(s) url');
+  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const reqHeaders = input && input.headers ? input.headers : {};
+  if (input && input.rules) {
+    const settings = (await host?.settings?.get?.()) || {};
+    const rulesText = String(input.rules);
+    assertSafeRulesWrite(rulesText, { caller, allowLan: isLanListenEnabled(settings) });
+    assertTemporaryRulesSafe(rulesText, { instance, caller });
+  }
+  if (input?.__skipComposeSsrfGuard !== true) {
+    assertComposeTargetSafe({
+      url,
+      headers: reqHeaders,
+      instance,
+      caller,
+      allowedLocalOrigins: null,
+    });
+  }
   const rawBody = input && input.data != null ? input.data : input && input.body != null ? input.body : '';
   /** @type {{ url: string, method: string, headers: unknown, body: string, base64?: string, needResponse: boolean, useH2: boolean, enableProxyRules: boolean, rules?: string, repeatCount?: number }} */
   const body = {
     url,
     method: String((input && input.method) || 'GET').toUpperCase(),
-    headers: input && input.headers ? input.headers : {},
+    headers: reqHeaders,
     body: typeof rawBody === 'object' && rawBody !== null ? JSON.stringify(rawBody) : String(rawBody),
     needResponse: true,
     useH2: Boolean(input && input.useH2),
@@ -202,7 +222,7 @@ function buildOriginalSnapshot(origRes, includeSensitive) {
   return { original, origDecoded, origJson, origRawHeaders };
 }
 
-export async function replay(host, input) {
+export async function replay(host, input, ctx) {
   const { instance } = await requireRunningInstance(host, input);
   const reqId = String((input && input.reqId) || '').trim();
   const session = await findSessionByReqId(host, instance, reqId);
@@ -210,20 +230,40 @@ export async function replay(host, input) {
   const origRes = session.res || session.raw?.res || {};
   const mergedHeaders = mergeReplayHeaders(origReq.headers, input?.headers);
   const { dataPayload, base64Payload } = resolveReplayBody(origReq, input);
-
-  const composed = await compose(host, {
-    storage: instance.storage,
-    url: input?.url || session.url,
-    method: input?.method || origReq.method || 'GET',
-    headers: mergedHeaders,
-    data: dataPayload,
-    base64: base64Payload,
-    rules: input?.rules,
-    times: input?.times,
-    useH2: input?.useH2,
-    enableProxyRules: input?.enableProxyRules,
-    includeSensitive: input?.includeSensitive,
+  const finalUrl = input?.url || session.url;
+  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  assertReplayTargetSafe({
+    origUrl: session.url,
+    finalUrl,
+    headers: input?.headers,
+    instance,
+    caller,
   });
+  if (input?.rules) {
+    const settings = (await host?.settings?.get?.()) || {};
+    const rulesText = String(input.rules);
+    assertSafeRulesWrite(rulesText, { caller, allowLan: isLanListenEnabled(settings) });
+    assertTemporaryRulesSafe(rulesText, { instance, caller });
+  }
+
+  const composed = await compose(
+    host,
+    {
+      storage: instance.storage,
+      url: finalUrl,
+      method: input?.method || origReq.method || 'GET',
+      headers: mergedHeaders,
+      data: dataPayload,
+      base64: base64Payload,
+      rules: input?.rules,
+      times: input?.times,
+      useH2: input?.useH2,
+      enableProxyRules: input?.enableProxyRules,
+      includeSensitive: input?.includeSensitive,
+      __skipComposeSsrfGuard: true,
+    },
+    ctx,
+  );
 
   const includeSensitive = input?.includeSensitive === true;
   const { original, origDecoded, origJson, origRawHeaders } = buildOriginalSnapshot(origRes, includeSensitive);

@@ -1,24 +1,27 @@
 # Whistle 插件详细参考与全量命令（`com.warren.whistle`）
 
-仅在需要查 `traffic` 精细过滤字段、重放/导出链接具体参数、官方 Agent API 别名或全部 49 条命令速查时读取本文件；常规字段查看可运行 `warren plugin run com.warren.whistle <cmd> --help`。
+仅在需要查 `traffic` 精细过滤字段、重放/导出链接/代码片段具体参数、官方 Agent API 别名或全部 52 条命令速查时读取本文件；常规字段查看可运行 `warren plugin run com.warren.whistle <cmd> --help`。
 
-## 全量 49 条命令速查（CLI `plugin run` 与前端 `rpc` 同源）
+## 全量 52 条命令速查（CLI `plugin run` 与前端 `rpc` 同源）
 
 | 域 | 命令 |
 |---|---|
-| 实例与环境 | `list`、`fork`、`start`、`stop`、`remove`、`bind`、`unbind`、`open` |
+| 实例与环境 | `list`、`fork`、`start`、`stop`、`remove`、`bind`、`ensureBound`、`unbind`、`open` |
 | 规则与诊断 | `rules`、`ruleGet`、`ruleSet`、`ruleToggle`、`ruleRemove`、`ruleValidate`、`ruleDiff`、`ruleTest`、`ruleCompose`、`clearDnsCache`、`doctor` |
 | 预设与 Profile | `presetList`、`presetGet`、`presetPreview`、`presetApply`、`presetSave`、`presetDelete`、`presetImport`、`presetExport`、`profileGet`、`profileClear` |
 | Values 数据区 | `valueList`、`valueGet`、`valueSet`、`valueRemove`、`valueRename` |
-| 受控调试意图 | `quickMock`、`injectFault`、`mapLocal`、`clearIntents` |
-| 抓包与 Agent API | `traffic`、`trafficSummary`、`trafficDetail`、`compose`、`replay`、`toCurl`、`captureLink`、`frames`、`export`、`agent`、`agentStatus` |
+| 受控调试意图 | `quickMock`、`injectFault`、`mapLocal`、`patchTraffic`、`clearIntents` |
+| 抓包与 Agent API | `traffic`、`trafficSummary`、`trafficDetail`、`compose`、`replay`、`toCurl`、`toSnippet`、`captureLink`、`frames`、`export`、`agent`、`agentStatus` |
 
 ## 常用意图与参数形状
 
+- `ensureBound`: `environmentId?, storage?, port?`（per-env 内存互斥锁防并发重复 fork；幂等执行 `fork/start -> bind -> doctor`）。
 - `quickMock`: `storage, pattern, body, contentType?, statusCode?, delayMs?, cors?, headers?, name?, append?`（对象 `body` 写入 `warren-mock-*` Value；含空格 `headers` 自动拆成 `.headers.json` Value）。
-- `injectFault`: `storage, pattern, delayMs?, reqDelayMs?, speedKbps?, statusCode?, disableCache?, disableEncoding?, append?`。
+- `injectFault`: `storage, pattern, profile?: "3g"|"slow-4g"|"offline", abort?, abortPhase?: "req"|"res", delayMs?, reqDelayMs?, speedKbps?, statusCode?, disableCache?, disableEncoding?, append?`（断网使用真实协议 `enable://abort` / `abortReq` / `abortRes`）。
+- `patchTraffic`: `storage, pattern, reqHeaders?, resHeaders?, reqMerge?, resMerge?, resReplace?, urlParams?, resCors?: true|"enable"|"*", statusCode?, method?, name?, append?`（写入 `warren-patch` 组与 `warren-patch-*` Values）。
 - `mapLocal`: `storage, pattern, targetPort?, targetHost?, targetUrl?, localDir?, protocol?, append?`。
-- `clearIntents`: `storage, groups?: ["mock", "fault", "local"], removeValues?`。
+- `clearIntents`: `storage, groups?: ["mock", "fault", "local", "patch"], removeValues?`（`removeValues: true` 同时清理 `warren-mock-*` 与 `warren-patch-*` 前缀）。
+- `toSnippet`: `storage, reqId, target: "curl"|"fetch"|"playwright-route"|"playwright-expect", includeSensitive?`（Agent 强制脱敏，JS 字符串均经 `JSON.stringify` 安全序列化）。
 
 ## `traffic` 服务端过滤
 

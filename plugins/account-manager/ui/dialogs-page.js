@@ -2,6 +2,7 @@
  * 导入/导出弹窗与全屏 Master-Detail 双栏账号管理工作台（06 屏 · railPage）。
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
+import { createAccountMatchControls } from './account-match-controls.js';
 import { createImportExportDialogs } from './import-export-dialogs.js';
 import { createWorkbenchListHelpers } from './workbench-list.js';
 
@@ -57,6 +58,7 @@ export function createWorkbenchViews(ctx, views) {
   const { useCallback, useEffect, useMemo, useState } = React;
   const { AccountDetailView, AccountEditorView } = views;
   const { ImportDialog, ExportDialog } = createImportExportDialogs(ctx);
+  const { EquivalentDomainsDialog } = createAccountMatchControls(ctx);
   const LIST_PAGE_SIZE = 100;
   const { groupAccountsByDomain, renderCrossOriginAlert, renderAccountsHeader, renderAccountListBody } =
     createWorkbenchListHelpers(ctx, LIST_PAGE_SIZE);
@@ -180,6 +182,7 @@ export function createWorkbenchViews(ctx, views) {
     const [saveError, setSaveError] = useState('');
     const [importOpen, setImportOpen] = useState(false);
     const [exportOpen, setExportOpen] = useState(false);
+    const [matchSettingsOpen, setMatchSettingsOpen] = useState(false);
     const [purgingTarget, setPurgingTarget] = useState(null); // { all: true } | account
     const [crossOriginTarget, setCrossOriginTarget] = useState(null);
     const [visibleLimit, setVisibleLimit] = useState(LIST_PAGE_SIZE);
@@ -574,6 +577,7 @@ export function createWorkbenchViews(ctx, views) {
         activeSiteCount,
         onImport: () => setImportOpen(true),
         onExport: () => setExportOpen(true),
+        onMatchSettings: () => setMatchSettingsOpen(true),
         onCreate: startCreate,
       }),
       // 常驻暖琥珀色明文警示条（AGENTS.md #8：禁止折叠、隐藏或移除）
@@ -784,6 +788,10 @@ export function createWorkbenchViews(ctx, views) {
       h(ExportDialog, {
         open: exportOpen,
         onOpenChange: setExportOpen,
+      }),
+      h(EquivalentDomainsDialog, {
+        open: matchSettingsOpen,
+        onOpenChange: setMatchSettingsOpen,
       }),
       h(DirtyGuardDialog, { guard: dirtyGuard }),
       renderCrossOriginAlert(

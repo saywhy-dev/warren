@@ -40,7 +40,7 @@ export function createAccountEditorView(ctx) {
     PasswordGeneratorPanel,
   } = ctx;
   const { useCallback, useEffect, useRef, useState } = React;
-  const { ExtraFieldsSection, renderEditorDomainBadge } = createExtraFieldsSection(ctx);
+  const { ExtraFieldsSection, MatchModeField, renderEditorDomainBadge } = createExtraFieldsSection(ctx);
 
   function formFromAccount(account) {
     if (!account) return { ...EMPTY_ACCOUNT_FORM, extraRows: [] };
@@ -59,6 +59,7 @@ export function createAccountEditorView(ctx) {
       allowedHostsText: (account.allowedHosts || []).join(', '),
       displayAliasesText: (account.displayAliases || []).join(', '),
       envIdsText: (account.envIds || []).join(', '),
+      matchMode: account.matchMode || 'auto',
       appHintsText: (account.appHints || []).join(', '),
       manualVerificationHint: account.manualVerificationHint || '',
       selUsername: formatSelectorTarget(sel.username),
@@ -289,6 +290,7 @@ export function createAccountEditorView(ctx) {
         allowedHosts: splitListText(form.allowedHostsText),
         displayAliases: splitListText(form.displayAliasesText),
         envIds: splitListText(form.envIdsText),
+        matchMode: form.matchMode || 'auto',
         appHints: splitListText(form.appHintsText),
         manualVerificationHint: form.manualVerificationHint.trim(),
         selectors,
@@ -648,6 +650,7 @@ export function createAccountEditorView(ctx) {
                     renderInputField(key, label, { placeholder, multiline, className }),
                   ),
                 ),
+                h(MatchModeField, { value: form.matchMode, onChange: (val) => setField('matchMode', val) }),
                 h(Separator),
                 h(
                   'div',

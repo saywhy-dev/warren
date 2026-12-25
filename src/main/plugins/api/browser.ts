@@ -298,6 +298,7 @@ function parseTopOrigin(rawUrl: string): string {
 interface ParsedSecretFillOptions {
   allowedDomains?: string[];
   allowedOrigins?: string[];
+  strictOriginOnly: boolean;
   requireDomains: boolean;
   expectedOrigin?: string;
   expectedUrl?: string;
@@ -381,6 +382,7 @@ function secretFillOptionsOf(
 ): ParsedSecretFillOptions {
   if (!raw || typeof raw !== 'object') {
     return {
+      strictOriginOnly: false,
       requireDomains: false,
       allowCrossOriginPage: false,
       allowCrossOriginFrame: false,
@@ -405,6 +407,7 @@ function secretFillOptionsOf(
   return {
     allowedDomains: domains.list.length ? domains.list : undefined,
     allowedOrigins: origins.list.length ? origins.list : undefined,
+    strictOriginOnly: obj.strictOriginOnly === true,
     requireDomains: Boolean(
       obj.requireDomains === true || (domains.present && !domains.list.length && !origins.list.length),
     ),
@@ -563,6 +566,7 @@ async function resolvePreApprovalFrame(
       {
         allowedDomains: opts.allowedDomains,
         allowedOrigins: opts.allowedOrigins,
+        strictOriginOnly: opts.strictOriginOnly,
         requireDomains: opts.requireDomains,
         expectedOrigin: opts.expectedOrigin,
         expectedUrl: opts.expectedUrl,
@@ -943,6 +947,7 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
           {
             allowedDomains: opts.allowedDomains,
             allowedOrigins: opts.allowedOrigins,
+            strictOriginOnly: opts.strictOriginOnly,
             requireDomains: opts.requireDomains,
             expectedOrigin: opts.expectedOrigin,
             expectedUrl: opts.expectedUrl,
@@ -969,6 +974,7 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
         {
           allowedDomains: opts.allowedDomains,
           allowedOrigins: opts.allowedOrigins,
+          strictOriginOnly: opts.strictOriginOnly,
           requireDomains: opts.requireDomains,
           expectedOrigin: opts.expectedOrigin,
           expectedUrl: opts.expectedUrl,

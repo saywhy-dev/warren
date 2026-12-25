@@ -451,7 +451,7 @@ describe('内置插件共享原语与深修行为回归', () => {
     await waitFor(() => expect(screen.getByText('清空所有临时调试规则？')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
     await waitFor(() => expect(clearIntentsCalls).toBe(1));
-    expect(clearIntentsPayloads[0]?.removeValues).toBe(false);
+    expect(clearIntentsPayloads[0]?.removeValues).toBe(true);
     popView.unmount();
 
     // 3. ProxyPage: PresetsTab 显式展示错误与重试；TrafficTab 留空 Body 重放时不传 body（D-06）

@@ -3,6 +3,7 @@
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 import { createDetailTotpSection } from './account-detail-totp.js';
+import { createAccountMatchControls } from './account-match-controls.js';
 
 export function createAccountDetailView(ctx) {
   const {
@@ -29,6 +30,7 @@ export function createAccountDetailView(ctx) {
   } = ctx;
   const { useState } = React;
   const { DetailTotpSection, buildDetailSelectorsCard, buildDetailHeaderActions } = createDetailTotpSection(ctx);
+  const { MatchModeBadge } = createAccountMatchControls(ctx);
 
   const EMPTY_SECRETS = {
     pwRevealed: false,
@@ -396,6 +398,7 @@ export function createAccountDetailView(ctx) {
                 drMeta.label,
               );
             })(),
+            h(MatchModeBadge, { matchMode: account.matchMode }),
             !isDeleted && matchInfo.matched
               ? h(
                   Badge,

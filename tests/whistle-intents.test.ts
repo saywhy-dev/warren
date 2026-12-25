@@ -19,6 +19,7 @@ test('受控规则组常量与前缀不冲突用户规则组', () => {
     mock: 'warren-mock',
     fault: 'warren-fault',
     local: 'warren-local',
+    patch: 'warren-patch',
   });
   assert.equal(MOCK_VALUE_PREFIX, 'warren-mock-');
 });

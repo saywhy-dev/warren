@@ -31,6 +31,8 @@ export interface SecretFillOptions {
   allowedDomains?: string[];
   /** 完整 Origin 白名单（`scheme://host[:port]`，严格匹配协议与端口） */
   allowedOrigins?: string[];
+  /** 严格 Origin/精确主机匹配：开启时若 `allowedOrigins` 非空则绝不回退子域继承或 HTTP 降级 */
+  strictOriginOnly?: boolean;
   /** 是否要求必须提供非空域名名单；由调用方按需开启 */
   requireDomains?: boolean;
   /** 期望的完整 origin（防校验后到真正输入之间跨源跳转 TOCTOU） */
@@ -155,7 +157,15 @@ export function assertSecretDomain(context: SecretFillContext, options: SecretFi
     return;
   }
   const matchInput = current?.href || host;
-  if (hostAllowed(matchInput, domains, { origin: currentOrigin || undefined, allowedOrigins: origins })) return;
+  if (
+    hostAllowed(matchInput, domains, {
+      origin: currentOrigin || undefined,
+      allowedOrigins: origins,
+      strictOriginOnly: options.strictOriginOnly,
+    })
+  ) {
+    return;
+  }
   denySecretFill(options.onDenied, host, `不允许把凭据填到 ${host || '当前页面'}`);
 }
 

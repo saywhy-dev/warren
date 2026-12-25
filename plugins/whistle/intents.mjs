@@ -19,9 +19,17 @@ export const CONTROLLED_GROUPS = Object.freeze({
   mock: 'warren-mock',
   fault: 'warren-fault',
   local: 'warren-local',
+  patch: 'warren-patch',
 });
 
 export const MOCK_VALUE_PREFIX = 'warren-mock-';
+export const PATCH_VALUE_PREFIX = 'warren-patch-';
+
+const CHAOS_PROFILES = Object.freeze({
+  '3g': { delayMs: 300, speedKbps: 96 },
+  'slow-4g': { delayMs: 150, speedKbps: 256 },
+  offline: { abort: true },
+});
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -194,44 +202,77 @@ export function buildQuickMockPlan(input = {}) {
   };
 }
 
-/** 构造 injectFault 规则行（写入受控组 warren-fault）。 */
-export function buildFaultRuleLine(input = {}) {
-  const pattern = validatePattern(input.pattern, 'injectFault');
-  const operators = [];
-  if (input.delayMs !== undefined && input.delayMs !== null && input.delayMs !== '') {
-    const delay = Math.round(Number(input.delayMs));
+function resolveChaosProfile(rawProfile) {
+  const key = typeof rawProfile === 'string' ? rawProfile.trim().toLowerCase() : '';
+  if (!key) return { profileKey: '', profile: null };
+  const profile = CHAOS_PROFILES[key];
+  if (!profile) {
+    fail('BAD_REQUEST', `injectFault 不支持的弱网预设 profile: ${rawProfile}（可选 3g / slow-4g / offline）`);
+  }
+  return { profileKey: key, profile };
+}
+
+function hasValue(val) {
+  return val !== undefined && val !== null && val !== '';
+}
+
+function pushFaultTimingAndStatus(operators, input, profile) {
+  const effectiveDelay = hasValue(input.delayMs) ? input.delayMs : profile?.delayMs;
+  if (hasValue(effectiveDelay)) {
+    const delay = Math.round(Number(effectiveDelay));
     if (!Number.isFinite(delay) || delay < 0) fail('BAD_REQUEST', 'delayMs 必须是非负整数');
     if (delay > 0) operators.push(`resDelay://${delay}`);
   }
-  if (input.reqDelayMs !== undefined && input.reqDelayMs !== null && input.reqDelayMs !== '') {
+  if (hasValue(input.reqDelayMs)) {
     const reqDelay = Math.round(Number(input.reqDelayMs));
     if (!Number.isFinite(reqDelay) || reqDelay < 0) fail('BAD_REQUEST', 'reqDelayMs 必须是非负整数');
     if (reqDelay > 0) operators.push(`reqDelay://${reqDelay}`);
   }
-  if (input.speedKbps !== undefined && input.speedKbps !== null && input.speedKbps !== '') {
-    const speed = Number(input.speedKbps);
+  const effectiveSpeed = hasValue(input.speedKbps) ? input.speedKbps : profile?.speedKbps;
+  if (hasValue(effectiveSpeed)) {
+    const speed = Number(effectiveSpeed);
     if (!Number.isFinite(speed) || speed <= 0) fail('BAD_REQUEST', 'speedKbps 必须是正数');
     operators.push(`resSpeed://${speed}`);
   }
-  if (input.statusCode !== undefined && input.statusCode !== null && input.statusCode !== '') {
+  if (hasValue(input.statusCode)) {
     const code = Number(input.statusCode);
     if (!Number.isInteger(code) || code < 100 || code > 599) {
       fail('BAD_REQUEST', 'statusCode 必须是 100..599 的整数');
     }
     operators.push(`statusCode://${code}`);
   }
+}
+
+function pushFaultAbortOp(operators, input, profile) {
+  const effectiveAbort = input.abort === true || profile?.abort === true;
+  if (!effectiveAbort && !input.abortPhase) return;
+  const phase = typeof input.abortPhase === 'string' ? input.abortPhase.trim().toLowerCase() : '';
+  if (phase === 'req') operators.push('enable://abortReq');
+  else if (phase === 'res') operators.push('enable://abortRes');
+  else if (!phase) operators.push('enable://abort');
+  else fail('BAD_REQUEST', `injectFault 不支持的 abortPhase: ${input.abortPhase}（可选 req / res）`);
+}
+
+/** 构造 injectFault 规则行（写入受控组 warren-fault）。 */
+export function buildFaultRuleLine(input = {}) {
+  const pattern = validatePattern(input.pattern, 'injectFault');
+  const { profileKey, profile } = resolveChaosProfile(input.profile);
+  const operators = [];
+  pushFaultTimingAndStatus(operators, input, profile);
+  pushFaultAbortOp(operators, input, profile);
   if (input.disableCache === true) operators.push('disable://cache');
   if (input.disableEncoding === true) operators.push('disable://encoding');
 
   if (!operators.length) {
     fail(
       'BAD_REQUEST',
-      'injectFault 至少需要一种故障参数（delayMs/reqDelayMs/speedKbps/statusCode/disableCache/disableEncoding）',
+      'injectFault 至少需要一种故障参数（profile/abort/abortPhase/delayMs/reqDelayMs/speedKbps/statusCode/disableCache/disableEncoding）',
     );
   }
   return {
     group: CONTROLLED_GROUPS.fault,
     pattern,
+    ...(profileKey ? { profile: profileKey } : {}),
     operators,
     ruleLine: `${pattern} ${operators.join(' ')}`,
   };
@@ -664,7 +705,14 @@ export function buildCurlCommand(session, options = {}) {
     if (lower.startsWith(':') || lower === 'content-length') continue;
     const valStr = Array.isArray(rawValue) ? rawValue.join('; ') : String(rawValue ?? '');
     if (lower === 'accept-encoding' && /gzip/i.test(valStr)) hasGzip = true;
-    const safeVal = !includeSensitive && isSensitiveHeader(lower) ? '[REDACTED]' : valStr;
+    const safeVal = includeSensitive
+      ? valStr
+      : isSensitiveHeader(lower)
+        ? '[REDACTED]'
+        : (() => {
+            const cleaned = redactStringSecrets(valStr);
+            return /^https?:\/\//i.test(cleaned) ? redactUrl(cleaned) : cleaned;
+          })();
     parts.push('-H', shellEscape(`${key}: ${safeVal}`));
   }
   if (bodyText) {

@@ -338,6 +338,19 @@ export function canonicalOriginOf(rawUrl) {
   return `${parsed.protocol.toLowerCase()}//${host}${port ? `:${port}` : ''}`;
 }
 
+export function canonicalUrlNoHashOf(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s || !/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || !URL.canParse(s)) return '';
+  const parsed = new URL(s);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  const host = stripSingleTrailingDot(parsed.hostname.toLowerCase());
+  if (!host || parsed.origin === 'null') return '';
+  const port = parsed.port || '';
+  const origin = `${parsed.protocol.toLowerCase()}//${host}${port ? `:${port}` : ''}`;
+  const pathAndSearch = `${parsed.pathname || '/'}${parsed.search || ''}`;
+  return `${origin}${pathAndSearch}`;
+}
+
 function hpParseUrlEntry(trimmed) {
   if (!URL.canParse(trimmed)) return null;
   const u = new URL(trimmed);
@@ -424,22 +437,55 @@ export function isBarePublicSuffix(rawDomain) {
 export function hpExtractUrlMeta(rawInput) {
   const s = String(rawInput || '').trim();
   if (!s) {
-    return { origin: '', protocol: '', host: '', port: '', hostWithPort: '', registrableDomain: '' };
+    return {
+      origin: '',
+      protocol: '',
+      host: '',
+      port: '',
+      hostWithPort: '',
+      registrableDomain: '',
+      pathname: '',
+      search: '',
+      urlNoHash: '',
+    };
   }
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
   const candidate = hasScheme ? s : `https://${s.replace(/^\.+/, '')}`;
   if (!URL.canParse(candidate)) {
-    return { origin: '', protocol: '', host: '', port: '', hostWithPort: '', registrableDomain: '' };
+    return {
+      origin: '',
+      protocol: '',
+      host: '',
+      port: '',
+      hostWithPort: '',
+      registrableDomain: '',
+      pathname: '',
+      search: '',
+      urlNoHash: '',
+    };
   }
   const parsed = new URL(candidate);
   const host = stripSingleTrailingDot(parsed.hostname.toLowerCase());
   if (!host) {
-    return { origin: '', protocol: '', host: '', port: '', hostWithPort: '', registrableDomain: '' };
+    return {
+      origin: '',
+      protocol: '',
+      host: '',
+      port: '',
+      hostWithPort: '',
+      registrableDomain: '',
+      pathname: '',
+      search: '',
+      urlNoHash: '',
+    };
   }
   const protocol = hasScheme ? parsed.protocol.toLowerCase() : '';
   const port = parsed.port || '';
   const hostWithPort = `${host}${port ? `:${port}` : ''}`;
   const origin = hasScheme && parsed.origin !== 'null' ? `${protocol}//${hostWithPort}` : '';
+  const pathname = hasScheme ? parsed.pathname || '/' : '';
+  const search = hasScheme ? parsed.search || '' : '';
+  const urlNoHash = origin ? `${origin}${pathname}${search}` : '';
   return {
     origin,
     protocol,
@@ -447,6 +493,9 @@ export function hpExtractUrlMeta(rawInput) {
     port,
     hostWithPort,
     registrableDomain: registrableDomainOf(host),
+    pathname,
+    search,
+    urlNoHash,
   };
 }
 

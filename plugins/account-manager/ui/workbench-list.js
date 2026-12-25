@@ -76,7 +76,7 @@ export function createWorkbenchListHelpers(ctx, listPageSize) {
     );
   }
 
-  function renderAccountsHeader({ activeAccounts, activeSiteCount, onImport, onExport, onCreate }) {
+  function renderAccountsHeader({ activeAccounts, activeSiteCount, onImport, onExport, onMatchSettings, onCreate }) {
     return h(
       'header',
       { className: 'flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-divider px-5 py-3' },
@@ -105,6 +105,12 @@ export function createWorkbenchListHelpers(ctx, listPageSize) {
       h(
         'div',
         { className: 'flex shrink-0 items-center gap-2' },
+        h(
+          Button,
+          { size: 'sm', variant: 'outline', onClick: onMatchSettings },
+          h(Icon, { name: 'Globe', className: 'size-3.5' }),
+          '等价域名',
+        ),
         h(
           Button,
           { size: 'sm', variant: 'outline', onClick: onImport },

@@ -328,7 +328,7 @@ export function isHttpDowngrade(
 export function hostAllowed(
   hostOrUrl: string,
   domains?: string[],
-  opts?: { port?: string; origin?: string; allowedOrigins?: string[] },
+  opts?: { port?: string; origin?: string; allowedOrigins?: string[]; strictOriginOnly?: boolean },
 ): boolean {
   const hasDomains = Boolean(domains && domains.length > 0);
   const hasOrigins = Boolean(opts?.allowedOrigins && opts.allowedOrigins.length > 0);
@@ -348,7 +348,7 @@ export function hostAllowed(
       return entry.host === h && entryPort === targetPort;
     });
     if (originMatched) return true;
-    if (!hasDomains) return false;
+    if (opts?.strictOriginOnly === true || !hasDomains) return false;
   }
 
   return (domains ?? []).some((raw) => {
@@ -362,7 +362,7 @@ export function hostAllowed(
     if (entry.port !== undefined) {
       return h === d && targetPort === entry.port;
     }
-    if (!d.includes('.') || isBoundaryLocalHost(d)) {
+    if (opts?.strictOriginOnly === true || !d.includes('.') || isBoundaryLocalHost(d)) {
       return h === d;
     }
     return h === d || h.endsWith(`.${d}`);

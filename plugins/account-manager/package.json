@@ -96,6 +96,87 @@
           "summary": "自动匹配当前页账号并零手写选择器填充（支持 pickBest/submit）"
         },
         {
+          "name": "autoLogin",
+          "summary": "多步登录编排（SPA 懒加载等待、验证码/跨源/无推进停机、OD-2 逐文档独立审批）",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "environmentId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "space": {
+                "type": "string",
+                "enum": [
+                  "person",
+                  "agent"
+                ]
+              },
+              "maxSteps": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              "waitMs": {
+                "type": "integer",
+                "minimum": 500,
+                "maximum": 15000
+              },
+              "pollIntervalMs": {
+                "type": "integer",
+                "minimum": 50,
+                "maximum": 1000
+              },
+              "waitFreshTotp": {
+                "type": "boolean"
+              },
+              "pickBest": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "getMatchSettings",
+          "summary": "读取支持的 matchMode 枚举与当前配置的等价域名组（equivalentDomains）",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "setEquivalentDomains",
+          "summary": "设置插件级等价域名组（仅限插件界面人工配置，禁止 Agent 通道修改；每组至少 2 个主域名，最多 50 组，禁止裸公共后缀、本地主机与通配符）",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "groups"
+            ],
+            "properties": {
+              "groups": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
           "name": "togglePin",
           "summary": "切换或设置账号置顶状态：--input='{\"id\":1}'"
         },
@@ -105,11 +186,11 @@
         },
         {
           "name": "generatePassword",
-          "summary": "生成高强度随机密码：--input='{\"length\":20,\"excludeAmbiguous\":true}'"
+          "summary": "生成高强度随机密码或无歧义短语密码（支持 mode: random | passphrase 与熵值评估）"
         },
         {
           "name": "importAccounts",
-          "summary": "批量导入账号（json / csv / chrome-csv），支持 skip / overwrite / duplicate 去重策略"
+          "summary": "批量导入账号（auto / json / csv / chrome-csv / bitwarden-json / bitwarden-csv / 1password-csv / keepassxc-csv），支持 skip / overwrite / duplicate 去重策略"
         },
         {
           "name": "export",
@@ -166,6 +247,9 @@
         "detectFields",
         "fill",
         "autoFill",
+        "autoLogin",
+        "getMatchSettings",
+        "setEquivalentDomains",
         "togglePin",
         "saveSelectors",
         "generatePassword",

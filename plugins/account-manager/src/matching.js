@@ -8,9 +8,13 @@
  * - 密码生成、CSV / JSON 导入解析与去重键推导。
  */
 import { accountError, extractUrlMeta } from './domain-policy.js';
+import { ifParseImportItems } from './import-formats.js';
+import { pgGeneratePassword } from './password-gen.js';
 import { umScoreAccountForTarget } from './uri-match.js';
 
 export const scoreAccountForTarget = umScoreAccountForTarget;
+export const generatePassword = pgGeneratePassword;
+export const parseImportItems = ifParseImportItems;
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BASE32_LOOKUP = new Map([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
@@ -456,159 +460,6 @@ export function allowAutoField(detectedStep, kind) {
   if (detectedStep === 'password-only') return kind === 'password';
   if (detectedStep === 'totp-only') return kind === 'totp';
   return true;
-}
-
-function randomInt(max) {
-  const buf = new Uint32Array(1);
-  const limit = Math.floor(0x100000000 / max) * max;
-  while (true) {
-    globalThis.crypto.getRandomValues(buf);
-    if (buf[0] < limit) return buf[0] % max;
-  }
-}
-
-export function generatePassword(input) {
-  const opts = input || {};
-  const length = opts.length === undefined ? 20 : Number(opts.length);
-  if (!Number.isInteger(length) || length < 8 || length > 128) {
-    throw accountError('ACCOUNT_FIELD_INVALID', '密码长度 length 必须为 8-128 之间的整数');
-  }
-  const excludeAmbiguous = Boolean(opts.excludeAmbiguous === true);
-  const sets = [];
-  const enabledNames = [];
-  if (opts.uppercase !== false) {
-    sets.push(excludeAmbiguous ? 'ABCDEFGHJKLMNPQRSTUVWXYZ' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
-    enabledNames.push('uppercase');
-  }
-  if (opts.lowercase !== false) {
-    sets.push(excludeAmbiguous ? 'abcdefghijkmnopqrstuvwxyz' : 'abcdefghijklmnopqrstuvwxyz');
-    enabledNames.push('lowercase');
-  }
-  if (opts.numbers !== false) {
-    sets.push(excludeAmbiguous ? '23456789' : '0123456789');
-    enabledNames.push('numbers');
-  }
-  if (opts.symbols !== false) {
-    sets.push('!@#$%^&*()-_=+[]{}:,.?');
-    enabledNames.push('symbols');
-  }
-  if (!sets.length) {
-    throw accountError('ACCOUNT_FIELD_INVALID', '至少启用一种字符集（uppercase/lowercase/numbers/symbols）');
-  }
-
-  const combined = sets.join('');
-  const chars = [];
-  for (const s of sets) {
-    chars.push(s[randomInt(s.length)]);
-  }
-  while (chars.length < length) {
-    chars.push(combined[randomInt(combined.length)]);
-  }
-  for (let i = chars.length - 1; i > 0; i -= 1) {
-    const j = randomInt(i + 1);
-    const tmp = chars[i];
-    chars[i] = chars[j];
-    chars[j] = tmp;
-  }
-  return {
-    password: chars.join(''),
-    length,
-    sets: enabledNames,
-  };
-}
-
-function parseCsvRows(textContent) {
-  const src = String(textContent || '').replace(/^\uFEFF/, '');
-  const rows = [];
-  let row = [];
-  let cell = '';
-  let inQuotes = false;
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (src[i + 1] === '"') {
-          cell += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cell += ch;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      row.push(cell);
-      cell = '';
-    } else if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && src[i + 1] === '\n') i += 1;
-      row.push(cell);
-      if (row.some((v) => v.length > 0)) rows.push(row);
-      row = [];
-      cell = '';
-    } else {
-      cell += ch;
-    }
-  }
-  if (cell.length > 0 || row.length > 0) {
-    row.push(cell);
-    if (row.some((v) => v.length > 0)) rows.push(row);
-  }
-  return rows;
-}
-
-export function parseImportItems(format, content) {
-  let effectiveFormat = format;
-  if (effectiveFormat === 'auto') {
-    if (typeof content === 'object' && content !== null) {
-      effectiveFormat = 'json';
-    } else {
-      const trimmed = String(content || '').trim();
-      effectiveFormat = trimmed.startsWith('{') || trimmed.startsWith('[') ? 'json' : 'csv';
-    }
-  }
-
-  if (effectiveFormat === 'json') {
-    const data = typeof content === 'string' ? JSON.parse(content) : content;
-    const list = Array.isArray(data) ? data : data && Array.isArray(data.accounts) ? data.accounts : null;
-    if (!list) throw accountError('ACCOUNT_IMPORT_INVALID', 'JSON 导入内容必须是数组或包含 accounts 数组');
-    return list;
-  }
-
-  const rows = parseCsvRows(String(content || ''));
-  if (rows.length < 2) {
-    throw accountError('ACCOUNT_IMPORT_INVALID', 'CSV 至少需要表头行和一行数据');
-  }
-  const headers = rows[0].map((h) => h.trim().toLowerCase());
-  const mapCol = (aliases) => headers.findIndex((h) => aliases.includes(h));
-  const idx = {
-    name: mapCol(['name', 'title', 'site']),
-    url: mapCol(['url', 'origin', 'website']),
-    username: mapCol(['username', 'user', 'login', 'email']),
-    password: mapCol(['password', 'pass']),
-    note: mapCol(['note', 'notes', 'comment']),
-    tags: mapCol(['tags', 'tag']),
-    totpSecret: mapCol(['totp', 'totp_secret', 'totpsecret', 'otp']),
-  };
-
-  return rows.slice(1).map((cols) => {
-    const getCol = (pos) => (pos >= 0 && pos < cols.length ? cols[pos] : '');
-    const url = getCol(idx.url).trim();
-    const rawName = getCol(idx.name).trim();
-    const hostFallback = extractUrlMeta(url).host;
-    return {
-      name: rawName || hostFallback,
-      url,
-      username: getCol(idx.username).trim(),
-      password: getCol(idx.password),
-      note: getCol(idx.note).trim(),
-      tags: getCol(idx.tags).trim(),
-      totpSecret: getCol(idx.totpSecret).trim(),
-    };
-  });
 }
 
 export function dedupeKeyFor(item) {

@@ -3,6 +3,7 @@
  */
 import { createDoctorTab } from './tab-doctor.js';
 import { createExportHarDialog } from './export-har-dialog.js';
+import { createIntentForms } from './intent-forms.js';
 
 export function createTrafficDoctorTabs(ctx) {
   const {
@@ -48,6 +49,7 @@ export function createTrafficDoctorTabs(ctx) {
   const { useEffect, useRef, useState } = React;
   const { DoctorTab } = createDoctorTab(ctx);
   const { ExportHarDialog } = createExportHarDialog(ctx);
+  const { CaptureActionsBar } = createIntentForms(ctx);
 
   function statusBadgeVariant(code) {
     const num = Number(code);
@@ -613,6 +615,11 @@ export function createTrafficDoctorTabs(ctx) {
                         ),
                       )
                     : null,
+                  h(CaptureActionsBar, {
+                    storage: instance.storage,
+                    entry: selected,
+                    onMockApplied: () => setNonce((n) => n + 1),
+                  }),
                 ),
 
                 h(

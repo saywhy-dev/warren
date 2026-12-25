@@ -4,6 +4,7 @@
  * 仅负责清单命令/RPC 派发、最小参数形态校验、透传主进程注入的可信上下文与激活迁移；
  * 严禁从请求 JSON 中读取或覆盖 `ctx.caller`。
  */
+import { autoLogin } from './auto-login.js';
 import { accountError, isPlainObject } from './domain-policy.js';
 import { generatePassword } from './matching.js';
 import { trustedCallerOf } from './projection.js';
@@ -13,6 +14,7 @@ import {
   create,
   exportAccounts,
   get,
+  getMatchSettings,
   importAccounts,
   listAccounts,
   purge,
@@ -20,6 +22,7 @@ import {
   restore,
   reveal,
   saveSelectors,
+  setEquivalentDomains,
   togglePin,
   totpCode,
   trash,
@@ -56,6 +59,9 @@ const ACCOUNT_OPERATIONS = {
   detectFields: { fn: (input, ctx) => detectFields(ctx, input), cli: true, rpc: true },
   fill: { fn: (input, ctx) => fill(ctx, input), cli: true, rpc: true },
   autoFill: { fn: (input, ctx) => autoFill(ctx, input), cli: true, rpc: true },
+  autoLogin: { fn: (input, ctx) => autoLogin(ctx, input), cli: true, rpc: true },
+  getMatchSettings: { fn: (_input, ctx) => getMatchSettings(ctx), cli: true, rpc: true },
+  setEquivalentDomains: { fn: (input, ctx) => setEquivalentDomains(ctx, input), cli: true, rpc: true },
   togglePin: { fn: (input, ctx) => togglePin(ctx, input), cli: true, rpc: true },
   saveSelectors: { fn: (input, ctx) => saveSelectors(ctx, input), cli: true, rpc: true },
   generatePassword: { fn: (input) => generatePassword(input), cli: true, rpc: true },

@@ -20,7 +20,7 @@ import {
   DEFAULT_PORT_BASE,
   RULE_NAME,
   STORAGE_RE,
-  envBoundTo,
+  envsBoundTo,
   fail,
   loopbackPortOf,
   notifyChanged,
@@ -50,7 +50,8 @@ import { hasLivePrelockedPid, stopInstanceWithWatchdog, WATCHDOG_TOTAL_BUDGET_MS
 import { ruleLine, upsertRule } from './rules-presets.mjs';
 
 export async function describe(instance, environments, rulesView, status, settings, ctx) {
-  const bound = envBoundTo(environments, instance.port);
+  const boundList = envsBoundTo(environments, instance.port);
+  const bound = boundList[0] ?? null;
   const pid = status && status.storage === instance.storage ? await instancePid(instance, settings) : null;
   const occupiedByOther = Boolean(status) && status.storage !== instance.storage;
   const alive = Boolean(status) && !occupiedByOther;
@@ -79,6 +80,8 @@ export async function describe(instance, environments, rulesView, status, settin
     environmentId: bound ? bound.id : null,
     environmentName: bound ? bound.name : null,
     environmentProxy: bound ? (bound.proxy ?? null) : null,
+    environmentIds: boundList.map((env) => env.id),
+    environments: boundList.map((env) => ({ id: env.id, name: env.name })),
   };
   return isUi ? base : stripLanSecrets(base);
 }
@@ -320,7 +323,27 @@ function prepareLaunchConfig(settings, storage, port) {
   };
 }
 
-export async function forkInstance(host, input, ctx) {
+/** 进程级串行异步互斥队列：杜绝跨环境并发 fork/start/stop/remove 端口分配 TOCTOU 与 KV 快照覆盖。 */
+let instanceRegistryTail = Promise.resolve();
+
+async function withInstanceRegistryLock(fn) {
+  const prev = instanceRegistryTail;
+  /** @type {() => void} */
+  let release = () => {
+    // will be assigned synchronously by Promise executor
+  };
+  instanceRegistryTail = new Promise((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+async function forkInstanceUnlocked(host, input, ctx) {
   const requested = String((input && input.storage) || '').trim();
   const storage = requested || `dev-${Date.now().toString(36)}`;
   if (!STORAGE_RE.test(storage)) {
@@ -413,13 +436,17 @@ export async function forkInstance(host, input, ctx) {
   };
 }
 
+export function forkInstance(host, input, ctx) {
+  return withInstanceRegistryLock(() => forkInstanceUnlocked(host, input, ctx));
+}
+
 /**
  * 把 `list` 里 `alive:false` 的已登记实例按原端口原 storage 拉起来。
  *
  * `open` 只开 Web UI（页面来自实例自己），实例没跑时它只会显示打不开的页面；
  * 「重启已登记实例」是独立动作，不能混在 open 里（前序审计：open 被当成启动）。
  */
-export async function startInstance(host, input, ctx) {
+async function startInstanceUnlocked(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
   const current = /** @type {{ storage?: string } | null} */ (await statusOf(instance.port));
   if (current && current.storage === instance.storage) {
@@ -481,7 +508,11 @@ export async function startInstance(host, input, ctx) {
   };
 }
 
-export async function stopInstance(host, input, ctx) {
+export function startInstance(host, input, ctx) {
+  return withInstanceRegistryLock(() => startInstanceUnlocked(host, input, ctx));
+}
+
+async function stopInstanceUnlocked(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
   const settings = (await host.settings?.get?.()) || {};
   const rootDir = whistleRoot(settings);
@@ -515,11 +546,19 @@ export async function stopInstance(host, input, ctx) {
   return listInstances(host, ctx);
 }
 
-export async function removeInstance(host, input, ctx) {
+export function stopInstance(host, input, ctx) {
+  return withInstanceRegistryLock(() => stopInstanceUnlocked(host, input, ctx));
+}
+
+async function removeInstanceUnlocked(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
-  if (await statusOf(instance.port)) await stopInstance(host, input, ctx);
   const settings = (await host.settings?.get?.()) || {};
-  cleanupLanGuardFiles(whistleRoot(settings), instance.storage);
+  const rootDir = whistleRoot(settings);
+  rememberWhistleRoot(rootDir);
+  if ((await statusOf(instance.port)) || (await hasLivePrelockedPid(instance, rootDir))) {
+    await stopInstanceUnlocked(host, input, ctx);
+  }
+  cleanupLanGuardFiles(rootDir, instance.storage);
   cleanupIsolatedAgentHomes(instance.storage);
   const instances = await readInstances(host);
   const nextInstances = instances.filter((item) => item.storage !== instance.storage);
@@ -528,6 +567,10 @@ export async function removeInstance(host, input, ctx) {
   await notifyChanged(host, 'remove', { storage: instance.storage });
   // 只从登记表里摘掉：whistle 的规则文件还在磁盘上（想真删就自己去 WHISTLE_PATH 里删）
   return listInstances(host, ctx);
+}
+
+export function removeInstance(host, input, ctx) {
+  return withInstanceRegistryLock(() => removeInstanceUnlocked(host, input, ctx));
 }
 
 export async function bindEnvironment(host, input) {

@@ -73,6 +73,12 @@ export function envBoundTo(environments, port) {
   return environments.find((env) => typeof env.proxy === 'string' && loopbackPortOf(env.proxy) === port);
 }
 
+/** 返回全部绑定到指定回环端口的环境列表（多环境兼容视图）。 */
+export function envsBoundTo(environments, port) {
+  if (!Array.isArray(environments)) return [];
+  return environments.filter((env) => env && typeof env.proxy === 'string' && loopbackPortOf(env.proxy) === port);
+}
+
 export function loopbackPortOf(proxy) {
   if (!URL.canParse(proxy)) return undefined;
   const url = new URL(proxy);

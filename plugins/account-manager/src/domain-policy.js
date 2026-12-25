@@ -14,11 +14,117 @@ import {
   isBoundaryLocalHost,
   parseStrictDomainEntry,
   parseStrictDomainHost,
+  registrableDomainOf,
 } from './host-parser.js';
 
 export const extractUrlMeta = hpExtractUrlMeta;
 
 export const RESERVED_FIELD_KEYS = new Set(['username', 'password', 'totp', 'submit', 'extra']);
+
+export const MATCH_MODES = ['auto', 'baseDomain', 'host', 'startsWith', 'exact', 'never'];
+export const MATCH_MODE_SET = new Set(MATCH_MODES);
+export const EQUIVALENT_DOMAINS_KV_KEY = 'settings:equivalentDomains';
+
+export function validateMatchMode(value, defaultValue = 'auto') {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  if (typeof value !== 'string') {
+    throw accountError('ACCOUNT_INVALID_MATCH_MODE', 'matchMode 必须是字符串');
+  }
+  const trimmed = value.trim();
+  if (!MATCH_MODE_SET.has(trimmed)) {
+    throw accountError('ACCOUNT_INVALID_MATCH_MODE', `非法 matchMode: ${trimmed}（仅支持 ${MATCH_MODES.join(' / ')}）`);
+  }
+  return trimmed;
+}
+
+export function normalizeEquivalentDomainsInput(rawGroups) {
+  if (!Array.isArray(rawGroups)) {
+    throw accountError('ACCOUNT_INVALID_DOMAIN', 'groups 必须是二维域名数组');
+  }
+  if (rawGroups.length > 50) {
+    throw accountError('ACCOUNT_INVALID_DOMAIN', '等价域名组最多 50 组');
+  }
+  const normalizedGroups = [];
+  for (let i = 0; i < rawGroups.length; i += 1) {
+    const group = rawGroups[i];
+    if (!Array.isArray(group)) {
+      throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 必须是域名数组`);
+    }
+    const seen = new Set();
+    const cleaned = [];
+    for (const rawDomain of group) {
+      if (typeof rawDomain !== 'string' || hasControlChar(rawDomain)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 包含非法域名值`);
+      }
+      const trimmed = rawDomain.trim().toLowerCase();
+      if (!trimmed || trimmed.includes('*') || trimmed.includes('://') || trimmed.includes('/')) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 禁止空值、通配符或 URL 路径: ${rawDomain}`);
+      }
+      const host = parseStrictDomainHost(trimmed, 'host');
+      if (!host || isBarePublicSuffix(host)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 包含非法域名或裸公共后缀: ${rawDomain}`);
+      }
+      if (isBoundaryLocalHost(host)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 禁止包含本地/IP/内网边界主机: ${rawDomain}`);
+      }
+      const canonical = registrableDomainOf(host);
+      if (!canonical || isBarePublicSuffix(canonical)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 包含非法域名或裸公共后缀: ${rawDomain}`);
+      }
+      if (host !== canonical) {
+        throw accountError(
+          'ACCOUNT_INVALID_DOMAIN',
+          `等价域名组 #${i + 1} 请填写主域名 ${canonical}（禁止传入子域名 ${host} 以避免静默扩大匹配范围）`,
+        );
+      }
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        cleaned.push(canonical);
+      }
+    }
+    if (cleaned.length < 2) {
+      throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 至少需要 2 个不同的合法域名`);
+    }
+    normalizedGroups.push(cleaned);
+  }
+  return normalizedGroups;
+}
+
+export function equivalentPartnersForHost(rawHost, equivalentGroups) {
+  if (!rawHost || !Array.isArray(equivalentGroups) || equivalentGroups.length === 0) return [];
+  const host = String(rawHost).trim().toLowerCase().replace(/\.$/, '');
+  if (!host || isBoundaryLocalHost(host)) return [];
+  const reg = registrableDomainOf(host);
+  if (!reg) return [];
+  const partners = new Set();
+  for (const group of equivalentGroups) {
+    if (!Array.isArray(group)) continue;
+    const lowerGroup = group
+      .map((d) =>
+        String(d || '')
+          .trim()
+          .toLowerCase()
+          .replace(/\.$/, ''),
+      )
+      .filter(Boolean);
+    if (!lowerGroup.some((d) => d === host || d === reg || registrableDomainOf(d) === reg)) continue;
+    for (const d of lowerGroup) {
+      if (d !== host && d !== reg) partners.add(d);
+    }
+  }
+  return [...partners];
+}
+
+export function expandEquivalentDomains(hosts, equivalentGroups) {
+  const out = new Set();
+  for (const h of hosts || []) {
+    if (h) out.add(h);
+    for (const partner of equivalentPartnersForHost(h, equivalentGroups)) {
+      out.add(partner);
+    }
+  }
+  return [...out];
+}
 
 export function accountError(code, message, extra) {
   const err = /** @type {Error & { code?: string, [key: string]: unknown }} */ (new Error(message));
@@ -308,8 +414,8 @@ export function evaluateDomainPolicy(source) {
   };
 }
 
-/** 判定目标 URL 对给定账号策略是否构成 HTTPS → HTTP 协议降级。 */
-export function isHttpDowngradeForPolicy(targetUrlOrOrigin, policy) {
+/** 判定目标 URL 对给定账号策略是否构成 HTTPS → HTTP 协议降级（可选含等价域名组）。 */
+export function isHttpDowngradeForPolicy(targetUrlOrOrigin, policy, equivalentGroups = []) {
   if (!policy || !policy.httpsEntries || policy.httpsEntries.length === 0) return false;
   const target = extractUrlMeta(targetUrlOrOrigin);
   if (!target.host || target.protocol !== 'http:') return false;
@@ -321,6 +427,8 @@ export function isHttpDowngradeForPolicy(targetUrlOrOrigin, policy) {
   if (hasHttpMatch) return false;
   return policy.httpsEntries.some((entry) => {
     if (isBarePublicSuffix(entry.host)) return false;
-    return hostMatchesRule(target.host, entry.host);
+    if (hostMatchesRule(target.host, entry.host)) return true;
+    const partners = equivalentPartnersForHost(entry.host, equivalentGroups);
+    return partners.some((partner) => hostMatchesRule(target.host, partner));
   });
 }

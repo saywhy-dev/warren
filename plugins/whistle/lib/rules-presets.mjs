@@ -1,6 +1,9 @@
 /**
  * Whistle 规则组、Presets / Profile 编排、Values 数据区与调试意图工具。
  */
+import { existsSync, realpathSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   appendStaticOnlyLayer,
   composePreset,
@@ -23,10 +26,12 @@ import {
   CONTROLLED_GROUPS,
   matchRulesForUrl,
   MOCK_VALUE_PREFIX,
+  PATCH_VALUE_PREFIX,
   upsertManagedRuleLine,
 } from '../intents.mjs';
 import { RULE_NAME, envBoundTo, fail, notifyChanged, requireInstance, withSqlTx } from './shared.mjs';
 import { isLanListenEnabled } from './lan-guard.mjs';
+import { assertNotAdminImdsOrSelfPort, assertPatternNotAdminOrImds } from './net-safety.mjs';
 import { redactStringSecrets } from './redact.mjs';
 import {
   call,
@@ -51,17 +56,39 @@ export async function upsertRule(port, name, rules) {
   if (result.ec !== 0) fail('WHISTLE_RULE_WRITE_FAILED', `写规则失败: ${JSON.stringify(result)}`);
 }
 
-const FORBIDDEN_ABORT_DISABLE_RE = /\bdisable:\/\/(?:abort|abortReq|abortRes)(?=$|[\s;,)|&])/i;
+const FORBIDDEN_DISABLE_FLAGS = new Set(['abort', 'abortreq', 'abortres', 'intercept', 'all']);
+const DISABLE_OP_RE = /\bdisable:\/\/([^\s#]+)/gi;
 
-/** 拒绝 Agent 或 LAN 模式写入会废除 `-r` 影子防 SSRF 防火墙的 `disable://abort*` 规则。 */
+/** 拒绝 Agent 或 LAN 模式写入会废除 `-r` 影子防 SSRF 防火墙的 `disable://abort*` / `intercept` / `all` 规则。 */
 export function assertSafeRulesWrite(rulesText, { caller = 'agent', allowLan = false } = {}) {
   if (caller === 'ui' && !allowLan) return;
   const lines = String(rulesText || '').split(/\r?\n/);
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    if (FORBIDDEN_ABORT_DISABLE_RE.test(trimmed)) {
-      fail('WHISTLE_RULE_FORBIDDEN', '禁止写入 disable://abort / abortReq / abortRes 规则以防止绕过 LAN 防 SSRF 保护');
+    for (const match of trimmed.matchAll(DISABLE_OP_RE)) {
+      const rawOp = String(match[1] || '');
+      if (/[{}`]/.test(rawOp)) {
+        fail('WHISTLE_RULE_FORBIDDEN', `禁止写入包含动态值引用或模板的 disable:// 规则: disable://${rawOp}`);
+      }
+      const rawFlags = rawOp.replace(/^\((.*)\)$/, '$1');
+      const flags = rawFlags
+        .split(/[|,&;)]+/)
+        .map((item) =>
+          item
+            .trim()
+            .replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '')
+            .toLowerCase(),
+        )
+        .filter(Boolean);
+      for (const flag of flags) {
+        if (FORBIDDEN_DISABLE_FLAGS.has(flag)) {
+          fail(
+            'WHISTLE_RULE_FORBIDDEN',
+            `禁止写入 disable://${flag} 规则（含组合/别称）以防止绕过 LAN 防 SSRF 与安全拦截保护`,
+          );
+        }
+      }
     }
   }
 }
@@ -328,7 +355,7 @@ export function assertPresetWarnings(composed, input) {
   }
 }
 
-export async function applyPreset(host, input) {
+export async function applyPreset(host, input, ctx) {
   const instance = await requireInstance(host, input && input.storage);
   if (!(await statusOf(instance.port))) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   await enableMultipleChoice(instance.port);
@@ -355,6 +382,8 @@ export async function applyPreset(host, input) {
     conflictPolicy: resolveConflictPolicy(input),
   });
   assertPresetWarnings(composed, input);
+  const settings = (await host?.settings?.get?.()) || {};
+  assertSafeRulesWrite(composed.rules, { caller: ctx?.caller, allowLan: isLanListenEnabled(settings) });
   const expectedHash = typeof (input && input.expectedHash) === 'string' ? input.expectedHash : composed.hash;
   if (expectedHash !== composed.hash) {
     fail('PRESET_STALE_PREVIEW', `预览已过期：期望 ${expectedHash.slice(0, 12)}，当前 ${composed.hash.slice(0, 12)}`);
@@ -798,9 +827,70 @@ export async function injectFault(host, input) {
   };
 }
 
-export async function mapLocal(host, input) {
+function resolveRealDirBestEffort(target) {
+  const suffixes = [];
+  let cursor = path.resolve(target);
+  while (true) {
+    if (existsSync(cursor)) {
+      const real = realpathSync(cursor);
+      return suffixes.length > 0 ? path.join(real, ...suffixes.reverse()) : real;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return path.resolve(target);
+    suffixes.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+function isDirWithin(candidate, root) {
+  const cleanRoot = root.endsWith(path.sep) && root.length > 1 ? root.slice(0, -1) : root;
+  return candidate === cleanRoot || candidate.startsWith(cleanRoot + path.sep);
+}
+
+function assertMapLocalDirSafe(localDir) {
+  const raw = String(localDir || '').trim();
+  if (!raw) return;
+  const normalized = path.resolve(raw);
+  const resolvedReal = resolveRealDirBestEffort(normalized);
+  const candidates = resolvedReal === normalized ? [normalized] : [normalized, resolvedReal];
+  const warrenHomeDir = process.env.WARREN_HOME
+    ? path.resolve(process.env.WARREN_HOME)
+    : path.join(os.homedir(), '.warren');
+  const home = os.homedir();
+  const blockedRoots = [
+    warrenHomeDir,
+    ...['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.npmrc', '.netrc', '.git-credentials', 'Library/Keychains'].map(
+      (rel) => path.join(home, rel),
+    ),
+    ...(process.platform !== 'win32'
+      ? ['/etc', '/private/etc', '/System', '/bin', '/sbin', '/usr', '/private/var/db']
+      : []),
+  ];
+  for (const root of blockedRoots) {
+    const realRoot = resolveRealDirBestEffort(root);
+    for (const candidate of candidates) {
+      if (isDirWithin(candidate, root) || isDirWithin(candidate, realRoot)) {
+        fail('PATH_DENIED', `Agent mapLocal 禁止映射系统或高敏目录: ${raw}`);
+      }
+    }
+  }
+}
+
+export async function mapLocal(host, input, ctx) {
   const { instance } = await requireRunningInstance(host, input);
   const plan = buildMapLocalRuleLine(input);
+  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const settings = (await host?.settings?.get?.()) || {};
+  assertPatternNotAdminOrImds(plan.pattern, instance, 'mapLocal');
+  assertSafeRulesWrite(plan.ruleLine, { caller, allowLan: isLanListenEnabled(settings) });
+  if (typeof input?.targetUrl === 'string' && input.targetUrl.trim()) {
+    assertNotAdminImdsOrSelfPort(input.targetUrl, instance, 'mapLocal');
+  } else if (input?.targetPort !== undefined && input?.targetPort !== null && input?.targetPort !== '') {
+    const targetHost = String(input.targetHost || '127.0.0.1').trim() || '127.0.0.1';
+    assertNotAdminImdsOrSelfPort(`${targetHost}:${input.targetPort}`, instance, 'mapLocal');
+  } else if (typeof input?.localDir === 'string' && input.localDir.trim() && caller !== 'ui') {
+    assertMapLocalDirSafe(input.localDir);
+  }
   const prev = await readRule(instance.port, plan.group);
   const nextRules = upsertManagedRuleLine(prev?.data ?? '', plan.pattern, plan.ruleLine, {
     append: input?.append !== false,
@@ -819,11 +909,12 @@ export async function mapLocal(host, input) {
 
 export async function clearIntents(host, input) {
   const { instance } = await requireRunningInstance(host, input);
-  const requested = Array.isArray(input?.groups) && input.groups.length ? input.groups : ['mock', 'fault', 'local'];
+  const requested =
+    Array.isArray(input?.groups) && input.groups.length ? input.groups : ['mock', 'fault', 'local', 'patch'];
   const targetGroups = [];
   for (const key of requested) {
     const groupName = CONTROLLED_GROUPS[String(key)];
-    if (!groupName) fail('BAD_REQUEST', `clearIntents 只允许 mock / fault / local，收到 ${key}`);
+    if (!groupName) fail('BAD_REQUEST', `clearIntents 只允许 mock / fault / local / patch，收到 ${key}`);
     if (!targetGroups.includes(groupName)) targetGroups.push(groupName);
   }
   const existing = await readRules(instance.port);
@@ -842,9 +933,12 @@ export async function clearIntents(host, input) {
     const res = await call(instance.port, '/cgi-bin/values/list');
     if (res.ok) {
       const data = /** @type {{ list?: Array<{ name?: string }> }} */ (await res.json());
+      const prefixes = [];
+      if (targetGroups.includes(CONTROLLED_GROUPS.mock)) prefixes.push(MOCK_VALUE_PREFIX);
+      if (targetGroups.includes(CONTROLLED_GROUPS.patch)) prefixes.push(PATCH_VALUE_PREFIX);
       const names = (Array.isArray(data.list) ? data.list : [])
         .map((item) => String(item?.name || ''))
-        .filter((name) => name.startsWith(MOCK_VALUE_PREFIX));
+        .filter((name) => prefixes.some((prefix) => name.startsWith(prefix)));
       if (names.length) {
         await callJson(instance.port, '/cgi-bin/values/remove', {
           method: 'POST',

@@ -4,11 +4,11 @@
  * 独占职责：建表、版本迁移、写事务与 savepoint、CRUD、回收站与行映射。
  * 严格保持与调用方身份无关：仅接受显式布尔/字段查询参数，不读取或分支判断调用方角色。
  */
-import { accountError, isPlainObject } from './domain-policy.js';
+import { EQUIVALENT_DOMAINS_KV_KEY, MATCH_MODE_SET, accountError, isPlainObject } from './domain-policy.js';
 
 const ACCOUNT_COLUMNS = `id, name, url, urls, username, password, totp_secret, extra_fields, note, tags,
   display_aliases, app_hints, manual_verification_hint,
-  selectors, allowed_hosts, env_ids, pinned, use_count, last_used_at, deleted_at,
+  selectors, allowed_hosts, env_ids, match_mode, pinned, use_count, last_used_at, deleted_at,
   created_at, updated_at`;
 
 const ACCOUNT_MIGRATIONS = [
@@ -31,6 +31,7 @@ const ACCOUNT_MIGRATIONS = [
      selectors TEXT NOT NULL DEFAULT '{}',
      allowed_hosts TEXT NOT NULL DEFAULT '[]',
      env_ids TEXT NOT NULL DEFAULT '[]',
+     match_mode TEXT NOT NULL DEFAULT 'auto',
      pinned INTEGER NOT NULL DEFAULT 0,
      use_count INTEGER NOT NULL DEFAULT 0,
      last_used_at TEXT NOT NULL DEFAULT '',
@@ -49,6 +50,7 @@ const EXTRA_SCHEMA_COLUMNS = [
   ['selectors', "TEXT NOT NULL DEFAULT '{}'"],
   ['allowed_hosts', "TEXT NOT NULL DEFAULT '[]'"],
   ['env_ids', "TEXT NOT NULL DEFAULT '[]'"],
+  ['match_mode', "TEXT NOT NULL DEFAULT 'auto'"],
   ['pinned', 'INTEGER NOT NULL DEFAULT 0'],
   ['use_count', 'INTEGER NOT NULL DEFAULT 0'],
   ['last_used_at', "TEXT NOT NULL DEFAULT ''"],
@@ -71,6 +73,7 @@ const WRITABLE_COLUMNS = new Set([
   'selectors',
   'allowed_hosts',
   'env_ids',
+  'match_mode',
   'pinned',
 ]);
 
@@ -137,6 +140,7 @@ export function toAccount(row) {
     selectors: parseSelectors(row.selectors),
     allowedHosts: parseArray(row.allowed_hosts),
     envIds: parseArray(row.env_ids),
+    matchMode: MATCH_MODE_SET.has(String(row.match_mode || '')) ? String(row.match_mode) : 'auto',
     pinned: Boolean(row.pinned),
     useCount: Number(row.use_count ?? 0) || 0,
     lastUsedAt: String(row.last_used_at ?? ''),
@@ -221,9 +225,9 @@ export async function insertAccountRow(host, account, now) {
     `INSERT INTO accounts (
        name, url, urls, username, password, totp_secret, extra_fields, note, tags,
        display_aliases, app_hints, manual_verification_hint,
-       selectors, allowed_hosts, env_ids, pinned,
+       selectors, allowed_hosts, env_ids, match_mode, pinned,
        use_count, last_used_at, deleted_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
     [
       account.name,
       account.url,
@@ -240,6 +244,7 @@ export async function insertAccountRow(host, account, now) {
       account.selectors,
       account.allowed_hosts,
       account.env_ids,
+      account.match_mode || 'auto',
       account.pinned,
       now,
       now,
@@ -270,7 +275,7 @@ export async function overwriteAccountRow(host, id, account, now) {
        name = ?, url = ?, urls = ?, username = ?, password = ?, totp_secret = ?, extra_fields = ?,
        note = ?, tags = ?, display_aliases = ?, app_hints = ?,
        manual_verification_hint = ?,
-       selectors = ?, allowed_hosts = ?, env_ids = ?, pinned = ?, updated_at = ?
+       selectors = ?, allowed_hosts = ?, env_ids = ?, match_mode = ?, pinned = ?, updated_at = ?
      WHERE id = ?`,
     [
       account.name,
@@ -288,11 +293,40 @@ export async function overwriteAccountRow(host, id, account, now) {
       account.selectors,
       account.allowed_hosts,
       account.env_ids,
+      account.match_mode || 'auto',
       account.pinned,
       now,
       id,
     ],
   );
+}
+
+export async function loadEquivalentDomains(host) {
+  if (!host || !host.storage || !host.storage.kv || typeof host.storage.kv.get !== 'function') {
+    return [];
+  }
+  const raw = await host.storage.kv.get(EQUIVALENT_DOMAINS_KV_KEY);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((group) => Array.isArray(group) && group.length >= 2)
+    .map((group) =>
+      group
+        .map((item) =>
+          String(item || '')
+            .trim()
+            .toLowerCase(),
+        )
+        .filter(Boolean),
+    )
+    .filter((group) => group.length >= 2);
+}
+
+export async function saveEquivalentDomains(host, groups) {
+  if (!host || !host.storage || !host.storage.kv || typeof host.storage.kv.set !== 'function') {
+    throw accountError('ACCOUNT_STORAGE_UNAVAILABLE', '当前运行时不支持 plugin KV 存储');
+  }
+  await host.storage.kv.set(EQUIVALENT_DOMAINS_KV_KEY, groups);
+  return groups;
 }
 
 export async function deleteAccountRow(host, id) {

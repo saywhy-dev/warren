@@ -124,9 +124,10 @@ const BASIC_RE = /\b(Basic\s+)[A-Za-z0-9+/=]{6,}/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const HEADER_LINE_RE = /^([ \t]*)([A-Za-z0-9_-]+)(:[ \t]*)(.+)$/gm;
 const KV_INLINE_RE =
-  /\b([A-Za-z][A-Za-z0-9_.-]{1,40})([ \t]*[=][ \t]*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s&;,)\]}"']+))/g;
+  /\b([A-Za-z][A-Za-z0-9_.-]{1,40})([ \t]*[=][ \t]*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|(\[REDACTED\]|[^\s&;,)\]}"']+))/g;
 const COOKIE_PAIR_RE = /\b(cookie|set-cookie)([ \t]*:[ \t]*)(.+)$/gim;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>)]+/gi;
+const REL_URL_IN_TEXT_RE = /(^|[\s"'<=(])(\/[^\s"'<>)]*\?[^\s"'<>)]+)/g;
 const WHISTLE_AUTH_RULE_RE = /\b(auth:\/\/)(?!\{[^}\s]+\})([^\s]+)/gi;
 const WHISTLE_INLINE_COOKIES_RE = /\b((?:req|res)Cookies:\/\/)(?!\{[^}\s]+\})(\([^)\r\n]*\)|[^\s]+)/gi;
 const WHISTLE_INLINE_HEADERS_RE = /\b((?:req|res)Headers:\/\/)(?!\{[^}\s]+\})(\([^)\r\n]*\)|[^\s]+)/gi;
@@ -172,6 +173,15 @@ function isValidUrl(input) {
   return typeof URL.canParse === 'function' ? URL.canParse(input) : /^https?:\/\//i.test(input);
 }
 
+const OAUTH_URL_PARAM_KEYS = new Set(['code', 'auth_code', 'authcode', 'authorization_code']);
+
+function isSensitiveUrlParam(key) {
+  const lower = String(key || '')
+    .trim()
+    .toLowerCase();
+  return OAUTH_URL_PARAM_KEYS.has(lower) || isSensitiveJsonKey(key) || isSensitiveHeader(key);
+}
+
 export function redactUrl(rawUrl) {
   const input = String(rawUrl ?? '');
   if (!input) return '';
@@ -179,7 +189,7 @@ export function redactUrl(rawUrl) {
     return input
       .replace(/(\/\/[^:/?#\s]+:)[^@/?#\s]+(@)/g, `$1${REDACTED}$2`)
       .replace(/([?&#])([^=&#\s]+)=([^&#\s]+)/g, (match, sep, key, val) =>
-        (isSensitiveJsonKey(key) || isSensitiveHeader(key)) && val ? `${sep}${key}=${REDACTED}` : match,
+        isSensitiveUrlParam(key) && val ? `${sep}${key}=${REDACTED}` : match,
       )
       .replace(JWT_RE, REDACTED);
   }
@@ -194,7 +204,7 @@ export function redactUrl(rawUrl) {
     mutated = true;
   }
   for (const [key, val] of [...parsed.searchParams.entries()]) {
-    if ((isSensitiveJsonKey(key) || isSensitiveHeader(key)) && val) {
+    if (isSensitiveUrlParam(key) && val) {
       parsed.searchParams.set(key, REDACTED);
       mutated = true;
     }
@@ -206,7 +216,7 @@ export function redactUrl(rawUrl) {
       mutated = true;
     }
   }
-  const output = mutated ? parsed.toString() : input;
+  const output = (mutated ? parsed.toString() : input).replaceAll('%5BREDACTED%5D', REDACTED);
   return output.replace(JWT_RE, REDACTED);
 }
 
@@ -289,13 +299,45 @@ function redactFormEncoded(text) {
 
 function redactHeaderLines(text) {
   return text
-    .replace(COOKIE_PAIR_RE, (_m, name, sep) => `${name}${sep}${REDACTED}`)
+    .split('\n')
+    .map((line) => {
+      if (/\b(?:req|res)Headers:\/\/\([^)\r\n]*\)/i.test(line)) {
+        return line;
+      }
+      return line.replace(COOKIE_PAIR_RE, (_m, name, sep) => `${name}${sep}${REDACTED}`);
+    })
+    .join('\n')
     .replace(HEADER_LINE_RE, (match, indent, name, sep, val) => {
       if (isSensitiveHeader(name) && val.trim() && val.trim() !== REDACTED) {
         return `${indent}${name}${sep}${REDACTED}`;
       }
       return `${indent}${name}${sep}${redactInlineTokens(val)}`;
     });
+}
+
+function redactRelativeUrl(relUrl) {
+  if (typeof URL.canParse !== 'function' || !URL.canParse(relUrl, 'http://redact.local')) {
+    return relUrl.replace(/([?&#])([^=&#\s]+)=([^&#\s]+)/g, (match, sep, key, val) =>
+      isSensitiveUrlParam(key) && val ? `${sep}${key}=${REDACTED}` : match,
+    );
+  }
+  const parsed = new URL(relUrl, 'http://redact.local');
+  let mutated = false;
+  for (const [key, val] of [...parsed.searchParams.entries()]) {
+    if (isSensitiveUrlParam(key) && val) {
+      parsed.searchParams.set(key, REDACTED);
+      mutated = true;
+    }
+  }
+  if (parsed.hash && parsed.hash.includes('=')) {
+    const nextHash = redactInlineKv(parsed.hash);
+    if (nextHash !== parsed.hash) {
+      parsed.hash = nextHash;
+      mutated = true;
+    }
+  }
+  if (!mutated) return relUrl;
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`.replaceAll('%5BREDACTED%5D', REDACTED);
 }
 
 export function redactStringSecrets(str, contentType = '') {
@@ -318,14 +360,19 @@ export function redactStringSecrets(str, contentType = '') {
 
   let out = redactInlineTokens(str);
   out = redactWhistleRuleInline(out);
-  // Heuristic form body even when Content-Type is missing
-  if (!out.includes('\n') && /^[^\s=]+=[^&\s]*(?:&[^\s=]+=[^&\s]*)*$/.test(trimmed)) {
+  // Heuristic form body even when Content-Type is missing (skip absolute/relative URLs so query params go through redactUrl)
+  if (
+    !out.includes('\n') &&
+    !/^(?:https?:\/\/|\/)/i.test(trimmed) &&
+    /^[^\s=]+=[^&\s]*(?:&[^\s=]+=[^&\s]*)*$/.test(trimmed)
+  ) {
     const formRedacted = redactFormEncoded(out);
     if (formRedacted !== null) out = formRedacted;
   }
   out = redactHeaderLines(out);
   out = redactInlineKv(out);
   out = out.replace(URL_IN_TEXT_RE, (u) => redactUrl(u));
+  out = out.replace(REL_URL_IN_TEXT_RE, (match, prefix, rel) => `${prefix}${redactRelativeUrl(rel)}`);
   return out;
 }
 

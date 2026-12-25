@@ -95,7 +95,11 @@ export function createImportExportDialogs(ctx) {
             DialogHeader,
             null,
             h(DialogTitle, null, '批量导入账号（JSON / CSV）'),
-            h(DialogDescription, null, '支持 Warren 导出 JSON、通用 CSV 与 Chrome 密码导出 CSV。'),
+            h(
+              DialogDescription,
+              null,
+              '支持 Warren JSON、Bitwarden（JSON/CSV）、1Password CSV、KeePassXC CSV 与 Chrome CSV。',
+            ),
           ),
           h(
             'div',

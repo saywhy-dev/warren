@@ -3,7 +3,7 @@
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 
-const CONTROLLED_GROUPS = ['warren-mock', 'warren-fault', 'warren-local'];
+const CONTROLLED_GROUPS = ['warren-mock', 'warren-fault', 'warren-local', 'warren-patch'];
 const SCENARIO_LIST = [
   { id: 'online', label: '线上验证', desc: '仅启用预发布 CDN，不叠加测试后端或本地资源' },
   { id: 'test', label: '测试环境', desc: '启用后端与预发布 CDN 层' },
@@ -272,6 +272,7 @@ export function createWhistleSharedUtils(deps) {
     if (name === 'warren-mock') return 'Mock';
     if (name === 'warren-fault') return 'Fault';
     if (name === 'warren-local') return 'Local';
+    if (name === 'warren-patch') return 'Patch';
     return null;
   }
 

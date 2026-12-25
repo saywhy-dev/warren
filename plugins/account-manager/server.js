@@ -1506,6 +1506,19 @@ function canonicalOriginOf(rawUrl) {
   return `${parsed.protocol.toLowerCase()}//${host}${port ? `:${port}` : ''}`;
 }
 
+function canonicalUrlNoHashOf(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s || !/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || !URL.canParse(s)) return '';
+  const parsed = new URL(s);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  const host = stripSingleTrailingDot(parsed.hostname.toLowerCase());
+  if (!host || parsed.origin === 'null') return '';
+  const port = parsed.port || '';
+  const origin = `${parsed.protocol.toLowerCase()}//${host}${port ? `:${port}` : ''}`;
+  const pathAndSearch = `${parsed.pathname || '/'}${parsed.search || ''}`;
+  return `${origin}${pathAndSearch}`;
+}
+
 function hpParseUrlEntry(trimmed) {
   if (!URL.canParse(trimmed)) return null;
   const u = new URL(trimmed);
@@ -1592,22 +1605,55 @@ function isBarePublicSuffix(rawDomain) {
 function hpExtractUrlMeta(rawInput) {
   const s = String(rawInput || '').trim();
   if (!s) {
-    return { origin: '', protocol: '', host: '', port: '', hostWithPort: '', registrableDomain: '' };
+    return {
+      origin: '',
+      protocol: '',
+      host: '',
+      port: '',
+      hostWithPort: '',
+      registrableDomain: '',
+      pathname: '',
+      search: '',
+      urlNoHash: '',
+    };
   }
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
   const candidate = hasScheme ? s : `https://${s.replace(/^\.+/, '')}`;
   if (!URL.canParse(candidate)) {
-    return { origin: '', protocol: '', host: '', port: '', hostWithPort: '', registrableDomain: '' };
+    return {
+      origin: '',
+      protocol: '',
+      host: '',
+      port: '',
+      hostWithPort: '',
+      registrableDomain: '',
+      pathname: '',
+      search: '',
+      urlNoHash: '',
+    };
   }
   const parsed = new URL(candidate);
   const host = stripSingleTrailingDot(parsed.hostname.toLowerCase());
   if (!host) {
-    return { origin: '', protocol: '', host: '', port: '', hostWithPort: '', registrableDomain: '' };
+    return {
+      origin: '',
+      protocol: '',
+      host: '',
+      port: '',
+      hostWithPort: '',
+      registrableDomain: '',
+      pathname: '',
+      search: '',
+      urlNoHash: '',
+    };
   }
   const protocol = hasScheme ? parsed.protocol.toLowerCase() : '';
   const port = parsed.port || '';
   const hostWithPort = `${host}${port ? `:${port}` : ''}`;
   const origin = hasScheme && parsed.origin !== 'null' ? `${protocol}//${hostWithPort}` : '';
+  const pathname = hasScheme ? parsed.pathname || '/' : '';
+  const search = hasScheme ? parsed.search || '' : '';
+  const urlNoHash = origin ? `${origin}${pathname}${search}` : '';
   return {
     origin,
     protocol,
@@ -1615,6 +1661,9 @@ function hpExtractUrlMeta(rawInput) {
     port,
     hostWithPort,
     registrableDomain: registrableDomainOf(host),
+    pathname,
+    search,
+    urlNoHash,
   };
 }
 
@@ -1681,6 +1730,111 @@ function parseStrictDomainEntry(rawItem, kind) {
 const extractUrlMeta = hpExtractUrlMeta;
 
 const RESERVED_FIELD_KEYS = new Set(['username', 'password', 'totp', 'submit', 'extra']);
+
+const MATCH_MODES = ['auto', 'baseDomain', 'host', 'startsWith', 'exact', 'never'];
+const MATCH_MODE_SET = new Set(MATCH_MODES);
+const EQUIVALENT_DOMAINS_KV_KEY = 'settings:equivalentDomains';
+
+function validateMatchMode(value, defaultValue = 'auto') {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  if (typeof value !== 'string') {
+    throw accountError('ACCOUNT_INVALID_MATCH_MODE', 'matchMode 必须是字符串');
+  }
+  const trimmed = value.trim();
+  if (!MATCH_MODE_SET.has(trimmed)) {
+    throw accountError('ACCOUNT_INVALID_MATCH_MODE', `非法 matchMode: ${trimmed}（仅支持 ${MATCH_MODES.join(' / ')}）`);
+  }
+  return trimmed;
+}
+
+function normalizeEquivalentDomainsInput(rawGroups) {
+  if (!Array.isArray(rawGroups)) {
+    throw accountError('ACCOUNT_INVALID_DOMAIN', 'groups 必须是二维域名数组');
+  }
+  if (rawGroups.length > 50) {
+    throw accountError('ACCOUNT_INVALID_DOMAIN', '等价域名组最多 50 组');
+  }
+  const normalizedGroups = [];
+  for (let i = 0; i < rawGroups.length; i += 1) {
+    const group = rawGroups[i];
+    if (!Array.isArray(group)) {
+      throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 必须是域名数组`);
+    }
+    const seen = new Set();
+    const cleaned = [];
+    for (const rawDomain of group) {
+      if (typeof rawDomain !== 'string' || hasControlChar(rawDomain)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 包含非法域名值`);
+      }
+      const trimmed = rawDomain.trim().toLowerCase();
+      if (!trimmed || trimmed.includes('*') || trimmed.includes('://') || trimmed.includes('/')) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 禁止空值、通配符或 URL 路径: ${rawDomain}`);
+      }
+      const host = parseStrictDomainHost(trimmed, 'host');
+      if (!host || isBarePublicSuffix(host)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 包含非法域名或裸公共后缀: ${rawDomain}`);
+      }
+      if (isBoundaryLocalHost(host)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 禁止包含本地/IP/内网边界主机: ${rawDomain}`);
+      }
+      const canonical = registrableDomainOf(host);
+      if (!canonical || isBarePublicSuffix(canonical)) {
+        throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 包含非法域名或裸公共后缀: ${rawDomain}`);
+      }
+      if (host !== canonical) {
+        throw accountError(
+          'ACCOUNT_INVALID_DOMAIN',
+          `等价域名组 #${i + 1} 请填写主域名 ${canonical}（禁止传入子域名 ${host} 以避免静默扩大匹配范围）`,
+        );
+      }
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        cleaned.push(canonical);
+      }
+    }
+    if (cleaned.length < 2) {
+      throw accountError('ACCOUNT_INVALID_DOMAIN', `等价域名组 #${i + 1} 至少需要 2 个不同的合法域名`);
+    }
+    normalizedGroups.push(cleaned);
+  }
+  return normalizedGroups;
+}
+
+function equivalentPartnersForHost(rawHost, equivalentGroups) {
+  if (!rawHost || !Array.isArray(equivalentGroups) || equivalentGroups.length === 0) return [];
+  const host = String(rawHost).trim().toLowerCase().replace(/\.$/, '');
+  if (!host || isBoundaryLocalHost(host)) return [];
+  const reg = registrableDomainOf(host);
+  if (!reg) return [];
+  const partners = new Set();
+  for (const group of equivalentGroups) {
+    if (!Array.isArray(group)) continue;
+    const lowerGroup = group
+      .map((d) =>
+        String(d || '')
+          .trim()
+          .toLowerCase()
+          .replace(/\.$/, ''),
+      )
+      .filter(Boolean);
+    if (!lowerGroup.some((d) => d === host || d === reg || registrableDomainOf(d) === reg)) continue;
+    for (const d of lowerGroup) {
+      if (d !== host && d !== reg) partners.add(d);
+    }
+  }
+  return [...partners];
+}
+
+function expandEquivalentDomains(hosts, equivalentGroups) {
+  const out = new Set();
+  for (const h of hosts || []) {
+    if (h) out.add(h);
+    for (const partner of equivalentPartnersForHost(h, equivalentGroups)) {
+      out.add(partner);
+    }
+  }
+  return [...out];
+}
 
 function accountError(code, message, extra) {
   const err = /** @type {Error & { code?: string, [key: string]: unknown }} */ (new Error(message));
@@ -1970,8 +2124,8 @@ function evaluateDomainPolicy(source) {
   };
 }
 
-/** 判定目标 URL 对给定账号策略是否构成 HTTPS → HTTP 协议降级。 */
-function isHttpDowngradeForPolicy(targetUrlOrOrigin, policy) {
+/** 判定目标 URL 对给定账号策略是否构成 HTTPS → HTTP 协议降级（可选含等价域名组）。 */
+function isHttpDowngradeForPolicy(targetUrlOrOrigin, policy, equivalentGroups = []) {
   if (!policy || !policy.httpsEntries || policy.httpsEntries.length === 0) return false;
   const target = extractUrlMeta(targetUrlOrOrigin);
   if (!target.host || target.protocol !== 'http:') return false;
@@ -1983,8 +2137,983 @@ function isHttpDowngradeForPolicy(targetUrlOrOrigin, policy) {
   if (hasHttpMatch) return false;
   return policy.httpsEntries.some((entry) => {
     if (isBarePublicSuffix(entry.host)) return false;
-    return hostMatchesRule(target.host, entry.host);
+    if (hostMatchesRule(target.host, entry.host)) return true;
+    const partners = equivalentPartnersForHost(entry.host, equivalentGroups);
+    return partners.some((partner) => hostMatchesRule(target.host, partner));
   });
+}
+
+const IMPORT_FORMATS = [
+  'auto',
+  'json',
+  'csv',
+  'chrome-csv',
+  'bitwarden-json',
+  'bitwarden-csv',
+  '1password-csv',
+  'keepassxc-csv',
+];
+
+const BITWARDEN_MATCH_MODE_MAP = new Map([
+  [0, 'baseDomain'],
+  [1, 'host'],
+  [2, 'startsWith'],
+  [3, 'exact'],
+  [4, 'never'],
+]);
+
+function ifMapBitwardenMatchMode(rawMatch) {
+  if (rawMatch === null || rawMatch === undefined) return { mode: 'auto', warnedRegex: false };
+  const num = Number(rawMatch);
+  // Bitwarden Regex(match=5) 出于 ReDoS 防护不支持，安全收敛为更严格的 host
+  if (num === 5) return { mode: 'host', warnedRegex: true };
+  return { mode: BITWARDEN_MATCH_MODE_MAP.get(num) || 'auto', warnedRegex: false };
+}
+
+function ifParseBooleanFlag(rawVal) {
+  const s = String(rawVal || '')
+    .trim()
+    .toLowerCase();
+  return s === '1' || s === 'true' || s === 'yes';
+}
+
+function ifParseBitwardenFieldsText(rawFields) {
+  const out = {};
+  const lines = String(rawFields || '').split(/\r?\n/);
+  for (const line of lines) {
+    const colonIdx = line.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const key = line.slice(0, colonIdx).trim();
+    const val = line.slice(colonIdx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function ifParseCsvRows(textContent) {
+  const src = String(textContent || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && src[i + 1] === '\n') i += 1;
+      row.push(cell);
+      if (row.some((v) => v.length > 0)) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    if (row.some((v) => v.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+function ifParseJsonPayload(content) {
+  if (typeof content !== 'string') return content;
+  try {
+    return JSON.parse(content);
+  } catch (err) {
+    throw accountError('ACCOUNT_IMPORT_INVALID', `JSON 解析失败: ${err && err.message ? err.message : String(err)}`);
+  }
+}
+
+function ifBuildFolderMap(folders) {
+  const folderMap = new Map();
+  if (!Array.isArray(folders)) return folderMap;
+  for (const folder of folders) {
+    if (folder && typeof folder.id === 'string' && typeof folder.name === 'string' && folder.name.trim()) {
+      folderMap.set(folder.id, folder.name.trim());
+    }
+  }
+  return folderMap;
+}
+
+function ifExtractBitwardenFields(rawFields) {
+  const extraFields = {};
+  if (!Array.isArray(rawFields)) return extraFields;
+  for (const f of rawFields) {
+    if (!f || typeof f !== 'object') continue;
+    const fieldName = String(f.name || '').trim();
+    if (!fieldName) continue;
+    extraFields[fieldName] = f.value === null || f.value === undefined ? '' : String(f.value);
+  }
+  return extraFields;
+}
+
+function ifConvertBitwardenItem(item, folderMap) {
+  if (!item || typeof item !== 'object') return null;
+  // Bitwarden type === 1 表示 Login 条目（过滤安全笔记/卡片/身份）
+  if (item.type !== undefined && Number(item.type) !== 1) return null;
+  const login = item.login && typeof item.login === 'object' ? item.login : {};
+  const uris = Array.isArray(login.uris)
+    ? login.uris.filter((u) => u && typeof u.uri === 'string' && u.uri.trim())
+    : [];
+  const primaryUri = uris[0];
+  const primaryMatch = primaryUri ? ifMapBitwardenMatchMode(primaryUri.match) : { mode: 'auto', warnedRegex: false };
+  let skippedNeverCount = 0;
+  let hasRegexUri = primaryMatch.warnedRegex;
+  const extraUrls = [];
+  for (const u of uris.slice(1)) {
+    const matchNum = u.match === null || u.match === undefined ? NaN : Number(u.match);
+    if (matchNum === 4) {
+      skippedNeverCount += 1;
+      continue;
+    }
+    if (matchNum === 5) hasRegexUri = true;
+    extraUrls.push(u.uri.trim());
+  }
+  const importWarnings = [];
+  if (hasRegexUri) importWarnings.push('Bitwarden Regex(match=5) 已安全收敛为 host');
+  if (skippedNeverCount > 0) importWarnings.push(`已跳过 ${skippedNeverCount} 条 match=never 非主 URI`);
+  const extraFields = ifExtractBitwardenFields(item.fields);
+  const folderTag = typeof item.folderId === 'string' ? folderMap.get(item.folderId) || '' : '';
+  const rawUrl = primaryUri ? primaryUri.uri.trim() : '';
+  const hostFallback = extractUrlMeta(rawUrl).host;
+  return {
+    name: String(item.name || hostFallback || '').trim(),
+    url: rawUrl,
+    ...(extraUrls.length > 0 ? { urls: extraUrls } : {}),
+    matchMode: primaryMatch.mode,
+    username: String(login.username || '').trim(),
+    password: login.password === null || login.password === undefined ? '' : String(login.password),
+    totpSecret: String(login.totp || '').trim(),
+    note: String(item.notes || '').trim(),
+    pinned: Boolean(item.favorite === true),
+    ...(folderTag ? { tags: folderTag } : {}),
+    ...(Object.keys(extraFields).length > 0 ? { extraFields } : {}),
+    ...(importWarnings.length > 0 ? { _importWarning: importWarnings.join('；') } : {}),
+  };
+}
+
+function ifParseBitwardenJsonItems(data) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.items)) {
+    throw accountError('ACCOUNT_IMPORT_INVALID', 'Bitwarden JSON 必须包含 items 数组');
+  }
+  const folderMap = ifBuildFolderMap(data.folders);
+  const out = [];
+  for (const item of data.items) {
+    const converted = ifConvertBitwardenItem(item, folderMap);
+    if (converted) out.push(converted);
+  }
+  return out;
+}
+
+function ifDetectCsvFormat(headers) {
+  const has = (name) => headers.includes(name);
+  if (has('login_uri') && (has('login_username') || has('login_password'))) {
+    return 'bitwarden-csv';
+  }
+  if (has('group') && has('title') && has('url') && (has('totp') || has('last modified') || has('icon'))) {
+    return 'keepassxc-csv';
+  }
+  if (
+    has('otpauth') ||
+    has('one-time password') ||
+    (has('title') && (has('website') || has('url')) && has('archived'))
+  ) {
+    return '1password-csv';
+  }
+  return 'csv';
+}
+
+function ifColGetter(headers) {
+  const mapCol = (aliases) => headers.findIndex((h) => aliases.includes(h));
+  return (cols, aliases) => {
+    const pos = mapCol(aliases);
+    return pos >= 0 && pos < cols.length ? cols[pos] : '';
+  };
+}
+
+function ifParseBitwardenCsvRows(headers, dataRows) {
+  const get = ifColGetter(headers);
+  const out = [];
+  for (const cols of dataRows) {
+    const typeVal = get(cols, ['type']).trim().toLowerCase();
+    if (typeVal && typeVal !== 'login') continue;
+    const url = get(cols, ['login_uri']).trim();
+    const rawName = get(cols, ['name']).trim();
+    const extraFields = ifParseBitwardenFieldsText(get(cols, ['fields']));
+    out.push({
+      name: rawName || extractUrlMeta(url).host,
+      url,
+      username: get(cols, ['login_username']).trim(),
+      password: get(cols, ['login_password']),
+      totpSecret: get(cols, ['login_totp']).trim(),
+      note: get(cols, ['notes', 'note']).trim(),
+      tags: get(cols, ['folder']).trim(),
+      pinned: ifParseBooleanFlag(get(cols, ['favorite'])),
+      ...(Object.keys(extraFields).length > 0 ? { extraFields } : {}),
+    });
+  }
+  return out;
+}
+
+function ifParse1PasswordCsvRows(headers, dataRows) {
+  const get = ifColGetter(headers);
+  return dataRows.map((cols) => {
+    const url = get(cols, ['url', 'website']).trim();
+    const rawName = get(cols, ['title', 'name']).trim();
+    return {
+      name: rawName || extractUrlMeta(url).host,
+      url,
+      username: get(cols, ['username', 'user', 'email']).trim(),
+      password: get(cols, ['password']),
+      totpSecret: get(cols, ['otpauth', 'one-time password', 'totp']).trim(),
+      note: get(cols, ['notes', 'note']).trim(),
+      tags: get(cols, ['tags', 'tag']).trim(),
+      pinned: ifParseBooleanFlag(get(cols, ['favorite'])),
+    };
+  });
+}
+
+function ifParseKeePassXCCsvRows(headers, dataRows) {
+  const get = ifColGetter(headers);
+  return dataRows.map((cols) => {
+    const url = get(cols, ['url', 'website']).trim();
+    const rawName = get(cols, ['title', 'name']).trim();
+    const rawGroup = get(cols, ['group']).trim();
+    const tags = rawGroup
+      ? rawGroup
+          .split('/')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(', ')
+      : '';
+    return {
+      name: rawName || extractUrlMeta(url).host,
+      url,
+      username: get(cols, ['username', 'user']).trim(),
+      password: get(cols, ['password']),
+      totpSecret: get(cols, ['totp', 'otp']).trim(),
+      note: get(cols, ['notes', 'note']).trim(),
+      tags,
+    };
+  });
+}
+
+function ifParseGenericCsvRows(headers, dataRows) {
+  const get = ifColGetter(headers);
+  return dataRows.map((cols) => {
+    const url = get(cols, ['url', 'origin', 'website']).trim();
+    const rawName = get(cols, ['name', 'title', 'site']).trim();
+    return {
+      name: rawName || extractUrlMeta(url).host,
+      url,
+      username: get(cols, ['username', 'user', 'login', 'email']).trim(),
+      password: get(cols, ['password', 'pass']),
+      note: get(cols, ['note', 'notes', 'comment']).trim(),
+      tags: get(cols, ['tags', 'tag']).trim(),
+      totpSecret: get(cols, ['totp', 'totp_secret', 'totpsecret', 'otp']).trim(),
+    };
+  });
+}
+
+function ifParseImportItems(format, content) {
+  let effectiveFormat = format || 'auto';
+  if (effectiveFormat === 'auto') {
+    if (typeof content === 'object' && content !== null) {
+      effectiveFormat = Array.isArray(content.items) ? 'bitwarden-json' : 'json';
+    } else {
+      const trimmed = String(content || '').trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        const parsed = ifParseJsonPayload(trimmed);
+        return !Array.isArray(parsed) && parsed && Array.isArray(parsed.items)
+          ? ifParseBitwardenJsonItems(parsed)
+          : (() => {
+              const list = Array.isArray(parsed)
+                ? parsed
+                : parsed && Array.isArray(parsed.accounts)
+                  ? parsed.accounts
+                  : null;
+              if (!list)
+                throw accountError('ACCOUNT_IMPORT_INVALID', 'JSON 导入内容必须是数组或包含 accounts / items 数组');
+              return list;
+            })();
+      }
+      effectiveFormat = 'csv-auto';
+    }
+  }
+
+  if (effectiveFormat === 'bitwarden-json') {
+    return ifParseBitwardenJsonItems(ifParseJsonPayload(content));
+  }
+  if (effectiveFormat === 'json') {
+    const data = ifParseJsonPayload(content);
+    const list = Array.isArray(data) ? data : data && Array.isArray(data.accounts) ? data.accounts : null;
+    if (!list) throw accountError('ACCOUNT_IMPORT_INVALID', 'JSON 导入内容必须是数组或包含 accounts 数组');
+    return list;
+  }
+
+  const rows = ifParseCsvRows(String(content || ''));
+  if (rows.length < 2) {
+    throw accountError('ACCOUNT_IMPORT_INVALID', 'CSV 至少需要表头行和一行数据');
+  }
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const dataRows = rows.slice(1);
+  const resolvedCsv = effectiveFormat === 'csv-auto' ? ifDetectCsvFormat(headers) : effectiveFormat;
+
+  if (resolvedCsv === 'bitwarden-csv') return ifParseBitwardenCsvRows(headers, dataRows);
+  if (resolvedCsv === '1password-csv') return ifParse1PasswordCsvRows(headers, dataRows);
+  if (resolvedCsv === 'keepassxc-csv') return ifParseKeePassXCCsvRows(headers, dataRows);
+  return ifParseGenericCsvRows(headers, dataRows);
+}
+
+// 512 个高区分度、无歧义短英文词（全部小写 ASCII、无重复、源码 < 4.5 KB；每词 9 bit 熵）。
+const PG_WORDLIST = [
+  'able',
+  'acid',
+  'acorn',
+  'acre',
+  'actor',
+  'aged',
+  'agent',
+  'agree',
+  'ahead',
+  'alarm',
+  'album',
+  'alert',
+  'alley',
+  'almond',
+  'alpha',
+  'amber',
+  'anchor',
+  'angel',
+  'angle',
+  'ankle',
+  'apple',
+  'apron',
+  'arch',
+  'area',
+  'arena',
+  'argue',
+  'armor',
+  'arrow',
+  'asset',
+  'atlas',
+  'atom',
+  'attic',
+  'audio',
+  'audit',
+  'auto',
+  'avoid',
+  'awake',
+  'award',
+  'axis',
+  'badge',
+  'bagel',
+  'baker',
+  'bamboo',
+  'banjo',
+  'basin',
+  'batch',
+  'beach',
+  'beard',
+  'beast',
+  'bench',
+  'berry',
+  'bevel',
+  'bike',
+  'birch',
+  'birth',
+  'bison',
+  'blade',
+  'blame',
+  'blank',
+  'blast',
+  'blaze',
+  'blend',
+  'blink',
+  'bliss',
+  'block',
+  'bloom',
+  'board',
+  'bonus',
+  'boost',
+  'booth',
+  'bound',
+  'brace',
+  'brain',
+  'brake',
+  'brand',
+  'brass',
+  'brave',
+  'bread',
+  'brick',
+  'brief',
+  'brisk',
+  'broad',
+  'brook',
+  'brush',
+  'build',
+  'cabin',
+  'cable',
+  'cactus',
+  'camel',
+  'canal',
+  'candy',
+  'canoe',
+  'canon',
+  'cargo',
+  'carol',
+  'carry',
+  'carve',
+  'catch',
+  'cause',
+  'cedar',
+  'cello',
+  'chain',
+  'chair',
+  'chalk',
+  'charm',
+  'chart',
+  'chase',
+  'check',
+  'chess',
+  'chest',
+  'chief',
+  'chili',
+  'chime',
+  'china',
+  'chord',
+  'cider',
+  'cigar',
+  'civic',
+  'claim',
+  'clamp',
+  'clang',
+  'clasp',
+  'clean',
+  'clear',
+  'clerk',
+  'click',
+  'cliff',
+  'climb',
+  'cloak',
+  'clock',
+  'cloud',
+  'clove',
+  'coach',
+  'coast',
+  'cobalt',
+  'cobra',
+  'cocoa',
+  'comet',
+  'comic',
+  'coral',
+  'couch',
+  'count',
+  'court',
+  'cover',
+  'craft',
+  'crane',
+  'crate',
+  'creek',
+  'crest',
+  'crisp',
+  'cross',
+  'crowd',
+  'crown',
+  'crumb',
+  'crush',
+  'crust',
+  'cubic',
+  'curve',
+  'cycle',
+  'dairy',
+  'daisy',
+  'dance',
+  'datum',
+  'debug',
+  'decoy',
+  'delta',
+  'denim',
+  'depot',
+  'depth',
+  'derby',
+  'desk',
+  'diary',
+  'digit',
+  'diner',
+  'disco',
+  'dodge',
+  'donor',
+  'donut',
+  'draft',
+  'drain',
+  'drape',
+  'draw',
+  'dream',
+  'drift',
+  'drill',
+  'drink',
+  'drive',
+  'drone',
+  'drum',
+  'dune',
+  'dusk',
+  'eagle',
+  'earth',
+  'easel',
+  'echo',
+  'edge',
+  'ember',
+  'empty',
+  'enter',
+  'entry',
+  'envoy',
+  'epoch',
+  'equal',
+  'equip',
+  'erase',
+  'error',
+  'essay',
+  'ethic',
+  'event',
+  'exact',
+  'excel',
+  'exile',
+  'extra',
+  'fable',
+  'facet',
+  'faint',
+  'fairy',
+  'faith',
+  'fancy',
+  'feast',
+  'fence',
+  'ferry',
+  'fetch',
+  'fever',
+  'fiber',
+  'field',
+  'fifth',
+  'fight',
+  'film',
+  'final',
+  'finch',
+  'first',
+  'fjord',
+  'flame',
+  'flank',
+  'flash',
+  'flask',
+  'fleet',
+  'flesh',
+  'flick',
+  'flint',
+  'float',
+  'flock',
+  'flood',
+  'floor',
+  'flora',
+  'flour',
+  'fluid',
+  'flush',
+  'flute',
+  'focus',
+  'foggy',
+  'folio',
+  'forge',
+  'fort',
+  'forum',
+  'found',
+  'frame',
+  'frank',
+  'fresh',
+  'front',
+  'frost',
+  'fruit',
+  'fudge',
+  'gable',
+  'gamma',
+  'garden',
+  'garnet',
+  'gasp',
+  'gate',
+  'gauge',
+  'gavel',
+  'gazel',
+  'gecko',
+  'gem',
+  'genre',
+  'giant',
+  'ginger',
+  'glade',
+  'glare',
+  'glass',
+  'gleam',
+  'glide',
+  'glint',
+  'globe',
+  'gloom',
+  'glory',
+  'gloss',
+  'glove',
+  'glyph',
+  'gnome',
+  'good',
+  'goose',
+  'grace',
+  'grade',
+  'grain',
+  'grand',
+  'grant',
+  'grape',
+  'graph',
+  'grasp',
+  'grass',
+  'gravel',
+  'green',
+  'grid',
+  'grill',
+  'grind',
+  'grit',
+  'groan',
+  'grove',
+  'guard',
+  'guess',
+  'guide',
+  'guild',
+  'guilt',
+  'gust',
+  'habit',
+  'harbor',
+  'hardy',
+  'harp',
+  'harvest',
+  'hatch',
+  'haven',
+  'hawk',
+  'hazel',
+  'heart',
+  'heath',
+  'hedge',
+  'helix',
+  'herb',
+  'heron',
+  'hinge',
+  'hippo',
+  'hobby',
+  'holly',
+  'honey',
+  'honor',
+  'horizon',
+  'horse',
+  'hotel',
+  'hound',
+  'house',
+  'hover',
+  'human',
+  'humid',
+  'humor',
+  'husky',
+  'hydro',
+  'hyena',
+  'icing',
+  'ideal',
+  'igloo',
+  'image',
+  'imply',
+  'index',
+  'indigo',
+  'inlet',
+  'input',
+  'iron',
+  'island',
+  'ivory',
+  'jacket',
+  'jade',
+  'jaunt',
+  'jazzy',
+  'jelly',
+  'jewel',
+  'jigsaw',
+  'joint',
+  'jolly',
+  'jolt',
+  'judge',
+  'juice',
+  'jumbo',
+  'junco',
+  'karma',
+  'kayak',
+  'kebab',
+  'keel',
+  'kelp',
+  'kettle',
+  'khaki',
+  'kite',
+  'koala',
+  'label',
+  'labor',
+  'ladle',
+  'lagoon',
+  'lake',
+  'lance',
+  'lantern',
+  'larch',
+  'laser',
+  'lasso',
+  'latch',
+  'latex',
+  'laugh',
+  'lava',
+  'lawn',
+  'layer',
+  'leach',
+  'leaf',
+  'learn',
+  'lease',
+  'ledge',
+  'lemon',
+  'lemur',
+  'lens',
+  'level',
+  'lever',
+  'lilac',
+  'lime',
+  'linen',
+  'liner',
+  'lion',
+  'llama',
+  'lobby',
+  'local',
+  'locus',
+  'lodge',
+  'loft',
+  'logic',
+  'lotus',
+  'loyal',
+  'lunar',
+  'lunch',
+  'lynx',
+  'lyric',
+  'magic',
+  'magnet',
+  'mango',
+  'manor',
+  'maple',
+  'marble',
+  'march',
+  'marsh',
+  'mason',
+  'match',
+  'meadow',
+  'medal',
+  'melon',
+  'memo',
+  'merge',
+  'merit',
+  'metal',
+  'meter',
+  'metro',
+  'micro',
+  'mirth',
+  'mist',
+  'mixer',
+  'moat',
+  'model',
+  'modem',
+  'molar',
+  'monk',
+  'moose',
+  'moral',
+  'moss',
+  'motor',
+  'mount',
+  'mouse',
+  'movie',
+  'mural',
+  'music',
+  'myrrh',
+  'nacho',
+  'naive',
+  'naval',
+  'nectar',
+  'needle',
+  'neon',
+  'nerve',
+  'nest',
+  'nexus',
+  'niche',
+  'noble',
+  'noise',
+  'nomad',
+  'north',
+  'notch',
+  'novel',
+  'nudge',
+  'nutmeg',
+  'nylon',
+  'oasis',
+  'oat',
+  'ocean',
+  'ochre',
+  'olive',
+  'omega',
+  'onion',
+  'onyx',
+  'opal',
+  'opera',
+  'optic',
+  'orbit',
+  'orchid',
+  'organ',
+  'otter',
+  'ounce',
+  'outer',
+  'oval',
+  'oven',
+  'owlet',
+  'oxide',
+  'ozone',
+  'pace',
+  'paddle',
+  'pagoda',
+  'paint',
+  'palm',
+];
+
+function pgRandomInt(max) {
+  const buf = new Uint32Array(1);
+  const limit = Math.floor(0x100000000 / max) * max;
+  while (true) {
+    globalThis.crypto.getRandomValues(buf);
+    if (buf[0] < limit) return buf[0] % max;
+  }
+}
+
+function pgClassifyStrength(entropyBits) {
+  if (entropyBits >= 80) return 'excellent';
+  if (entropyBits >= 60) return 'strong';
+  if (entropyBits >= 40) return 'fair';
+  return 'weak';
+}
+
+function pgRoundEntropy(bits) {
+  return Math.round(bits * 10) / 10;
+}
+
+function pgGeneratePassphrase(opts) {
+  const rawWords = opts.words === undefined ? 4 : Number(opts.words);
+  const words = Number.isFinite(rawWords) ? Math.max(3, Math.min(10, Math.round(rawWords))) : 4;
+  const separator = opts.separator === undefined || opts.separator === null ? '-' : String(opts.separator).slice(0, 5);
+  const capitalize = Boolean(opts.capitalize === true);
+  const includeNumber = Boolean(opts.includeNumber === true);
+
+  const picked = [];
+  for (let i = 0; i < words; i += 1) {
+    let word = PG_WORDLIST[pgRandomInt(PG_WORDLIST.length)];
+    if (capitalize) {
+      word = word.charAt(0).toUpperCase() + word.slice(1);
+    }
+    picked.push(word);
+  }
+  if (includeNumber) {
+    picked[picked.length - 1] = `${picked[picked.length - 1]}${pgRandomInt(10)}`;
+  }
+
+  const password = picked.join(separator);
+  const entropyBits = pgRoundEntropy(
+    words * Math.log2(PG_WORDLIST.length) + (capitalize ? words : 0) + (includeNumber ? Math.log2(10) : 0),
+  );
+  return {
+    password,
+    mode: 'passphrase',
+    words,
+    separator,
+    length: password.length,
+    entropyBits,
+    strength: pgClassifyStrength(entropyBits),
+  };
+}
+
+function pgGenerateRandom(opts) {
+  const length = opts.length === undefined ? 20 : Number(opts.length);
+  if (!Number.isInteger(length) || length < 8 || length > 128) {
+    throw accountError('ACCOUNT_FIELD_INVALID', '密码长度 length 必须为 8-128 之间的整数');
+  }
+  const excludeAmbiguous = Boolean(opts.excludeAmbiguous === true);
+  const sets = [];
+  const enabledNames = [];
+  if (opts.uppercase !== false) {
+    sets.push(excludeAmbiguous ? 'ABCDEFGHJKLMNPQRSTUVWXYZ' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    enabledNames.push('uppercase');
+  }
+  if (opts.lowercase !== false) {
+    sets.push(excludeAmbiguous ? 'abcdefghijkmnopqrstuvwxyz' : 'abcdefghijklmnopqrstuvwxyz');
+    enabledNames.push('lowercase');
+  }
+  if (opts.numbers !== false) {
+    sets.push(excludeAmbiguous ? '23456789' : '0123456789');
+    enabledNames.push('numbers');
+  }
+  if (opts.symbols !== false) {
+    sets.push('!@#$%^&*()-_=+[]{}:,.?');
+    enabledNames.push('symbols');
+  }
+  if (!sets.length) {
+    throw accountError('ACCOUNT_FIELD_INVALID', '至少启用一种字符集（uppercase/lowercase/numbers/symbols）');
+  }
+
+  const combined = sets.join('');
+  const chars = [];
+  for (const s of sets) {
+    chars.push(s[pgRandomInt(s.length)]);
+  }
+  while (chars.length < length) {
+    chars.push(combined[pgRandomInt(combined.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = pgRandomInt(i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  const password = chars.join('');
+  const entropyBits = pgRoundEntropy(length * Math.log2(combined.length));
+  return {
+    password,
+    mode: 'random',
+    length,
+    sets: enabledNames,
+    entropyBits,
+    strength: pgClassifyStrength(entropyBits),
+  };
+}
+
+function pgGeneratePassword(input) {
+  const opts = input || {};
+  const mode = opts.mode === undefined || opts.mode === null || opts.mode === '' ? 'random' : String(opts.mode);
+  if (mode === 'passphrase') return pgGeneratePassphrase(opts);
+  if (mode === 'random') return pgGenerateRandom(opts);
+  throw accountError('ACCOUNT_FIELD_INVALID', `不支持的密码生成模式: ${mode}`);
 }
 
 function umExtractDomainCandidate(rawItem, strictDomain) {
@@ -2131,7 +3260,138 @@ function scorePreferenceBonus(account, pushReason) {
   return bonus;
 }
 
-function isProtocolDowngradeForTarget(account, targetUrlOrMeta) {
+function umConfiguredUrls(account) {
+  const list = [];
+  if (account.url) list.push({ raw: account.url, isPrimary: true });
+  for (const extraUrl of account.urls || []) {
+    if (extraUrl) list.push({ raw: extraUrl, isPrimary: false });
+  }
+  return list;
+}
+
+function umScoreExact(account, targetMeta, pushReason) {
+  const targetNoHash = targetMeta.urlNoHash || canonicalUrlNoHashOf(targetMeta.origin);
+  if (!targetNoHash) return 0;
+  let best = 0;
+  for (const item of umConfiguredUrls(account)) {
+    const entryNoHash = canonicalUrlNoHashOf(item.raw);
+    if (entryNoHash && entryNoHash === targetNoHash) {
+      pushReason('match-exact');
+      best = Math.max(best, item.isPrimary ? 125 : 110);
+    }
+  }
+  return best;
+}
+
+function umHasPrefixBoundary(targetPathSearch, entryPathSearch) {
+  if (!targetPathSearch.startsWith(entryPathSearch)) return false;
+  if (targetPathSearch.length === entryPathSearch.length) return true;
+  const lastChar = entryPathSearch[entryPathSearch.length - 1];
+  if (lastChar === '/' || lastChar === '?' || lastChar === '&' || lastChar === '=') return true;
+  const nextChar = targetPathSearch[entryPathSearch.length];
+  return nextChar === '/' || nextChar === '?' || nextChar === '&' || nextChar === '#';
+}
+
+function umStrictPortMatches(entry, targetMeta) {
+  if (!entry.hasExplicitPort && !entry.protocol) return true;
+  const entryPort = entry.port || defaultPortForProtocol(entry.protocol);
+  if (!entryPort) return true;
+  const targetPort = targetMeta.port || defaultPortForProtocol(targetMeta.protocol);
+  if (!targetPort) return false;
+  return targetPort === entryPort;
+}
+
+function umScoreStartsWith(account, targetMeta, pushReason) {
+  if (!targetMeta.origin) return 0;
+  const targetPathSearch = `${targetMeta.pathname || '/'}${targetMeta.search || ''}`;
+  let best = 0;
+  for (const item of umConfiguredUrls(account)) {
+    const entryMeta = extractUrlMeta(item.raw);
+    // 严格安全边界：origin（scheme://host[:port]）必须完全相等，严防 https://example.com 命中 https://example.com.evil.com
+    if (!entryMeta.origin || entryMeta.origin !== targetMeta.origin) continue;
+    const entryPathSearch = `${entryMeta.pathname || '/'}${entryMeta.search || ''}`;
+    if (umHasPrefixBoundary(targetPathSearch, entryPathSearch)) {
+      pushReason('match-starts-with');
+      best = Math.max(best, item.isPrimary ? 115 : 102);
+    }
+  }
+  return best;
+}
+
+function umScoreStrictHost(account, targetMeta, pushReason) {
+  if (!targetMeta.host) return 0;
+  let best = 0;
+  const checkEntry = (rawValue, kind, primaryScore, reason) => {
+    const entry = parseStrictDomainEntry(rawValue, kind);
+    if (!entry) return;
+    if (entry.host !== targetMeta.host) return;
+    if (!umStrictPortMatches(entry, targetMeta)) return;
+    pushReason(reason);
+    best = Math.max(best, primaryScore);
+  };
+  if (account.url) checkEntry(account.url, 'url', 110, 'match-host');
+  for (const extraUrl of account.urls || []) checkEntry(extraUrl, 'url', 98, 'match-host');
+  for (const allowed of account.allowedHosts || []) checkEntry(allowed, 'host', 88, 'match-host');
+  return best;
+}
+
+function umScoreEquivalentPartner(account, targetMeta, equivalentGroups, pushReason) {
+  if (!targetMeta.host || isBoundaryLocalHost(targetMeta.host)) return 0;
+  if (!Array.isArray(equivalentGroups) || equivalentGroups.length === 0) return 0;
+  const targetReg = targetMeta.registrableDomain || registrableDomainOf(targetMeta.host);
+  if (!targetReg) return 0;
+
+  const accountHosts = [
+    extractUrlMeta(account.url).host,
+    ...(account.urls || []).map((u) => extractUrlMeta(u).host),
+    ...(account.allowedHosts || []).map((h) => {
+      const entry = parseStrictDomainEntry(h, 'host');
+      return entry ? entry.host : '';
+    }),
+  ].filter(Boolean);
+
+  for (const accHost of accountHosts) {
+    if (isBoundaryLocalHost(accHost)) continue;
+    const partners = equivalentPartnersForHost(accHost, equivalentGroups);
+    if (partners.some((p) => p === targetReg || hostMatchesRule(targetMeta.host, p))) {
+      pushReason('equivalent-domain');
+      return 58;
+    }
+  }
+  return 0;
+}
+
+function scoreSiteMatchByMode(account, targetMeta, matchMode, equivalentGroups, pushReason) {
+  if (!targetMeta.host) return 0;
+  if (matchMode === 'exact') {
+    return umScoreExact(account, targetMeta, pushReason);
+  }
+  if (matchMode === 'startsWith') {
+    return umScoreStartsWith(account, targetMeta, pushReason);
+  }
+  if (matchMode === 'host') {
+    return umScoreStrictHost(account, targetMeta, pushReason);
+  }
+  if (matchMode === 'baseDomain') {
+    let best = 0;
+    const urlScore = Math.max(
+      umScoreUrlEntry(account.url, targetMeta, true, pushReason),
+      ...(account.urls || []).map((u) => umScoreUrlEntry(u, targetMeta, false, pushReason)),
+    );
+    best = Math.max(best, urlScore);
+    for (const allowed of account.allowedHosts || []) {
+      best = Math.max(best, umScoreAllowedHost(allowed, targetMeta, pushReason));
+    }
+    best = Math.max(best, umScoreEquivalentPartner(account, targetMeta, equivalentGroups, pushReason));
+    return best;
+  }
+  // 'auto'（默认）：保留 W2 评分并叠加 equivalentDomains（边界/本地/IP 主机仍按精确 host[:port] 隔离）
+  const baseScore = scoreSiteMatch(account, targetMeta, pushReason);
+  const eqScore = umScoreEquivalentPartner(account, targetMeta, equivalentGroups, pushReason);
+  return Math.max(baseScore, eqScore);
+}
+
+function isProtocolDowngradeForTarget(account, targetUrlOrMeta, equivalentGroups = []) {
   const urlOrOrigin =
     typeof targetUrlOrMeta === 'string'
       ? targetUrlOrMeta
@@ -2140,23 +3400,41 @@ function isProtocolDowngradeForTarget(account, targetUrlOrMeta) {
         : '';
   if (!urlOrOrigin) return false;
   const policy = evaluateDomainPolicy(account);
-  return isHttpDowngradeForPolicy(urlOrOrigin, policy);
+  return isHttpDowngradeForPolicy(urlOrOrigin, policy, equivalentGroups);
 }
 
-function umScoreAccountForTarget(account, targetMeta, environmentId, query, caller = 'agent') {
+function doesUrlSatisfyMatchMode(account, targetUrl, matchMode = 'auto', equivalentGroups = []) {
+  const mode = matchMode || account.matchMode || 'auto';
+  if (mode === 'never') return false;
+  const targetMeta = extractUrlMeta(targetUrl);
+  if (!targetMeta.host) return false;
+  const reasons = [];
+  const score = scoreSiteMatchByMode(account, targetMeta, mode, equivalentGroups, (r) => reasons.push(r));
+  return score > 0;
+}
+
+function umScoreAccountForTarget(account, targetMeta, environmentId, query, caller = 'agent', options = {}) {
+  const matchMode = account && typeof account.matchMode === 'string' ? account.matchMode : 'auto';
+  const equivalentGroups = Array.isArray(options.equivalentGroups) ? options.equivalentGroups : [];
+
+  if (matchMode === 'never') {
+    return { score: 0, reasons: ['match-mode-never'], protocolDowngrade: false };
+  }
+
   const reasons = [];
   const pushReason = (r) => {
     if (!reasons.includes(r)) reasons.push(r);
   };
 
-  const siteScore = scoreSiteMatch(account, targetMeta, pushReason);
+  const siteScore = scoreSiteMatchByMode(account, targetMeta, matchMode, equivalentGroups, pushReason);
   const queryScore = scoreQueryMatch(account, query, caller, pushReason);
   const hasContextSignal = targetMeta.host ? siteScore > 0 : query ? queryScore > 0 : true;
   if (!hasContextSignal) {
     return { score: 0, reasons: [], protocolDowngrade: false };
   }
 
-  const protocolDowngrade = targetMeta.protocol === 'http:' && isProtocolDowngradeForTarget(account, targetMeta);
+  const protocolDowngrade =
+    targetMeta.protocol === 'http:' && isProtocolDowngradeForTarget(account, targetMeta, equivalentGroups);
   if (protocolDowngrade) pushReason('protocol-downgrade');
 
   let score = siteScore + queryScore;
@@ -2171,6 +3449,8 @@ function umScoreAccountForTarget(account, targetMeta, environmentId, query, call
 }
 
 const scoreAccountForTarget = umScoreAccountForTarget;
+const generatePassword = pgGeneratePassword;
+const parseImportItems = ifParseImportItems;
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BASE32_LOOKUP = new Map([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
@@ -2618,159 +3898,6 @@ function allowAutoField(detectedStep, kind) {
   return true;
 }
 
-function randomInt(max) {
-  const buf = new Uint32Array(1);
-  const limit = Math.floor(0x100000000 / max) * max;
-  while (true) {
-    globalThis.crypto.getRandomValues(buf);
-    if (buf[0] < limit) return buf[0] % max;
-  }
-}
-
-function generatePassword(input) {
-  const opts = input || {};
-  const length = opts.length === undefined ? 20 : Number(opts.length);
-  if (!Number.isInteger(length) || length < 8 || length > 128) {
-    throw accountError('ACCOUNT_FIELD_INVALID', '密码长度 length 必须为 8-128 之间的整数');
-  }
-  const excludeAmbiguous = Boolean(opts.excludeAmbiguous === true);
-  const sets = [];
-  const enabledNames = [];
-  if (opts.uppercase !== false) {
-    sets.push(excludeAmbiguous ? 'ABCDEFGHJKLMNPQRSTUVWXYZ' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
-    enabledNames.push('uppercase');
-  }
-  if (opts.lowercase !== false) {
-    sets.push(excludeAmbiguous ? 'abcdefghijkmnopqrstuvwxyz' : 'abcdefghijklmnopqrstuvwxyz');
-    enabledNames.push('lowercase');
-  }
-  if (opts.numbers !== false) {
-    sets.push(excludeAmbiguous ? '23456789' : '0123456789');
-    enabledNames.push('numbers');
-  }
-  if (opts.symbols !== false) {
-    sets.push('!@#$%^&*()-_=+[]{}:,.?');
-    enabledNames.push('symbols');
-  }
-  if (!sets.length) {
-    throw accountError('ACCOUNT_FIELD_INVALID', '至少启用一种字符集（uppercase/lowercase/numbers/symbols）');
-  }
-
-  const combined = sets.join('');
-  const chars = [];
-  for (const s of sets) {
-    chars.push(s[randomInt(s.length)]);
-  }
-  while (chars.length < length) {
-    chars.push(combined[randomInt(combined.length)]);
-  }
-  for (let i = chars.length - 1; i > 0; i -= 1) {
-    const j = randomInt(i + 1);
-    const tmp = chars[i];
-    chars[i] = chars[j];
-    chars[j] = tmp;
-  }
-  return {
-    password: chars.join(''),
-    length,
-    sets: enabledNames,
-  };
-}
-
-function parseCsvRows(textContent) {
-  const src = String(textContent || '').replace(/^\uFEFF/, '');
-  const rows = [];
-  let row = [];
-  let cell = '';
-  let inQuotes = false;
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (src[i + 1] === '"') {
-          cell += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cell += ch;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      row.push(cell);
-      cell = '';
-    } else if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && src[i + 1] === '\n') i += 1;
-      row.push(cell);
-      if (row.some((v) => v.length > 0)) rows.push(row);
-      row = [];
-      cell = '';
-    } else {
-      cell += ch;
-    }
-  }
-  if (cell.length > 0 || row.length > 0) {
-    row.push(cell);
-    if (row.some((v) => v.length > 0)) rows.push(row);
-  }
-  return rows;
-}
-
-function parseImportItems(format, content) {
-  let effectiveFormat = format;
-  if (effectiveFormat === 'auto') {
-    if (typeof content === 'object' && content !== null) {
-      effectiveFormat = 'json';
-    } else {
-      const trimmed = String(content || '').trim();
-      effectiveFormat = trimmed.startsWith('{') || trimmed.startsWith('[') ? 'json' : 'csv';
-    }
-  }
-
-  if (effectiveFormat === 'json') {
-    const data = typeof content === 'string' ? JSON.parse(content) : content;
-    const list = Array.isArray(data) ? data : data && Array.isArray(data.accounts) ? data.accounts : null;
-    if (!list) throw accountError('ACCOUNT_IMPORT_INVALID', 'JSON 导入内容必须是数组或包含 accounts 数组');
-    return list;
-  }
-
-  const rows = parseCsvRows(String(content || ''));
-  if (rows.length < 2) {
-    throw accountError('ACCOUNT_IMPORT_INVALID', 'CSV 至少需要表头行和一行数据');
-  }
-  const headers = rows[0].map((h) => h.trim().toLowerCase());
-  const mapCol = (aliases) => headers.findIndex((h) => aliases.includes(h));
-  const idx = {
-    name: mapCol(['name', 'title', 'site']),
-    url: mapCol(['url', 'origin', 'website']),
-    username: mapCol(['username', 'user', 'login', 'email']),
-    password: mapCol(['password', 'pass']),
-    note: mapCol(['note', 'notes', 'comment']),
-    tags: mapCol(['tags', 'tag']),
-    totpSecret: mapCol(['totp', 'totp_secret', 'totpsecret', 'otp']),
-  };
-
-  return rows.slice(1).map((cols) => {
-    const getCol = (pos) => (pos >= 0 && pos < cols.length ? cols[pos] : '');
-    const url = getCol(idx.url).trim();
-    const rawName = getCol(idx.name).trim();
-    const hostFallback = extractUrlMeta(url).host;
-    return {
-      name: rawName || hostFallback,
-      url,
-      username: getCol(idx.username).trim(),
-      password: getCol(idx.password),
-      note: getCol(idx.note).trim(),
-      tags: getCol(idx.tags).trim(),
-      totpSecret: getCol(idx.totpSecret).trim(),
-    };
-  });
-}
-
 function dedupeKeyFor(item) {
   const host = extractUrlMeta(item.url).host;
   const primary =
@@ -2840,6 +3967,7 @@ function toPublicAccount(account, caller = 'agent', options = {}) {
     allowedDomains: domainState.allowedDomains,
     domainRestriction: domainState.domainRestriction,
     envIds: account.envIds,
+    matchMode: account.matchMode || 'auto',
     pinned: account.pinned,
     useCount: account.useCount,
     lastUsedAt: account.lastUsedAt,
@@ -2851,7 +3979,7 @@ function toPublicAccount(account, caller = 'agent', options = {}) {
 
 const ACCOUNT_COLUMNS = `id, name, url, urls, username, password, totp_secret, extra_fields, note, tags,
   display_aliases, app_hints, manual_verification_hint,
-  selectors, allowed_hosts, env_ids, pinned, use_count, last_used_at, deleted_at,
+  selectors, allowed_hosts, env_ids, match_mode, pinned, use_count, last_used_at, deleted_at,
   created_at, updated_at`;
 
 const ACCOUNT_MIGRATIONS = [
@@ -2874,6 +4002,7 @@ const ACCOUNT_MIGRATIONS = [
      selectors TEXT NOT NULL DEFAULT '{}',
      allowed_hosts TEXT NOT NULL DEFAULT '[]',
      env_ids TEXT NOT NULL DEFAULT '[]',
+     match_mode TEXT NOT NULL DEFAULT 'auto',
      pinned INTEGER NOT NULL DEFAULT 0,
      use_count INTEGER NOT NULL DEFAULT 0,
      last_used_at TEXT NOT NULL DEFAULT '',
@@ -2892,6 +4021,7 @@ const EXTRA_SCHEMA_COLUMNS = [
   ['selectors', "TEXT NOT NULL DEFAULT '{}'"],
   ['allowed_hosts', "TEXT NOT NULL DEFAULT '[]'"],
   ['env_ids', "TEXT NOT NULL DEFAULT '[]'"],
+  ['match_mode', "TEXT NOT NULL DEFAULT 'auto'"],
   ['pinned', 'INTEGER NOT NULL DEFAULT 0'],
   ['use_count', 'INTEGER NOT NULL DEFAULT 0'],
   ['last_used_at', "TEXT NOT NULL DEFAULT ''"],
@@ -2914,6 +4044,7 @@ const WRITABLE_COLUMNS = new Set([
   'selectors',
   'allowed_hosts',
   'env_ids',
+  'match_mode',
   'pinned',
 ]);
 
@@ -2980,6 +4111,7 @@ function toAccount(row) {
     selectors: parseSelectors(row.selectors),
     allowedHosts: parseArray(row.allowed_hosts),
     envIds: parseArray(row.env_ids),
+    matchMode: MATCH_MODE_SET.has(String(row.match_mode || '')) ? String(row.match_mode) : 'auto',
     pinned: Boolean(row.pinned),
     useCount: Number(row.use_count ?? 0) || 0,
     lastUsedAt: String(row.last_used_at ?? ''),
@@ -3064,9 +4196,9 @@ async function insertAccountRow(host, account, now) {
     `INSERT INTO accounts (
        name, url, urls, username, password, totp_secret, extra_fields, note, tags,
        display_aliases, app_hints, manual_verification_hint,
-       selectors, allowed_hosts, env_ids, pinned,
+       selectors, allowed_hosts, env_ids, match_mode, pinned,
        use_count, last_used_at, deleted_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
     [
       account.name,
       account.url,
@@ -3083,6 +4215,7 @@ async function insertAccountRow(host, account, now) {
       account.selectors,
       account.allowed_hosts,
       account.env_ids,
+      account.match_mode || 'auto',
       account.pinned,
       now,
       now,
@@ -3113,7 +4246,7 @@ async function overwriteAccountRow(host, id, account, now) {
        name = ?, url = ?, urls = ?, username = ?, password = ?, totp_secret = ?, extra_fields = ?,
        note = ?, tags = ?, display_aliases = ?, app_hints = ?,
        manual_verification_hint = ?,
-       selectors = ?, allowed_hosts = ?, env_ids = ?, pinned = ?, updated_at = ?
+       selectors = ?, allowed_hosts = ?, env_ids = ?, match_mode = ?, pinned = ?, updated_at = ?
      WHERE id = ?`,
     [
       account.name,
@@ -3131,11 +4264,40 @@ async function overwriteAccountRow(host, id, account, now) {
       account.selectors,
       account.allowed_hosts,
       account.env_ids,
+      account.match_mode || 'auto',
       account.pinned,
       now,
       id,
     ],
   );
+}
+
+async function loadEquivalentDomains(host) {
+  if (!host || !host.storage || !host.storage.kv || typeof host.storage.kv.get !== 'function') {
+    return [];
+  }
+  const raw = await host.storage.kv.get(EQUIVALENT_DOMAINS_KV_KEY);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((group) => Array.isArray(group) && group.length >= 2)
+    .map((group) =>
+      group
+        .map((item) =>
+          String(item || '')
+            .trim()
+            .toLowerCase(),
+        )
+        .filter(Boolean),
+    )
+    .filter((group) => group.length >= 2);
+}
+
+async function saveEquivalentDomains(host, groups) {
+  if (!host || !host.storage || !host.storage.kv || typeof host.storage.kv.set !== 'function') {
+    throw accountError('ACCOUNT_STORAGE_UNAVAILABLE', '当前运行时不支持 plugin KV 存储');
+  }
+  await host.storage.kv.set(EQUIVALENT_DOMAINS_KV_KEY, groups);
+  return groups;
 }
 
 async function deleteAccountRow(host, id) {
@@ -3328,6 +4490,7 @@ async function matchAccounts(ctx, input) {
   }
 
   const targetMeta = extractUrlMeta(targetUrl || targetHostInput);
+  const equivalentGroups = await loadEquivalentDomains(host);
   const rawRows = await listAccountRowsByDeleted(host, includeDeleted);
   const rows = await pruneDeletedEnvIds(host, rawRows);
 
@@ -3340,6 +4503,7 @@ async function matchAccounts(ctx, input) {
       environmentId,
       query,
       caller,
+      { equivalentGroups },
     );
     if (score <= 0 && !includeUnmatched) continue;
     scored.push({
@@ -3428,10 +4592,12 @@ async function detectFields(ctx, input) {
   return frBuildDetectResponse(detected, title);
 }
 
-function frBuildFillBaseOptions(ctx, input, rawRow) {
+function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
   const caller = trustedCallerOf(ctx);
   frAssertAgentNoCrossOriginOverride(caller, input);
   const space = resolveSpaceOption(ctx, input);
+  const account = toAccount(rawRow);
+  const matchMode = account.matchMode || 'auto';
   const domainPolicy = evaluateDomainPolicy(rawRow);
   if (domainPolicy.domainRestriction === 'invalid') {
     throw accountError(
@@ -3448,14 +4614,33 @@ function frBuildFillBaseOptions(ctx, input, rawRow) {
   if (allowCrossOriginPage) opts.allowCrossOriginPage = true;
   if (allowCrossOriginFrame) opts.allowCrossOriginFrame = true;
   if (!allowCrossOriginPage && domainPolicy.domainRestriction === 'restricted') {
-    if (domainPolicy.hostAllowedDomains.length > 0) {
-      opts.allowedDomains = domainPolicy.hostAllowedDomains;
+    const allowsEquivalent = matchMode === 'auto' || matchMode === 'baseDomain';
+    const isStrictMode = matchMode === 'host' || matchMode === 'exact' || matchMode === 'startsWith';
+    const effectiveDomains = allowsEquivalent
+      ? expandEquivalentDomains(domainPolicy.hostAllowedDomains, equivalentGroups)
+      : domainPolicy.hostAllowedDomains;
+    if (effectiveDomains.length > 0) {
+      opts.allowedDomains = effectiveDomains;
+    }
+    if (isStrictMode) {
+      opts.strictOriginOnly = true;
     }
     if (domainPolicy.allowedOrigins.length > 0) {
-      opts.allowedOrigins = domainPolicy.allowedOrigins;
+      const partnerDomains = allowsEquivalent
+        ? effectiveDomains.filter((d) => !domainPolicy.hostAllowedDomains.includes(d))
+        : [];
+      const allHttps = domainPolicy.httpsEntries.length > 0 && domainPolicy.httpEntries.length === 0;
+      if (allowsEquivalent && partnerDomains.length > 0 && allHttps) {
+        opts.allowedOrigins = [
+          ...new Set([...domainPolicy.allowedOrigins, ...partnerDomains.map((d) => `https://${d}`)]),
+        ];
+        opts.blockHttpDowngrade = true;
+      } else {
+        opts.allowedOrigins = domainPolicy.allowedOrigins;
+      }
     }
   }
-  return { opts, space, domainPolicy, allowCrossOriginPage, allowCrossOriginFrame };
+  return { opts, space, domainPolicy, matchMode, allowCrossOriginPage, allowCrossOriginFrame };
 }
 
 async function frResolveFillRequestContext(ctx, input) {
@@ -3478,7 +4663,14 @@ async function frResolveFillRequestContext(ctx, input) {
 
   const row = await rowOf(host, id);
   const account = toAccount(row);
-  const { opts: fillOpts, space, domainPolicy, allowCrossOriginPage } = frBuildFillBaseOptions(ctx, input, row);
+  const equivalentGroups = await loadEquivalentDomains(host);
+  const {
+    opts: fillOpts,
+    space,
+    domainPolicy,
+    matchMode,
+    allowCrossOriginPage,
+  } = frBuildFillBaseOptions(ctx, input, row, equivalentGroups);
   const submitRequested = Boolean(input && input.submit === true);
   const isExplicitOnly = hasExplicitFields && explicitKeys.length > 0 && !autoDetectRequested;
   return {
@@ -3486,6 +4678,8 @@ async function frResolveFillRequestContext(ctx, input) {
     id,
     environmentId,
     account,
+    equivalentGroups,
+    matchMode,
     fillOpts,
     space,
     domainPolicy,
@@ -3563,7 +4757,7 @@ function frAssertOrAdoptPageKey(lockedPageKey, nextPageKey, fillOpts) {
 }
 
 async function frDetectAndLockFillTarget(fillCtx, input) {
-  const { fillOpts, domainPolicy, allowCrossOriginPage } = fillCtx;
+  const { account, fillOpts, domainPolicy, matchMode, equivalentGroups, allowCrossOriginPage } = fillCtx;
   const detected = await frRunFieldDetectionForFill(fillCtx);
   let lockedPageKey = input && isPlainObject(input.expectedKey) ? { ...input.expectedKey } : undefined;
   if (lockedPageKey) fillOpts.expectedKey = lockedPageKey;
@@ -3572,12 +4766,31 @@ async function frDetectAndLockFillTarget(fillCtx, input) {
   if (detected && isPlainObject(detected.pageKey)) {
     lockedPageKey = frAssertOrAdoptPageKey(lockedPageKey, detected.pageKey, fillOpts);
   }
+  const targetUrlForPolicy = fillOpts.expectedUrl || fillOpts.expectedOrigin || '';
   if (
     !allowCrossOriginPage &&
     fillOpts.expectedOrigin &&
-    isHttpDowngradeForPolicy(fillOpts.expectedOrigin, domainPolicy)
+    isHttpDowngradeForPolicy(fillOpts.expectedOrigin, domainPolicy, equivalentGroups)
   ) {
     fillOpts.blockHttpDowngrade = true;
+  }
+  if (
+    !allowCrossOriginPage &&
+    domainPolicy.domainRestriction === 'restricted' &&
+    (matchMode === 'host' || matchMode === 'exact' || matchMode === 'startsWith')
+  ) {
+    if (!targetUrlForPolicy) {
+      throw accountError(
+        'PATH_DENIED',
+        `ACCOUNT_DOMAIN_MISMATCH: 无法获取当前页面 URL，已阻断严格 matchMode=${matchMode} 账号填充（fail-closed）`,
+      );
+    }
+    if (!doesUrlSatisfyMatchMode(account, targetUrlForPolicy, matchMode, equivalentGroups)) {
+      throw accountError(
+        'PATH_DENIED',
+        `ACCOUNT_DOMAIN_MISMATCH: 当前页面来源或路径不满足账号 matchMode=${matchMode} 严格匹配约束（${fillOpts.expectedOrigin || targetUrlForPolicy}）`,
+      );
+    }
   }
   const detectedFields = detected && isPlainObject(detected.fields) ? detected.fields : {};
   const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
@@ -3885,9 +5098,13 @@ async function autoFill(ctx, input) {
 
   if (!targetId) {
     const matchRes = await matchAccounts(ctx, { environmentId, space, limit: 20 });
-    // 安全铁律：unrestricted 账号与 HTTPS→HTTP 降级账号绝不得在未指定 id 的 autoFill 中被自动选中
+    // 安全铁律：unrestricted 账号、matchMode=never 与 HTTPS→HTTP 降级账号绝不得在未指定 id 的 autoFill 中被自动选中
     const eligible = matchRes.matches.filter(
-      (m) => m.account.domainRestriction === 'restricted' && !m.protocolDowngrade,
+      (m) =>
+        m.score > 0 &&
+        m.account.domainRestriction === 'restricted' &&
+        !m.protocolDowngrade &&
+        m.account.matchMode !== 'never',
     );
     if (!eligible.length) {
       const hasDowngrade = matchRes.matches.some((m) => m.protocolDowngrade);
@@ -3936,6 +5153,432 @@ async function autoFill(ctx, input) {
   };
 }
 
+function alClampInt(value, fallback, min, max) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function alFingerprintOf(detected) {
+  const step = (detected && detected.step) || 'none';
+  const origin = canonicalOriginOf((detected && detected.url) || '');
+  const docVer =
+    detected && detected.pageKey && detected.pageKey.documentVersion !== undefined
+      ? String(detected.pageKey.documentVersion)
+      : '';
+  return `${step}|${origin}|${docVer}`;
+}
+
+function alSleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function alPollDetect(ctx, environmentId, space, waitMs, pollIntervalMs, isReady) {
+  const deadline = Date.now() + waitMs;
+  let latest = await detectFields(ctx, { environmentId, space });
+  while (!isReady(latest) && Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await alSleep(Math.min(pollIntervalMs, remaining));
+    latest = await detectFields(ctx, { environmentId, space });
+  }
+  return latest;
+}
+
+function alIsUrlAllowedForAccount(account, policy, rawUrl, equivalentGroups) {
+  if (!rawUrl) return true;
+  if (policy.domainRestriction !== 'restricted') return true;
+  const effectiveMode = account.matchMode || 'auto';
+  if (isHttpDowngradeForPolicy(rawUrl, policy, equivalentGroups)) return false;
+  if (effectiveMode === 'never') {
+    if (policy.allowedOrigins.length > 0) {
+      const targetOrigin = canonicalOriginOf(rawUrl);
+      return Boolean(targetOrigin && policy.allowedOrigins.includes(targetOrigin));
+    }
+    if (policy.hostAllowedDomains.length > 0) {
+      return doesUrlSatisfyMatchMode(account, rawUrl, 'host', equivalentGroups);
+    }
+    return true;
+  }
+  return doesUrlSatisfyMatchMode(account, rawUrl, effectiveMode, equivalentGroups);
+}
+
+async function alSelectTargetAccount(ctx, input, environmentId, space) {
+  const host = ctx.host;
+  if (input && input.id !== undefined) {
+    const targetId = idOf(input);
+    const row = await rowOf(host, targetId);
+    return { targetId, account: toAccount(row), policy: evaluateDomainPolicy(row) };
+  }
+
+  const matchRes = await matchAccounts(ctx, { environmentId, space, limit: 20 });
+  const eligible = matchRes.matches.filter(
+    (m) =>
+      m.score > 0 &&
+      m.account.domainRestriction === 'restricted' &&
+      !m.protocolDowngrade &&
+      m.account.matchMode !== 'never',
+  );
+  if (!eligible.length) {
+    const hasDowngrade = matchRes.matches.some((m) => m.protocolDowngrade);
+    throw accountError(
+      'ACCOUNT_NO_MATCH',
+      hasDowngrade
+        ? `当前 HTTP 明文页面（${matchRes.host || matchRes.url || environmentId}）存在仅绑定 HTTPS 的账号，已阻断降级自动登录`
+        : `当前页面（${matchRes.host || matchRes.url || environmentId}）没有匹配的受限账号`,
+    );
+  }
+  const top = eligible[0];
+  const pickBest = Boolean(input && input.pickBest === true);
+  if (!pickBest && eligible.length > 1) {
+    const competing = eligible.filter((m) => m.score >= Math.max(60, top.score - 30));
+    if (competing.length > 1) {
+      const desc = competing
+        .slice(0, 5)
+        .map((m) => `id=${m.account.id}(${m.account.name}, ${m.account.usernameHint || '-'})`)
+        .join(', ');
+      throw accountError('ACCOUNT_AMBIGUOUS', `当前页面匹配到多个候选账号，请指定 id 或传 pickBest=true：${desc}`, {
+        candidates: competing.map((m) => ({
+          id: m.account.id,
+          name: m.account.name,
+          usernameHint: m.account.usernameHint,
+          score: m.score,
+        })),
+      });
+    }
+  }
+  const row = await rowOf(host, top.account.id);
+  return { targetId: top.account.id, account: toAccount(row), policy: evaluateDomainPolicy(row) };
+}
+
+function alCheckPreStepStop({
+  detected,
+  stepIndex,
+  account,
+  policy,
+  equivalentGroups,
+  targetId,
+  stepsExecuted,
+  history,
+}) {
+  if (stepIndex >= 2 && detected.url && !alIsUrlAllowedForAccount(account, policy, detected.url, equivalentGroups)) {
+    return {
+      ok: true,
+      completed: false,
+      pausedReason: 'cross-origin-redirect',
+      currentOrigin: canonicalOriginOf(detected.url) || detected.url,
+      id: targetId,
+      stepsExecuted,
+      history,
+    };
+  }
+  if (detected.formKind === 'signup' || detected.formKind === 'change-password') {
+    throw accountError(
+      'ACCOUNT_FORM_NOT_LOGIN',
+      `当前页面为「${detected.formKind === 'signup' ? '注册' : '修改密码'}」表单，已阻断自动登录`,
+    );
+  }
+  if (detected.hasCaptcha === true) {
+    return {
+      ok: true,
+      completed: false,
+      pausedReason: 'captcha',
+      hasCaptcha: true,
+      ...(detected.captchaKind ? { captchaKind: detected.captchaKind } : {}),
+      id: targetId,
+      stepsExecuted,
+      history,
+    };
+  }
+  if (detected.step === 'totp-only' && !account.totpSecret) {
+    return {
+      ok: true,
+      completed: false,
+      pausedReason: account.manualVerificationHint ? 'manual-verification' : 'totp-missing',
+      ...(account.manualVerificationHint ? { manualVerificationHint: account.manualVerificationHint } : {}),
+      id: targetId,
+      stepsExecuted,
+      history,
+    };
+  }
+  return null;
+}
+
+function alHasTransitioned(prevDetected, nextDetected) {
+  if (!nextDetected) return false;
+  if (nextDetected.hasCaptcha === true) return true;
+  if (nextDetected.step !== prevDetected.step) return true;
+  const prevOrigin = canonicalOriginOf(prevDetected.url || '');
+  const nextOrigin = canonicalOriginOf(nextDetected.url || '');
+  if (prevOrigin && nextOrigin && prevOrigin !== nextOrigin) return true;
+  if (prevDetected.url && nextDetected.url && prevDetected.url !== nextDetected.url) return true;
+  const prevDocVer = prevDetected.pageKey && prevDetected.pageKey.documentVersion;
+  const nextDocVer = nextDetected.pageKey && nextDetected.pageKey.documentVersion;
+  if (prevDocVer !== undefined && nextDocVer !== undefined && prevDocVer !== nextDocVer) return true;
+  return false;
+}
+
+function alMakeHistoryEntry(stepIndex, detected, fillResult) {
+  return {
+    stepIndex,
+    step: detected.step,
+    origin: canonicalOriginOf(detected.url || ''),
+    ...(detected.pageKey && detected.pageKey.documentVersion !== undefined
+      ? { documentVersion: detected.pageKey.documentVersion }
+      : {}),
+    filled: Array.isArray(fillResult.filled) ? fillResult.filled : [],
+    submitted: Boolean(fillResult.submitted),
+  };
+}
+
+function alCaptchaPauseResult(source, targetId, stepsExecuted, history) {
+  return {
+    ok: true,
+    completed: false,
+    pausedReason: 'captcha',
+    hasCaptcha: true,
+    ...(source.captchaKind ? { captchaKind: source.captchaKind } : {}),
+    id: targetId,
+    stepsExecuted,
+    history,
+  };
+}
+
+function alCheckPostFillResult(fillResult, targetId, stepsExecuted, history) {
+  if (fillResult.hasCaptcha === true) {
+    return alCaptchaPauseResult(fillResult, targetId, stepsExecuted, history);
+  }
+  if (!fillResult.submitted) {
+    return {
+      ok: true,
+      completed: false,
+      pausedReason: 'no-submit-button',
+      id: targetId,
+      stepsExecuted,
+      history,
+    };
+  }
+  return null;
+}
+
+function alCheckPostTransition({
+  detected,
+  nextDetected,
+  account,
+  policy,
+  equivalentGroups,
+  passwordSubmitted,
+  targetId,
+  stepsExecuted,
+  history,
+}) {
+  if (!alHasTransitioned(detected, nextDetected)) {
+    return { ok: true, completed: false, pausedReason: 'no-transition', id: targetId, stepsExecuted, history };
+  }
+  if (nextDetected.hasCaptcha === true) {
+    return alCaptchaPauseResult(nextDetected, targetId, stepsExecuted, history);
+  }
+  if (nextDetected.url && !alIsUrlAllowedForAccount(account, policy, nextDetected.url, equivalentGroups)) {
+    return {
+      ok: true,
+      completed: false,
+      pausedReason: 'cross-origin-redirect',
+      currentOrigin: canonicalOriginOf(nextDetected.url) || nextDetected.url,
+      id: targetId,
+      stepsExecuted,
+      history,
+    };
+  }
+  if (passwordSubmitted && (nextDetected.step === 'password-only' || nextDetected.step === 'single')) {
+    return { ok: true, completed: false, pausedReason: 'password-rejected', id: targetId, stepsExecuted, history };
+  }
+  if (nextDetected.step === 'none') {
+    return {
+      ok: true,
+      completed: true,
+      pausedReason: null,
+      id: targetId,
+      stepsExecuted,
+      history,
+      ...(nextDetected.url ? { finalUrl: nextDetected.url } : {}),
+    };
+  }
+  return null;
+}
+
+function alCheckDuplicateSubmission({
+  detected,
+  passwordSubmitted,
+  usernameOnlySubmittedOrigins,
+  lastSubmittedFingerprint,
+  targetId,
+  stepsExecuted,
+  history,
+}) {
+  if (passwordSubmitted && (detected.step === 'password-only' || detected.step === 'single')) {
+    return {
+      stop: { ok: true, completed: false, pausedReason: 'password-rejected', id: targetId, stepsExecuted, history },
+    };
+  }
+  const stepOrigin = canonicalOriginOf(detected.url || '');
+  if (detected.step === 'username-only' && stepOrigin && usernameOnlySubmittedOrigins.has(stepOrigin)) {
+    return {
+      stop: { ok: true, completed: false, pausedReason: 'no-transition', id: targetId, stepsExecuted, history },
+    };
+  }
+  const fingerprint = alFingerprintOf(detected);
+  if (lastSubmittedFingerprint && fingerprint === lastSubmittedFingerprint) {
+    return {
+      stop: { ok: true, completed: false, pausedReason: 'no-transition', id: targetId, stepsExecuted, history },
+    };
+  }
+  return { stop: null, stepOrigin, fingerprint };
+}
+
+function alWaitAndPollNextStep(ctx, { environmentId, space, waitMs, pollIntervalMs, detected }) {
+  return alPollDetect(ctx, environmentId, space, waitMs, pollIntervalMs, (d) => alHasTransitioned(detected, d)).then(
+    async (nextDetected) => {
+      // SPA 懒渲染防误判：若提交后刚切换 URL 但新表单尚未挂载（step === 'none'），短等确认是否出现下一步或验证码
+      if (
+        nextDetected &&
+        nextDetected.step === 'none' &&
+        !nextDetected.hasCaptcha &&
+        alHasTransitioned(detected, nextDetected)
+      ) {
+        const settleWaitMs = Math.min(waitMs, Math.max(pollIntervalMs, 400));
+        return alPollDetect(ctx, environmentId, space, settleWaitMs, pollIntervalMs, (d) =>
+          Boolean(d && (d.step !== 'none' || d.hasCaptcha === true)),
+        );
+      }
+      return nextDetected;
+    },
+  );
+}
+
+async function autoLogin(ctx, input) {
+  frAssertAgentNoCrossOriginOverride(trustedCallerOf(ctx), input);
+  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
+  if (!environmentId) {
+    throw accountError('ACCOUNT_NO_ENVIRONMENT', 'autoLogin 需要 environmentId');
+  }
+  const space = resolveSpaceOption(ctx, input);
+  const maxSteps = alClampInt(input && input.maxSteps, 3, 1, 5);
+  const waitMs = alClampInt(input && input.waitMs, 4000, 500, 15000);
+  const pollIntervalMs = alClampInt(input && input.pollIntervalMs, 250, 50, 1000);
+
+  const { targetId, account, policy } = await alSelectTargetAccount(ctx, input, environmentId, space);
+  if (policy.domainRestriction === 'invalid') {
+    throw accountError('ACCOUNT_INVALID_DOMAIN', '该账号域名配置无效，已阻断自动登录');
+  }
+  const equivalentGroups = await loadEquivalentDomains(ctx.host);
+
+  const history = [];
+  let stepsExecuted = 0;
+  let lastSubmittedFingerprint = '';
+  let passwordSubmitted = false;
+  const usernameOnlySubmittedOrigins = new Set();
+  let cachedDetected = null;
+
+  for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex += 1) {
+    const detected =
+      cachedDetected ||
+      (await alPollDetect(ctx, environmentId, space, waitMs, pollIntervalMs, (d) =>
+        Boolean(d && (d.step !== 'none' || d.hasCaptcha === true)),
+      ));
+    cachedDetected = null;
+
+    const preStop = alCheckPreStepStop({
+      detected,
+      stepIndex,
+      account,
+      policy,
+      equivalentGroups,
+      targetId,
+      stepsExecuted,
+      history,
+    });
+    if (preStop) return preStop;
+
+    if (!detected || detected.step === 'none') {
+      return {
+        ok: true,
+        completed: stepIndex > 1,
+        pausedReason: stepIndex > 1 ? null : 'no-fields',
+        id: targetId,
+        stepsExecuted,
+        history,
+        ...(detected && detected.url ? { finalUrl: detected.url } : {}),
+      };
+    }
+
+    const dupCheck = alCheckDuplicateSubmission({
+      detected,
+      passwordSubmitted,
+      usernameOnlySubmittedOrigins,
+      lastSubmittedFingerprint,
+      targetId,
+      stepsExecuted,
+      history,
+    });
+    if (dupCheck.stop) return dupCheck.stop;
+    const { stepOrigin, fingerprint } = dupCheck;
+
+    // 每步独立调用 fill：每次生成新 unrestrictedBatchId 并绑定当步 pageKey（含最新 documentVersion），严守 OD-2
+    const fillResult = await fill(ctx, {
+      id: targetId,
+      environmentId,
+      ...(space ? { space } : {}),
+      ...(detected.pageKey ? { expectedKey: detected.pageKey } : {}),
+      submit: true,
+      autoDetect: true,
+      ...(input && input.waitFreshTotp !== undefined ? { waitFreshTotp: Boolean(input.waitFreshTotp) } : {}),
+    });
+
+    const filledList = Array.isArray(fillResult.filled) ? fillResult.filled : [];
+    if (filledList.includes('password') && fillResult.submitted) {
+      passwordSubmitted = true;
+    }
+    if (detected.step === 'username-only' && fillResult.submitted && stepOrigin) {
+      usernameOnlySubmittedOrigins.add(stepOrigin);
+    }
+
+    stepsExecuted += 1;
+    history.push(alMakeHistoryEntry(stepIndex, detected, fillResult));
+    lastSubmittedFingerprint = fingerprint;
+
+    const postFillStop = alCheckPostFillResult(fillResult, targetId, stepsExecuted, history);
+    if (postFillStop) return postFillStop;
+
+    const nextDetected = await alWaitAndPollNextStep(ctx, {
+      environmentId,
+      space,
+      waitMs,
+      pollIntervalMs,
+      detected,
+    });
+
+    const postTransitionStop = alCheckPostTransition({
+      detected,
+      nextDetected,
+      account,
+      policy,
+      equivalentGroups,
+      passwordSubmitted,
+      targetId,
+      stepsExecuted,
+      history,
+    });
+    if (postTransitionStop) return postTransitionStop;
+
+    cachedDetected = nextDetected;
+  }
+
+  return { ok: true, completed: false, pausedReason: 'max-steps', id: targetId, stepsExecuted, history };
+}
+
 async function safeEmitEvent(host, type, message) {
   if (!host || !host.events || typeof host.events.emit !== 'function') return;
   try {
@@ -3974,6 +5617,7 @@ function buildValidatedRecord(input) {
     selectors: normalizeSelectorsInput(input && input.selectors) || '{}',
     allowed_hosts: validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host') || '[]',
     env_ids: stringArray(input, 'envIds', 50, 128) || '[]',
+    match_mode: validateMatchMode(input && input.matchMode, 'auto'),
     pinned: input && input.pinned === true ? 1 : 0,
   };
 }
@@ -4010,14 +5654,50 @@ async function create(ctx, input) {
   };
 }
 
+const STRICT_MATCH_MODES = new Set(['never', 'exact', 'startsWith', 'host']);
+const RELAXED_MATCH_MODES = new Set(['baseDomain', 'auto']);
+const MAX_IMPORT_ITEMS = 5000;
+
+function assertAgentMatchModeAllowed(caller, beforeRestriction, prevMatchMode, nextMatchMode) {
+  if (
+    caller !== 'ui' &&
+    nextMatchMode !== undefined &&
+    beforeRestriction === 'restricted' &&
+    STRICT_MATCH_MODES.has(prevMatchMode) &&
+    RELAXED_MATCH_MODES.has(nextMatchMode)
+  ) {
+    throw accountError('ACCOUNT_UI_ONLY', 'Agent 通道禁止放宽账号域名匹配策略');
+  }
+}
+
+function buildUpdatedDomainAudit({ id, caller, beforeDomainState, nextDomainState, beforeMatchMode, nextMatchMode }) {
+  return {
+    id,
+    caller,
+    beforeRestriction: beforeDomainState.domainRestriction,
+    afterRestriction: nextDomainState.domainRestriction,
+    beforeAllowedDomains: beforeDomainState.allowedDomains,
+    afterAllowedDomains: nextDomainState.allowedDomains,
+    beforeMatchMode,
+    afterMatchMode: nextMatchMode !== undefined ? nextMatchMode : beforeMatchMode,
+  };
+}
+
 async function update(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
   const id = idOf(input);
   const existingRow = await rowOf(host, id);
   const beforeDomainState = evaluateDomainRestriction(existingRow);
+  const beforeMatchMode = String(existingRow.match_mode || 'auto');
+  const validatedMatchMode = input && input.matchMode !== undefined ? validateMatchMode(input.matchMode) : undefined;
+  assertAgentMatchModeAllowed(caller, beforeDomainState.domainRestriction, beforeMatchMode, validatedMatchMode);
   const domainFieldTouched = Boolean(
-    input && (input.url !== undefined || input.urls !== undefined || input.allowedHosts !== undefined),
+    input &&
+    (input.url !== undefined ||
+      input.urls !== undefined ||
+      input.allowedHosts !== undefined ||
+      input.matchMode !== undefined),
   );
   const columnValues = {};
   let validatedUrl;
@@ -4059,6 +5739,7 @@ async function update(ctx, input) {
     selectors: ['selectors', normalizeSelectorsInput(input && input.selectors)],
     allowedHosts: ['allowed_hosts', validatedAllowedHosts],
     envIds: ['env_ids', stringArray(input, 'envIds', 50, 128)],
+    matchMode: ['match_mode', validatedMatchMode],
     pinned: ['pinned', input && input.pinned === undefined ? undefined : input.pinned === true ? 1 : 0],
   };
   for (const [key, [column, value]] of Object.entries(columnFor)) {
@@ -4076,14 +5757,14 @@ async function update(ctx, input) {
     };
     nextDomainState = evaluateDomainRestriction(nextRow);
     if (caller !== 'ui') {
-      const auditSummary = {
+      const auditSummary = buildUpdatedDomainAudit({
         id,
         caller,
-        beforeRestriction: beforeDomainState.domainRestriction,
-        afterRestriction: nextDomainState.domainRestriction,
-        beforeAllowedDomains: beforeDomainState.allowedDomains,
-        afterAllowedDomains: nextDomainState.allowedDomains,
-      };
+        beforeDomainState,
+        nextDomainState,
+        beforeMatchMode,
+        nextMatchMode: validatedMatchMode,
+      });
       await safeEmitEvent(host, 'account.domainUpdated', JSON.stringify(auditSummary));
       await safeLogInfo(host, `[account.domainUpdated] ${JSON.stringify(auditSummary)}`);
     }
@@ -4240,11 +5921,48 @@ async function totpCode(ctx, input) {
   return { id, ...computed };
 }
 
+async function getMatchSettings(ctx) {
+  const equivalentDomains = await loadEquivalentDomains(ctx.host);
+  return {
+    matchModes: [...MATCH_MODES],
+    equivalentDomains,
+  };
+}
+
+async function setEquivalentDomains(ctx, input) {
+  const host = ctx.host;
+  const caller = trustedCallerOf(ctx);
+  if (caller !== 'ui') {
+    await safeEmitEvent(host, 'account.equivalentDomainsDenied', JSON.stringify({ caller }));
+    await safeLogInfo(host, `[account.equivalentDomainsDenied] caller=${caller}`);
+    throw accountError('ACCOUNT_UI_ONLY', '等价域名组仅允许在插件界面由人工配置，禁止 Agent 通道修改');
+  }
+  if (!input || !Object.prototype.hasOwnProperty.call(input, 'groups')) {
+    throw accountError('ACCOUNT_INVALID_DOMAIN', 'setEquivalentDomains 需要 groups 二维数组');
+  }
+  const beforeGroups = await loadEquivalentDomains(host);
+  const normalized = normalizeEquivalentDomainsInput(input.groups);
+  await saveEquivalentDomains(host, normalized);
+  const auditSummary = {
+    caller,
+    beforeCount: beforeGroups.length,
+    afterCount: normalized.length,
+    groups: normalized,
+  };
+  await safeEmitEvent(host, 'account.equivalentDomainsUpdated', JSON.stringify(auditSummary));
+  await safeLogInfo(host, `[account.equivalentDomainsUpdated] ${JSON.stringify(auditSummary)}`);
+  await safePublishChanged(host, { action: 'equivalentDomains' });
+  return {
+    equivalentDomains: normalized,
+    matchModes: [...MATCH_MODES],
+  };
+}
+
 async function importAccounts(ctx, input) {
   const host = ctx.host;
   const format = String((input && input.format) || 'auto');
   const strategy = String((input && input.strategy) || 'skip');
-  if (!['auto', 'json', 'csv', 'chrome-csv'].includes(format)) {
+  if (!IMPORT_FORMATS.includes(format)) {
     throw accountError('ACCOUNT_FIELD_INVALID', `不支持的导入格式: ${format}`);
   }
   if (!['skip', 'overwrite', 'duplicate'].includes(strategy)) {
@@ -4261,6 +5979,12 @@ async function importAccounts(ctx, input) {
     if (err && err.code) throw err;
     throw accountError('ACCOUNT_IMPORT_INVALID', `解析导入内容失败: ${err && err.message ? err.message : String(err)}`);
   }
+  if (items.length > MAX_IMPORT_ITEMS) {
+    throw accountError(
+      'ACCOUNT_IMPORT_TOO_LARGE',
+      `单次导入最多支持 ${MAX_IMPORT_ITEMS} 条账号（当前 ${items.length} 条）`,
+    );
+  }
 
   const existingRows = await listAccountRowsByDeleted(host, false, 'id');
   const existingMap = new Map();
@@ -4273,6 +5997,7 @@ async function importAccounts(ctx, input) {
   let skipped = 0;
   let failed = 0;
   const errors = [];
+  const warnings = [];
 
   await withImportTransaction(host, async ({ withSavepoint }) => {
     for (let i = 0; i < items.length; i += 1) {
@@ -4281,6 +6006,9 @@ async function importAccounts(ctx, input) {
         failed += 1;
         errors.push({ index: i, message: '记录不是对象' });
         continue;
+      }
+      if (typeof rawItem._importWarning === 'string' && rawItem._importWarning) {
+        warnings.push({ index: i, message: rawItem._importWarning });
       }
       const fallbackName = extractUrlMeta(rawItem.url).host;
       const item = {
@@ -4337,7 +6065,7 @@ async function importAccounts(ctx, input) {
   if (imported > 0 || updated > 0) {
     await safePublishChanged(host, { action: 'import', imported, updated });
   }
-  return { imported, updated, skipped, failed, errors };
+  return { imported, updated, skipped, failed, errors, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
 function normalizeInput(rawInput) {
@@ -4370,6 +6098,9 @@ const ACCOUNT_OPERATIONS = {
   detectFields: { fn: (input, ctx) => detectFields(ctx, input), cli: true, rpc: true },
   fill: { fn: (input, ctx) => fill(ctx, input), cli: true, rpc: true },
   autoFill: { fn: (input, ctx) => autoFill(ctx, input), cli: true, rpc: true },
+  autoLogin: { fn: (input, ctx) => autoLogin(ctx, input), cli: true, rpc: true },
+  getMatchSettings: { fn: (_input, ctx) => getMatchSettings(ctx), cli: true, rpc: true },
+  setEquivalentDomains: { fn: (input, ctx) => setEquivalentDomains(ctx, input), cli: true, rpc: true },
   togglePin: { fn: (input, ctx) => togglePin(ctx, input), cli: true, rpc: true },
   saveSelectors: { fn: (input, ctx) => saveSelectors(ctx, input), cli: true, rpc: true },
   generatePassword: { fn: (input) => generatePassword(input), cli: true, rpc: true },

@@ -2,6 +2,8 @@
  * 随页代理与实时抓包重放检查器面板（inspectorTab）。
  * 自适应 Wave 2A 底部宽屏检查器（双栏布局）与右侧窄抽屉（单栏堆叠）。
  */
+import { createIntentForms } from './intent-forms.js';
+
 export function createInspectorViews(ctx) {
   const {
     h,
@@ -48,9 +50,9 @@ export function createInspectorViews(ctx) {
     RuleMatchResultView,
     ReplayDiffView,
     QuickMockForm,
-    QuickFaultForm,
   } = ctx;
   const { useEffect, useRef, useState } = React;
+  const { MultiEnvBadge, EnsureBoundButton, PatchTrafficForm, ChaosFaultForm } = createIntentForms(ctx);
 
   const WIDE_BREAKPOINT_PX = 680;
 
@@ -104,6 +106,9 @@ export function createInspectorViews(ctx) {
           { variant: bound.alive ? 'success' : 'outline', className: 'shrink-0' },
           bound.alive ? '运行中' : '已停止',
         ),
+        Array.isArray(bound.environments) && bound.environments.length >= 2
+          ? h(MultiEnvBadge, { instance: bound })
+          : null,
         h(
           Button,
           {
@@ -702,12 +707,14 @@ export function createInspectorViews(ctx) {
           h(
             'div',
             { className: 'flex flex-wrap items-center gap-1.5' },
+            h(EnsureBoundButton, { environmentId, busy, run, compact: true, onBound: reload }),
             h(NewInstanceFormButton, {
               environments,
               busy,
               run,
               defaultBindEnvId: environmentId,
               compact: true,
+              variant: 'outline',
               triggerLabel: '新建并绑定',
             }),
             h(Button, { size: 'xs', variant: 'outline', onClick: () => openPluginPage?.('proxy') }, '打开代理工作台'),
@@ -791,7 +798,8 @@ export function createInspectorViews(ctx) {
                   TabsList,
                   { className: 'w-full' },
                   h(TabsTrigger, { value: 'mock', className: 'text-xs' }, '快速 Mock'),
-                  h(TabsTrigger, { value: 'fault', className: 'text-xs' }, '故障注入'),
+                  h(TabsTrigger, { value: 'fault', className: 'text-xs' }, '弱网 / 故障'),
+                  h(TabsTrigger, { value: 'patch', className: 'text-xs' }, '局部 Patch'),
                 ),
                 h(
                   TabsContent,
@@ -801,7 +809,12 @@ export function createInspectorViews(ctx) {
                 h(
                   TabsContent,
                   { value: 'fault', className: 'pt-2' },
-                  h(QuickFaultForm, { storage: bound.storage, defaultUrl: url, compact: true, onDone: reload }),
+                  h(ChaosFaultForm, { storage: bound.storage, defaultUrl: url, compact: true, onDone: reload }),
+                ),
+                h(
+                  TabsContent,
+                  { value: 'patch', className: 'pt-2' },
+                  h(PatchTrafficForm, { storage: bound.storage, defaultUrl: url, compact: true, onDone: reload }),
                 ),
               ),
             ),
@@ -867,13 +880,14 @@ export function createInspectorViews(ctx) {
       open: confirmClearIntents,
       onOpenChange: setConfirmClearIntents,
       title: '清空临时调试规则？',
-      description: '将停用并清空 warren-mock / warren-fault / warren-local 受控规则组（保留已有 Mock Value）。',
+      description:
+        '将停用并清空 warren-mock / warren-fault / warren-local / warren-patch 受控规则组及其临时 warren-mock-* / warren-patch-* Values（不触碰自定义 Values）。',
       confirmLabel: '确认清空',
       busy,
       onConfirm: async () => {
         if (!bound?.storage) return;
         await run(
-          () => rpc.call('clearIntents', { storage: bound.storage, removeValues: false }),
+          () => rpc.call('clearIntents', { storage: bound.storage, removeValues: true }),
           '清空临时调试规则失败',
           '已清空临时调试规则',
         );

@@ -2,8 +2,11 @@
  * 账号编辑器扩展字段（extraFields）子区（含读取失败重试与重命名安全守卫）。
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
+import { createAccountMatchControls } from './account-match-controls.js';
+
 export function createExtraFieldsSection(ctx) {
   const { h, Badge, Button, Icon, IconButton, Input, cn, domainRestrictionMeta } = ctx;
+  const { MatchModeField } = createAccountMatchControls(ctx);
 
   function renderEditorDomainBadge(editing) {
     if (!editing) return null;
@@ -115,5 +118,5 @@ export function createExtraFieldsSection(ctx) {
     );
   }
 
-  return { ExtraFieldsSection, renderEditorDomainBadge };
+  return { ExtraFieldsSection, MatchModeField, renderEditorDomainBadge };
 }

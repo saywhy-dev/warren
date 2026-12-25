@@ -1,6 +1,8 @@
 /**
  * 地址栏代理运行微标（statusBadge）与快捷控制浮窗（popover）。
  */
+import { createIntentForms } from './intent-forms.js';
+
 export function createPopoverViews(ctx) {
   const {
     h,
@@ -34,9 +36,9 @@ export function createPopoverViews(ctx) {
     ConfirmDialog,
     NewInstanceDialog,
     QuickMockForm,
-    QuickFaultForm,
   } = ctx;
   const { useEffect, useState } = React;
+  const { MultiEnvBadge, EnsureBoundButton, PatchTrafficForm, ChaosFaultForm } = createIntentForms(ctx);
 
   function resolveBoundInstance(instances, environments, environmentId) {
     if (!environmentId) return null;
@@ -242,14 +244,27 @@ export function createPopoverViews(ctx) {
                     h(StatusDot, { tone: 'idle' }),
                     h('span', null, '当前环境未绑定代理实例'),
                   ),
-                  h(NewInstanceDialog, {
-                    environments,
-                    busy,
-                    run,
-                    defaultBindEnvId: environmentId,
-                    compact: true,
-                    triggerLabel: '新建并绑定',
-                  }),
+                  h(
+                    'div',
+                    { className: 'flex items-center gap-1' },
+                    h(EnsureBoundButton, {
+                      environmentId,
+                      busy,
+                      run,
+                      compact: true,
+                      triggerLabel: '一键绑定',
+                      onBound: reload,
+                    }),
+                    h(NewInstanceDialog, {
+                      environments,
+                      busy,
+                      run,
+                      defaultBindEnvId: environmentId,
+                      compact: true,
+                      variant: 'outline',
+                      triggerLabel: '新建',
+                    }),
+                  ),
                 ),
                 h(
                   'p',
@@ -299,6 +314,9 @@ export function createPopoverViews(ctx) {
                   h(StatusDot, { tone: bound.alive ? 'success' : 'warning' }),
                   h('span', { className: 'truncate font-medium text-foreground' }, bound.storage),
                   h('span', { className: 'font-mono text-muted-foreground' }, `:${bound.port}`),
+                  Array.isArray(bound.environments) && bound.environments.length >= 2
+                    ? h(MultiEnvBadge, { instance: bound })
+                    : null,
                   bound.version ? h(Badge, { variant: 'outline', className: 'ml-auto' }, `v${bound.version}`) : null,
                   !bound.version
                     ? h(Badge, { variant: 'outline', className: 'ml-auto' }, bound.alive ? '运行中' : '已停止')
@@ -465,7 +483,8 @@ export function createPopoverViews(ctx) {
                               TabsList,
                               { className: 'w-full' },
                               h(TabsTrigger, { value: 'mock', className: 'text-xs' }, '快速 Mock'),
-                              h(TabsTrigger, { value: 'fault', className: 'text-xs' }, '延迟 / 限速'),
+                              h(TabsTrigger, { value: 'fault', className: 'text-xs' }, '弱网 / 故障'),
+                              h(TabsTrigger, { value: 'patch', className: 'text-xs' }, 'Patch'),
                             ),
                             h(
                               TabsContent,
@@ -480,7 +499,17 @@ export function createPopoverViews(ctx) {
                             h(
                               TabsContent,
                               { value: 'fault', className: 'pt-2' },
-                              h(QuickFaultForm, {
+                              h(ChaosFaultForm, {
+                                storage: bound.storage,
+                                defaultUrl: url,
+                                compact: true,
+                                onDone: reload,
+                              }),
+                            ),
+                            h(
+                              TabsContent,
+                              { value: 'patch', className: 'pt-2' },
+                              h(PatchTrafficForm, {
                                 storage: bound.storage,
                                 defaultUrl: url,
                                 compact: true,
@@ -647,13 +676,14 @@ export function createPopoverViews(ctx) {
         open: confirmClearIntents,
         onOpenChange: setConfirmClearIntents,
         title: '清空所有临时调试规则？',
-        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控规则组（保留已有 Mock Value）。',
+        description:
+          '将停用并清空 warren-mock / warren-fault / warren-local / warren-patch 受控规则组及其临时 warren-mock-* / warren-patch-* Values（不触碰自定义 Values）。',
         confirmLabel: '确认清空',
         busy,
         onConfirm: async () => {
           if (!bound?.storage) return;
           await run(
-            () => rpc.call('clearIntents', { storage: bound.storage, removeValues: false }),
+            () => rpc.call('clearIntents', { storage: bound.storage, removeValues: true }),
             '清空临时调试规则失败',
             '已清空所有临时调试规则',
           );

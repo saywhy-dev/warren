@@ -4,6 +4,7 @@
  */
 import { cleanupIsolatedAgentHomes } from './agent-api.mjs';
 import { SCENARIOS } from './presets.mjs';
+import { ensureBound } from './lib/ensure-bound.mjs';
 import {
   bindEnvironment,
   forkInstance,
@@ -16,6 +17,7 @@ import {
   unbindEnvironment,
 } from './lib/instances.mjs';
 import { cleanupLanGuardFiles, readStartingRecord, rememberWhistleRoot } from './lib/lan-guard.mjs';
+import { patchTraffic, toSnippet } from './lib/patch-snippet.mjs';
 import { redactAgentResult, redactFrameItem, redactStringSecrets } from './lib/redact.mjs';
 import { ruleCompose } from './lib/rule-compose.mjs';
 import {
@@ -113,6 +115,7 @@ const COMMANDS = {
   },
   bind: (host, input, ctx) =>
     bindEnvironment(host, { ...input, environmentId: input?.environmentId ?? ctx.environmentId }),
+  ensureBound: (host, input, ctx) => ensureBound(host, input, ctx),
   unbind: (host, input, ctx) => unbindEnvironment(host, { environmentId: ctx.environmentId, ...input }),
   open: (host, input, ctx) => openBound(host, input?.environmentId ?? ctx.environmentId),
   rules: async (host, input, ctx) => {
@@ -139,7 +142,7 @@ const COMMANDS = {
     const res = await previewPreset(host, input);
     return ctx?.caller === 'ui' ? res : redactAgentResult(res);
   },
-  presetApply: (host, input) => applyPreset(host, input),
+  presetApply: (host, input, ctx) => applyPreset(host, input, ctx),
   presetSave: (host, input) => savePreset(host, input),
   presetDelete: (host, input) => deletePreset(host, input),
   presetImport: (host, input) => importPreset(host, input),
@@ -168,15 +171,17 @@ const COMMANDS = {
   valueRename: (host, input) => valueRename(host, input),
   quickMock: (host, input) => quickMock(host, input),
   injectFault: (host, input) => injectFault(host, input),
-  mapLocal: (host, input) => mapLocal(host, input),
+  mapLocal: (host, input, ctx) => mapLocal(host, input, ctx),
+  patchTraffic: (host, input, ctx) => patchTraffic(host, input, ctx),
   clearIntents: (host, input) => clearIntents(host, input),
   traffic: (host, input, ctx) => traffic(host, clampAgentTrafficInput(sanitizeTrafficInput(ctx, input), ctx)),
   trafficSummary: (host, input, ctx) => trafficSummary(host, sanitizeTrafficInput(ctx, input), ctx),
   trafficDetail: (host, input, ctx) =>
     trafficDetail(host, clampAgentTrafficInput(sanitizeTrafficInput(ctx, input), ctx), ctx),
-  compose: (host, input, ctx) => compose(host, sanitizeTrafficInput(ctx, input)),
-  replay: (host, input, ctx) => replay(host, sanitizeTrafficInput(ctx, input)),
+  compose: (host, input, ctx) => compose(host, sanitizeTrafficInput(ctx, input), ctx),
+  replay: (host, input, ctx) => replay(host, sanitizeTrafficInput(ctx, input), ctx),
   toCurl: (host, input, ctx) => toCurl(host, sanitizeTrafficInput(ctx, input)),
+  toSnippet: (host, input, ctx) => toSnippet(host, sanitizeTrafficInput(ctx, input), ctx),
   captureLink: (host, input, ctx) => captureLink(host, withFallbackEnv(ctx, sanitizeTrafficInput(ctx, input)), ctx),
   doctor: (host, input) => doctor(host, input),
   agent: (host, input, ctx) => agent(host, sanitizeTrafficInput(ctx, input), ctx),

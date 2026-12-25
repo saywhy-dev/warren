@@ -170,7 +170,7 @@ When an agent drives `Agent Space`, Warren's native `shield` layer (`InputShield
       <br />
       <strong>Whistle Multi-Instance Proxy Workbench (<code>com.warren.whistle</code>)</strong>
       <br />
-      <sub>Per-environment <code>whistle@2.10.15</code> instance binding, live <code>quickMock</code> / <code>injectFault</code> rule groups, syntax check, and <code>ruleTest</code> hit diagnostics.</sub>
+      <sub>Per-environment <code>whistle@2.10.16</code> instance binding, live <code>quickMock</code> / <code>injectFault</code> / <code>patchTraffic</code> rule groups, syntax check, and <code>ruleTest</code> hit diagnostics.</sub>
     </td>
   </tr>
   <tr>
@@ -433,8 +433,8 @@ Custom `path: / npm: / git:` sources and local directory install remain availabl
 
 | Plugin | ID | Runtime | Highlights |
 |---|---|---|---|
-| **Whistle Proxy** | `com.warren.whistle` | `host` | Isolated `whistle@2.10.15` instances per environment (`46` commands, `7` UI surfaces): HTTPS traffic capture, `quickMock` / `injectFault` / `mapLocal` intent groups, redacted replay diff, cURL export, and preflight doctor. |
-| **Account Manager** | `com.warren.accounts` | `sandbox` | Zero-selector login autofill + RFC 6238 TOTP (`16` commands, `5` UI surfaces). **Explicit product exception**: intended strictly for test/disposable dev accounts, stored in plaintext inside isolated `plugin-data/com.warren.accounts/data.db` with persistent UI warnings (plugin secrets use `type: 'secret'` + `SecretCipher` / `safeStorage` via `--stdin` or `OverlayHost`). Domain binding is Agent-first (unconfigured allowed and flagged `unrestricted`, configured non-empty strictly enforced by the host, invalid domain input rejected). Callers with `caller !== 'ui'` cannot target Person Space and never receive plaintext passwords, TOTP seeds, or plaintext usernames. |
+| **Whistle Proxy** | `com.warren.whistle` | `host` | Isolated `whistle@2.10.16` instances per environment (`52` commands, `7` UI surfaces): loopback-only by default with end-to-end AI redaction, HTTPS traffic capture, `trafficSummary`, `quickMock` / `injectFault` / `mapLocal` / `patchTraffic` intent groups, `toSnippet`, `ensureBound`, redacted replay diff, cURL export, and preflight doctor. |
+| **Account Manager** | `com.warren.accounts` | `sandbox` | Zero-selector login autofill + multi-step `autoLogin` + full PSL + RFC 6238 TOTP (`19` commands, `5` UI surfaces). **Explicit product exception**: intended strictly for test/disposable dev accounts, stored in plaintext inside isolated `plugin-data/com.warren.accounts/data.db` with persistent UI warnings (plugin secrets use `type: 'secret'` + `SecretCipher` / `safeStorage` via `--stdin` or `OverlayHost`). Domain binding is Agent-first (unconfigured allowed and flagged `unrestricted` with explicit human confirmation via the host's independent security overlay, configured non-empty strictly enforced by the host, invalid domain input rejected). Callers with `caller !== 'ui'` cannot target Person Space and never receive plaintext passwords, TOTP seeds, or plaintext usernames. |
 | **Notes** | `com.example.notes` | `sandbox` | Per-environment & global agent memory/todo store (`9` commands, `5` UI surfaces). |
 | **Login / Cookies / Host** | `com.example.{login,cookies,hosty}` | `sandbox` / `host` | Minimal reference plugins demonstrating `vault.fill`, metadata-only `storage.cookie.port`, and host Node runtime. |
 

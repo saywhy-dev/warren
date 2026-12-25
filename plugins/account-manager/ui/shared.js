@@ -89,6 +89,11 @@ export function createAccountUiContext(app) {
     'allowed-host': '白名单域',
     'alias-host': '别名域名',
     'alias-match': '别名命中',
+    'equivalent-domain': '等价域名',
+    'match-exact': '完全一致',
+    'match-starts-with': '前缀匹配',
+    'match-host': '精确主机',
+    'match-mode-never': '从不自动匹配',
     'protocol-downgrade': 'HTTP 降级风险',
     'preferred-env': '绑定环境',
     pinned: '置顶',
@@ -112,9 +117,24 @@ export function createAccountUiContext(app) {
     { value: 'name', label: '名称排序' },
   ];
 
+  const MATCH_MODE_OPTIONS = [
+    { value: 'auto', label: '自动（推荐）' },
+    { value: 'baseDomain', label: '主域名及子域' },
+    { value: 'host', label: '精确主机名' },
+    { value: 'startsWith', label: 'URL 前缀（同源）' },
+    { value: 'exact', label: '完全一致' },
+    { value: 'never', label: '从不自动匹配' },
+  ];
+
+  const MATCH_MODE_LABELS = Object.fromEntries(MATCH_MODE_OPTIONS.map((o) => [o.value, o.label]));
+
   const IMPORT_FORMAT_OPTIONS = [
     { value: 'auto', label: '自动识别（JSON / CSV）' },
     { value: 'json', label: 'Warren JSON' },
+    { value: 'bitwarden-json', label: 'Bitwarden JSON' },
+    { value: 'bitwarden-csv', label: 'Bitwarden CSV' },
+    { value: '1password-csv', label: '1Password CSV' },
+    { value: 'keepassxc-csv', label: 'KeePassXC CSV' },
     { value: 'csv', label: '通用 CSV' },
     { value: 'chrome-csv', label: 'Chrome 导出 CSV' },
   ];
@@ -916,6 +936,8 @@ export function createAccountUiContext(app) {
     REASON_LABELS,
     STEP_META,
     SORT_OPTIONS,
+    MATCH_MODE_OPTIONS,
+    MATCH_MODE_LABELS,
     IMPORT_FORMAT_OPTIONS,
     IMPORT_STRATEGY_OPTIONS,
     FIELD_LABELS,

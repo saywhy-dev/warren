@@ -139,7 +139,7 @@ test('whistle host.mjs：compose 走 Agent 强制脱敏、长耗时命令声明 
   const hostSource = await readFile(path.join(ROOT, 'plugins', 'whistle', 'host.mjs'), 'utf8');
   assert.match(
     hostSource,
-    /compose:\s*\(host,\s*input,\s*ctx\)\s*=>\s*compose\(host,\s*sanitizeTrafficInput\(ctx,\s*input\)\)/,
+    /compose:\s*\(host,\s*input,\s*ctx\)\s*=>\s*compose\(host,\s*sanitizeTrafficInput\(ctx,\s*input\),\s*ctx\)/,
   );
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8')).warren;
   const cmdTimeout = new Map(

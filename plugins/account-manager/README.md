@@ -8,8 +8,8 @@ Warren 官方插件包，提供站点账号库、智能匹配、零手写选择�
 
 ## 架构与模块划分
 
-- **后端（`server.js`）**：运行在受限 `sandbox` 子进程；由 `scripts/build-account-manager.mjs` 从 `plugins/account-manager/src/*.js` 确定性合成（含 `psl-data.js`、`host-parser.js`、`domain-policy.js`、`uri-match.js`、`matching.js`、`fill-runner.js`、`app-service.js`、`projection.js`、`store.js`、`index.js`）。`psl-data.js` 由 `scripts/generate-account-psl.mjs` 从 `tldts@7.6.10`（ICANN + Private Domains）紧凑生成。
-- **前端（`app.js` + `ui/*.js`）**：零构建多文件 ESM，全部控件走 `app.ui` + 宿主 token；拆分为 `ui/origin-clipboard.js`、`ui/shared.js`、`ui/popover.js`、`ui/inspector.js`、`ui/dialogs-page.js`、`ui/workbench-list.js`、`ui/detail-editor.js`、`ui/account-detail.js`、`ui/account-editor.js`、`ui/account-editor-extra.js` 等。
+- **后端（`server.js`）**：运行在受限 `sandbox` 子进程；由 `scripts/build-account-manager.mjs` 从 `plugins/account-manager/src/*.js` 确定性合成（含 `psl-data.js`、`host-parser.js`、`domain-policy.js`、`uri-match.js`、`password-gen.js`、`import-formats.js`、`matching.js`、`fill-runner.js`、`auto-login.js`、`app-service.js`、`projection.js`、`store.js`、`index.js`）。`psl-data.js` 由 `scripts/generate-account-psl.mjs` 从 `tldts@7.6.10`（ICANN + Private Domains）紧凑生成。
+- **前端（`app.js` + `ui/*.js`）**：零构建多文件 ESM，全部控件走 `app.ui` + 宿主 token；拆分为 `ui/origin-clipboard.js`、`ui/shared.js`、`ui/popover.js`、`ui/inspector.js`、`ui/dialogs-page.js`、`ui/workbench-list.js`、`ui/detail-editor.js`、`ui/account-detail.js`、`ui/account-editor.js`、`ui/account-editor-extra.js`、`ui/account-match-controls.js` 等。
 
 ## 5 处协同挂载面
 

@@ -92,6 +92,27 @@
           "timeoutMs": 90000
         },
         {
+          "name": "ensureBound",
+          "summary": "一键幂等自动建实例/启动并绑定到指定环境后执行 doctor（带 per-env 互斥锁防并发重复 fork）",
+          "timeoutMs": 90000,
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "environmentId": {
+                "type": "string"
+              },
+              "storage": {
+                "type": "string"
+              },
+              "port": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            }
+          }
+        },
+        {
           "name": "unbind",
           "summary": "解除环境的代理绑定（清 proxy + trustedCa，环境在跑就重启）：--env=<环境>"
         },
@@ -202,15 +223,63 @@
         },
         {
           "name": "injectFault",
-          "summary": "一键注入故障（延迟/限速/状态码/disable://cache|encoding，写入 warren-fault 组）"
+          "summary": "一键注入故障（延迟/限速/状态码/enable://abort/弱网预设 3g|slow-4g|offline，写入 warren-fault 组）"
         },
         {
           "name": "mapLocal",
           "summary": "一键本地映射（映射到本地端口/URL/目录，写入 warren-local 组）"
         },
         {
+          "name": "patchTraffic",
+          "summary": "一键局部改写请求/响应（reqHeaders/resHeaders/reqMerge/resMerge/resReplace/urlParams/resCors，写入 warren-patch 组）",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "storage",
+              "pattern"
+            ],
+            "properties": {
+              "storage": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "reqHeaders": {
+                "type": "object"
+              },
+              "resHeaders": {
+                "type": "object"
+              },
+              "reqMerge": {
+                "type": "object"
+              },
+              "resMerge": {
+                "type": "object"
+              },
+              "resReplace": {},
+              "urlParams": {
+                "type": "object"
+              },
+              "resCors": {},
+              "statusCode": {
+                "type": "number",
+                "minimum": 100,
+                "maximum": 599
+              },
+              "method": {},
+              "name": {
+                "type": "string"
+              },
+              "append": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
           "name": "clearIntents",
-          "summary": "停用并清空受控调试组（warren-mock/warren-fault/warren-local），不伤主规则"
+          "summary": "停用并清空受控调试组（warren-mock/warren-fault/warren-local/warren-patch），不伤主规则"
         },
         {
           "name": "traffic",
@@ -227,6 +296,38 @@
         {
           "name": "toCurl",
           "summary": "把指定 reqId 的抓包请求转为可执行的脱敏 cURL 命令"
+        },
+        {
+          "name": "toSnippet",
+          "summary": "把指定 reqId 的抓包请求转为脱敏代码片段（curl / fetch / playwright-route / playwright-expect）",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "storage",
+              "reqId",
+              "target"
+            ],
+            "properties": {
+              "storage": {
+                "type": "string"
+              },
+              "reqId": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "curl",
+                  "fetch",
+                  "playwright-route",
+                  "playwright-expect"
+                ]
+              },
+              "includeSensitive": {
+                "type": "boolean"
+              }
+            }
+          }
         },
         {
           "name": "captureLink",
@@ -485,6 +586,7 @@
         "quickMock",
         "injectFault",
         "mapLocal",
+        "patchTraffic",
         "clearIntents",
         "traffic",
         "trafficSummary",
@@ -492,6 +594,7 @@
         "compose",
         "replay",
         "toCurl",
+        "toSnippet",
         "captureLink",
         "doctor",
         "agent",
@@ -509,6 +612,7 @@
         "profileGet",
         "profileClear",
         "bind",
+        "ensureBound",
         "unbind",
         "open"
       ]

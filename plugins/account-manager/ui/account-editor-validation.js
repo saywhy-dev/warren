@@ -16,6 +16,7 @@ export const EMPTY_ACCOUNT_FORM = {
   allowedHostsText: '',
   displayAliasesText: '',
   envIdsText: '',
+  matchMode: 'auto',
   appHintsText: '',
   manualVerificationHint: '',
   selUsername: '',

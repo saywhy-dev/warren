@@ -3,11 +3,13 @@
  * 匹配/探测/填充编排已拆至 `./fill-runner.js`。
  */
 import {
+  MATCH_MODES,
   accountError,
   evaluateDomainRestriction,
   extractUrlMeta,
   idOf,
   isPlainObject,
+  normalizeEquivalentDomainsInput,
   normalizeExtraFieldsInput,
   normalizeSelectorTarget,
   normalizeSelectorsInput,
@@ -17,20 +19,24 @@ import {
   text,
   validateDomainArrayInput,
   validateDomainFieldValue,
+  validateMatchMode,
 } from './domain-policy.js';
 import { projectAccountRow, pruneDeletedEnvIds, safePublishChanged } from './fill-runner.js';
+import { IMPORT_FORMATS } from './import-formats.js';
 import { computeTotp, dedupeKeyFor, parseImportItems, parseTotpConfig } from './matching.js';
 import { trustedCallerOf } from './projection.js';
 import {
   deleteAccountRow,
   insertAccountRow,
   listAccountRowsByDeleted,
+  loadEquivalentDomains,
   overwriteAccountRow,
   parseSelectors,
   purgeDeletedAccountRows,
   queryAccountRows,
   restoreAccountRow,
   rowOf,
+  saveEquivalentDomains,
   saveSelectorsRow,
   setPinnedRow,
   toAccount,
@@ -77,6 +83,7 @@ function buildValidatedRecord(input) {
     selectors: normalizeSelectorsInput(input && input.selectors) || '{}',
     allowed_hosts: validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host') || '[]',
     env_ids: stringArray(input, 'envIds', 50, 128) || '[]',
+    match_mode: validateMatchMode(input && input.matchMode, 'auto'),
     pinned: input && input.pinned === true ? 1 : 0,
   };
 }
@@ -113,14 +120,50 @@ export async function create(ctx, input) {
   };
 }
 
+const STRICT_MATCH_MODES = new Set(['never', 'exact', 'startsWith', 'host']);
+const RELAXED_MATCH_MODES = new Set(['baseDomain', 'auto']);
+const MAX_IMPORT_ITEMS = 5000;
+
+function assertAgentMatchModeAllowed(caller, beforeRestriction, prevMatchMode, nextMatchMode) {
+  if (
+    caller !== 'ui' &&
+    nextMatchMode !== undefined &&
+    beforeRestriction === 'restricted' &&
+    STRICT_MATCH_MODES.has(prevMatchMode) &&
+    RELAXED_MATCH_MODES.has(nextMatchMode)
+  ) {
+    throw accountError('ACCOUNT_UI_ONLY', 'Agent 通道禁止放宽账号域名匹配策略');
+  }
+}
+
+function buildUpdatedDomainAudit({ id, caller, beforeDomainState, nextDomainState, beforeMatchMode, nextMatchMode }) {
+  return {
+    id,
+    caller,
+    beforeRestriction: beforeDomainState.domainRestriction,
+    afterRestriction: nextDomainState.domainRestriction,
+    beforeAllowedDomains: beforeDomainState.allowedDomains,
+    afterAllowedDomains: nextDomainState.allowedDomains,
+    beforeMatchMode,
+    afterMatchMode: nextMatchMode !== undefined ? nextMatchMode : beforeMatchMode,
+  };
+}
+
 export async function update(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
   const id = idOf(input);
   const existingRow = await rowOf(host, id);
   const beforeDomainState = evaluateDomainRestriction(existingRow);
+  const beforeMatchMode = String(existingRow.match_mode || 'auto');
+  const validatedMatchMode = input && input.matchMode !== undefined ? validateMatchMode(input.matchMode) : undefined;
+  assertAgentMatchModeAllowed(caller, beforeDomainState.domainRestriction, beforeMatchMode, validatedMatchMode);
   const domainFieldTouched = Boolean(
-    input && (input.url !== undefined || input.urls !== undefined || input.allowedHosts !== undefined),
+    input &&
+    (input.url !== undefined ||
+      input.urls !== undefined ||
+      input.allowedHosts !== undefined ||
+      input.matchMode !== undefined),
   );
   const columnValues = {};
   let validatedUrl;
@@ -162,6 +205,7 @@ export async function update(ctx, input) {
     selectors: ['selectors', normalizeSelectorsInput(input && input.selectors)],
     allowedHosts: ['allowed_hosts', validatedAllowedHosts],
     envIds: ['env_ids', stringArray(input, 'envIds', 50, 128)],
+    matchMode: ['match_mode', validatedMatchMode],
     pinned: ['pinned', input && input.pinned === undefined ? undefined : input.pinned === true ? 1 : 0],
   };
   for (const [key, [column, value]] of Object.entries(columnFor)) {
@@ -179,14 +223,14 @@ export async function update(ctx, input) {
     };
     nextDomainState = evaluateDomainRestriction(nextRow);
     if (caller !== 'ui') {
-      const auditSummary = {
+      const auditSummary = buildUpdatedDomainAudit({
         id,
         caller,
-        beforeRestriction: beforeDomainState.domainRestriction,
-        afterRestriction: nextDomainState.domainRestriction,
-        beforeAllowedDomains: beforeDomainState.allowedDomains,
-        afterAllowedDomains: nextDomainState.allowedDomains,
-      };
+        beforeDomainState,
+        nextDomainState,
+        beforeMatchMode,
+        nextMatchMode: validatedMatchMode,
+      });
       await safeEmitEvent(host, 'account.domainUpdated', JSON.stringify(auditSummary));
       await safeLogInfo(host, `[account.domainUpdated] ${JSON.stringify(auditSummary)}`);
     }
@@ -343,11 +387,48 @@ export async function totpCode(ctx, input) {
   return { id, ...computed };
 }
 
+export async function getMatchSettings(ctx) {
+  const equivalentDomains = await loadEquivalentDomains(ctx.host);
+  return {
+    matchModes: [...MATCH_MODES],
+    equivalentDomains,
+  };
+}
+
+export async function setEquivalentDomains(ctx, input) {
+  const host = ctx.host;
+  const caller = trustedCallerOf(ctx);
+  if (caller !== 'ui') {
+    await safeEmitEvent(host, 'account.equivalentDomainsDenied', JSON.stringify({ caller }));
+    await safeLogInfo(host, `[account.equivalentDomainsDenied] caller=${caller}`);
+    throw accountError('ACCOUNT_UI_ONLY', '等价域名组仅允许在插件界面由人工配置，禁止 Agent 通道修改');
+  }
+  if (!input || !Object.prototype.hasOwnProperty.call(input, 'groups')) {
+    throw accountError('ACCOUNT_INVALID_DOMAIN', 'setEquivalentDomains 需要 groups 二维数组');
+  }
+  const beforeGroups = await loadEquivalentDomains(host);
+  const normalized = normalizeEquivalentDomainsInput(input.groups);
+  await saveEquivalentDomains(host, normalized);
+  const auditSummary = {
+    caller,
+    beforeCount: beforeGroups.length,
+    afterCount: normalized.length,
+    groups: normalized,
+  };
+  await safeEmitEvent(host, 'account.equivalentDomainsUpdated', JSON.stringify(auditSummary));
+  await safeLogInfo(host, `[account.equivalentDomainsUpdated] ${JSON.stringify(auditSummary)}`);
+  await safePublishChanged(host, { action: 'equivalentDomains' });
+  return {
+    equivalentDomains: normalized,
+    matchModes: [...MATCH_MODES],
+  };
+}
+
 export async function importAccounts(ctx, input) {
   const host = ctx.host;
   const format = String((input && input.format) || 'auto');
   const strategy = String((input && input.strategy) || 'skip');
-  if (!['auto', 'json', 'csv', 'chrome-csv'].includes(format)) {
+  if (!IMPORT_FORMATS.includes(format)) {
     throw accountError('ACCOUNT_FIELD_INVALID', `不支持的导入格式: ${format}`);
   }
   if (!['skip', 'overwrite', 'duplicate'].includes(strategy)) {
@@ -364,6 +445,12 @@ export async function importAccounts(ctx, input) {
     if (err && err.code) throw err;
     throw accountError('ACCOUNT_IMPORT_INVALID', `解析导入内容失败: ${err && err.message ? err.message : String(err)}`);
   }
+  if (items.length > MAX_IMPORT_ITEMS) {
+    throw accountError(
+      'ACCOUNT_IMPORT_TOO_LARGE',
+      `单次导入最多支持 ${MAX_IMPORT_ITEMS} 条账号（当前 ${items.length} 条）`,
+    );
+  }
 
   const existingRows = await listAccountRowsByDeleted(host, false, 'id');
   const existingMap = new Map();
@@ -376,6 +463,7 @@ export async function importAccounts(ctx, input) {
   let skipped = 0;
   let failed = 0;
   const errors = [];
+  const warnings = [];
 
   await withImportTransaction(host, async ({ withSavepoint }) => {
     for (let i = 0; i < items.length; i += 1) {
@@ -384,6 +472,9 @@ export async function importAccounts(ctx, input) {
         failed += 1;
         errors.push({ index: i, message: '记录不是对象' });
         continue;
+      }
+      if (typeof rawItem._importWarning === 'string' && rawItem._importWarning) {
+        warnings.push({ index: i, message: rawItem._importWarning });
       }
       const fallbackName = extractUrlMeta(rawItem.url).host;
       const item = {
@@ -440,5 +531,5 @@ export async function importAccounts(ctx, input) {
   if (imported > 0 || updated > 0) {
     await safePublishChanged(host, { action: 'import', imported, updated });
   }
-  return { imported, updated, skipped, failed, errors };
+  return { imported, updated, skipped, failed, errors, ...(warnings.length > 0 ? { warnings } : {}) };
 }

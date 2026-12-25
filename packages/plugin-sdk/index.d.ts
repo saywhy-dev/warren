@@ -425,6 +425,7 @@ export interface PluginHost {
         space?: SpaceId;
         allowedDomains?: string[];
         allowedOrigins?: string[];
+        strictOriginOnly?: boolean;
         requireDomains?: boolean;
         expectedOrigin?: string;
         expectedUrl?: string;

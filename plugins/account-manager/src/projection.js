@@ -65,6 +65,7 @@ export function toPublicAccount(account, caller = 'agent', options = {}) {
     allowedDomains: domainState.allowedDomains,
     domainRestriction: domainState.domainRestriction,
     envIds: account.envIds,
+    matchMode: account.matchMode || 'auto',
     pinned: account.pinned,
     useCount: account.useCount,
     lastUsedAt: account.lastUsedAt,
