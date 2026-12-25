@@ -15,6 +15,7 @@ export const PLUGIN_EVENT_TYPES = [
   'tab.activated',
   'space.switched',
   'env.status',
+  'env.removed',
   'net.hit',
 ] as const;
 

@@ -5,7 +5,7 @@
  * paste 是直接插内容、不触发页面 paste 事件——原因见 HANDOFF 坑 12。
  */
 import type { ActionReceipt } from '../../shared/types.ts';
-import type { PageContext } from './ctx.ts';
+import { abortableSleep, type PageContext } from './ctx.ts';
 import { keyEvents, modifierBitOf, mouseButtonParams, parseChord, type MouseButton } from './input.ts';
 import { evaluate } from './escape.ts';
 import {
@@ -217,7 +217,7 @@ export async function keyboardType(
   const delay = opts.delay ?? 0;
   for (const ch of text) {
     await ctx.sendInput('Input.dispatchKeyEvent', { type: 'char', text: ch, unmodifiedText: ch });
-    if (delay) await new Promise((r) => setTimeout(r, delay));
+    if (delay) await abortableSleep(delay);
   }
   return { ok: true };
 }

@@ -112,12 +112,58 @@ function buildValidatedRecord(input) {
   };
 }
 
+async function pruneDeletedEnvIds(host, rows) {
+  if (!host || !host.environment || typeof host.environment.list !== 'function') return rows;
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+  const hasAnyEnvIds = rows.some((row) => {
+    try {
+      const parsed = JSON.parse(String((row && row.env_ids) || '[]'));
+      return Array.isArray(parsed) && parsed.length > 0;
+    } catch {
+      return false;
+    }
+  });
+  if (!hasAnyEnvIds) return rows;
+  let envs;
+  try {
+    envs = await host.environment.list();
+  } catch {
+    return rows;
+  }
+  if (!Array.isArray(envs)) return rows;
+  const alive = new Set(envs.map((env) => env && env.id).filter((id) => typeof id === 'string' && id.length > 0));
+  const now = new Date().toISOString();
+  const nextRows = [];
+  for (const row of rows) {
+    let ids;
+    try {
+      const parsed = JSON.parse(String((row && row.env_ids) || '[]'));
+      ids = Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      ids = [];
+    }
+    if (ids.length === 0) {
+      nextRows.push(row);
+      continue;
+    }
+    const filtered = ids.filter((id) => alive.has(id));
+    if (filtered.length !== ids.length) {
+      const serialized = JSON.stringify(filtered);
+      await updateAccountRow(host, row.id, { env_ids: serialized }, now);
+      nextRows.push({ ...row, env_ids: serialized });
+    } else {
+      nextRows.push(row);
+    }
+  }
+  return nextRows;
+}
+
 export async function listAccounts(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
   const query = text(input, 'query', 200);
   const tag = text(input, 'tag', 100);
-  const rows = await queryAccountRows(host, {
+  const rawRows = await queryAccountRows(host, {
     query,
     tag,
     onlyDeleted: Boolean(input && input.onlyDeleted === true),
@@ -127,6 +173,7 @@ export async function listAccounts(ctx, input) {
     // Agent 通道不把明文 username 纳入搜索条件，防侧信道探测用户名
     includeUsernameInSearch: caller === 'ui',
   });
+  const rows = await pruneDeletedEnvIds(host, rawRows);
   return { accounts: rows.map((row) => projectAccountRow(host, row, caller)) };
 }
 
@@ -309,7 +356,8 @@ export async function saveSelectors(ctx, input) {
 }
 
 export async function get(ctx, input) {
-  const row = await rowOf(ctx.host, idOf(input));
+  const rawRow = await rowOf(ctx.host, idOf(input));
+  const [row] = await pruneDeletedEnvIds(ctx.host, [rawRow]);
   return { account: projectAccountRow(ctx.host, row, trustedCallerOf(ctx)) };
 }
 
@@ -371,7 +419,8 @@ export async function matchAccounts(ctx, input) {
   }
 
   const targetMeta = extractUrlMeta(targetUrl || targetHostInput);
-  const rows = await listAccountRowsByDeleted(host, includeDeleted);
+  const rawRows = await listAccountRowsByDeleted(host, includeDeleted);
+  const rows = await pruneDeletedEnvIds(host, rawRows);
 
   const scored = [];
   for (const row of rows) {
@@ -439,6 +488,7 @@ export async function detectFields(ctx, input) {
     submit,
     hasOtp,
     hasCaptcha,
+    ...(detected && isPlainObject(detected.pageKey) ? { pageKey: cloneJson(detected.pageKey) } : {}),
     ...(Array.isArray(detected && detected.candidates) ? { candidates: cloneJson(detected.candidates) } : {}),
   };
 }
@@ -528,14 +578,34 @@ export async function fill(ctx, input) {
       }
     }
   }
+  let lockedPageKey = input && isPlainObject(input.expectedKey) ? { ...input.expectedKey } : undefined;
+  if (lockedPageKey) {
+    fillOpts.expectedKey = lockedPageKey;
+  }
   if (detected && typeof detected.url === 'string' && detected.url) {
     attachExpectedOrigin(fillOpts, detected.url);
   } else if (host.browser && typeof host.browser.info === 'function') {
     try {
       const info = await host.browser.info(environmentId, space ? { space } : undefined);
       if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
+      if (!lockedPageKey && info && isPlainObject(info.pageKey)) {
+        lockedPageKey = { ...info.pageKey };
+        fillOpts.expectedKey = lockedPageKey;
+      }
     } catch {
       // 忽略最小 mock 未实现 browser.info 的情况
+    }
+  }
+  if (detected && isPlainObject(detected.pageKey)) {
+    if (lockedPageKey) {
+      for (const field of ['envId', 'runId', 'spaceId', 'tabId', 'documentVersion', 'frameScope']) {
+        if (lockedPageKey[field] !== undefined && detected.pageKey[field] !== lockedPageKey[field]) {
+          throw accountError('TARGET_CHANGED', 'TARGET_CHANGED: 登录页面代际已变化，请重新 detectFields');
+        }
+      }
+    } else {
+      lockedPageKey = { ...detected.pageKey };
+      fillOpts.expectedKey = lockedPageKey;
     }
   }
   const detectedFields = (detected && isPlainObject(detected.fields) ? detected.fields : {}) || {};
@@ -611,6 +681,7 @@ export async function fill(ctx, input) {
       const clickOpts = {
         environmentId,
         ...(space ? { space } : {}),
+        ...(lockedPageKey ? { expectedKey: lockedPageKey } : {}),
         ...(input && input.noWaitAfter !== undefined ? { noWaitAfter: Boolean(input.noWaitAfter) } : {}),
       };
       await host.browser.click(submitTarget, clickOpts);

@@ -24,7 +24,7 @@ import type { PluginSettingsSection } from '@/lib/plugin-sdk-types';
 import { cn, isImeEvent } from '@/lib/utils';
 import { setSettingsQuery, useNavigationState, type SettingsSection } from '@/state/navigation-store';
 import { cardSurfaceClass } from '@/theme/surface';
-import type { Environment, InstalledPlugin } from '@shared/types';
+import type { Environment, InstalledPlugin, PageKey, SpaceId, SpaceLayoutMode } from '@shared/types';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 export type { SettingsSection };
@@ -173,6 +173,12 @@ interface Props {
   pluginErrors?: Array<{ pluginId: string; message: string }>;
   plugins?: InstalledPlugin[];
   environments?: Environment[];
+  activeEnvironmentId?: string;
+  activeSpace?: SpaceId;
+  activeTabId?: string;
+  activeDocumentVersion?: number;
+  activePageKey?: PageKey;
+  layoutMode?: SpaceLayoutMode;
 }
 
 export function SettingsPage({
@@ -184,6 +190,12 @@ export function SettingsPage({
   pluginErrors = [],
   plugins = [],
   environments = [],
+  activeEnvironmentId,
+  activeSpace,
+  activeTabId,
+  activeDocumentVersion,
+  activePageKey,
+  layoutMode,
 }: Props) {
   const { settingsQuery } = useNavigationState();
   const pageRef = useRef<HTMLDivElement>(null);
@@ -265,7 +277,15 @@ export function SettingsPage({
           pluginId={pluginSection.pluginId}
           title={pluginSection.title}
           Component={pluginSection.component}
-          props={{ pluginId: pluginSection.pluginId }}
+          props={{
+            pluginId: pluginSection.pluginId,
+            ...(activeEnvironmentId ? { environmentId: activeEnvironmentId } : {}),
+            ...(activeSpace ? { space: activeSpace } : {}),
+            ...(activeTabId ? { tabId: activeTabId } : {}),
+            ...(activeDocumentVersion !== undefined ? { documentVersion: activeDocumentVersion } : {}),
+            ...(activePageKey ? { pageKey: activePageKey } : {}),
+            ...(layoutMode ? { layoutMode } : {}),
+          }}
         />
       ),
     }));
@@ -273,7 +293,7 @@ export function SettingsPage({
     const idx = list.findIndex((item) => item.id === 'plugins');
     list.splice(idx + 1, 0, ...dynamic);
     return list;
-  }, [pluginSections]);
+  }, [pluginSections, activeEnvironmentId, activeSpace, activeTabId, activeDocumentVersion, activePageKey, layoutMode]);
 
   const effectiveSection = allSections.some((item) => item.id === section) ? section : (allSections[0]?.id ?? section);
 

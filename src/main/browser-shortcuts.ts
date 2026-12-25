@@ -4,6 +4,8 @@ import type { BrowserShortcut } from '../shared/types';
 export interface BrowserShortcutInput {
   type: string;
   key: string;
+  code?: string;
+  isAutoRepeat?: boolean;
   alt: boolean;
   meta: boolean;
   control: boolean;
@@ -55,7 +57,6 @@ export const BROWSER_MENU_SHORTCUTS = [
   { shortcut: 'zoomReset', accelerator: 'CmdOrCtrl+0', label: '实际大小' },
   { shortcut: 'print', accelerator: 'CmdOrCtrl+P', label: '打印或存为 PDF' },
   { shortcut: 'savePage', accelerator: 'CmdOrCtrl+S', label: '将页面另存为' },
-  { shortcut: 'quickAutofill', accelerator: 'CmdOrCtrl+Shift+L', label: '快捷填充账号' },
   { shortcut: 'toggleSplit', accelerator: 'CmdOrCtrl+\\', label: '双面同屏' },
   { shortcut: 'fleetWall', accelerator: 'CmdOrCtrl+E', label: '实时巡检墙' },
 ] as const satisfies ReadonlyArray<{

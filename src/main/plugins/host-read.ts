@@ -5,8 +5,9 @@
  * 不要在 `PLUGIN_HOST_READ_METHODS` 之外偷偷加路径；加一条要同时改 shared 常量和测试。
  */
 import type { Permission } from '../../shared/permissions.ts';
-import type { Environment, HostEnvironmentSummary } from '../../shared/types.ts';
+import type { Environment, HostEnvironmentSummary, PageKey } from '../../shared/types.ts';
 import { isPluginHostReadMethod, type PluginHostReadMethod } from '../../shared/plugin-host-api.ts';
+import { resolveSpaceTarget, type TargetEnvSnapshot } from '../env/target-resolver.ts';
 import type { EnvironmentManager } from '../environments';
 
 export interface HostReadDeps {
@@ -67,18 +68,34 @@ const HOST_READ_CAPABILITIES: Record<PluginHostReadMethod, HostReadCapability> =
       const env = deps.manager.get(selectedId);
       if (!env) return null;
       const space = env.activeSpaceId ?? 'person';
-      const activeSpace = (env.spaces ?? []).find((item) => item.id === space);
-      const activeTab = (activeSpace?.tabs ?? env.tabs ?? []).find(
-        (tab) => tab.id === (activeSpace?.activeTabId ?? env.activeTabId),
-      );
+      const snapshot: TargetEnvSnapshot = {
+        envId: env.id,
+        runId: env.runtime?.runId ?? undefined,
+        status: env.status,
+        spaces: env.spaces,
+        activeSpaceId: space,
+        agentSession: env.agentSession,
+        owner: env.owner,
+      };
+      const target = resolveSpaceTarget(snapshot, space);
+      const pageKey: PageKey | undefined = target.status === 'present' ? target.key : undefined;
       return {
         environmentId: env.id,
         environmentName: env.name,
         status: env.status,
         space,
-        ...(activeTab ? { tabId: activeTab.id, url: activeTab.url, title: activeTab.title } : {}),
-        ...(!activeTab && env.currentUrl ? { url: env.currentUrl } : {}),
-        ...(!activeTab && env.title ? { title: env.title } : {}),
+        ...(pageKey
+          ? {
+              tabId: pageKey.tabId,
+              documentVersion: pageKey.documentVersion,
+              pageKey,
+              url: target.status === 'present' ? target.url : '',
+              title: target.status === 'present' ? target.title : '',
+            }
+          : {
+              ...(env.currentUrl ? { url: env.currentUrl } : {}),
+              ...(env.title ? { title: env.title } : {}),
+            }),
       };
     },
   },

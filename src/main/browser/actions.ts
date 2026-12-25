@@ -2,7 +2,7 @@
  * 弹窗与下载动作 + 动作层共享的输入/视觉反馈原语（`pointer-actions.ts` / `form-actions.ts` 共用）。
  */
 import type { DownloadStatus, TargetInput } from '../../shared/types.ts';
-import { activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
+import { abortableSleep, activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
 import { richErr } from './errors.ts';
 import { mousePath, STEP_DELAY_MS, type Point } from './input-synthesis.ts';
 import { lastMouseOf, takePendingRelease } from './mouse-state.ts';
@@ -71,7 +71,7 @@ export async function moveAlongPath(ctx: PageContext, to: Point, humanize?: bool
       buttons: 0,
       pointerType: 'mouse',
     });
-    if (i < points.length - 1) await new Promise((r) => setTimeout(r, STEP_DELAY_MS));
+    if (i < points.length - 1) await abortableSleep(STEP_DELAY_MS);
   }
   lastMouse.x = to.x;
   lastMouse.y = to.y;

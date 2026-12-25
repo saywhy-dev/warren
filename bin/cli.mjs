@@ -76,11 +76,23 @@ async function runVersionFlag({ asJson, rpc }) {
   return 0;
 }
 
+const MAX_STDIN_BYTES = 1024 * 1024;
+
 async function defaultReadStdin() {
   if (process.stdin.isTTY) return '';
   const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8');
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > MAX_STDIN_BYTES) {
+      throw Object.assign(new Error(`STDIN_TOO_LARGE: 标准输入超过 ${MAX_STDIN_BYTES} 字节上限`), {
+        code: 'STDIN_TOO_LARGE',
+      });
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
 }
 
 const GROUP_HANDLERS = {

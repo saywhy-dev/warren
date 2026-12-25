@@ -168,6 +168,7 @@ export const BOOLEAN_FLAGS = new Set([
   'idle',
   'discard-unsaved',
   'purge-data',
+  'raw',
 ]);
 
 /** 各组 `default:` 的用法提示，从 SUBS 生成，格式统一成 `[a|b|c]`。 */
@@ -268,12 +269,12 @@ const GROUP_DETAIL_LINES = {
     'warren plugin uninstall <id> [--purge-data]',
     'warren plugin status [id]',
     'warren plugin logs <id> [--n=50]',
-    'warren plugin config <id> [set <key> <value>]',
+    'warren plugin config <id> [set <key> [<value> | --stdin [--raw]]]',
     'warren plugin skill <id>',
     'warren plugin skill-exposure <id> <on|off>',
     'warren plugin grant <id> <perm...>',
-    'warren plugin run <id> <command> [--env=<env>] [--input=\'{"k":1}\'] [--lease=<leaseId>]',
-    'warren plugin rpc <id> <method> [--input=\'{"k":1}\'] [--lease=<leaseId>]',
+    'warren plugin run <id> <command> [--env=<env>] [--input=\'{"k":1}\' | --input=- | --stdin] [--lease=<leaseId>]',
+    'warren plugin rpc <id> <method> [--input=\'{"k":1}\' | --input=- | --stdin] [--lease=<leaseId>]',
   ],
   system: [
     'warren system memory [--json]               # 查看按 PID 去重后的进程内存归因与压力水位',
@@ -514,7 +515,7 @@ const GROUP_FLAGS = {
   notes: new Set([]),
   flow: new Set(['output', 'env', 'fields', 'param', 'extract', 'desc', 'where', 'limit', 'out']),
   skills: new Set(['plugin', 'base-only', 'full']),
-  plugin: new Set(['env', 'input', 'dir', 'name', 'purge-data', 'n']),
+  plugin: new Set(['env', 'input', 'stdin', 'raw', 'dir', 'name', 'purge-data', 'n']),
   system: new Set([]),
   events: new Set(['follow']),
   evidence: new Set(['name', 'no-screenshot']),

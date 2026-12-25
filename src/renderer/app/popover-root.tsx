@@ -402,7 +402,7 @@ function ViewportView({ props }: { props: PopoverPropsMap['viewport'] }) {
 }
 
 function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover'] }) {
-  const { pluginId, surfaceId, environmentId, space, url } = props;
+  const { pluginId, surfaceId, environmentId, space, url, tabId, documentVersion, pageKey, layoutMode } = props;
   const [registry, setRegistry] = useState<PluginRegistry>(() => emptyRegistry());
   const [loadedPluginId, setLoadedPluginId] = useState<string | null>(null);
   const loaded = loadedPluginId === pluginId;
@@ -538,6 +538,10 @@ function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover']
               pluginId={pluginId}
               environmentId={environmentId}
               space={space}
+              tabId={tabId}
+              documentVersion={documentVersion}
+              pageKey={pageKey}
+              layoutMode={layoutMode}
               url={url}
               closePopover={closePopover}
               openPluginPage={openPluginPage}

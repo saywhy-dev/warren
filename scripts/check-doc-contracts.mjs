@@ -957,6 +957,7 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
 
   const settingsControlCount = checkSettingsRegistry(rootDir, errors);
   checkCiSigningGate(rootDir, errors);
+  const pluginContractStats = checkPluginSdkAndDependencyContracts(rootDir, errors);
 
   let checkedPaths = 0;
   if (agentsText !== null) checkedPaths += checkReferencedPaths(rootDir, agentsText, 'AGENTS.md', errors);
@@ -985,7 +986,237 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
       settingsControlCount,
       checkedLinks,
       checkedPaths,
+      ...pluginContractStats,
     },
+  };
+}
+
+function collectFilesByExt(dir, exts, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectFilesByExt(full, exts, out);
+    } else if (entry.isFile() && exts.some((ext) => entry.name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function extractModuleSpecifiers(source) {
+  // 剥离块注释与单行注释，避免注释里示例文字触发误报
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const specs = [];
+  const patterns = [
+    /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:[^'";\n]*?\s+from\s+)?['"]([^'"]+)['"]/gm,
+    /^[ \t]*(?:import|export)\s+(?:type\s+)?\{[\s\S]*?\}\s+from\s+['"]([^'"]+)['"]/gm,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const match of stripped.matchAll(re)) {
+      specs.push(match[1]);
+    }
+  }
+  return [...new Set(specs)];
+}
+
+function parseCapabilityKeysFromSource(rootDir, errors) {
+  const apiDir = path.join(rootDir, 'src', 'main', 'plugins', 'api');
+  if (!existsSync(apiDir)) return new Set();
+  const keys = new Set();
+  for (const file of readdirSync(apiDir).sort()) {
+    if (!file.endsWith('.ts') || file === 'index.ts' || file === 'types.ts') continue;
+    const text = readFileSync(path.join(apiDir, file), 'utf8');
+    for (const match of text.matchAll(
+      /^\s+'([a-z][a-zA-Z0-9]*(?:\.[a-zA-Z0-9]+)+)'\s*:\s*(?:\{|cdpRead\(|cdpWrite\()/gm,
+    )) {
+      keys.add(match[1]);
+    }
+  }
+  if (keys.size === 0) {
+    errors.push('未能从 src/main/plugins/api/*.ts 解析出任何 CapabilitySpec 方法');
+  }
+  return keys;
+}
+
+function parsePluginHostReadMethodsFromSource(rootDir) {
+  const sharedPath = path.join(rootDir, 'src', 'shared', 'plugin-host-api.ts');
+  if (!existsSync(sharedPath)) return new Set();
+  const text = readFileSync(sharedPath, 'utf8');
+  const match = text.match(/export\s+const\s+PLUGIN_HOST_READ_METHODS\s*=\s*\[([\s\S]*?)\]\s*as\s+const/);
+  if (!match) return new Set();
+  const out = new Set();
+  for (const item of match[1].matchAll(/['"]([^'"]+)['"]/g)) out.add(item[1]);
+  return out;
+}
+
+function parseInterfaceMethodPaths(source, interfaceName) {
+  const marker = `export interface ${interfaceName} {`;
+  const start = source.indexOf(marker);
+  if (start < 0) return null;
+  let depth = 0;
+  let bodyStart = -1;
+  let bodyEnd = -1;
+  for (let i = start + marker.length - 1; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '{') {
+      if (depth === 0) bodyStart = i + 1;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        bodyEnd = i;
+        break;
+      }
+    }
+  }
+  if (bodyStart < 0 || bodyEnd < 0) return null;
+  const body = source.slice(bodyStart, bodyEnd);
+  const paths = new Set();
+  const stack = [];
+  const lines = body.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//') || line.startsWith('*') || line.startsWith('/*')) continue;
+    const isNamespaceDepth = stack.every((item) => item !== '__anon__');
+    const openNs = /^([a-zA-Z0-9_]+)\s*:\s*\{(?:\s*\/\/.*)?$/.exec(line);
+    if (openNs && isNamespaceDepth) {
+      stack.push(openNs[1]);
+      continue;
+    }
+    const methodMatch = /^([a-zA-Z0-9_]+)\s*\(/.exec(line);
+    if (methodMatch && stack.length > 0 && isNamespaceDepth) {
+      paths.add([...stack, methodMatch[1]].join('.'));
+    }
+    // 严格按字符更新括号栈（支持单行内嵌 `{ ... }` 返回类型与多行参数对象）
+    for (const ch of line) {
+      if (ch === '{') stack.push('__anon__');
+      else if (ch === '}' && stack.length > 0) stack.pop();
+    }
+  }
+  return paths;
+}
+
+function readmeMentionsHostMethod(readmeText, key) {
+  const parts = key.split('.');
+  const leaf = parts.at(-1);
+  if (!leaf) return false;
+  if (readmeText.includes(`host.${key}`) || readmeText.includes(key)) return true;
+  // 匹配 `host.<ns>.{a, b, c}` 或 `<ns>.{a, b, c}` 紧凑命名空间列表
+  const ns = parts.slice(0, -1).join('.');
+  const nsEscaped = ns.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const groupRe = new RegExp(`(?:host\\.)?${nsEscaped}\\.\\{([^}]+)\\}`, 'g');
+  for (const match of readmeText.matchAll(groupRe)) {
+    const items = match[1].split(',').map((item) => item.trim());
+    if (items.includes(leaf)) return true;
+  }
+  return false;
+}
+
+function checkPluginSdkAndDependencyContracts(rootDir, errors) {
+  const capKeys = parseCapabilityKeysFromSource(rootDir, errors);
+  const hostReadKeys = parsePluginHostReadMethodsFromSource(rootDir);
+  const sdkPath = path.join(rootDir, 'packages', 'plugin-sdk', 'index.d.ts');
+  const readmePath = path.join(rootDir, 'plugins', 'README.md');
+
+  let checkedCaps = 0;
+  let checkedHostReads = 0;
+
+  if (capKeys.size > 0 && existsSync(sdkPath)) {
+    const sdkSource = readFileSync(sdkPath, 'utf8');
+    const sdkHostMethods = parseInterfaceMethodPaths(sdkSource, 'PluginHost') ?? new Set();
+    for (const key of capKeys) {
+      checkedCaps += 1;
+      if (!sdkHostMethods.has(key)) {
+        errors.push(`packages/plugin-sdk/index.d.ts 缺少 PluginHost 方法: ${key}（与 createCapabilitySpecs 漂移）`);
+      }
+    }
+    for (const key of sdkHostMethods) {
+      if (!capKeys.has(key)) {
+        errors.push(`packages/plugin-sdk/index.d.ts 声明了未实现的 PluginHost 方法: ${key}`);
+      }
+    }
+  }
+
+  if (capKeys.size > 0 && existsSync(readmePath)) {
+    const readmeText = readFileSync(readmePath, 'utf8');
+    for (const key of capKeys) {
+      if (!readmeMentionsHostMethod(readmeText, key)) {
+        errors.push(`plugins/README.md 未提及 host API 方法: ${key}`);
+      }
+    }
+  }
+
+  if (hostReadKeys.size > 0 && existsSync(sdkPath)) {
+    const sdkSource = readFileSync(sdkPath, 'utf8');
+    const sdkHostReadMethods = parseInterfaceMethodPaths(sdkSource, 'PluginHostApi') ?? new Set();
+    for (const key of hostReadKeys) {
+      checkedHostReads += 1;
+      if (!sdkHostReadMethods.has(key)) {
+        errors.push(
+          `packages/plugin-sdk/index.d.ts 缺少 PluginHostApi 方法: ${key}（与 PLUGIN_HOST_READ_METHODS 漂移）`,
+        );
+      }
+    }
+    for (const key of sdkHostReadMethods) {
+      if (!hostReadKeys.has(key)) {
+        errors.push(`packages/plugin-sdk/index.d.ts 声明了未白名单化的 PluginHostApi 方法: ${key}`);
+      }
+    }
+  }
+
+  if (hostReadKeys.size > 0 && existsSync(readmePath)) {
+    const readmeText = readFileSync(readmePath, 'utf8');
+    for (const key of hostReadKeys) {
+      if (!readmeText.includes(key)) {
+        errors.push(`plugins/README.md 未提及 app.host 只读方法: ${key}`);
+      }
+    }
+  }
+
+  // ② 静态扫描 bin/**/*.{mjs,js,cjs}：严禁任何第三方包依赖（仅准 node:* 与 bin/ 内相对路径）
+  const binDir = path.join(rootDir, 'bin');
+  const binFiles = collectFilesByExt(binDir, ['.mjs', '.js', '.cjs']);
+  for (const file of binFiles) {
+    const rel = path.relative(rootDir, file).replace(/\\/g, '/');
+    const source = readFileSync(file, 'utf8');
+    for (const spec of extractModuleSpecifiers(source)) {
+      if (spec.startsWith('node:')) continue;
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        const resolved = path.resolve(path.dirname(file), spec);
+        const relToBin = path.relative(binDir, resolved);
+        if (relToBin.startsWith('..') || path.isAbsolute(relToBin)) {
+          errors.push(`${rel} 禁止相对导入 bin/ 目录外模块: ${spec}`);
+        }
+        continue;
+      }
+      errors.push(`${rel} 禁止引入第三方包依赖: ${spec}（bin/**/*.{mjs,js,cjs} 须保持 100% 零第三方依赖）`);
+    }
+  }
+
+  // ③ 静态扫描 src/renderer/** 与 src/shared/**：严禁导入 ajv / undici / chokidar
+  const forbiddenHeavyPkgs = new Set(['ajv', 'undici', 'chokidar']);
+  for (const dirRel of ['src/renderer', 'src/shared']) {
+    const targetDir = path.join(rootDir, dirRel);
+    const files = collectFilesByExt(targetDir, ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
+    for (const file of files) {
+      const rel = path.relative(rootDir, file).replace(/\\/g, '/');
+      const source = readFileSync(file, 'utf8');
+      for (const spec of extractModuleSpecifiers(source)) {
+        const pkgName = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
+        if (forbiddenHeavyPkgs.has(pkgName)) {
+          errors.push(`${rel} 禁止导入主进程专用依赖: ${spec}（守护渲染层体积与 CSP）`);
+        }
+      }
+    }
+  }
+
+  return {
+    checkedPluginCapabilities: checkedCaps,
+    checkedPluginHostReads: checkedHostReads,
+    checkedBinFiles: binFiles.length,
   };
 }
 

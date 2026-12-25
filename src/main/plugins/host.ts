@@ -15,6 +15,7 @@ import { PluginInstaller } from './installer.ts';
 import { PluginInvoker, type RunResult } from './invoker.ts';
 import { PluginLifecycle } from './lifecycle.ts';
 import { PluginLockManager } from './lock.ts';
+import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from './net-guard.ts';
 import { loadOfficialCatalog, previewOfficialPlugin } from './official-catalog.ts';
 import type { Permission } from '../../shared/permissions.ts';
 import { loadPluginState, savePluginState, type PluginState } from './registry.ts';
@@ -69,6 +70,12 @@ export class PluginHost {
   /** 按 `(webContentsId, pluginId, rev)` 签发的能力令牌（防同 Realm 跨插件混淆代理，H1） */
   #capTokens = new Map<string, { webContentsId: number; pluginId: string; rev: string }>();
   #capTokensByOwner = new Map<string, { token: string; rev: string }>();
+  /**
+   * 按 `webContentsId` 维护只增不减的非官方 Realm 污点集（H1）：
+   * 一旦该渲染进程挂载过非官方前端 `app` 插件，插件自调 `disable/uninstall` 绝不清除污点，
+   * 仅在该 `webContents` 主框架导航/重载、`render-process-gone` 或 `destroyed` 时清除。
+   */
+  #taintedUnofficialWebContents = new Set<number>();
   /** 随包官方插件归档 SHA-256（来自 `official-catalog.json`，用于 `hasUnofficialAppMounted` 真源校验）。 */
   #officialCatalogShas = new Map<string, string>();
 
@@ -83,6 +90,13 @@ export class PluginHost {
     secretCipher?: SecretCipher;
     approvalGate?: PluginApprovalGate;
     restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
+    /** 仅限纯代码级自动化测试放行回环夹具端口；严禁从环境变量读取（PB2 / M6）。 */
+    allowLoopbackPortsForTests?: ReadonlyArray<number>;
+    netGuard?: NetGuardOptions;
+    proxyFetch?: (
+      envId: string,
+      req: RawTransportRequest,
+    ) => Promise<{ response: RawTransportResponse; cleanup?: () => Promise<void> }>;
     onSignal?: (pluginId: string, channel: string, payload: unknown) => void;
     /** 插件集合或状态变了：渲染层要重取清单（CLI 改的也要通知到界面） */
     onChange?: () => void;
@@ -152,6 +166,16 @@ export class PluginHost {
       runLocked: (id, fn) => this.#lock.withPluginLock(id, fn),
       runDetached: (fn) => this.#lock.runDetached(fn),
       restoreProxiesForPlugin: (id) => this.#restoreProxiesForPluginOrDefault(id),
+      netGuard:
+        options.netGuard || options.allowLoopbackPortsForTests
+          ? {
+              ...options.netGuard,
+              ...(options.allowLoopbackPortsForTests
+                ? { allowLoopbackPortsForTests: options.allowLoopbackPortsForTests }
+                : {}),
+            }
+          : undefined,
+      proxyFetch: options.proxyFetch,
       reconnectBaseMs: options.reconnectBaseMs,
       maxReconnectAttempts: options.maxReconnectAttempts,
     });
@@ -201,6 +225,9 @@ export class PluginHost {
         return plugin;
       }
       const rev = plugin.digest || plugin.version;
+      if (!this.#isVerifiedOfficial(plugin.id, rev)) {
+        this.#taintedUnofficialWebContents.add(webContentsId);
+      }
       const ownerKey = `${webContentsId}\0${plugin.id}`;
       const existing = this.#capTokensByOwner.get(ownerKey);
       if (existing && existing.rev === rev) {
@@ -229,6 +256,7 @@ export class PluginHost {
   }
 
   revokeCapabilityTokensForWebContents(webContentsId: number): void {
+    this.#taintedUnofficialWebContents.delete(webContentsId);
     const prefix = `${webContentsId}\0`;
     for (const [ownerKey, entry] of [...this.#capTokensByOwner.entries()]) {
       if (!ownerKey.startsWith(prefix)) continue;
@@ -258,23 +286,34 @@ export class PluginHost {
     }
   }
 
+  #isVerifiedOfficial(pluginId: string, rev: string): boolean {
+    const install = this.#state.installs[pluginId];
+    const expectedSha = this.#officialCatalogShas.get(pluginId)?.toLowerCase();
+    return (
+      OFFICIAL_PLUGIN_IDS.has(pluginId) &&
+      install?.source === `official:${pluginId}` &&
+      Boolean(expectedSha && install.officialSha256 && install.officialSha256.toLowerCase() === expectedSha) &&
+      Boolean(install.digest && rev === install.digest)
+    );
+  }
+
   /**
-   * 判定目标窗口（或全局）当前是否挂载了非官方前端 `app` 插件（H1）。
+   * 判定目标窗口（或全局）当前是否挂载（或曾在本 Realm 生命周期内挂载）非官方前端 `app` 插件（H1）。
    * 仅当同时满足：① ID 在官方集合 ② 安装源确为 `official:<id>` ③ 记录的 `officialSha256` 匹配随包目录
-   * ④ 当前令牌 `rev === install.digest` 时，才视为可信官方前端，严防本地 `path:` 自报官方 ID 绕过。
+   * ④ 当前令牌 `rev === install.digest` 时，才视为可信官方前端，严防本地 `path:` 自报官方 ID 或自调 `disable` 洗白。
    */
   hasUnofficialAppMounted(webContentsId?: number): boolean {
+    if (
+      webContentsId !== undefined
+        ? this.#taintedUnofficialWebContents.has(webContentsId)
+        : this.#taintedUnofficialWebContents.size > 0
+    ) {
+      return true;
+    }
     for (const entry of this.#capTokens.values()) {
       if (webContentsId !== undefined && entry.webContentsId !== webContentsId) continue;
       if (!this.#state.enabled.includes(entry.pluginId)) continue;
-      const install = this.#state.installs[entry.pluginId];
-      const expectedSha = this.#officialCatalogShas.get(entry.pluginId)?.toLowerCase();
-      const isVerifiedOfficial =
-        OFFICIAL_PLUGIN_IDS.has(entry.pluginId) &&
-        install?.source === `official:${entry.pluginId}` &&
-        Boolean(expectedSha && install.officialSha256 && install.officialSha256.toLowerCase() === expectedSha) &&
-        Boolean(install.digest && entry.rev === install.digest);
-      if (!isVerifiedOfficial) {
+      if (!this.#isVerifiedOfficial(entry.pluginId, entry.rev)) {
         return true;
       }
     }

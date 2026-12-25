@@ -270,6 +270,16 @@ export function EnvironmentStage({
     (activeSpaceId === rawActiveSpaceId ? current?.tabs?.find((tab) => tab.id === activeTabId) : undefined) ??
     activeSpace?.tabs[0];
   const activeTabDocumentVersion = activeTab?.documentVersion;
+  const activePageKey =
+    current && activeTabId
+      ? {
+          envId: current.id,
+          ...(current.runtime?.runId ? { runId: current.runtime.runId } : {}),
+          spaceId: activeSpaceId,
+          tabId: activeTabId,
+          documentVersion: activeTabDocumentVersion ?? 1,
+        }
+      : undefined;
   const activeSnapshotError =
     current &&
     telemetry.envId === current.id &&
@@ -862,6 +872,20 @@ export function EnvironmentStage({
           environmentId: current?.id,
           space: activeSpaceId,
           url: currentUrl,
+          ...(activeTabId ? { tabId: activeTabId } : {}),
+          ...(activeTabDocumentVersion !== undefined ? { documentVersion: activeTabDocumentVersion } : {}),
+          ...(current && activeTabId
+            ? {
+                pageKey: {
+                  envId: current.id,
+                  ...(current.runtime?.runId ? { runId: current.runtime.runId } : {}),
+                  spaceId: activeSpaceId,
+                  tabId: activeTabId,
+                  documentVersion: activeTabDocumentVersion ?? 1,
+                },
+              }
+            : {}),
+          layoutMode: spaceLayoutMode,
         },
       });
     },
@@ -872,9 +896,12 @@ export function EnvironmentStage({
       personStageRef,
       agentStageRef,
       stageRef,
-      current?.id,
+      current,
       activeSpaceId,
       currentUrl,
+      activeTabId,
+      activeTabDocumentVersion,
+      spaceLayoutMode,
     ],
   );
 
@@ -905,6 +932,15 @@ export function EnvironmentStage({
   }, [current, running, splitActive, rawActiveSpaceId, activeSpaceId, agentStageRef, personStageRef, stageRef]);
 
   useEffect(() => {
+    return hostEnvApi.onPluginShortcut((payload) => {
+      if (stageReplaced || stageReplacedRef.current) return;
+      if (payload.kind !== 'popover') return;
+      const target = pluginPopovers.find((pop) => pop.pluginId === payload.pluginId && pop.id === payload.surfaceId);
+      if (target) openPluginPopover(target.pluginId, target.id, undefined, { toggle: true });
+    });
+  }, [pluginPopovers, openPluginPopover, stageReplaced]);
+
+  useEffect(() => {
     return hostEnvApi.onBrowserShortcut((shortcut) => {
       if (shortcut === 'commandBar' || shortcut === 'toggleSplit' || shortcut === 'fleetWall') return;
       if (stageReplaced || stageReplacedRef.current) return;
@@ -914,14 +950,6 @@ export function EnvironmentStage({
       }
       if (shortcut === 'inspector') {
         toggleInspector();
-        return;
-      }
-      if (shortcut === 'quickAutofill') {
-        const target =
-          pluginPopovers.find((pop) => pop.shortcut && /shift\+l|⇧⌘l/i.test(pop.shortcut)) ??
-          pluginPopovers.find((pop) => pop.pluginId === 'com.warren.accounts') ??
-          pluginPopovers[0];
-        if (target) openPluginPopover(target.pluginId, target.id, undefined, { toggle: true });
         return;
       }
       if (!current || !running) return;
@@ -1108,21 +1136,46 @@ export function EnvironmentStage({
     });
   }, [openPluginPopover, openInspectorPluginTab]);
 
-  // 切入全屏设置页/插件页时自动收起悬空浮窗；环境/空间/URL 变化时同步更新已打开的浮窗上下文
+  // 切入全屏设置页/插件页时自动收起悬空浮窗；环境/空间/URL/页面代际/布局变化时同步更新已打开的浮窗上下文
+  const activeRunId = current?.runtime?.runId;
   useEffect(() => {
     if (stageReplaced) {
       void hostEnvApi.closePopover('plugin-popover');
       return;
     }
     if (!activePopoverKey) return;
+    const syncedPageKey =
+      current?.id && activeTabId
+        ? {
+            envId: current.id,
+            ...(activeRunId ? { runId: activeRunId } : {}),
+            spaceId: activeSpaceId,
+            tabId: activeTabId,
+            documentVersion: activeTabDocumentVersion ?? 1,
+          }
+        : undefined;
     void hostEnvApi.updatePopover('plugin-popover', {
       props: {
         environmentId: current?.id,
         space: activeSpaceId,
         url: currentUrl,
+        ...(activeTabId ? { tabId: activeTabId } : {}),
+        ...(activeTabDocumentVersion !== undefined ? { documentVersion: activeTabDocumentVersion } : {}),
+        ...(syncedPageKey ? { pageKey: syncedPageKey } : {}),
+        layoutMode: spaceLayoutMode,
       },
     });
-  }, [stageReplaced, activePopoverKey, current?.id, activeSpaceId, currentUrl]);
+  }, [
+    stageReplaced,
+    activePopoverKey,
+    current?.id,
+    activeRunId,
+    activeSpaceId,
+    currentUrl,
+    activeTabId,
+    activeTabDocumentVersion,
+    spaceLayoutMode,
+  ]);
 
   const showTargetUrl = running && current?.id === hoverTarget.envId && Boolean(hoverTarget.url);
   const devToolsDocked =
@@ -1207,6 +1260,10 @@ export function EnvironmentStage({
           envId={current.id}
           spaceId={activeSpaceId}
           url={currentUrl}
+          tabId={activeTabId}
+          documentVersion={activeTabDocumentVersion}
+          pageKey={activePageKey}
+          layoutMode={spaceLayoutMode}
           loading={nav?.loading ?? false}
           editable={Boolean(canNavigate)}
           canStartOnSubmit={canStartOnSubmit}
@@ -1660,6 +1717,8 @@ export function EnvironmentStage({
                 space={activeSpaceId}
                 activeTabId={activeTabId}
                 documentVersion={activeTabDocumentVersion}
+                pageKey={activePageKey}
+                layoutMode={spaceLayoutMode}
                 url={currentUrl}
                 onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
                 dock={inspectorDock}

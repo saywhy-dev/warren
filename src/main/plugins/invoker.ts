@@ -12,6 +12,7 @@ import type { Permission } from '../../shared/permissions.ts';
 import type { PluginPackage } from './package.ts';
 import { appendPluginLog, readPluginLogs, type PluginState } from './registry.ts';
 import type { LogLevel } from './runtime-base.ts';
+import { PluginSchemaValidator } from './schema-validator.ts';
 import type { PluginLogEntry, PluginRpcCaller, PluginRpcResponse, PluginStatus } from '../../shared/types.ts';
 
 export interface RunResult {
@@ -35,9 +36,28 @@ export interface InvokerDeps {
 
 export class PluginInvoker {
   #deps: InvokerDeps;
+  #schemaValidator = new PluginSchemaValidator();
 
   constructor(deps: InvokerDeps) {
     this.#deps = deps;
+  }
+
+  #validateCommandInput(
+    pluginId: string,
+    commandName: string,
+    schema: Record<string, unknown> | undefined,
+    input: unknown,
+  ): { ok: true } | { ok: false; message: string; errors: Array<{ path: string; keyword: string; message: string }> } {
+    if (!schema) return { ok: true };
+    const digest = this.#deps.getState().installs[pluginId]?.digest ?? '';
+    const check = this.#schemaValidator.validateInput(pluginId, digest, commandName, schema, input);
+    if (check.ok) return { ok: true };
+    const detail = check.errors.map((item) => `${item.path}: ${item.message}`).join('; ');
+    return {
+      ok: false,
+      message: `PLUGIN_INPUT_INVALID: 参数不符合 ${pluginId}.${commandName} 的 inputSchema（${detail}）`,
+      errors: check.errors,
+    };
   }
 
   async #ensureActive(id: string): Promise<ActivePlugin | undefined> {
@@ -77,6 +97,13 @@ export class PluginInvoker {
     const commandDecl = pkg.contributes.commands.find((item) => item.name === command);
     if (!commandDecl) {
       pluginError('PLUGIN_COMMAND_UNKNOWN', `${command} 不在清单声明的 commands 白名单里`);
+    }
+    const inputCheck = this.#validateCommandInput(id, command, commandDecl.inputSchema, options.input);
+    if (!inputCheck.ok) {
+      throw Object.assign(new Error(inputCheck.message), {
+        code: 'PLUGIN_INPUT_INVALID',
+        errors: inputCheck.errors,
+      });
     }
     const active = await this.#ensureActive(id);
     if (!this.#deps.getState().enabled.includes(id)) pluginError('PLUGIN_DISABLED', `插件 ${id} 未启用`);
@@ -164,6 +191,14 @@ export class PluginInvoker {
         ? (input as { environmentId: string }).environmentId
         : undefined);
     const commandDecl = pkg.contributes.commands.find((item) => item.name === method);
+    const inputCheck = this.#validateCommandInput(id, method, commandDecl?.inputSchema, input);
+    if (!inputCheck.ok) {
+      return {
+        ok: false,
+        code: 'PLUGIN_INPUT_INVALID',
+        message: inputCheck.message,
+      };
+    }
     return runWithPluginContext({ pluginId: id, environmentId, leaseId, caller, signal: options.signal }, async () => {
       try {
         const callOpts = {

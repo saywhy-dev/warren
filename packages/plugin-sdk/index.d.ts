@@ -78,9 +78,49 @@ export type PluginPermission =
   | 'rpc.serve'
   | 'events.subscribe';
 
+export interface PageKey {
+  readonly envId: string;
+  readonly runId?: string;
+  readonly spaceId: SpaceId;
+  readonly tabId: string;
+  readonly documentVersion: number;
+  readonly frameScope?: string;
+}
+
+export type SpaceLayoutMode = 'single' | 'split';
+
+export interface PluginBrowserTargetOptions {
+  environmentId?: string;
+  space?: SpaceId;
+  tabId?: string;
+  expectedKey?: Partial<PageKey>;
+}
+
+export interface PluginNetFetchInit {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  environmentId?: string;
+}
+
+export interface PluginNetFetchResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  byteLength: number;
+}
+
+export type PluginDisposeReason = 'shutdown' | 'reload' | 'update' | 'disable' | 'error';
+
 export interface PluginCommandDecl {
   name: string;
   summary: string;
+  timeoutMs?: number;
+  inputSchema?: Record<string, unknown>;
 }
 
 export interface PluginSettingDescriptor {
@@ -124,7 +164,14 @@ export interface PluginSurfaceDecl {
 }
 
 export type PluginBusEventType =
-  'nav.committed' | 'lease.changed' | 'tab.created' | 'tab.activated' | 'space.switched' | 'env.status' | 'net.hit';
+  | 'nav.committed'
+  | 'lease.changed'
+  | 'tab.created'
+  | 'tab.activated'
+  | 'space.switched'
+  | 'env.status'
+  | 'env.removed'
+  | 'net.hit';
 
 export interface PluginEventFilter {
   environmentId?: string;
@@ -273,48 +320,90 @@ export interface PluginHost {
   vault: {
     maskHint(username: string): Promise<string>;
   };
+  net: {
+    fetch(url: string, init?: PluginNetFetchInit): Promise<PluginNetFetchResponse>;
+  };
   browser: {
-    url(): Promise<string>;
-    title(): Promise<string>;
+    url(options?: PluginBrowserTargetOptions): Promise<string>;
+    title(options?: PluginBrowserTargetOptions): Promise<string>;
     info(
       environmentId?: string,
-      options?: { space?: SpaceId },
-    ): Promise<{ url: string; title: string; loading: boolean }>;
-    detectLoginFields(environmentId?: string, options?: { space?: SpaceId }): Promise<unknown>;
-    events(): Promise<unknown[]>;
-    snapshot(): Promise<{ url: string; title: string; nodes: unknown[] }>;
-    highlight(target?: unknown): Promise<unknown>;
-    screenshot(options?: Record<string, unknown>): Promise<unknown>;
-    waitFor(predicate: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<void>;
-    waitForSelector(target: unknown, options?: { state?: string; timeoutMs?: number }): Promise<unknown>;
-    waitForURL(matcher: unknown, options?: { timeoutMs?: number }): Promise<{ url: string }>;
-    waitForFunction(fn: string, arg?: unknown, options?: { timeoutMs?: number; polling?: number }): Promise<unknown>;
-    waitForLoadState(state?: string, options?: { timeoutMs?: number; idleMs?: number }): Promise<void>;
-    waitForTimeout(ms: number): Promise<void>;
-    waitForEvent(kind: string, options?: { timeoutMs?: number }): Promise<unknown>;
-    navigate(url: string): Promise<{ url: string }>;
-    reload(options?: Record<string, unknown>): Promise<{ url: string }>;
-    goBack(): Promise<unknown>;
-    goForward(): Promise<unknown>;
-    click(target: unknown, options?: Record<string, unknown>): Promise<unknown>;
-    dblclick(target: unknown, options?: Record<string, unknown>): Promise<unknown>;
-    hover(target: unknown, options?: Record<string, unknown>): Promise<unknown>;
-    drag(source: unknown, target: unknown, options?: Record<string, unknown>): Promise<unknown>;
-    fill(target: unknown, value: string, options?: Record<string, unknown>): Promise<unknown>;
-    selectOption(target: unknown, value: unknown, options?: { timeoutMs?: number }): Promise<unknown>;
-    focus(target: unknown, options?: { timeoutMs?: number }): Promise<unknown>;
-    press(key: string): Promise<unknown>;
-    setInputFiles(target: unknown, paths: string | string[]): Promise<unknown>;
-    acceptDialog(promptText?: string): Promise<unknown>;
-    dismissDialog(): Promise<unknown>;
-    openTab(url: string, options?: { environmentId?: string; space?: SpaceId; activate?: boolean }): Promise<unknown>;
-    console(): Promise<unknown[]>;
-    network(): Promise<unknown[]>;
+      options?: PluginBrowserTargetOptions,
+    ): Promise<{ url: string; title: string; loading: boolean; pageKey?: PageKey }>;
+    detectLoginFields(environmentId?: string, options?: PluginBrowserTargetOptions): Promise<unknown>;
+    events(options?: PluginBrowserTargetOptions): Promise<unknown[]>;
+    snapshot(
+      options?: PluginBrowserTargetOptions,
+    ): Promise<{ url: string; title: string; nodes: unknown[]; pageKey?: PageKey }>;
+    highlight(target?: unknown, options?: PluginBrowserTargetOptions): Promise<unknown>;
+    screenshot(options?: Record<string, unknown> & PluginBrowserTargetOptions): Promise<unknown>;
+    waitFor(
+      predicate: Record<string, unknown>,
+      options?: { timeoutMs?: number } & PluginBrowserTargetOptions,
+    ): Promise<void>;
+    waitForSelector(
+      target: unknown,
+      options?: { state?: string; timeoutMs?: number } & PluginBrowserTargetOptions,
+    ): Promise<unknown>;
+    waitForURL(
+      matcher: unknown,
+      options?: { timeoutMs?: number } & PluginBrowserTargetOptions,
+    ): Promise<{ url: string }>;
+    waitForFunction(
+      fn: string,
+      arg?: unknown,
+      options?: { timeoutMs?: number; polling?: number } & PluginBrowserTargetOptions,
+    ): Promise<unknown>;
+    waitForLoadState(
+      state?: string,
+      options?: { timeoutMs?: number; idleMs?: number } & PluginBrowserTargetOptions,
+    ): Promise<void>;
+    waitForTimeout(ms: number, options?: PluginBrowserTargetOptions): Promise<void>;
+    waitForEvent(kind: string, options?: { timeoutMs?: number } & PluginBrowserTargetOptions): Promise<unknown>;
+    navigate(url: string, options?: Record<string, unknown> & PluginBrowserTargetOptions): Promise<{ url: string }>;
+    reload(options?: Record<string, unknown> & PluginBrowserTargetOptions): Promise<{ url: string }>;
+    goBack(options?: PluginBrowserTargetOptions): Promise<unknown>;
+    goForward(options?: PluginBrowserTargetOptions): Promise<unknown>;
+    click(target: unknown, options?: Record<string, unknown> & PluginBrowserTargetOptions): Promise<unknown>;
+    dblclick(target: unknown, options?: Record<string, unknown> & PluginBrowserTargetOptions): Promise<unknown>;
+    hover(target: unknown, options?: Record<string, unknown> & PluginBrowserTargetOptions): Promise<unknown>;
+    drag(
+      source: unknown,
+      target: unknown,
+      options?: Record<string, unknown> & PluginBrowserTargetOptions,
+    ): Promise<unknown>;
+    fill(
+      target: unknown,
+      value: string,
+      options?: Record<string, unknown> & PluginBrowserTargetOptions,
+    ): Promise<unknown>;
+    selectOption(
+      target: unknown,
+      value: unknown,
+      options?: { timeoutMs?: number } & PluginBrowserTargetOptions,
+    ): Promise<unknown>;
+    focus(target: unknown, options?: { timeoutMs?: number } & PluginBrowserTargetOptions): Promise<unknown>;
+    press(key: string, options?: PluginBrowserTargetOptions): Promise<unknown>;
+    setInputFiles(target: unknown, paths: string | string[], options?: PluginBrowserTargetOptions): Promise<unknown>;
+    acceptDialog(promptText?: string, options?: PluginBrowserTargetOptions): Promise<unknown>;
+    dismissDialog(options?: PluginBrowserTargetOptions): Promise<unknown>;
+    openTab(
+      url: string,
+      options?: { environmentId?: string; space?: SpaceId; activate?: boolean } & PluginBrowserTargetOptions,
+    ): Promise<unknown>;
+    console(options?: { environmentId?: string }): Promise<unknown[]>;
+    network(options?: { environmentId?: string }): Promise<unknown[]>;
     fillSecret(
       environmentId: string,
       target: unknown,
       value: string,
-      options?: { space?: SpaceId; allowedDomains?: string[]; requireDomains?: boolean },
+      options?: {
+        space?: SpaceId;
+        allowedDomains?: string[];
+        requireDomains?: boolean;
+        expectedOrigin?: string;
+        expectedUrl?: string;
+      } & PluginBrowserTargetOptions,
     ): Promise<{ filled: boolean; space: SpaceId }>;
   };
 }
@@ -335,7 +424,8 @@ export type PluginRpcHandler<I = unknown, O = unknown> = (input: I, ctx: PluginC
 
 export interface PluginServerModule {
   activate?(ctx: PluginContext): void | Promise<void>;
-  deactivate?(): void | Promise<void>;
+  /** 销毁/重载/停用钩子（运行时同时兼容旧名 `deactivate`）。 */
+  dispose?(ctx: PluginContext & { reason: PluginDisposeReason }): void | Promise<void>;
   commands?: Record<string, PluginCommand>;
   rpc?: Record<string, PluginRpcHandler>;
 }
@@ -365,6 +455,10 @@ export interface PluginSurfaceProps {
   pluginId: string;
   environmentId?: string;
   space?: SpaceId;
+  tabId?: string;
+  documentVersion?: number;
+  pageKey?: PageKey;
+  layoutMode?: SpaceLayoutMode;
   url?: string;
   closePopover?: () => void;
   openPluginPage?: (surfaceId?: string) => void;
@@ -393,12 +487,16 @@ export interface PluginHostApi {
     list(): Promise<PluginHostEnvironmentSummary[]>;
     get(id: string): Promise<PluginHostEnvironmentSummary | null>;
     activeContext(): Promise<{
-      environmentId: string | null;
+      environmentId: string;
+      environmentName: string;
+      status: PluginHostEnvironmentSummary['status'];
       space: SpaceId;
-      tabId: string | null;
-      url: string;
-      title: string;
-    }>;
+      tabId?: string;
+      documentVersion?: number;
+      pageKey?: PageKey;
+      url?: string;
+      title?: string;
+    } | null>;
   };
   browser: {
     info(environmentId: string, options?: { space?: SpaceId }): Promise<{ url: string; title: string }>;

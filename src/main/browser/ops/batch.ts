@@ -11,7 +11,7 @@ import type {
   SnapshotResult,
   TargetInput,
 } from '../../../shared/types.ts';
-import type { PageContext } from '../ctx.ts';
+import { abortableSleep, type PageContext } from '../ctx.ts';
 import { mouseWheel } from '../keymouse.ts';
 import { foldDeltaItems, summarizeApiNetworkDelta } from './action-delta.ts';
 import { diffSnapshots, type SnapshotDiffResult } from './diff.ts';
@@ -763,7 +763,7 @@ export async function executeBatch(options: {
       await options.controller.smartSettle({ maxWaitMs: 3000, quietMs: options.settleMs ?? 180 }).catch(() => {});
     } else {
       const ms = options.settleMs ?? 150;
-      if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+      if (ms > 0) await abortableSleep(ms);
     }
   }
 

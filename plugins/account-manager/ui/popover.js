@@ -269,6 +269,7 @@ export function createPopoverViews(ctx) {
     environmentId,
     space = 'person',
     url = '',
+    pageKey,
     closePopover,
     openPluginPage,
     openInspectorTab,
@@ -337,9 +338,14 @@ export function createPopoverViews(ctx) {
       if (!creating) searchRef.current?.focus();
     }, [creating]);
 
-    const { busyKey, crossOriginCandidate, runFill } = useAutoFillRunner(environmentId, space, () => {
-      closePopover?.();
-    });
+    const { busyKey, crossOriginCandidate, runFill } = useAutoFillRunner(
+      environmentId,
+      space,
+      () => {
+        closePopover?.();
+      },
+      pageKey,
+    );
 
     const revealAndCopyPassword = async (account) => {
       try {

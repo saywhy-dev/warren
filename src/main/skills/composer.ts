@@ -10,11 +10,59 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isSafeRelativePath, type PluginPackage } from '../plugins/package.ts';
+import { renderInputSchemaMarkdown } from '../plugins/schema-validator.ts';
 
 export const SKILL_INJECT_BEGIN = '<!-- warren:enabled-plugins:begin -->';
 export const SKILL_INJECT_END = '<!-- warren:enabled-plugins:end -->';
+/** 单插件 SKILL.md 正文上限（12 KiB）。 */
+export const MAX_PLUGIN_SKILL_MAIN_BYTES = 12 * 1024;
+/** 单插件 SKILL.md + references 合计上限（32 KiB）。 */
 export const MAX_PLUGIN_SKILL_BYTES = 32 * 1024;
+/** 主 SKILL.md 内嵌已启用插件索引表上限（8 KiB）。 */
+export const MAX_SKILL_INDEX_BYTES = 8 * 1024;
 export const MAX_PLUGIN_SKILL_REFERENCES = 8;
+
+/**
+ * 全局转义 HTML 注释符（PC1）：
+ * 彻底杜绝 `<!-- war<!-- warren:x -->ren:enabled-plugins:end -->` 等一切嵌套围栏拼接逃逸。
+ */
+export function escapeHtmlComments(text: string): string {
+  return String(text ?? '')
+    .replaceAll('<!--', '&lt;!--')
+    .replaceAll('-->', '--&gt;');
+}
+
+/** 回退至合法 UTF-8 字符起点字节位置，杜绝截断产生 `\uFFFD` 半字符乱码。 */
+function sliceUtf8Safe(buf: Buffer, maxBytes: number): Buffer {
+  if (buf.byteLength <= maxBytes) return buf;
+  let end = Math.max(0, maxBytes);
+  // 若 end 落在多字节 UTF-8 续字节（10xxxxxx）上，向前回退到该字符首字节
+  while (end > 0 && (buf[end]! & 0b1100_0000) === 0b1000_0000) {
+    end -= 1;
+  }
+  // 同时检查 end 前最后一个首字节对应的完整字符长度是否越界
+  if (end > 0) {
+    let lead = end - 1;
+    while (lead > 0 && (buf[lead]! & 0b1100_0000) === 0b1000_0000) {
+      lead -= 1;
+    }
+    const byte = buf[lead]!;
+    const expectedLen =
+      (byte & 0b1000_0000) === 0
+        ? 1
+        : (byte & 0b1110_0000) === 0b1100_0000
+          ? 2
+          : (byte & 0b1111_0000) === 0b1110_0000
+            ? 3
+            : (byte & 0b1111_1000) === 0b1111_0000
+              ? 4
+              : 1;
+    if (lead + expectedLen > end) {
+      end = lead;
+    }
+  }
+  return buf.subarray(0, end);
+}
 
 export interface PluginSkillReference {
   relativePath: string;
@@ -86,12 +134,29 @@ function parseFrontmatter(markdown: string): { description?: string; triggers?: 
   return { description, triggers };
 }
 
-function clampBytes(text: string, maxBytes: number): { text: string; truncated: boolean; bytes: number } {
+const DEFAULT_CLAMP_NOTE =
+  '\n\n> [内容超过上限，已按 UTF-8 字符边界截断；请使用 `warren plugin run <id> --help` 查看完整接口]\n';
+
+function trimTruncatedEntityTail(text: string): string {
+  // 防止截断恰好落在被转义的 `&lt;!--` / `--&gt;` 等 HTML 实体中间（回退 1–6 字节）
+  return text.replace(/&(?:l|lt|g|gt|#\d*)?$/, '');
+}
+
+function clampBytes(
+  text: string,
+  maxBytes: number,
+  suffix?: string,
+): { text: string; truncated: boolean; bytes: number } {
   const buf = Buffer.from(text, 'utf8');
   if (buf.byteLength <= maxBytes) return { text, truncated: false, bytes: buf.byteLength };
-  const suffix = '\n\n> [内容超过 32KB 上限，已自动截断；请使用 `warren plugin run <id> --help` 查看完整接口]\n';
-  const keep = Math.max(0, maxBytes - Buffer.byteLength(suffix, 'utf8'));
-  const sliced = buf.subarray(0, keep).toString('utf8') + suffix;
+  const note = suffix ?? DEFAULT_CLAMP_NOTE;
+  const noteBytes = Buffer.byteLength(note, 'utf8');
+  if (noteBytes >= maxBytes) {
+    const trimmed = sliceUtf8Safe(Buffer.from(note, 'utf8'), maxBytes).toString('utf8');
+    return { text: trimmed, truncated: true, bytes: Buffer.byteLength(trimmed, 'utf8') };
+  }
+  const keep = maxBytes - noteBytes;
+  const sliced = trimTruncatedEntityTail(sliceUtf8Safe(buf, keep).toString('utf8')) + note;
   return { text: sliced, truncated: true, bytes: Buffer.byteLength(sliced, 'utf8') };
 }
 
@@ -124,6 +189,12 @@ export function buildFallbackPluginSkill(pkg: PluginPackage): string {
       lines.push(`warren plugin run ${pkg.id} ${cmd.name}   # ${cmd.summary}`);
     }
     lines.push('```', '');
+    for (const cmd of pkg.contributes.commands) {
+      const table = renderInputSchemaMarkdown(cmd.inputSchema);
+      if (table.length > 0) {
+        lines.push(`### \`${cmd.name}\` 参数`, '', ...table, '');
+      }
+    }
   }
   if (pkg.contributes.rpc.length > 0) {
     lines.push(
@@ -149,34 +220,57 @@ export async function loadPluginSkillEntry(
     explicitMarkdown = await readContainedUtf8(pluginDir, declared.entry);
   }
   const hasExplicitSkill = Boolean(explicitMarkdown && explicitMarkdown.trim().length > 0);
-  const rawMarkdown = hasExplicitSkill ? explicitMarkdown! : buildFallbackPluginSkill(pkg);
-  const clamped = clampBytes(rawMarkdown.trimEnd() + '\n', MAX_PLUGIN_SKILL_BYTES);
-  const fm = hasExplicitSkill ? parseFrontmatter(rawMarkdown) : {};
+  const rawMarkdown = escapeHtmlComments(
+    (hasExplicitSkill ? explicitMarkdown! : buildFallbackPluginSkill(pkg)).trimEnd() + '\n',
+  );
+  const clamped = clampBytes(
+    rawMarkdown,
+    MAX_PLUGIN_SKILL_MAIN_BYTES,
+    '\n\n> [内容超过 12KB 上限，已自动截断；请使用 `warren plugin run <id> --help` 查看完整接口]\n',
+  );
+  const fm = hasExplicitSkill ? parseFrontmatter(explicitMarkdown!) : {};
 
-  const summary = (
-    declared?.summary ||
-    fm.description ||
-    pkg.description ||
-    (pkg.contributes.commands.length
-      ? `提供 ${pkg.contributes.commands.length} 条插件命令（${pkg.contributes.commands
-          .slice(0, 4)
-          .map((c) => c.name)
-          .join(' / ')}）`
-      : `Warren 插件 ${pkg.name}`)
-  )
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 240);
+  const summary = escapeHtmlComments(
+    (
+      declared?.summary ||
+      fm.description ||
+      pkg.description ||
+      (pkg.contributes.commands.length
+        ? `提供 ${pkg.contributes.commands.length} 条插件命令（${pkg.contributes.commands
+            .slice(0, 4)
+            .map((c) => c.name)
+            .join(' / ')}）`
+        : `Warren 插件 ${pkg.name}`)
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240),
+  );
 
   const triggers = Array.from(
-    new Set([...(declared?.triggers ?? []), ...(fm.triggers ?? [])].map((item) => item.trim()).filter(Boolean)),
+    new Set(
+      [...(declared?.triggers ?? []), ...(fm.triggers ?? [])]
+        .map((item) => escapeHtmlComments(item.trim()))
+        .filter(Boolean),
+    ),
   ).slice(0, 16);
 
+  // 严格执行单插件 SKILL.md + references 合计 <= 32 KiB
+  let remainingBytes = Math.max(0, MAX_PLUGIN_SKILL_BYTES - clamped.bytes);
+  let totalTruncated = clamped.truncated;
+  const refNoteBytes = Buffer.byteLength(DEFAULT_CLAMP_NOTE, 'utf8');
   const references: PluginSkillReference[] = [];
   for (const relPath of (declared?.references ?? []).slice(0, MAX_PLUGIN_SKILL_REFERENCES)) {
+    if (remainingBytes <= refNoteBytes) {
+      totalTruncated = true;
+      break;
+    }
     const content = await readContainedUtf8(pluginDir, relPath);
     if (!content) continue;
-    const refClamped = clampBytes(content, MAX_PLUGIN_SKILL_BYTES);
+    const escapedContent = escapeHtmlComments(content);
+    const refClamped = clampBytes(escapedContent, remainingBytes);
+    if (refClamped.truncated) totalTruncated = true;
+    remainingBytes = Math.max(0, remainingBytes - refClamped.bytes);
     references.push({
       relativePath: relPath,
       content: refClamped.text,
@@ -184,6 +278,8 @@ export async function loadPluginSkillEntry(
       bytes: refClamped.bytes,
     });
   }
+
+  const totalBytes = clamped.bytes + references.reduce((sum, ref) => sum + ref.bytes, 0);
 
   const skillSha = sha256Text(
     JSON.stringify({
@@ -194,10 +290,10 @@ export async function loadPluginSkillEntry(
 
   return {
     id: pkg.id,
-    name: pkg.name,
-    version: pkg.version,
+    name: escapeHtmlComments(pkg.name),
+    version: escapeHtmlComments(pkg.version),
     digest: options.digest,
-    description: pkg.description,
+    description: pkg.description ? escapeHtmlComments(pkg.description) : undefined,
     enabled: options.enabled,
     skillExposed: options.skillExposed,
     summary,
@@ -206,14 +302,14 @@ export async function loadPluginSkillEntry(
     hasExplicitSkill,
     markdown: clamped.text,
     skillSha,
-    bytes: clamped.bytes,
-    ...(clamped.truncated ? { truncated: true } : {}),
+    bytes: totalBytes,
+    ...(totalTruncated ? { truncated: true } : {}),
     references,
   };
 }
 
 function escapeTableCell(value: string): string {
-  return value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
+  return escapeHtmlComments(value).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
 }
 
 /** 渲染注入到主 SKILL.md 围栏内的「已启用插件 Skill」段落。 */
@@ -238,23 +334,35 @@ export function renderEnabledPluginsSection(plugins: PluginSkillEntry[], mode: '
     '|---|---|---|---|---|',
   ];
 
+  const headerLineCount = lines.length;
+  const overflowRow = '| … | — | — | 主索引表已达 8KB 上限，请运行 `warren plugin list` 查看其余插件 | — |';
   for (const plugin of active) {
     const triggerText = plugin.triggers.length ? plugin.triggers.join(' / ') : '—';
     const guide = `\`plugins/${plugin.id}/SKILL.md\` 或 \`warren skills plugin ${plugin.id}\``;
-    lines.push(
-      `| ${escapeTableCell(plugin.name)} (v${escapeTableCell(plugin.version)}) | \`${plugin.id}\` | ${escapeTableCell(triggerText)} | ${escapeTableCell(plugin.summary)} | ${guide} |`,
-    );
+    const row = `| ${escapeTableCell(plugin.name)} (v${escapeTableCell(plugin.version)}) | \`${escapeHtmlComments(plugin.id)}\` | ${escapeTableCell(triggerText)} | ${escapeTableCell(plugin.summary)} | ${guide} |`;
+    const candidate = [...lines, row, SKILL_INJECT_END].join('\n');
+    if (mode === 'index' && Buffer.byteLength(candidate, 'utf8') > MAX_SKILL_INDEX_BYTES) {
+      while (
+        lines.length > headerLineCount &&
+        Buffer.byteLength([...lines, overflowRow, SKILL_INJECT_END].join('\n'), 'utf8') > MAX_SKILL_INDEX_BYTES
+      ) {
+        lines.pop();
+      }
+      lines.push(overflowRow);
+      break;
+    }
+    lines.push(row);
   }
 
   if (mode === 'full') {
     for (const plugin of active) {
       lines.push(
         '',
-        `### 插件手册：${plugin.name}（\`${plugin.id}\`）`,
+        `### 插件手册：${escapeHtmlComments(plugin.name)}（\`${escapeHtmlComments(plugin.id)}\`）`,
         '',
-        `<!-- warren:plugin-skill:${plugin.id}:begin -->`,
-        plugin.markdown.trimEnd(),
-        `<!-- warren:plugin-skill:${plugin.id}:end -->`,
+        `<!-- warren:plugin-skill:${escapeHtmlComments(plugin.id)}:begin -->`,
+        escapeHtmlComments(plugin.markdown.trimEnd()),
+        `<!-- warren:plugin-skill:${escapeHtmlComments(plugin.id)}:end -->`,
       );
     }
   }

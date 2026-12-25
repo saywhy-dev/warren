@@ -5,6 +5,7 @@ import type { Permission } from '../../../shared/permissions.ts';
 import type { PluginRpcCaller, PluginSettingDescriptor } from '../../../shared/types.ts';
 import type { EnvironmentManager } from '../../environments';
 import type { PluginSettings } from '../settings.ts';
+import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from '../net-guard.ts';
 import type { PluginStorage } from '../storage.ts';
 
 export interface HostApiDeps {
@@ -28,6 +29,13 @@ export interface HostApiDeps {
   withLease: <T>(envId: string, fn: (leaseId: string) => Promise<T>) => Promise<T>;
   subscribeEvents?: (filter: unknown) => { subscriptionId: string } | Promise<{ subscriptionId: string }>;
   unsubscribeEvents?: (subscriptionId: string) => void | Promise<void>;
+  /** PB2：受控网络守卫选项（含纯代码级 `allowLoopbackPortsForTests`）。 */
+  netGuard?: NetGuardOptions;
+  /** PB2：可注入代理会话请求通道（单测可替换；默认委托 `manager.pluginFetchInProxySession`）。 */
+  proxyFetch?: (
+    envId: string,
+    req: RawTransportRequest,
+  ) => Promise<{ response: RawTransportResponse; cleanup?: () => Promise<void> }>;
 }
 
 export type HostHandler = (...args: unknown[]) => Promise<unknown> | unknown;

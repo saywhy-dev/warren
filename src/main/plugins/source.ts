@@ -697,12 +697,63 @@ async function installRuntimeDependencies(dir: string, options: { offline?: bool
   await run('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'], dir);
 }
 
+async function assertNoUnsafeLinksRecursive(rootDir: string): Promise<void> {
+  const rootReal = realpathSync.native(rootDir);
+  const walk = async (dir: string): Promise<void> => {
+    const names = await readdir(dir);
+    for (const name of names) {
+      const full = path.join(dir, name);
+      const st = await lstat(full);
+      if (st.isSymbolicLink()) {
+        let targetReal: string;
+        try {
+          targetReal = realpathSync.native(full);
+        } catch {
+          throw sourceError(
+            'PLUGIN_ARCHIVE_UNSAFE_LINK',
+            `归档包含悬空或不可解析的软链: ${path.relative(rootReal, full)}`,
+          );
+        }
+        if (!isStrictlyInside(rootReal, targetReal)) {
+          throw sourceError(
+            'PLUGIN_ARCHIVE_UNSAFE_LINK',
+            `归档软链越界指向包根目录外: ${path.relative(rootReal, full)} -> ${targetReal}`,
+          );
+        }
+        continue;
+      }
+      if (st.isFile() && st.nlink > 1) {
+        throw sourceError('PLUGIN_ARCHIVE_UNSAFE_LINK', `归档包含硬链文件: ${path.relative(rootReal, full)}`);
+      }
+      if (st.isDirectory()) {
+        await walk(full);
+      }
+    }
+  };
+  await walk(rootReal);
+}
+
 async function extractArchive(
   archive: string,
   destination: string,
   options: { expectedSha256?: string } = {},
 ): Promise<string> {
-  return extractTgzPureNode(archive, destination, options);
+  let packageDir: string;
+  try {
+    packageDir = await extractTgzPureNode(archive, destination, options);
+  } catch (error) {
+    const err = error as Error & { code?: string };
+    const message = err?.message ?? String(error);
+    if (
+      err?.code === 'PLUGIN_ARCHIVE_PATH_ESCAPE' ||
+      (err?.code === 'PLUGIN_SOURCE_BAD_ARCHIVE' && /(软链|硬链|逃逸)/.test(message))
+    ) {
+      throw sourceError('PLUGIN_ARCHIVE_UNSAFE_LINK', message);
+    }
+    throw error;
+  }
+  await assertNoUnsafeLinksRecursive(packageDir);
+  return packageDir;
 }
 
 async function resolveOfficialArchiveInline(

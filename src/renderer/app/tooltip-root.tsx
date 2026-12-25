@@ -149,16 +149,28 @@ export function TooltipRoot() {
   const [layerState, setLayerState] = useState<TooltipLayerState>({ tooltip: null, targetUrl: null });
 
   useEffect(() => {
+    let alive = true;
+    let pushed = false;
     const apply = (raw: TooltipLayerState | OverlayTooltipRequest | null) => {
       setLayerState(normalizeTooltipLayerState(raw));
     };
     void hostEnvApi
       .getTooltipState()
-      .then(apply)
+      .then((raw) => {
+        if (!alive || pushed) return;
+        apply(raw);
+      })
       .catch((err) => {
         console.warn('[tooltip-root] getTooltipState failed:', err instanceof Error ? err.message : String(err));
       });
-    return hostEnvApi.onTooltipState((raw) => apply(raw));
+    const unsub = hostEnvApi.onTooltipState((raw) => {
+      pushed = true;
+      apply(raw);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
   }, []);
 
   return <NativeTooltip request={layerState.tooltip} targetUrl={layerState.targetUrl} />;

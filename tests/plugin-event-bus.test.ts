@@ -24,7 +24,16 @@ test('PluginEventBus：事件类型白名单、按环境/类型过滤与 sanitiz
 
   assert.deepEqual(
     [...PLUGIN_EVENT_TYPES],
-    ['nav.committed', 'lease.changed', 'tab.created', 'tab.activated', 'space.switched', 'env.status', 'net.hit'],
+    [
+      'nav.committed',
+      'lease.changed',
+      'tab.created',
+      'tab.activated',
+      'space.switched',
+      'env.status',
+      'env.removed',
+      'net.hit',
+    ],
   );
   assert.throws(
     () => bus.subscribe('p1', { types: ['cookie.steal' as never] }),

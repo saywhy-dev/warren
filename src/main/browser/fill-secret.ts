@@ -34,6 +34,8 @@ export interface SecretFillOptions {
   expectedOrigin?: string;
   /** 期望的页面 URL（按 origin 核验来源未发生跨源跳变） */
   expectedUrl?: string;
+  /** 可选目标代际校验回调（PB1：同源跨代导航后阻断填充，抛 TARGET_CHANGED）。 */
+  assertTarget?: () => void;
   /** 名单外的域或 TOCTOU 来源漂移；调用方用它记事件（谁被拒、拒在哪） */
   onDenied?: (host: string) => void;
 }
@@ -109,6 +111,7 @@ export async function fillSecretInto(
   value: string,
   options: SecretFillOptions = {},
 ): Promise<void> {
+  options.assertTarget?.();
   assertSecretDomain(context, options);
   const initialParsed = parseUrlSafely(context.controller.currentUrl());
   const pinnedOptions: SecretFillOptions =
@@ -119,9 +122,11 @@ export async function fillSecretInto(
   const { manager, environmentId, space, controller, tab } = context;
   const resolvedTarget = asTargetInput(target);
   await manager.withInputContext(environmentId, space, tab, async () => {
+    options.assertTarget?.();
     assertSecretDomain(context, pinnedOptions);
     await controller.handleAutoDialogIfNeeded?.();
     controller.assertNoDialog?.();
+    options.assertTarget?.();
     assertSecretDomain(context, pinnedOptions);
     await controller.fill(resolvedTarget, value, { isSecret: true });
     if (

@@ -187,6 +187,8 @@ export interface ViewCoordinatorDeps {
   onDevToolsSizeCommitted?: (mode: 'right' | 'bottom', size: number) => void;
   onSpaceLayoutModeChange?: (mode: SpaceLayoutMode) => void;
   onSurfaceStateChange?: (state: WindowSurfaceState) => void;
+  /** 动态插件快捷键拦截回调（接入 Tab 与停靠 DevTools 的 before-input-event，PB3）。 */
+  onPluginShortcutInput?: (event: Electron.Event, input: Electron.Input) => boolean;
   emitBusEvent: (type: PluginBusEventType, environmentId: string, payload: Record<string, unknown>) => void;
   /** 可选注入点：供无 Electron 单测直接驱动真实 EnvViewCoordinator 与 DevToolsHost。 */
   createDockView?: () => WebContentsView;
@@ -271,6 +273,9 @@ export class EnvViewCoordinator {
         onSizeCommitted: (mode, size) => {
           if (this.#selected) this.#syncSplitBounds(this.#selected);
           this.#deps.onDevToolsSizeCommitted?.(mode, size);
+        },
+        onBeforeInput: (event, input) => {
+          this.#deps.onPluginShortcutInput?.(event, input);
         },
       },
     );
@@ -560,6 +565,7 @@ export class EnvViewCoordinator {
       onContextMenu: (tab, params) => {
         void this.handlePageContextMenu(id, space, tab, params);
       },
+      onBeforeInput: (event, input) => Boolean(this.#deps.onPluginShortcutInput?.(event, input)),
       createController: (tabId, wc) => {
         try {
           this.#deps.sessions.attachTabTelemetry(id, tabId, wc);

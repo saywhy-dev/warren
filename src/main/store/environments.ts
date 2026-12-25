@@ -373,11 +373,17 @@ export class EnvironmentRepository {
 
   remove(id: string): void {
     const db = this.#db();
+    const kvPrefix = `env:${id}:`;
     tx(db, () => {
       db.prepare('DELETE FROM environments WHERE id = ?').run(id);
       db.prepare('DELETE FROM dormant_state WHERE env_id = ?').run(id);
       db.prepare('DELETE FROM running_state WHERE env_id = ?').run(id);
       db.prepare('DELETE FROM env_tabs WHERE env_id = ?').run(id);
+      // PB5：使用 substr 精确前缀匹配清理按环境作用域存储的插件 KV，严禁用 LIKE 误伤 env_1 vs enva1
+      db.prepare("DELETE FROM plugin_values WHERE scope = 'kv' AND substr(key, 1, length(?)) = ?").run(
+        kvPrefix,
+        kvPrefix,
+      );
       db.prepare('DELETE FROM domain_prefs WHERE env_id = ?').run(id);
       const pinnedRow = db.prepare("SELECT value FROM app_settings WHERE key = 'pinnedEnvIds'").get() as
         { value?: string } | undefined;

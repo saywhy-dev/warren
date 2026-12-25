@@ -343,19 +343,28 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           });
           continue;
         }
-        if (surface.kind !== 'commandBarAction' || !surface.command) continue;
+        if (surface.kind !== 'commandBarAction') continue;
         list.push({
           id: `plugin:${plugin.id}:${surface.id}`,
           group: '全局页面与扩展',
           icon: 'Zap',
           pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'Zap' },
           title: surface.title,
-          subtitle: `${plugin.name} · 执行动作`,
+          subtitle: `${plugin.name} · ${surface.command ? '执行动作' : '界面动作'}`,
           shortcut: surface.shortcut,
           keywords: `${plugin.id} ${plugin.name} ${surface.title} ${surface.description ?? ''} plugin command`,
           run: async () => {
-            await hostEnvApi.pluginRun(plugin.id, surface.command!, current?.id);
-            await hostEnvApi.resolveOverlay({ command: 'pluginRun', pluginId: plugin.id, action: surface.id });
+            if (surface.command) {
+              await hostEnvApi.pluginRun(plugin.id, surface.command, current?.id);
+              await hostEnvApi.resolveOverlay({ command: 'pluginRun', pluginId: plugin.id, action: surface.id });
+              return;
+            }
+            await hostEnvApi.resolveOverlay({
+              command: 'triggerPluginCommandBarAction',
+              pluginId: plugin.id,
+              surfaceId: surface.id,
+              ...(current?.id ? { environmentId: current.id } : {}),
+            });
           },
         });
       }

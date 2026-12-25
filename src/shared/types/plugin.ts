@@ -1,6 +1,8 @@
-// ---------------------------------------------------------------------------
+import type { PageKey } from './target.ts';
+
+/** ---------------------------------------------------------------------------
 // 插件清单、运行时、挂载点与事件总线
-// ---------------------------------------------------------------------------
+// --------------------------------------------------------------------------- */
 
 /** 插件运行时。`sandbox` 是 vm 里的能力插件，`host` 是独立 Node 进程里的全权插件。 */
 export type PluginRuntime = 'sandbox' | 'host';
@@ -65,6 +67,8 @@ export interface PluginCommandDecl {
   summary: string;
   /** 可选单命令超时毫秒数（1000..300000；省略时使用宿主默认超时）。 */
   timeoutMs?: number;
+  /** 可选标准 JSON Schema（Draft-07 / 2020-12，<=16 KiB，禁远端 $ref）用于入参校验与文档生成（PC1）。 */
+  inputSchema?: Record<string, unknown>;
 }
 
 /** 插件卸载/销毁原因，透传给插件 `dispose(ctx)` 供其区分热重载/升级与真正关闭/停用。 */
@@ -197,7 +201,30 @@ export type PluginApprovalActionKind =
   | 'ui-governance';
 
 export type PluginBusEventType =
-  'nav.committed' | 'lease.changed' | 'tab.created' | 'tab.activated' | 'space.switched' | 'env.status' | 'net.hit';
+  | 'nav.committed'
+  | 'lease.changed'
+  | 'tab.created'
+  | 'tab.activated'
+  | 'space.switched'
+  | 'env.status'
+  | 'env.removed'
+  | 'net.hit';
+
+/** 插件浏览器域固定末尾目标选项（PB1）。 */
+export interface PluginBrowserTargetOptions {
+  environmentId?: string;
+  space?: 'person' | 'agent';
+  tabId?: string;
+  expectedKey?: Partial<PageKey>;
+}
+
+/** 动态插件快捷键触发载荷（PB3）。 */
+export interface PluginShortcutPayload {
+  pluginId: string;
+  surfaceId: string;
+  kind: 'popover' | 'commandBarAction';
+  command?: string;
+}
 
 export interface PluginEventFilter {
   environmentId?: string;

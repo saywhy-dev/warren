@@ -187,6 +187,13 @@ test('caller 权威透传与双 Space fillSecret：ui 可免 lease 填 Person Sp
       status: 'running',
       space: 'person',
       tabId: 't1',
+      documentVersion: 1,
+      pageKey: {
+        envId: 'env-a',
+        spaceId: 'person',
+        tabId: 't1',
+        documentVersion: 1,
+      },
       url: 'https://good.example.test/login',
       title: '登录页',
     });

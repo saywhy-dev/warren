@@ -33,6 +33,11 @@ import { registerPluginProtocol } from './plugin-protocol.ts';
 import { PluginApprovalGate } from './plugins/approval-gate.ts';
 import { PluginHost } from './plugins/host';
 import { createSafeStorageCipher } from './plugins/secret-cipher.ts';
+import {
+  createShortcutDeduper,
+  PluginShortcutRegistry,
+  type PluginShortcutMatchPayload,
+} from './plugins/shortcut-registry.ts';
 import { RpcServer } from './rpc';
 import { Store } from './store';
 import { AppUpdate } from './updates/app-update.ts';
@@ -314,6 +319,7 @@ function createMainWindow(initialSettings: AppSettings): BrowserWindow {
   }
 
   win.webContents.on('before-input-event', (event, input) => {
+    if (handlePluginShortcutInput(event, input)) return;
     const shortcut = browserShortcut(input);
     if (!shortcut) return;
     event.preventDefault();
@@ -355,7 +361,49 @@ function loadMainWindow(win: BrowserWindow): void {
   }
 }
 
+const pluginShortcutRegistry = new PluginShortcutRegistry();
+const shouldEmitPluginShortcut = createShortcutDeduper(80);
+
+function emitPluginShortcut(match: PluginShortcutMatchPayload): void {
+  if (!shouldEmitPluginShortcut(match)) return;
+  window?.webContents.send('plugin:shortcut', match);
+}
+
+function handlePluginShortcutInput(event: Electron.Event, input: Electron.Input): boolean {
+  if (input.isAutoRepeat) return false;
+  const match = pluginShortcutRegistry.matchInput(input);
+  if (!match) return false;
+  event.preventDefault();
+  emitPluginShortcut(match);
+  return true;
+}
+
+function syncPluginShortcuts(): void {
+  if (!plugins) return;
+  void plugins
+    .list()
+    .then((items) => {
+      const updated = pluginShortcutRegistry.update(
+        items.map((item) => ({
+          id: item.id,
+          enabled: item.enabled,
+          surfaces: item.contributes.surfaces,
+        })),
+      );
+      if (updated.warnings.length > 0) {
+        logger.warn('plugin-shortcuts', updated.warnings.join('；'));
+      }
+      if (updated.changed) {
+        installMenu();
+      }
+    })
+    .catch((err) => {
+      logger.warn('plugin-shortcuts', '同步插件快捷键失败', err);
+    });
+}
+
 function installMenu(): void {
+  const pluginBindings = pluginShortcutRegistry.bindings();
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
@@ -386,11 +434,29 @@ function installMenu(): void {
       },
       {
         label: '浏览器',
-        submenu: BROWSER_MENU_SHORTCUTS.map(({ shortcut, accelerator, label }) => ({
-          label,
-          accelerator,
-          click: () => window?.webContents.send('browser:shortcut', shortcut),
-        })),
+        submenu: [
+          ...BROWSER_MENU_SHORTCUTS.map(({ shortcut, accelerator, label }) => ({
+            label,
+            accelerator,
+            click: () => window?.webContents.send('browser:shortcut', shortcut),
+          })),
+          ...(pluginBindings.length > 0
+            ? [
+                { type: 'separator' as const },
+                ...pluginBindings.map((binding) => ({
+                  label: binding.title,
+                  accelerator: binding.accelerator,
+                  click: () =>
+                    emitPluginShortcut({
+                      pluginId: binding.pluginId,
+                      surfaceId: binding.surfaceId,
+                      kind: binding.kind,
+                      ...(binding.command ? { command: binding.command } : {}),
+                    }),
+                })),
+              ]
+            : []),
+        ],
       },
       { label: '显示', submenu: [{ role: 'togglefullscreen' }] },
       { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }] },
@@ -579,6 +645,7 @@ app.whenReady().then(async () => {
       onDownloadsChanged: () => {
         emitDownloadDeltas();
       },
+      onPluginShortcutInput: (event, input) => handlePluginShortcutInput(event, input),
       onBusEvent: (event) => plugins?.dispatchEvent(event),
     },
   );
@@ -687,6 +754,7 @@ app.whenReady().then(async () => {
       pluginProtocol.invalidate();
       broadcastPluginChanged();
       scheduleSkillSync();
+      syncPluginShortcuts();
     },
   });
   // app.whenReady() 后注入 safeStorage 并执行一次性存量明文秘密迁移（H4）
@@ -698,6 +766,7 @@ app.whenReady().then(async () => {
   // 第一阶段轻加载（仅读注册表并标记 starting），不阻塞主窗加载与 IPC 注册
   await plugins.loadState();
   pluginProtocol.invalidate();
+  syncPluginShortcuts();
 
   memoryMonitor = new MemoryMonitor({
     getWindow: () => window,

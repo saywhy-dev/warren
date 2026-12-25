@@ -570,6 +570,8 @@ export class EnvLifecycle {
     this.#tabSnapshot.delete(id);
     await this.#deps.clearStorageData(id);
     this.#deps.store.remove(id);
+    // 紧接 store.remove 之后立即派发 env.removed，避免后续磁盘 rm 失败导致事件漏发
+    this.#deps.emitBusEvent('env.removed', id, { envId: id });
     if (config) {
       try {
         if (this.#deps.removeDirectory) await this.#deps.removeDirectory(config.storagePath);

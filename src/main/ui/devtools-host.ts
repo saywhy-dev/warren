@@ -29,6 +29,7 @@ export interface DevToolsHostOptions {
   managePageBounds?: boolean;
   onLayoutChanged?: () => void;
   onSizeCommitted?: (mode: DockedDevToolsMode, size: number) => void;
+  onBeforeInput?: (event: Electron.Event, input: Electron.Input) => void;
   initialSizes?: { right?: number; bottom?: number };
   theme?: 'dark' | 'light';
 }
@@ -75,6 +76,7 @@ export class DevToolsHost {
   #managePageBounds: boolean;
   #onLayoutChanged?: () => void;
   #onSizeCommitted?: (mode: DockedDevToolsMode, size: number) => void;
+  #onBeforeInput?: (event: Electron.Event, input: Electron.Input) => void;
   #dockMode: DevToolsDockMode = 'right';
   #lastDockedMode: DockedDevToolsMode = 'right';
   #sizes: Record<DockedDevToolsMode, number>;
@@ -104,6 +106,7 @@ export class DevToolsHost {
     this.#managePageBounds = options?.managePageBounds ?? true;
     this.#onLayoutChanged = options?.onLayoutChanged;
     this.#onSizeCommitted = options?.onSizeCommitted;
+    this.#onBeforeInput = options?.onBeforeInput;
     this.#theme = options?.theme ?? 'dark';
     this.#sizes = {
       right: clampConfiguredDevToolsSize('right', options?.initialSizes?.right ?? DEVTOOLS_RIGHT_SIZE.default),
@@ -563,6 +566,9 @@ export class DevToolsHost {
       if (this.#activeTabId === tabId) this.#layoutActive();
       this.#onStateChanged();
     };
+    const onDockBeforeInput = (event: Electron.Event, input: Electron.Input) => {
+      this.#onBeforeInput?.(event, input);
+    };
     const entry: DockEntry = {
       tabId,
       targetWc,
@@ -574,6 +580,7 @@ export class DevToolsHost {
         targetWc.removeListener('devtools-closed', onClosed);
         targetWc.removeListener('destroyed', onTargetDestroyed);
         dockWc.removeListener('destroyed', onDockDestroyed);
+        dockWc.removeListener('before-input-event', onDockBeforeInput);
       },
     };
     this.#entries.set(tabId, entry);
@@ -582,6 +589,7 @@ export class DevToolsHost {
     targetWc.once('devtools-closed', onClosed);
     targetWc.once('destroyed', onTargetDestroyed);
     dockWc.once('destroyed', onDockDestroyed);
+    dockWc.on('before-input-event', onDockBeforeInput);
 
     targetWc.setDevToolsWebContents(dockWc);
     targetWc.openDevTools({ mode: 'detach', activate: this.#isHostFocused() });

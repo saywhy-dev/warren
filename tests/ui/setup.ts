@@ -525,6 +525,7 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     }),
     onPopoverDismissed: vi.fn(noopUnsub),
     onBrowserShortcut: vi.fn(noopUnsub),
+    onPluginShortcut: vi.fn(noopUnsub),
     spaceSelect: vi.fn(async () => {}),
     tabCreate: vi.fn(async () => EMPTY_TAB),
     tabSelect: vi.fn(async () => EMPTY_TAB),

@@ -147,10 +147,12 @@ if (values) await doCreate(String(values.name));
 
 - **环境管理**：`host.environment.{list, get, update, start, stop}`（`update` 支持 `proxy` / `trustedCa` 传 `null` 清除）。
 - **表单探测与零手写填充**：`host.browser.detectLoginFields(envId, { space? })`（在隔离世界识别 `username` / `password` / `totp` / `submit` / 多步登录与验证码状态）、`host.browser.fillSecret(envId, target, value, { space?, allowedDomains?, requireDomains? }) => Promise<{ filled, space }>`（值只在主进程内部进页面；调用方可按需传 `requireDomains`，不再按 caller 强制，Agent-first）。
-- **完整页面控制与等待**：`browser.{url, title, info, snapshot, events, highlight, screenshot, navigate, reload, goBack, goForward, click, dblclick, hover, drag, fill, selectOption, focus, press, setInputFiles, openTab, acceptDialog, dismissDialog, console, network, waitFor, waitForSelector, waitForURL, waitForFunction, waitForLoadState, waitForTimeout, waitForEvent}`。
+- **完整页面控制与等待（固定参数位 + `expectedKey` + `withInputContext`）**：`browser.{url, title, info, snapshot, events, highlight, screenshot, navigate, reload, goBack, goForward, click, dblclick, hover, drag, fill, selectOption, focus, press, setInputFiles, openTab, acceptDialog, dismissDialog, console, network, waitFor, waitForSelector, waitForURL, waitForFunction, waitForLoadState, waitForTimeout, waitForEvent}`。所有 31 项页面级方法统一经 `TargetResolver` 解析含 `runId` 的 `PageKey` 并支持 `expectedKey` 跨代防误操。
 - **秘密填充与打码**：`vault.fill` 权限门控 `host.browser.fillSecret`（受控秘密填入页面，仅主进程内注入），`host.vault.maskHint` 为纯函数用户名打码辅助（独立 Vault 面板与 `vault.list` 已在 commit `7947ff3` 移除）。
 - **受控 Cookie 搬运（`storage.cookie.port`）**：`host.cookie.{names, copy, import, clear}`（`names` 只返回名称、域与标志，**绝不返回 Cookie 值**；`copy` 在主进程内迁移；`storage.cookie.read` / `write` 永久 `denied`）。
-- **事件总线与消息**：`host.events.{emit, subscribe, unsubscribe}`（只读脱敏事件流：`nav.committed`、`lease.changed`、`tab.created`、`tab.activated`、`space.switched`、`env.status`、`net.hit`）、`host.signal.publish`、`host.ui.notify`、`host.log.{debug, info, warn, error}`。
+- **受控出站网络（`network.fetch`）**：`host.net.fetch(url, init?)`（传 `init.environmentId` 时额外要求 `environment.read`）。直连与仅配置 `trustedCa`（无 `proxy`）的环境一律走主进程 `undici` v7 `Agent`（连接级 DNS IP Pinning + 解压流 `2 MiB` 熔断 + 禁访代理管理域名 `*.whistlejs.com` / `*.wproxy.org` / `rootca.pro` 与非公网/保留 IPv6 地址）；**注意**：直连 `undici` 不读系统代理，也不读系统钥匙串中的自定义企业根证书，如需信任自定义 CA 请配置环境 `trustedCa` 或启动时设置 `NODE_EXTRA_CA_CERTS`。配置了 `proxy` 的环境走隔离 `Session` 受控 `net.request`（零 Cookie 双向泄露、回环代理强校验 `proxyOwnerPlugin`）。
+- **销毁钩子**：服务端导出 `dispose(ctx)`（含 `ctx.reason`；运行时兼容旧名 `deactivate`）。
+- **事件总线与消息**：`host.events.{emit, subscribe, unsubscribe}`（只读脱敏事件流：`nav.committed`、`lease.changed`、`tab.created`、`tab.activated`、`space.switched`、`env.status`、`env.removed`、`net.hit`）、`host.signal.publish`、`host.ui.notify`、`host.log.{debug, info, warn, error}`。
 - **存储与设置**：`host.storage.kv.{get, set, delete, list}`、`host.storage.sql.{exec, run, query, migrate}`、`host.settings.get()`。
 
 ## 数据与隔离边界

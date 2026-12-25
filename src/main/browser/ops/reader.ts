@@ -1,4 +1,5 @@
 import type { SiteNote } from '../../../shared/types.ts';
+import { abortableSleep } from '../ctx.ts';
 
 export interface ReadablePageClient {
   currentUrl(): string;
@@ -491,7 +492,7 @@ export async function readPage(controller: ReadablePageClient, options: ReadPage
       if (!res?.moved) break;
       steps += 1;
       if (res.atBottom) break;
-      await new Promise((resolve) => setTimeout(resolve, 140));
+      await abortableSleep(140);
     }
     scrolled = { steps, container, ...(options.match ? { matched } : {}) };
   }

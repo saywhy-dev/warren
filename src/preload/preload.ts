@@ -122,6 +122,7 @@ const api: EnvApi = {
   onPopoverAction: (callback) => subscribe('popover:action', callback),
   onPopoverDismissed: (callback) => subscribe('popover:dismissed', callback),
   onBrowserShortcut: (callback) => subscribe('browser:shortcut', callback),
+  onPluginShortcut: (callback) => subscribe('plugin:shortcut', callback),
   domainPrefs: (envId) => ipcRenderer.invoke('browser:domainPrefs', envId),
   clearDomainPref: (envId, origin) => ipcRenderer.invoke('browser:clearDomainPref', envId, origin),
   clearUrlHistory: () => ipcRenderer.invoke('system:clearUrlHistory'),

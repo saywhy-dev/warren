@@ -7,8 +7,10 @@ import type {
   HostEnvironmentSummary,
   OverlayFormRequest,
   OverlayFormValues,
+  PageKey,
   PluginSettingValue,
   SpaceId,
+  SpaceLayoutMode,
 } from '@shared/types';
 
 export interface PluginSurfaceProps {
@@ -17,6 +19,14 @@ export interface PluginSurfaceProps {
   environmentId?: string;
   /** 当前环境激活的 Space（person / agent） */
   space?: SpaceId;
+  /** 当前激活标签页的 ID */
+  tabId?: string;
+  /** 当前激活标签页的主文档代际版本 */
+  documentVersion?: number;
+  /** 当前激活页面的权威 PageKey */
+  pageKey?: PageKey;
+  /** 工作台当前空间布局模式（single / split） */
+  layoutMode?: SpaceLayoutMode;
   /** 当前激活标签页的 URL */
   url?: string;
   /** popover 面用于主动关闭独立浮窗 */
@@ -115,12 +125,16 @@ export interface PluginHostApi {
     list(): Promise<HostEnvironmentSummary[]>;
     get(id: string): Promise<HostEnvironmentSummary | null>;
     activeContext(): Promise<{
-      environmentId: string | null;
+      environmentId: string;
+      environmentName: string;
+      status: HostEnvironmentSummary['status'];
       space: SpaceId;
-      tabId: string | null;
-      url: string;
-      title: string;
-    }>;
+      tabId?: string;
+      documentVersion?: number;
+      pageKey?: PageKey;
+      url?: string;
+      title?: string;
+    } | null>;
   };
   browser: {
     info(environmentId: string, options?: { space?: SpaceId }): Promise<{ url: string; title: string }>;

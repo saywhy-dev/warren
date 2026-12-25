@@ -88,6 +88,7 @@ export interface EnvironmentManagerOptions {
   onFindResult?: (result: FindInPageResult) => void;
   onSurfaceStateChange?: (state: WindowSurfaceState) => void;
   onDownloadsChanged?: () => void;
+  onPluginShortcutInput?: (event: Electron.Event, input: Electron.Input) => boolean;
   onBusEvent?: (event: PluginBusEvent) => void;
 }
 
@@ -167,6 +168,7 @@ export class EnvironmentManager {
         }
       },
       onSurfaceStateChange: options.onSurfaceStateChange,
+      onPluginShortcutInput: (event, input) => Boolean(options.onPluginShortcutInput?.(event, input)),
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
     });
 
@@ -997,9 +999,9 @@ export class EnvironmentManager {
     this.beginCommand(id);
     return this.#leases.withInputContext(id, space, tab, fn).finally(() => this.endCommand(id));
   }
-  withScreenshotContext<T>(id: string, space: SpaceId = 'agent', fn: () => Promise<T>): Promise<T> {
+  withScreenshotContext<T>(id: string, space: SpaceId = 'agent', fn: () => Promise<T>, tab?: TabRef): Promise<T> {
     this.beginCommand(id);
-    return this.#leases.withScreenshotContext(id, space, fn).finally(() => this.endCommand(id));
+    return this.#leases.withScreenshotContext(id, space, fn, tab).finally(() => this.endCommand(id));
   }
   assertWritable(id: string, leaseId?: string, space: SpaceId = 'agent'): LeaseHandle {
     return this.#leases.assertWritable(id, leaseId, space);
@@ -1108,6 +1110,18 @@ export class EnvironmentManager {
   /** 在环境独立 Session 下直接发起同环境登录态只读 GET（供 Saved Flow 跨 Tab 后台安全复跑）。 */
   fetchInEnvSession(id: string, url: string, opts: { method?: string; headers?: Record<string, string> } = {}) {
     return this.#sessions.fetchInSession(id, url, opts);
+  }
+
+  /** 插件 `host.net.fetch` 受控代理会话请求（PB2 / H5）。 */
+  pluginFetchInProxySession(
+    id: string,
+    request: { url: string; method: string; headers: Record<string, string>; body?: string; signal: AbortSignal },
+  ) {
+    return this.#sessions.pluginFetchInProxySession(id, request);
+  }
+  /** 返回当前接管指定环境 `proxy` 的插件 ID（供 PB2 回环代理归属校验使用，不外泄至前端）。 */
+  proxyOwnerOf(id: string): string | undefined {
+    return this.#store.configFor(id)?.proxyOwnerPlugin;
   }
 
   // ── 内部装配 ───────────────────────────────────────────────────────

@@ -36,7 +36,7 @@ export function createInspectorViews(ctx) {
   } = ctx;
   const { useCallback, useEffect, useState } = React;
 
-  function AccountsInspectorTab({ environmentId, space = 'person', url = '', openPluginPage }) {
+  function AccountsInspectorTab({ environmentId, space = 'person', url = '', pageKey, openPluginPage }) {
     const [matches, setMatches] = useState([]);
     const [allAccounts, setAllAccounts] = useState([]);
     const [showUnmatched, setShowUnmatched] = useState(false);
@@ -111,7 +111,12 @@ export function createInspectorViews(ctx) {
       };
     }, [pageUrl, environmentId, space, tick]);
 
-    const { busyKey, crossOriginCandidate, runFill } = useAutoFillRunner(environmentId, space);
+    const { busyKey, crossOriginCandidate, runFill } = useAutoFillRunner(
+      environmentId,
+      space,
+      undefined,
+      detected?.pageKey || pageKey,
+    );
 
     const runDetect = useCallback(async () => {
       if (!environmentId) {

@@ -304,6 +304,8 @@ export interface TabManagerOptions {
   onTargetUrl?: (url: string) => void;
   /** 页内查找命中进度回调。 */
   onFoundInPage?: (result: Electron.Result) => void;
+  /** 动态插件快捷键拦截回调（PB3）；返回 true 表示已消费并阻止默认行为。 */
+  onBeforeInput?: (event: Electron.Event, input: Electron.Input) => boolean;
   /** 是否允许对后台不可见且无 Agent 租约的标签启用降频（默认 true）。 */
   throttleBackgroundTabs?: boolean;
   /** 永久隐藏宿主窗：提供后 `attachBelow()` 改挂到隐藏宿主窗，彻底不碰主窗口 `'below'` 槽与用户浮层。 */
@@ -1107,6 +1109,9 @@ export class TabManager {
 
     // 页面获得焦点时键盘事件只发给它自己的 webContents，不会经过 app shell。
     wc.on('before-input-event', (event, input) => {
+      if (this.#options.onBeforeInput?.(event, input)) {
+        return;
+      }
       const shortcut = browserShortcut(input);
       if (!shortcut) return;
       event.preventDefault();

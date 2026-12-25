@@ -1,5 +1,5 @@
 import type { X509Certificate } from 'node:crypto';
-import { BrowserWindow, session, type Session, type WebContents } from 'electron';
+import { BrowserWindow, net, session, type Session, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import type { EphemeralReaderHandle } from '../browser/ops/batch-reader.ts';
@@ -259,6 +259,290 @@ export class EnvSessionFactory {
   }
 
   /**
+   * 插件 `host.net.fetch` 受控代理会话通道（PB2 / H5）：
+   * 基于 Electron 45.5.0 实测，使用 `net.request`（而非会在 `redirect: 'manual'` 抛错、
+   * 且在 `credentials: 'omit'` 抑制代理 `login` 的 `ses.fetch`）：
+   * - `credentials: 'omit'` + `useSessionCookies: false` + `cache: 'no-store'`：零 Cookie 双向泄露；
+   * - `redirect: 'manual'` + `'redirect'` 事件：向调用方交回真实 3xx + Location 逐跳重跑 `net-guard`；
+   * - `bypassCustomProtocolHandlers: true`：严防被 `interceptor.ts` 劫持漂移至 `defaultSession`；
+   * - `'login'` 事件仅使用目标环境自身 proxy URL 凭据；缺凭据直接 `callback()` 拒绝认证。
+   */
+  async pluginFetchInProxySession(
+    id: string,
+    request: {
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      body?: string;
+      signal: AbortSignal;
+    },
+  ): Promise<{
+    response: {
+      status: number;
+      statusText: string;
+      url?: string;
+      headers: Record<string, string>;
+      body: ReadableStream<Uint8Array> | null;
+      cancel?: () => void;
+    };
+    cleanup?: () => Promise<void>;
+  }> {
+    // 等待在途代理同步队列完成，且对离线（stopped/冷启动 dormant）首次创建 Session 强制先执行 syncSessionNetwork
+    while (this.#networkQueues.has(id)) {
+      await this.#networkQueues.get(id)?.catch(() => undefined);
+    }
+    const ses = this.sessionOf(id);
+    if (!this.#lastEffectiveProxy.has(id)) {
+      await this.syncSessionNetwork(id, undefined, ses);
+    }
+    const effectiveProxy = this.#lastEffectiveProxy.get(id);
+    if (!effectiveProxy) {
+      throw Object.assign(
+        new Error(`PLUGIN_FETCH_PROXY_UNAVAILABLE: 环境 ${id} 未配置有效代理，拒绝在未设代理的 Session 上直连发包`),
+        { code: 'PLUGIN_FETCH_PROXY_UNAVAILABLE' },
+      );
+    }
+
+    const normalizeHost = (host: string) =>
+      host
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/g, '');
+    let proxyCreds: { host: string; port: string; username: string; password: string } | undefined;
+    try {
+      const parsed = new URL(effectiveProxy);
+      if (parsed.username && parsed.password) {
+        proxyCreds = {
+          host: normalizeHost(parsed.hostname),
+          port: parsed.port,
+          username: decodeURIComponent(parsed.username),
+          password: decodeURIComponent(parsed.password),
+        };
+      }
+    } catch {
+      // 忽略非法代理 URL（已通过 validateProxyUrl 复验）
+    }
+
+    return new Promise((resolve, reject) => {
+      if (request.signal.aborted) {
+        reject(
+          request.signal.reason instanceof Error
+            ? request.signal.reason
+            : Object.assign(new Error('PLUGIN_CALL_CANCELLED'), { code: 'PLUGIN_CALL_CANCELLED' }),
+        );
+        return;
+      }
+
+      let settled = false;
+      let streamEnded = false;
+      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const req = net.request({
+        session: ses,
+        url: request.url,
+        method: request.method,
+        credentials: 'omit',
+        useSessionCookies: false,
+        cache: 'no-store',
+        redirect: 'manual',
+        bypassCustomProtocolHandlers: true,
+      } as Electron.ClientRequestConstructorOptions & {
+        credentials?: string;
+        cache?: string;
+        bypassCustomProtocolHandlers?: boolean;
+      });
+
+      for (const [key, value] of Object.entries(request.headers)) {
+        try {
+          req.setHeader(key, value);
+        } catch {
+          // 忽略受保护或非法头
+        }
+      }
+
+      const abortErr = () =>
+        request.signal.reason instanceof Error
+          ? request.signal.reason
+          : Object.assign(new Error('PLUGIN_CALL_CANCELLED'), { code: 'PLUGIN_CALL_CANCELLED' });
+
+      const abortReq = () => {
+        try {
+          req.abort();
+        } catch {
+          // ignore
+        }
+      };
+
+      const failStream = (err: unknown) => {
+        if (streamEnded) return;
+        streamEnded = true;
+        try {
+          streamController?.error(err);
+        } catch {
+          // ignore
+        }
+      };
+
+      const cleanup = async () => {
+        request.signal.removeEventListener('abort', onAbort);
+        req.removeListener('abort', onPreResponseAbort);
+      };
+
+      const rejectPreResponse = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        void cleanup();
+        reject(err);
+      };
+
+      const onPreResponseAbort = () => rejectPreResponse(abortErr());
+
+      const onAbort = () => {
+        const err = abortErr();
+        abortReq();
+        if (!settled) {
+          rejectPreResponse(err);
+          return;
+        }
+        failStream(err);
+      };
+      request.signal.addEventListener('abort', onAbort, { once: true });
+      req.once('abort', onPreResponseAbort);
+
+      const normalizeHeaders = (raw: Record<string, string | string[] | undefined>): Record<string, string> => {
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw)) {
+          if (v === undefined) continue;
+          const lower = k.toLowerCase();
+          // Electron net.request 已自动解压 gzip/deflate/br，剥离压缩头与压缩前长度避免下游误判
+          if (
+            lower === 'set-cookie' ||
+            lower === 'set-cookie2' ||
+            lower === 'content-encoding' ||
+            lower === 'content-length'
+          ) {
+            continue;
+          }
+          out[lower] = Array.isArray(v) ? v.join(', ') : String(v);
+        }
+        return out;
+      };
+
+      req.on('login', (authInfo, callback) => {
+        if (
+          authInfo.isProxy &&
+          proxyCreds &&
+          normalizeHost(authInfo.host) === proxyCreds.host &&
+          (!proxyCreds.port || !authInfo.port || Number(proxyCreds.port) === authInfo.port)
+        ) {
+          callback(proxyCreds.username, proxyCreds.password);
+          return;
+        }
+        // 缺凭据直接拒绝认证，严禁静默放行
+        callback();
+      });
+
+      req.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
+        if (settled) return;
+        settled = true;
+        req.removeListener('abort', onPreResponseAbort);
+        const headers = normalizeHeaders(responseHeaders as Record<string, string | string[] | undefined>);
+        if (redirectUrl) headers.location = redirectUrl;
+        abortReq();
+        resolve({
+          response: {
+            status: statusCode,
+            statusText: '',
+            url: request.url,
+            headers,
+            body: null,
+            cancel: abortReq,
+          },
+          cleanup,
+        });
+      });
+
+      req.on('response', (res) => {
+        if (settled) return;
+        settled = true;
+        req.removeListener('abort', onPreResponseAbort);
+        const headers = normalizeHeaders(res.headers as Record<string, string | string[] | undefined>);
+        const resStream = res as unknown as {
+          on: (event: string, listener: (...args: unknown[]) => void) => void;
+          pause?: () => void;
+          resume?: () => void;
+        };
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            resStream.on('data', (rawChunk) => {
+              if (streamEnded) return;
+              const chunk = rawChunk as Buffer;
+              try {
+                controller.enqueue(new Uint8Array(chunk));
+                if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+                  resStream.pause?.();
+                }
+              } catch {
+                streamEnded = true;
+                abortReq();
+              }
+            });
+            resStream.on('end', () => {
+              if (streamEnded) return;
+              streamEnded = true;
+              try {
+                controller.close();
+              } catch {
+                // ignore if already cancelled/errored
+              }
+            });
+            resStream.on('error', (err) => {
+              failStream(err);
+            });
+            resStream.on('aborted', () => {
+              failStream(new Error('response aborted'));
+            });
+            // Electron 45 实测：响应头到达后调 req.abort() 仅触发 res:close（不发 aborted/end/error）
+            resStream.on('close', () => {
+              failStream(new Error('response closed'));
+            });
+          },
+          pull() {
+            resStream.resume?.();
+          },
+          cancel() {
+            streamEnded = true;
+            abortReq();
+          },
+        });
+        resolve({
+          response: {
+            status: res.statusCode,
+            statusText: res.statusMessage ?? '',
+            url: request.url,
+            headers,
+            body,
+            cancel: () => {
+              failStream(abortErr());
+              abortReq();
+            },
+          },
+          cleanup,
+        });
+      });
+
+      req.on('error', (err) => {
+        rejectPreResponse(err);
+      });
+
+      if (request.body !== undefined && request.method !== 'GET' && request.method !== 'HEAD') {
+        req.write(request.body);
+      }
+      req.end();
+    });
+  }
+
+  /**
    * 同步环境网络出口（代理与自定义 CA）到已创建的 Session：
    * - 按单环境 `networkGen` Promise 链串行化（PB5 / H6）；
    * - 队列内一律重新读取 `store.configFor(id)` 最新权威配置，绝不使用跨 `await` 传入的陈旧快照；
@@ -333,31 +617,18 @@ export class EnvSessionFactory {
     return { session: ses, trustedCa };
   }
 
-  /** 透明唤醒用的同步准备：同步代理快照、重挂拦截器并按当前配置同步 CA 验签钩子。 */
+  /** 透明唤醒用的同步准备：委托单环境串行队列重读最新配置同步代理、重挂拦截器并同步 CA 验签钩子。 */
   prepareWakeSession(
     id: string,
     config: EnvironmentConfig,
   ): { session: Session; trustedCa: ReturnType<typeof parseCa> } {
     const latest = this.#store.configFor(id) ?? config;
-    const validatedProxy = latest.proxy === undefined ? null : validateProxyUrl(latest.proxy);
+    if (latest.proxy !== undefined) validateProxyUrl(latest.proxy);
     const ses = this.sessionFor(id, latest.storagePath);
-    const prev = this.#networkQueues.get(id) ?? Promise.resolve();
-    const syncProxyTask = prev
-      .catch(() => undefined)
-      .then(async () => {
-        await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
-        this.#lastEffectiveProxy.set(id, validatedProxy);
-      })
-      .catch((error) => {
-        console.warn(`[session-factory] 唤醒同步环境 ${id} 代理失败:`, error instanceof Error ? error.message : error);
-      });
-    this.#networkQueues.set(id, syncProxyTask);
-    void syncProxyTask.finally(() => {
-      if (this.#networkQueues.get(id) === syncProxyTask) {
-        this.#networkQueues.delete(id);
-      }
+    // 在单环境串行队列内重读最新 store.configFor(id)，避免入队前捕获陈旧 validatedProxy 闭包
+    void this.syncSessionNetwork(id, undefined, ses).catch((error) => {
+      console.warn(`[session-factory] 唤醒同步环境 ${id} 代理失败:`, error instanceof Error ? error.message : error);
     });
-    this.#lastEffectiveProxy.set(id, validatedProxy);
     const trustedCa = this.applyTrustedCa(id, ses, latest.trustedCa);
     this.#netOps.for(id).attach(ses);
     return { session: ses, trustedCa };

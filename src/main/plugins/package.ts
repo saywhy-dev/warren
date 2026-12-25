@@ -1,7 +1,9 @@
 export const PLUGIN_API_VERSION = '4' as const;
 
+import semver from 'semver';
 import { isPermission, tierOf } from '../../shared/permissions.ts';
 import type { Permission } from '../../shared/permissions.ts';
+import { validateCommandInputSchema } from './schema-validator.ts';
 import type {
   PluginCommandDecl,
   PluginContributes,
@@ -80,21 +82,16 @@ export function isSafeRelativePath(entry: string): boolean {
 }
 
 /**
- * `engines.warren` 只支持 `>=x.y.z` / `*` 两种写法。
- * shortcut: 不做完整 semver 区间，插件生态起来之前够用。
+ * 使用标准 SemVer 2.0 校验 `engines.warren` 区间（支持 `^0.3.5`、`~0.3.5`、`>=0.3.0 <1.0.0`、`*`）。
  */
 export function satisfiesEngines(range: string | undefined, version: string): boolean {
-  if (!range || range === '*') return true;
-  const match = /^>=\s*(\d+)\.(\d+)(?:\.(\d+))?$/.exec(range.trim());
-  if (!match) return false;
-  const want = [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
-  const have = version.split('.').map((part) => Number(part) || 0);
-  for (let index = 0; index < 3; index += 1) {
-    const a = have[index] ?? 0;
-    const b = want[index] ?? 0;
-    if (a !== b) return a > b;
-  }
-  return true;
+  if (!range || range.trim() === '*') return true;
+  const trimmedRange = range.trim();
+  const validRange = semver.validRange(trimmedRange);
+  if (!validRange) return false;
+  const cleanVersion = semver.valid(version.trim());
+  if (!cleanVersion) return false;
+  return semver.satisfies(cleanVersion, validRange, { includePrerelease: false });
 }
 
 function objectAt(value: unknown): Record<string, unknown> | undefined {
@@ -134,7 +131,21 @@ function normalizeCommands(raw: unknown, errors: string[]): PluginCommandDecl[] 
         timeoutMs = value.timeoutMs;
       }
     }
-    commands.push({ name, summary: summary || name, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
+    let inputSchema: Record<string, unknown> | undefined;
+    if (value.inputSchema !== undefined) {
+      const schemaCheck = validateCommandInputSchema(value.inputSchema);
+      if (!schemaCheck.ok || !schemaCheck.schema) {
+        errors.push(`命令 ${name} 的 inputSchema 非法: ${schemaCheck.error ?? 'unknown'}`);
+      } else {
+        inputSchema = schemaCheck.schema;
+      }
+    }
+    commands.push({
+      name,
+      summary: summary || name,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(inputSchema !== undefined ? { inputSchema } : {}),
+    });
   }
   return commands;
 }
@@ -325,7 +336,7 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
   }
 
   const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
-  if (!/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version)) {
+  if (!semver.valid(version)) {
     errors.push(`package.json#version 非法: ${JSON.stringify(version)}`);
   }
 
@@ -375,8 +386,13 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
       errors.push('warren.engines 必须是对象');
     } else if (value.warren !== undefined && typeof value.warren !== 'string') {
       errors.push('warren.engines.warren 必须是字符串');
-    } else {
-      engines = typeof value.warren === 'string' ? { warren: value.warren } : undefined;
+    } else if (typeof value.warren === 'string') {
+      const range = value.warren.trim();
+      if (range && range !== '*' && !semver.validRange(range)) {
+        errors.push(`warren.engines.warren 区间语法非法: ${JSON.stringify(value.warren)}`);
+      } else {
+        engines = { warren: value.warren };
+      }
     }
   }
 

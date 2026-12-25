@@ -555,7 +555,6 @@ describe('极端数据自动化防线（Worst-case Data）', () => {
       'savePage',
       'devtools',
       'inspector',
-      'quickAutofill',
       { selectTab: 1 },
     ];
 

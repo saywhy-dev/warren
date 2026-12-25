@@ -558,7 +558,7 @@ export async function selectOption(
           const center = await boxCenter(ctx, backendNodeId, undefined, sessionId);
           if (inspect.role !== 'listbox') {
             await dispatchMouseClick(ctx, center);
-            await new Promise((r) => setTimeout(r, 120));
+            await abortableSleep(120);
           }
           // 若 combobox 自身或内部带输入筛选框，输入筛选词触发异步/本地过滤
           const isTypeahead = (await evalOnNode(
@@ -576,7 +576,7 @@ export async function selectOption(
           ).catch(() => false)) as boolean;
           if (isTypeahead) {
             await ctx.sendInput('Input.insertText', { text: wantedLabel });
-            await new Promise((r) => setTimeout(r, 150));
+            await abortableSleep(150);
           }
 
           const collected = (await evalOnNode(
@@ -632,7 +632,7 @@ export async function selectOption(
           }
           await dispatchMouseClick(ctx, { x: matched.option.x + offset.x, y: matched.option.y + offset.y });
           selectedAll.push(matched.option.value);
-          if (wants.length > 1) await new Promise((r) => setTimeout(r, 100));
+          if (wants.length > 1) await abortableSleep(100);
         }
 
         if (selectedAll.length > 0) ctx.onEditDirty?.();

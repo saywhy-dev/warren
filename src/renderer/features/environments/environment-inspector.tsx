@@ -27,7 +27,9 @@ import type {
   EventRecord,
   NetHit,
   NetRule,
+  PageKey,
   SpaceId,
+  SpaceLayoutMode,
   TelemetryEnvStats,
   TelemetryHealthState,
   VersionedSnapshotResult,
@@ -64,6 +66,8 @@ interface Props {
   space?: SpaceId;
   activeTabId?: string;
   documentVersion?: number;
+  pageKey?: PageKey;
+  layoutMode?: SpaceLayoutMode;
   url?: string;
   onOpenPluginPage?: (pluginId: string, surfaceId: string) => void;
   dock?: 'bottom' | 'right';
@@ -231,6 +235,8 @@ export function EnvironmentInspector({
   space = 'person',
   activeTabId,
   documentVersion,
+  pageKey,
+  layoutMode,
   url = '',
   onOpenPluginPage,
   dock = 'bottom',
@@ -741,6 +747,10 @@ export function EnvironmentInspector({
                     pluginId: tab.pluginId,
                     environmentId,
                     space,
+                    tabId: activeTabId,
+                    documentVersion,
+                    pageKey,
+                    layoutMode,
                     url,
                     openPluginPage: (surfaceId) => {
                       if (surfaceId) onOpenPluginPage?.(tab.pluginId, surfaceId);

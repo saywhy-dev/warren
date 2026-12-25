@@ -22,6 +22,8 @@ export function isUpdateInterval(value: unknown): value is UpdateInterval {
   return typeof value === 'string' && (UPDATE_INTERVALS as readonly string[]).includes(value);
 }
 
+import semver from 'semver';
+
 /** 校验版本号是否为合法的 x.y.z 语义化版本号（允许可选 v 前缀与预发布/构建后缀）。 */
 export function isValidReleaseVersion(value: string): boolean {
   return STRICT_SEMVER_RE.test(value.trim());
@@ -40,17 +42,12 @@ export function verifyDarwinArm64AssetName(name: string, channel: ReleaseChannel
   return true;
 }
 
-/** 只比 x.y.z。带前缀 v、后缀构建号的都先截掉；解不出来就当没有更新。 */
+/** 使用标准 SemVer 2.0 比较版本（含预发布优先级，如 `0.4.0 > 0.4.0-preview.1`）。解不出来就当没有更新。 */
 export function isNewerVersion(current: string, latest: string): boolean {
-  const left = parseVersion(current);
-  const right = parseVersion(latest);
+  const left = semver.valid(current.trim());
+  const right = semver.valid(latest.trim());
   if (!left || !right) return false;
-  for (let index = 0; index < 3; index += 1) {
-    const a = left[index] ?? 0;
-    const b = right[index] ?? 0;
-    if (a !== b) return b > a;
-  }
-  return false;
+  return semver.gt(right, left);
 }
 
 function parseVersion(value: string): [number, number, number] | undefined {

@@ -503,3 +503,76 @@ test('负控 12：docs/HANDOFF.md 篡改层槽名或皮肤色键必报文件与�
     );
   });
 });
+
+test('负控 13：CapabilitySpecs 与 packages/plugin-sdk/index.d.ts 或 plugins/README.md 漂移必报错', () => {
+  withFixture((rootDir) => {
+    writeFixtureFile(
+      rootDir,
+      'src/main/plugins/api/demo.ts',
+      [
+        'export const demoCapabilities = {',
+        "  'net.fetch': {",
+        "    permission: 'network.fetch',",
+        '  },',
+        "  'browser.ghost': {",
+        "    permission: 'browser.dom.read',",
+        '  },',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    writeFixtureFile(
+      rootDir,
+      'src/shared/plugin-host-api.ts',
+      "export const PLUGIN_HOST_READ_METHODS = ['environment.list', 'browser.info'] as const;\n",
+    );
+    writeFixtureFile(
+      rootDir,
+      'packages/plugin-sdk/index.d.ts',
+      [
+        'export interface PluginHost {',
+        '  net: { // 行尾注释兼容',
+        '    fetch(url: string): Promise<unknown>;',
+        '  };',
+        '}',
+        'export interface PluginHostApi {',
+        '  environment: {',
+        '    list(): Promise<unknown>;',
+        '  };',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // 故意写一个裸单词 ghost 来确认不再被子串误放行（必须带完整 host.<ns>.<method> 或同段命名空间列表）
+    writeFixtureFile(rootDir, 'plugins/README.md', '支持 host.net.fetch 与 environment.list（无关词语 ghost）。\n');
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('browser.ghost') && err.includes('index.d.ts')));
+    assert.ok(result.errors.some((err) => err.includes('browser.ghost') && err.includes('plugins/README.md')));
+    assert.ok(result.errors.some((err) => err.includes('browser.info') && err.includes('PluginHostApi')));
+  });
+});
+
+test('负控 14：bin/**/*.{mjs,js,cjs} 误引第三方包依赖必报错', () => {
+  withFixture((rootDir) => {
+    writeFixtureFile(rootDir, 'bin/evil.mjs', "import semver from 'semver';\nconsole.log(semver);\n");
+    writeFixtureFile(rootDir, 'bin/evil.js', "import undici from 'undici';\nconsole.log(undici);\n");
+    writeFixtureFile(rootDir, 'bin/evil.cjs', "const ajv = require('ajv');\nconsole.log(ajv);\n");
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('bin/evil.mjs') && err.includes('semver')));
+    assert.ok(result.errors.some((err) => err.includes('bin/evil.js') && err.includes('undici')));
+    assert.ok(result.errors.some((err) => err.includes('bin/evil.cjs') && err.includes('ajv')));
+  });
+});
+
+test('负控 15：src/renderer 或 src/shared 误引 ajv / undici / chokidar 必报错', () => {
+  withFixture((rootDir) => {
+    writeFixtureFile(rootDir, 'src/renderer/bad.ts', "import Ajv from 'ajv';\nexport { Ajv };\n");
+    writeFixtureFile(rootDir, 'src/shared/bad.ts', "import { fetch } from 'undici';\nexport { fetch };\n");
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('src/renderer/bad.ts') && err.includes('ajv')));
+    assert.ok(result.errors.some((err) => err.includes('src/shared/bad.ts') && err.includes('undici')));
+  });
+});

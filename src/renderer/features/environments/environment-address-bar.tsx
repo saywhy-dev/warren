@@ -19,7 +19,9 @@ import type {
   DevToolsDockMode,
   NativeMenuItem,
   NavigationAction,
+  PageKey,
   SpaceId,
+  SpaceLayoutMode,
   UrlHistoryEntry,
   ViewportPresetId,
   ViewportRect,
@@ -64,6 +66,10 @@ interface Props {
   proxy?: string;
   spaceId: SpaceId;
   url: string;
+  tabId?: string;
+  documentVersion?: number;
+  pageKey?: PageKey;
+  layoutMode?: SpaceLayoutMode;
   loading: boolean;
   editable: boolean;
   /** 环境停机但在「我的」空间时，允许输入网址回车自动先启动环境再跳转。 */
@@ -110,6 +116,10 @@ export function EnvironmentAddressBar({
   proxy,
   spaceId,
   url,
+  tabId,
+  documentVersion,
+  pageKey,
+  layoutMode,
   loading,
   editable,
   canStartOnSubmit = false,
@@ -670,6 +680,10 @@ export function EnvironmentAddressBar({
           envId={envId}
           spaceId={spaceId}
           url={url}
+          tabId={tabId}
+          documentVersion={documentVersion}
+          pageKey={pageKey}
+          layoutMode={layoutMode}
           running={running}
           editable={editable}
           zoomPercent={zoomPercent}

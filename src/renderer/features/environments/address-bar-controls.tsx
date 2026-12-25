@@ -11,12 +11,16 @@ import type {
   PluginStatusBadge,
 } from '@/lib/plugin-sdk-types';
 import { cn } from '@/lib/utils';
-import type { SpaceId, ViewportRect } from '@shared/types';
+import type { PageKey, SpaceId, SpaceLayoutMode, ViewportRect } from '@shared/types';
 
 interface Props {
   envId?: string;
   spaceId: SpaceId;
   url: string;
+  tabId?: string;
+  documentVersion?: number;
+  pageKey?: PageKey;
+  layoutMode?: SpaceLayoutMode;
   running: boolean;
   editable: boolean;
   zoomPercent: number;
@@ -57,6 +61,10 @@ export function AddressBarRightControls({
   envId,
   spaceId,
   url,
+  tabId,
+  documentVersion,
+  pageKey,
+  layoutMode,
   running,
   editable,
   zoomPercent,
@@ -169,7 +177,16 @@ export function AddressBarRightControls({
             >
               {badge?.component ? (
                 <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
-                  <badge.component pluginId={badge.pluginId} environmentId={envId} space={spaceId} url={url} />
+                  <badge.component
+                    pluginId={badge.pluginId}
+                    environmentId={envId}
+                    space={spaceId}
+                    url={url}
+                    tabId={tabId}
+                    documentVersion={documentVersion}
+                    pageKey={pageKey}
+                    layoutMode={layoutMode}
+                  />
                 </PluginBoundary>
               ) : (
                 <PluginBrandGlyph pluginId={pop.pluginId} icon={pop.icon} />
@@ -200,7 +217,16 @@ export function AddressBarRightControls({
             >
               {badge.component ? (
                 <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
-                  <badge.component pluginId={badge.pluginId} environmentId={envId} space={spaceId} url={url} />
+                  <badge.component
+                    pluginId={badge.pluginId}
+                    environmentId={envId}
+                    space={spaceId}
+                    url={url}
+                    tabId={tabId}
+                    documentVersion={documentVersion}
+                    pageKey={pageKey}
+                    layoutMode={layoutMode}
+                  />
                 </PluginBoundary>
               ) : (
                 <PluginBrandGlyph pluginId={badge.pluginId} icon={badge.icon} />

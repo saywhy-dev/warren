@@ -46,13 +46,17 @@
     "@fontsource-variable/geist": "^5.3.0",
     "@hugeicons/core-free-icons": "^4.4.0",
     "@hugeicons/react": "^1.1.10",
+    "ajv": "^8.20.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "ipaddr.js": "^2.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-resizable-panels": "^4.24.3",
+    "semver": "^7.8.6",
     "sonner": "^2.0.8",
-    "tailwind-merge": "^3.7.1"
+    "tailwind-merge": "^3.7.1",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",
@@ -69,6 +73,7 @@
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@types/semver": "^7.8.0",
     "@vitejs/plugin-react": "~6.1.2",
     "electron": "45.5.0",
     "happy-dom": "^21.0.4",

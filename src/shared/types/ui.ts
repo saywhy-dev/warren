@@ -26,7 +26,6 @@ export type BrowserShortcut =
   | 'zoomReset'
   | 'print'
   | 'savePage'
-  | 'quickAutofill'
   | 'toggleSplit'
   | 'fleetWall'
   | { selectTab: number };
@@ -177,7 +176,17 @@ export interface PopoverPropsMap {
   downloads: { envId?: string };
   viewport: { envId: string; space: SpaceId; preset: ViewportPresetId };
   'memory-quick': Record<string, never>;
-  'plugin-popover': { pluginId: string; surfaceId: string; environmentId?: string; space: SpaceId; url: string };
+  'plugin-popover': {
+    pluginId: string;
+    surfaceId: string;
+    environmentId?: string;
+    space: SpaceId;
+    url: string;
+    tabId?: string;
+    documentVersion?: number;
+    pageKey?: PageKey;
+    layoutMode?: SpaceLayoutMode;
+  };
 }
 
 export type PopoverId = keyof PopoverPropsMap;

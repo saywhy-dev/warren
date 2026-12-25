@@ -373,7 +373,7 @@ export function createWorkbenchViews(ctx, views) {
     );
   }
 
-  function AccountsPage({ environmentId, space = 'person', url = '' }) {
+  function AccountsPage({ environmentId, space = 'person', url = '', pageKey }) {
     const [allAccounts, setAllAccounts] = useState([]);
     const [environments, setEnvironments] = useState([]);
     const [filterMode, setFilterMode] = useState('all'); // all | totp | bound | trash
@@ -665,6 +665,7 @@ export function createWorkbenchViews(ctx, views) {
                 environmentId: targetEnvId,
                 space: targetSpace,
                 submit: false,
+                ...(det?.pageKey ? { expectedKey: det.pageKey } : {}),
               });
               const fieldsText = Array.isArray(res?.filled) ? res.filled.join(' / ') : '凭据';
               shell.notify('success', `已打开并填充「${account.name}」`, `已填入：${fieldsText}`);
@@ -700,6 +701,7 @@ export function createWorkbenchViews(ctx, views) {
           environmentId,
           space: space || 'person',
           submit: false,
+          ...(pageKey ? { expectedKey: pageKey } : {}),
         });
         const fieldsText = Array.isArray(res?.filled) && res.filled.length ? res.filled.join(' / ') : '凭据';
         shell.notify('success', `已填充「${account.name}」`, `已填入：${fieldsText}`);

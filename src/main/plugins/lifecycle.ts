@@ -19,6 +19,7 @@ import type { PluginState } from './registry.ts';
 import type { LogLevel, PluginCrashInfo, PluginRuntimeAdapter } from './runtime-base.ts';
 import { HOST_BOOTSTRAP, HostRuntime } from './runtime-host.ts';
 import { SANDBOX_BOOTSTRAP, SandboxRuntime } from './runtime-sandbox.ts';
+import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from './net-guard.ts';
 import type { PluginSettings } from './settings.ts';
 import { PluginStorage } from './storage.ts';
 import type { InstalledPlugin, PluginDisposeReason, PluginStatus } from '../../shared/types.ts';
@@ -80,6 +81,12 @@ export interface LifecycleDeps {
   runDetached?: <T>(fn: () => T) => T;
   /** 在 worker 确认退出后回退该插件托管的环境代理/CA（PB5 PW1）。 */
   restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
+  /** PB2：受控网络守卫与可注入代理会话请求通道。 */
+  netGuard?: NetGuardOptions;
+  proxyFetch?: (
+    envId: string,
+    req: RawTransportRequest,
+  ) => Promise<{ response: RawTransportResponse; cleanup?: () => Promise<void> }>;
   reconnectBaseMs?: number;
   maxReconnectAttempts?: number;
 }
@@ -523,6 +530,8 @@ export class PluginLifecycle {
         unsubscribeEvents: (subscriptionId) => {
           this.#deps.eventBus.unsubscribe(id, subscriptionId);
         },
+        netGuard: this.#deps.netGuard,
+        proxyFetch: this.#deps.proxyFetch,
       });
 
       const log = (level: LogLevel, message: string) => void this.#deps.log(id, level, message);

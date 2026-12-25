@@ -733,12 +733,12 @@ export function createAccountUiContext(app) {
     );
   }
 
-  function useAutoFillRunner(environmentId, space, onSuccess) {
+  function useAutoFillRunner(environmentId, space, onSuccess, pageKey) {
     const [busyKey, setBusyKey] = useState('');
     const [crossOriginCandidate, setCrossOriginCandidate] = useState(null);
 
     const runFill = useCallback(
-      async (account, { submit = false, allowCrossOrigin = false } = {}) => {
+      async (account, { submit = false, allowCrossOrigin = false, expectedKey } = {}) => {
         if (!environmentId) {
           shell.notify('error', '未选中运行中的环境', '请先选择并启动一个环境后再填充');
           return false;
@@ -746,11 +746,13 @@ export function createAccountUiContext(app) {
         const key = `${account.id}:${submit ? 'submit' : 'fill'}`;
         setBusyKey(key);
         try {
+          const lockedKey = expectedKey || pageKey;
           const res = await rpc.call('autoFill', {
             id: account.id,
             environmentId,
             space,
             submit,
+            ...(lockedKey ? { expectedKey: lockedKey } : {}),
             ...(allowCrossOrigin ? { allowCrossOrigin: true } : {}),
           });
           setCrossOriginCandidate(null);
@@ -778,7 +780,7 @@ export function createAccountUiContext(app) {
           setBusyKey('');
         }
       },
-      [environmentId, space, onSuccess],
+      [environmentId, space, onSuccess, pageKey],
     );
 
     return { busyKey, crossOriginCandidate, setCrossOriginCandidate, runFill };

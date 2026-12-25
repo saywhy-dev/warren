@@ -80,6 +80,7 @@ export type TabManagerLike = Pick<
   attachedBelow?: boolean;
   peekActive?: TabManager['peekActive'];
   peekController?: TabManager['peekController'];
+  controllerFor?: TabManager['controllerFor'];
 };
 
 export type ShieldLike = Pick<InputShield, 'attached' | 'setCallerLabel' | 'setVisible' | 'setBounds' | 'destroy'> & {
@@ -1183,8 +1184,9 @@ export class LeaseCoordinator {
    * 后台视图刚附到底层时，renderer 可能还没拿到布局尺寸（innerWidth/Height = 0）。
    * 给一次临时视口，动作完成后调用方负责清掉。
    */
-  async prepareBackgroundInput(id: string, space: SpaceId = 'agent'): Promise<boolean> {
-    const controller = this.#deps.getSpaceManager(id, space)?.controller();
+  async prepareBackgroundInput(id: string, space: SpaceId = 'agent', tab?: TabRef): Promise<boolean> {
+    const tabs = this.#deps.getSpaceManager(id, space);
+    const controller = tab !== undefined && tabs?.controllerFor ? tabs.controllerFor(tab) : tabs?.controller();
     if (!controller) return false;
     const size = (await controller.evaluate('({ width: innerWidth, height: innerHeight })').catch(() => null)) as {
       width?: number;
@@ -1197,10 +1199,9 @@ export class LeaseCoordinator {
     return true;
   }
 
-  async clearBackgroundInput(id: string, space: SpaceId = 'agent'): Promise<void> {
-    await this.#deps
-      .getSpaceManager(id, space)
-      ?.controller()
+  async clearBackgroundInput(id: string, space: SpaceId = 'agent', tab?: TabRef): Promise<void> {
+    const tabs = this.#deps.getSpaceManager(id, space);
+    await (tab !== undefined && tabs?.controllerFor ? tabs.controllerFor(tab) : tabs?.controller())
       ?.clearEmulatedViewport()
       .catch(() => {});
   }
@@ -1232,17 +1233,17 @@ export class LeaseCoordinator {
 
   /**
    * 统一截图上下文协作者（供 RPC screenshot / batch / evidence / 插件 browser.screenshot 复用）：
-   * 后台或隐藏态临时挂载 → 唤醒焦点仿真合成器 → 必要时补齐临时视口 → 截图并确保回收。
+   * 后台或隐藏态临时挂载 → 唤醒焦点仿真合成器 → 必要时补齐临时视口（支持指定非激活后台 tabRef） → 截图并确保回收。
    */
-  async withScreenshotContext<T>(id: string, space: SpaceId = 'agent', fn: () => Promise<T>): Promise<T> {
+  async withScreenshotContext<T>(id: string, space: SpaceId = 'agent', fn: () => Promise<T>, tab?: TabRef): Promise<T> {
     const temporary = this.ensureOperable(id, space);
     let emulatedViewport = false;
     try {
       await this.#deps.ensureRenderFocus?.(id, space);
-      if (temporary) emulatedViewport = await this.prepareBackgroundInput(id, space);
+      if (temporary || tab !== undefined) emulatedViewport = await this.prepareBackgroundInput(id, space, tab);
       return await fn();
     } finally {
-      if (emulatedViewport) await this.clearBackgroundInput(id, space);
+      if (emulatedViewport) await this.clearBackgroundInput(id, space, tab);
       if (temporary) this.detachOperable(id, space);
     }
   }

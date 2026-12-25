@@ -31,6 +31,7 @@ import type {
   OfficialPluginPreview,
   PluginLogEntry,
   PluginRpcResponse,
+  PluginShortcutPayload,
   PluginSignal,
   PluginSkillDocument,
   PluginUninstallResult,
@@ -270,6 +271,7 @@ export interface EnvApi {
   onPopoverAction(callback: (event: PopoverActionEvent) => void): () => void;
   onPopoverDismissed(callback: (payload: { id: PopoverId; reason: string }) => void): () => void;
   onBrowserShortcut(callback: (shortcut: BrowserShortcut) => void): () => void;
+  onPluginShortcut(callback: (payload: PluginShortcutPayload) => void): () => void;
   spaceSelect(id: string, space: SpaceId): Promise<void>;
   tabCreate(id: string, space: SpaceId, url?: string, activate?: boolean): Promise<TabState>;
   tabSelect(id: string, space: SpaceId, ref: TabRef): Promise<TabState>;

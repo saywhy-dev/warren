@@ -30,7 +30,7 @@ import {
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { configureTelemetryTarget, telemetryActions, useTelemetryState } from '@/state/telemetry-store';
 import { computeThreeColumnHorizontalBudget, MAIN_STAGE_MIN_WIDTH } from '@/state/workbench-layout';
-import type { NavigationAction, SpaceId, SpaceLayoutMode, TabRef } from '@shared/types';
+import type { NavigationAction, PageKey, SpaceId, SpaceLayoutMode, TabRef } from '@shared/types';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 const SettingsPage = lazy(() => import('@/features/settings/settings-page').then((m) => ({ default: m.SettingsPage })));
@@ -251,6 +251,16 @@ export function App() {
     (activeSpaceId === rawActiveSpaceId ? current?.tabs?.find((tab) => tab.id === activeTabId) : undefined) ??
     activeSpace?.tabs[0];
   const activeTabDocumentVersion = activeTab?.documentVersion;
+  const activePageKey: PageKey | undefined =
+    current && activeTabId
+      ? {
+          envId: current.id,
+          ...(current.runtime?.runId ? { runId: current.runtime.runId } : {}),
+          spaceId: activeSpaceId,
+          tabId: activeTabId,
+          documentVersion: activeTabDocumentVersion ?? 1,
+        }
+      : undefined;
   const locked =
     activeSpaceId === 'agent' &&
     (activeSpace?.owner === 'agent' || Boolean(activeSpace?.agentSession?.active ?? current?.agentSession?.active));
@@ -305,6 +315,7 @@ export function App() {
         section?: SettingsSection;
         pluginId?: string;
         surfaceId?: string;
+        environmentId?: string;
       } | null>({ kind: 'command-bar' })
       .then((result) => {
         if (result?.command === 'openSettings') {
@@ -317,9 +328,18 @@ export function App() {
         } else if (result?.command === 'openPluginInspectorTab' && result.pluginId && result.surfaceId) {
           openEnvironments();
           requestPluginInspector(result.pluginId, result.surfaceId);
+        } else if (result?.command === 'triggerPluginCommandBarAction' && result.pluginId && result.surfaceId) {
+          const action = registry.commandBarActions.find(
+            (item) => item.pluginId === result.pluginId && item.id === result.surfaceId,
+          );
+          void Promise.resolve(action?.onTrigger?.(result.environmentId ?? selected)).catch((error) => {
+            toast.error('插件动作执行失败', {
+              description: error instanceof Error ? error.message : String(error),
+            });
+          });
         }
       });
-  }, []);
+  }, [registry.commandBarActions, selected]);
 
   // ⌘B 与按钮统一在 expanded (232px) ↔ compact (62px) 之间切换，永不丢失环境入口
   const toggleSidebar = useCallback(() => {
@@ -336,6 +356,28 @@ export function App() {
     setSidebarCompact(false);
     setSidebarSearchFocusToken((token) => token + 1);
   }, [setSidebarCompact]);
+
+  useEffect(() => {
+    return hostEnvApi.onPluginShortcut((payload) => {
+      if (payload.kind !== 'commandBarAction') return;
+      if (payload.command) {
+        void hostEnvApi.pluginRun(payload.pluginId, payload.command, selected).catch((error) => {
+          toast.error('插件动作执行失败', {
+            description: error instanceof Error ? error.message : String(error),
+          });
+        });
+        return;
+      }
+      const action = registry.commandBarActions.find(
+        (item) => item.pluginId === payload.pluginId && item.id === payload.surfaceId,
+      );
+      void Promise.resolve(action?.onTrigger?.(selected)).catch((error) => {
+        toast.error('插件动作执行失败', {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      });
+    });
+  }, [registry.commandBarActions, selected]);
 
   // ⌘K 全局命令栏 / ⌘\ 双面同屏 / ⌘E 实时巡检墙
   useEffect(() => {
@@ -993,6 +1035,12 @@ export function App() {
                       pluginErrors={registry.errors}
                       plugins={plugins}
                       environments={environments}
+                      activeEnvironmentId={selected}
+                      activeSpace={activeSpaceId}
+                      activeTabId={activeTabId}
+                      activeDocumentVersion={activeTabDocumentVersion}
+                      activePageKey={activePageKey}
+                      layoutMode={effectiveLayoutMode}
                     />
                   </Suspense>
                 </div>
@@ -1008,6 +1056,10 @@ export function App() {
                       pluginId: activePluginPage.pluginId,
                       environmentId: selected,
                       space: activeSpaceId,
+                      tabId: activeTabId,
+                      documentVersion: activeTabDocumentVersion,
+                      pageKey: activePageKey,
+                      layoutMode: effectiveLayoutMode,
                       url: nav?.url || current?.currentUrl || '',
                       openPluginPage: (surfaceId) =>
                         openPluginPage(activePluginPage.pluginId, surfaceId ?? activePluginPage.id),
