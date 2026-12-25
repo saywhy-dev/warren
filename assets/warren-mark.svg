@@ -1,14 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="256" height="256" shape-rendering="crispEdges" role="img" aria-labelledby="title">
   <title id="title">Warren</title>
-  <!-- 探头兔剪影（左下）+ 传送门圆环（右上）：专用于托盘模板与单色标，18px 下仍保持清晰分离 -->
-  <g fill="#000000" fill-rule="evenodd">
-    <!-- 左耳（微向左倾） -->
-    <ellipse cx="64" cy="94" rx="22" ry="56" transform="rotate(-11 64 94)" />
-    <!-- 右耳 -->
-    <ellipse cx="122" cy="92" rx="22" ry="54" transform="rotate(6 122 92)" />
-    <!-- 圆润兔头与下延肩部（左下与右下平滑对称收角，含双眼睛负空间镂空，朝右上注视） -->
-    <path d="M 22 224 C 18 168 46 128 96 128 C 148 128 176 168 170 218 C 166 234 154 242 136 242 L 42 242 C 28 242 22 234 22 224 Z M 78 170 A 13 15 0 1 0 104 170 A 13 15 0 1 0 78 170 Z M 122 164 A 12 14 0 1 0 146 164 A 12 14 0 1 0 122 164 Z" />
-    <!-- 右上角传送门圆环（加粗环形，18px 仍不糊） -->
-    <path d="M 192 24 A 44 44 0 1 0 192 112 A 44 44 0 1 0 192 24 Z M 192 46 A 22 22 0 1 1 192 90 A 22 22 0 1 1 192 46 Z" />
-  </g>
+  <!-- 丑萌像素折耳呆兔 + 右上角像素传送门圆环：纯二值像素网格，专用于 macOS 菜单栏模板图标与单色标 -->
+  <path fill="#000000" d="M28 1h5v1h-5zM27 2h7v1h-7zM26 3h3v1h-3zM32 3h3v1h-3zM18 4h4v1h-4zM26 4h2v1h-2zM33 4h2v1h-2zM17 5h6v1h-6zM26 5h2v1h-2zM33 5h2v1h-2zM17 6h6v1h-6zM26 6h2v1h-2zM33 6h2v1h-2zM6 7h6v1h-6zM17 7h2v1h-2zM21 7h2v1h-2zM26 7h3v1h-3zM32 7h3v1h-3zM4 8h10v1h-10zM17 8h2v1h-2zM21 8h2v1h-2zM27 8h7v1h-7zM3 9h12v1h-12zM17 9h2v1h-2zM21 9h2v1h-2zM28 9h5v1h-5zM2 10h13v1h-13zM17 10h2v1h-2zM21 10h2v1h-2zM1 11h6v1h-6zM10 11h5v1h-5zM17 11h2v1h-2zM21 11h2v1h-2zM1 12h6v1h-6zM10 12h5v1h-5zM17 12h2v1h-2zM21 12h2v1h-2zM1 13h6v1h-6zM10 13h5v1h-5zM17 13h6v1h-6zM1 14h6v1h-6zM10 14h13v1h-13zM1 15h6v1h-6zM8 15h17v1h-17zM2 16h4v1h-4zM7 16h19v1h-19zM6 17h21v1h-21zM6 18h14v1h-14zM25 18h2v1h-2zM5 19h3v1h-3zM13 19h6v1h-6zM26 19h2v1h-2zM5 20h2v1h-2zM14 20h5v1h-5zM23 20h2v1h-2zM26 20h2v1h-2zM5 21h2v1h-2zM8 21h2v1h-2zM14 21h5v1h-5zM23 21h2v1h-2zM26 21h2v1h-2zM5 22h2v1h-2zM8 22h2v1h-2zM14 22h5v1h-5zM26 22h2v1h-2zM5 23h2v1h-2zM14 23h6v1h-6zM25 23h3v1h-3zM5 24h3v1h-3zM13 24h15v1h-15zM5 25h23v1h-23zM5 26h6v1h-6zM14 26h2v1h-2zM17 26h2v1h-2zM22 26h6v1h-6zM4 27h7v1h-7zM14 27h2v1h-2zM17 27h2v1h-2zM22 27h7v1h-7zM30 27h2v1h-2zM4 28h7v1h-7zM22 28h11v1h-11zM4 29h7v1h-7zM22 29h11v1h-11zM4 30h8v1h-8zM21 30h12v1h-12zM4 31h9v1h-9zM20 31h12v1h-12zM4 32h25v1h-25zM5 33h23v1h-23zM6 34h21v1h-21z" />
 </svg>
