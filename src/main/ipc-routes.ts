@@ -257,6 +257,9 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('env:captureThumbnails', (envIds?: string[]) => deps.getManager().captureThumbnails(envIds));
   handle('layout:viewVisible', (visible: boolean) => {
     deps.getManager().setViewVisible(visible);
+    if (!visible) {
+      void deps.getTooltipHost()?.setTargetUrl('', null);
+    }
   });
   handle('shield:setDockAnchor', (anchor: ShieldDockAnchor) => {
     const safeAnchor: ShieldDockAnchor = anchor === 'top-right-compact' ? 'top-right-compact' : 'bottom-center';
@@ -306,8 +309,8 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('overlay:open', (request: OverlayRequest) => {
     // 声明式表单是插件给的数据，必须在信任边界上校验；不合法就直接抛给调用方。
     const normalized = request?.kind === 'form' ? normalizeFormRequest(request) : request;
-    // tooltip 是独立子窗口，会画在新打开的原生浮层之上；开浮层前先收掉。
-    deps.getTooltipHost()?.hide();
+    // tooltip 与链接预览在顶层独立子窗口，会画在新打开的原生浮层之上；开浮层前全部收掉。
+    deps.getTooltipHost()?.hideAll();
     return deps.getOverlayHost()?.open(normalized) ?? null;
   });
   handleShell('overlay:current', () => deps.getOverlayHost()?.currentState() ?? null);
@@ -321,7 +324,7 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('tooltip:hide', () => deps.getTooltipHost()?.hide());
   handleShell('tooltip:current', () => deps.getTooltipHost()?.currentState?.() ?? null);
   handle('popover:open', (options: PopoverOpenOptions) => {
-    deps.getTooltipHost()?.hide();
+    deps.getTooltipHost()?.hideAll();
     return deps.getPopoverHost()?.open(options);
   });
   handleShell('popover:update', (id: PopoverId, options: PopoverUpdateOptions) =>

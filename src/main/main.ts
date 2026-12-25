@@ -517,7 +517,7 @@ app.whenReady().then(async () => {
           window.webContents.send('browser:targetUrl', payload);
         }
         const layout = manager?.layout();
-        const viewport = layout?.viewVisible ? layout.viewport : null;
+        const viewport = layout?.viewVisible ? (manager?.pageBounds() ?? layout.viewport) : null;
         void tooltipHost?.setTargetUrl(payload.url, viewport);
       },
       onFindResult: (result) => {

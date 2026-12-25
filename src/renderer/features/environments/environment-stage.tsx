@@ -312,7 +312,8 @@ export function EnvironmentStage({
   const containerRightBudget =
     stageContainerWidth > 0
       ? computeThreeColumnHorizontalBudget({
-          windowWidth: stageContainerWidth,
+          // 扣除舞台槽位左右 px-1.5（共 12px）内边距，确保实际 stage-placeholder 与 viewport 宽度严格 ≥ 420px
+          windowWidth: Math.max(0, stageContainerWidth - 12),
           sidebarWidth: 0,
           rightPanelWidth: inspectorWidth,
           minRightPanelWidth: INSPECTOR_WIDTH.min,

@@ -148,8 +148,8 @@ export function TooltipRoot() {
   const [layerState, setLayerState] = useState<TooltipLayerState>({ tooltip: null, targetUrl: null });
 
   useEffect(() => {
-    const apply = (raw: unknown) => {
-      setLayerState(normalizeTooltipLayerState(raw as TooltipLayerState | OverlayTooltipRequest | null));
+    const apply = (raw: TooltipLayerState | OverlayTooltipRequest | null) => {
+      setLayerState(normalizeTooltipLayerState(raw));
     };
     void window.envApi
       .getTooltipState()

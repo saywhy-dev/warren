@@ -28,6 +28,7 @@ import type {
   OpenInspectorPayload,
   OverlayRequest,
   OverlayTooltipRequest,
+  TooltipLayerState,
   PopoverActionEvent,
   PopoverId,
   PopoverOpenOptions,
@@ -199,8 +200,8 @@ export interface EnvApi {
   /** 主窗 foreground tooltip：画在原生 overlay 层，命中测试穿透回网页。 */
   showTooltip(request: OverlayTooltipRequest): Promise<void>;
   hideTooltip(): Promise<void>;
-  getTooltipState(): Promise<OverlayTooltipRequest | null>;
-  onTooltipState(callback: (request: OverlayTooltipRequest | null) => void): () => void;
+  getTooltipState(): Promise<TooltipLayerState | OverlayTooltipRequest | null>;
+  onTooltipState(callback: (request: TooltipLayerState | OverlayTooltipRequest | null) => void): () => void;
   openPopover(options: PopoverOpenOptions): Promise<void>;
   updatePopover<K extends PopoverId>(id: K, options: PopoverUpdateOptions<K>): Promise<void>;
   closePopover(id?: PopoverId): Promise<void>;

@@ -274,6 +274,10 @@ export class EnvironmentManager {
   layout() {
     return this.#views.layout();
   }
+
+  pageBounds(): ViewportRect {
+    return this.#views.pageBounds();
+  }
   controllerFor(id: string, ref?: TabRef, space: SpaceId = 'agent'): BrowserController {
     return this.#views.controllerFor(id, ref, space);
   }

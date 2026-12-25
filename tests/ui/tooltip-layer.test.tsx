@@ -97,17 +97,14 @@ describe('原生 tooltip 层（双独立槽：悬停提示 + 顶层链接预览�
   });
 
   it('TooltipRoot 接收双槽广播并独立刷新两槽', async () => {
-    let pushState: ((payload: unknown) => void) | undefined;
+    let pushState: ((payload: TooltipLayerState | OverlayTooltipRequest | null) => void) | undefined;
     installMockEnvApi({
-      getTooltipState: vi.fn(
-        async () =>
-          ({
-            tooltip: null,
-            targetUrl: { url: 'https://user:pass@example.com/path', viewport: VIEWPORT },
-          }) as unknown as OverlayTooltipRequest,
-      ),
+      getTooltipState: vi.fn(async (): Promise<TooltipLayerState> => ({
+        tooltip: null,
+        targetUrl: { url: 'https://user:pass@example.com/path', viewport: VIEWPORT },
+      })),
       onTooltipState: vi.fn((cb) => {
-        pushState = cb as (payload: unknown) => void;
+        pushState = cb;
         return () => {
           pushState = undefined;
         };

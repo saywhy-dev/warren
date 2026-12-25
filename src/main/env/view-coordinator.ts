@@ -386,6 +386,7 @@ export class EnvViewCoordinator {
   clearSelectedIf(id: string): void {
     this.#detachBothSpaces(id);
     if (this.#selected === id) {
+      this.#deps.onTargetUrl?.({ envId: id, url: '' });
       this.#selected = undefined;
       this.#setLayoutMode('single');
     }
@@ -395,6 +396,7 @@ export class EnvViewCoordinator {
   onEnvironmentStopped(id: string): void {
     this.#detachBothSpaces(id);
     if (this.#selected === id) {
+      this.#deps.onTargetUrl?.({ envId: id, url: '' });
       this.#setLayoutMode('single');
     }
   }
@@ -716,6 +718,7 @@ export class EnvViewCoordinator {
     }
     spaces.active = space;
     if (this.#selected === id) {
+      this.#deps.onTargetUrl?.({ envId: id, url: '' });
       this.#reconcileDisplay(id, { exitedSplit: exitingSplit });
     }
     this.#deps.emitBusEvent('space.switched', id, {
@@ -886,7 +889,10 @@ export class EnvViewCoordinator {
       targetId: id,
       targetHasView: Boolean(target),
     });
-    if (detachCurrent) this.#detachSelected();
+    if (detachCurrent) {
+      if (this.#selected) this.#deps.onTargetUrl?.({ envId: this.#selected, url: '' });
+      this.#detachSelected();
+    }
     this.#selected = id;
     this.#deps.getLifecycle().touch(id);
     this.#deps.getLifecycle().rememberRunning();

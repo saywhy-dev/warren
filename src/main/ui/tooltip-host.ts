@@ -37,8 +37,7 @@ export class TooltipHost {
   #targetUrl: TargetUrlPreviewState | null = null;
   #lastUsedAt = Date.now();
   #onMainChanged = () => {
-    this.hide();
-    void this.setTargetUrl('', null);
+    this.hideAll();
   };
 
   constructor(options: TooltipHostOptions) {
@@ -52,11 +51,11 @@ export class TooltipHost {
     this.#mainWindow.on('hide', this.#onMainChanged);
   }
 
-  /** 回收空闲隐藏态的 tooltip 窗口，下次悬停时按需重建（与 Overlay/Popover 同一内存策略）。 */
+  /** 回收空闲隐藏态的 tooltip 窗口，下次悬停时按需重建（保留主窗监听不丢失）。 */
   reclaimIdle(idleMs = 0): number {
     if (this.#visible || !this.#win) return 0;
     if (idleMs > 0 && Date.now() - this.#lastUsedAt < idleMs) return 0;
-    this.destroy();
+    this.#destroyChildWindow();
     return 1;
   }
 
@@ -96,6 +95,16 @@ export class TooltipHost {
     this.#syncSurface();
   }
 
+  /** 同时清空 tooltip 与链接预览两槽并立即隐藏顶层子窗（开浮层 / 窗口移动失焦时调用）。 */
+  hideAll(): void {
+    this.#seq += 1;
+    this.#targetUrlSeq += 1;
+    if (!this.#tooltip && !this.#targetUrl && !this.#visible) return;
+    this.#tooltip = null;
+    this.#targetUrl = null;
+    this.#syncSurface();
+  }
+
   /** 独立更新左下角链接悬停预览胶囊；空串或无效视口立即清空该槽位而不干扰 tooltip 槽。 */
   async setTargetUrl(url: string, viewport?: ViewportRect | null): Promise<void> {
     const targetSeq = ++this.#targetUrlSeq;
@@ -115,14 +124,18 @@ export class TooltipHost {
   }
 
   destroy(): void {
-    this.#seq += 1;
-    this.#targetUrlSeq += 1;
     if (!this.#mainWindow.isDestroyed()) {
       this.#mainWindow.off('move', this.#onMainChanged);
       this.#mainWindow.off('resize', this.#onMainChanged);
       this.#mainWindow.off('blur', this.#onMainChanged);
       this.#mainWindow.off('hide', this.#onMainChanged);
     }
+    this.#destroyChildWindow();
+  }
+
+  #destroyChildWindow(): void {
+    this.#seq += 1;
+    this.#targetUrlSeq += 1;
     this.#tooltip = null;
     this.#targetUrl = null;
     if (this.#win && !this.#win.isDestroyed()) this.#win.destroy();
