@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { usageOf } from '../commands.mjs';
+import { ignoreExpectedCleanupError } from '../expected-error.mjs';
 import {
   createEmitResult,
   createExecSandbox,
@@ -51,7 +52,9 @@ function getLocalSkillStatuses() {
       try {
         sha256 = skillSha256(readFileSync(file, 'utf8'));
         upToDate = sha256 === sourceSha;
-      } catch {
+      } catch (err) {
+        // existsSync 后并发删除属预期 ENOENT；权限异常等非预期错误留痕告警
+        ignoreExpectedCleanupError(err, 'enoent', { context: 'system:skillStatus' });
         upToDate = false;
       }
     }

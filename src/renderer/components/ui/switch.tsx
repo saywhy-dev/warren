@@ -120,7 +120,11 @@ function Switch({
   useEffect(() => {
     const root = rootRef.current;
     const isChecked =
-      checked !== undefined ? Boolean(checked) : root?.getAttribute("aria-checked") === "true" || Boolean(defaultChecked);
+      checked !== undefined
+        ? Boolean(checked)
+        : root
+          ? root.getAttribute("aria-checked") === "true"
+          : Boolean(defaultChecked);
     const nextTarget = isChecked ? 1 : 0;
     if (!draggingRef.current) {
       if (Math.abs(posRef.current - nextTarget) > 0.001) {

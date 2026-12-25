@@ -139,6 +139,69 @@ function useAddressBarCompact(ref: RefObject<HTMLDivElement | null>): boolean {
 /**
  * 地址栏行：前进/后退/刷新 + PopoverHost 无焦点地址联想 + 缩放/视口/查找/下载/DevTools/检查器控制组。
  */
+function deriveStandaloneRailPages(
+  standaloneBadges: PluginStatusBadge[],
+  pluginPopovers: PluginPopoverSurface[],
+  pluginInspectorTabs: PluginInspectorTab[],
+  pluginRailPages: PluginRailPage[],
+): Array<{ pluginId: string; pageId: string; title: string }> {
+  return standaloneBadges.flatMap((badge) => {
+    const hasPopover = pluginPopovers.some((pop) => pop.pluginId === badge.pluginId);
+    const hasTab = pluginInspectorTabs.some((tab) => tab.pluginId === badge.pluginId);
+    if (hasPopover || hasTab) return [];
+    const firstPage = pluginRailPages.find((page) => page.pluginId === badge.pluginId);
+    return firstPage ? [{ pluginId: badge.pluginId, pageId: firstPage.id, title: badge.title || firstPage.title }] : [];
+  });
+}
+
+function canOpenPluginToolsMenu(
+  compactBar: boolean,
+  pluginPopovers: PluginPopoverSurface[],
+  pluginInspectorTabs: PluginInspectorTab[],
+  standaloneRailPages: Array<{ pluginId: string; pageId: string; title: string }>,
+): boolean {
+  if (!compactBar) return false;
+  return pluginPopovers.length > 0 || pluginInspectorTabs.length > 0 || standaloneRailPages.length > 0;
+}
+
+function buildPageToolsMenuItems(opts: {
+  running: boolean;
+  presetLabel: string | null;
+  url: string;
+  pluginPopovers: PluginPopoverSurface[];
+  pluginInspectorTabs: PluginInspectorTab[];
+  standaloneRailPages: Array<{ pluginId: string; pageId: string; title: string }>;
+}): NativeMenuItem[] {
+  const items: NativeMenuItem[] = [
+    { id: 'find', label: '页内查找', accelerator: 'CmdOrCtrl+F', enabled: opts.running },
+    {
+      id: 'viewport',
+      label: opts.presetLabel ? `模拟响应式视口（当前 ${opts.presetLabel}）` : '模拟响应式视口…',
+      enabled: opts.running,
+    },
+    { id: 'copy-url', label: '复制当前 URL', enabled: opts.url.length > 0 },
+  ];
+  if (opts.pluginPopovers.length > 0) {
+    items.push({ type: 'separator' }, { label: '插件快捷浮卡', enabled: false });
+    for (const pop of opts.pluginPopovers) {
+      items.push({ id: `popover:${pop.pluginId}:${pop.id}`, label: pop.title, enabled: true });
+    }
+  }
+  if (opts.pluginInspectorTabs.length > 0) {
+    items.push({ type: 'separator' }, { label: '工作台插件面板', enabled: false });
+    for (const tab of opts.pluginInspectorTabs) {
+      items.push({ id: `inspectorTab:${tab.pluginId}:${tab.id}`, label: tab.title, enabled: true });
+    }
+  }
+  if (opts.standaloneRailPages.length > 0) {
+    items.push({ type: 'separator' }, { label: '插件管理页', enabled: false });
+    for (const entry of opts.standaloneRailPages) {
+      items.push({ id: `railPage:${entry.pluginId}:${entry.pageId}`, label: entry.title, enabled: true });
+    }
+  }
+  return items;
+}
+
 export function EnvironmentAddressBar({
   envId,
   proxy,
@@ -437,30 +500,34 @@ export function EnvironmentAddressBar({
     });
   };
 
+  const { statusBadgeByPlugin, pinnedPopovers, standaloneBadges } = derivePluginSlots(
+    pluginPopovers,
+    pluginStatusBadges,
+  );
+  const standaloneRailPages = deriveStandaloneRailPages(
+    standaloneBadges,
+    pluginPopovers,
+    pluginInspectorTabs,
+    pluginRailPages,
+  );
+  const hasPluginToolsMenu = canOpenPluginToolsMenu(
+    compactBar,
+    pluginPopovers,
+    pluginInspectorTabs,
+    standaloneRailPages,
+  );
+
   const openPageToolsMenu = async (event: MouseEvent<HTMLButtonElement>) => {
     const anchor = event.currentTarget;
     const rect = anchor.getBoundingClientRect();
-    const items: NativeMenuItem[] = [
-      { id: 'find', label: '页内查找', accelerator: 'CmdOrCtrl+F', enabled: running },
-      {
-        id: 'viewport',
-        label: presetLabel ? `模拟响应式视口（当前 ${presetLabel}）` : '模拟响应式视口…',
-        enabled: running,
-      },
-      { id: 'copy-url', label: '复制当前 URL', enabled: url.length > 0 },
-    ];
-    if (pluginPopovers.length > 0) {
-      items.push({ type: 'separator' }, { label: '插件快捷浮卡', enabled: false });
-      for (const pop of pluginPopovers) {
-        items.push({ id: `popover:${pop.pluginId}:${pop.id}`, label: pop.title, enabled: running });
-      }
-    }
-    if (pluginInspectorTabs.length > 0) {
-      items.push({ type: 'separator' }, { label: '工作台插件面板', enabled: false });
-      for (const tab of pluginInspectorTabs) {
-        items.push({ id: `inspectorTab:${tab.pluginId}:${tab.id}`, label: tab.title, enabled: running });
-      }
-    }
+    const items = buildPageToolsMenuItems({
+      running,
+      presetLabel,
+      url,
+      pluginPopovers,
+      pluginInspectorTabs,
+      standaloneRailPages,
+    });
     const picked = await hostEnvApi.popupMenu(items, {
       x: Math.round(rect.left),
       y: Math.round(rect.bottom + 4),
@@ -472,6 +539,12 @@ export function EnvironmentAddressBar({
       openViewportPopover(anchor);
     } else if (picked === 'copy-url') {
       handleCopyUrl();
+    } else if (picked.startsWith('railPage:')) {
+      const rest = picked.slice('railPage:'.length);
+      const sep = rest.indexOf(':');
+      if (sep > 0) {
+        onOpenPluginPage?.(rest.slice(0, sep), rest.slice(sep + 1));
+      }
     } else if (picked.startsWith('popover:') || picked.startsWith('inspectorTab:')) {
       const firstSep = picked.indexOf(':');
       const kind = picked.slice(0, firstSep) as 'popover' | 'inspectorTab';
@@ -512,10 +585,6 @@ export function EnvironmentAddressBar({
     }
   };
 
-  const { statusBadgeByPlugin, pinnedPopovers, standaloneBadges } = derivePluginSlots(
-    pluginPopovers,
-    pluginStatusBadges,
-  );
   const zoomPercent = Math.round(zoomFactor * 100);
   const presetLabel = PRESET_BADGE[viewportPreset];
   const urlParts = !editing ? splitUrlDisplay(url) : null;
@@ -717,6 +786,7 @@ export function EnvironmentAddressBar({
           running={running}
           editable={editable}
           compact={compactBar}
+          hasPluginToolsMenu={hasPluginToolsMenu}
           zoomPercent={zoomPercent}
           presetLabel={presetLabel}
           hasActiveDownload={hasActiveDownload}

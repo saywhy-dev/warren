@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { detectCallerLabel } from './caller.mjs';
 import { buildHelpText, parseCliFlags } from './commands.mjs';
+import { ignoreExpectedCleanupError } from './expected-error.mjs';
 import { runBatchCommand, runBrowserCommand } from './commands/browser.mjs';
 import { runFlowCommand, runNotesCommand } from './commands/data.mjs';
 import {
@@ -37,8 +38,9 @@ export function readCliVersion() {
     try {
       const pkg = JSON.parse(readFileSync(candidate, 'utf8'));
       if (typeof pkg?.version === 'string' && pkg.version.trim()) return pkg.version.trim();
-    } catch {
-      // 继续尝试下一个候选路径
+    } catch (err) {
+      // 仅预期内 ENOENT 静默跳过下一个候选路径，权限/JSON 损坏等非预期错误留痕告警
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'cli:readCliVersion' });
     }
   }
   return 'unknown';

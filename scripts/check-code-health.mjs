@@ -3,7 +3,7 @@
  * AST 代码健康棘轮与防篡改自锁门禁（G0-B）。
  *
  * 扫描维度：
- * 1. largeFiles        ：非基线 <= 1000 行；基线文件逐个锁上限（仅 7 个 v2.1 交集文件给 +25 冻结余量）。
+ * 1. largeFiles        ：非基线 <= 1000 SLOC（非空非纯注释有效代码行）；基线文件逐个锁上限（仅 7 个 v2.1 交集文件给 +25 冻结余量）。
  * 2. highComplexityFns ：独立作用域圈复杂度（含内联匿名回调防逃逸），非基线 CC <= 35；基线逐函数锁上限。
  * 3. silentCatches     ：空 catch、单句字面量返回 catch、空或字面量 .catch()/.then(_, fn)，逐文件 0 净增；
  *                        唯一合法豁免为同根域白名单导出的 ignoreExpectedCleanupError(err, '<7枚举>')。
@@ -448,6 +448,80 @@ function isDynamicExpectedErrorLoad(node) {
   return false;
 }
 
+function countSloc(raw, allComments) {
+  const lines = raw.split(/\r?\n/);
+  const commentRangesByLine = new Map();
+  for (const c of allComments) {
+    const loc = c.loc;
+    if (!loc) continue;
+    const startLine = loc.start.line;
+    const endLine = loc.end.line;
+    for (let line = startLine; line <= endLine; line += 1) {
+      const startCol = line === startLine ? loc.start.column : 0;
+      const endCol = line === endLine ? loc.end.column : (lines[line - 1]?.length ?? 0);
+      let list = commentRangesByLine.get(line);
+      if (!list) {
+        list = [];
+        commentRangesByLine.set(line, list);
+      }
+      list.push([startCol, endCol]);
+    }
+  }
+  let sloc = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineText = lines[i];
+    if (!/\S/.test(lineText)) continue;
+    const ranges = commentRangesByLine.get(i + 1);
+    if (!ranges) {
+      sloc += 1;
+      continue;
+    }
+    let hasCode = false;
+    for (let col = 0; col < lineText.length; col += 1) {
+      const ch = lineText[col];
+      if (ch === ' ' || ch === '\t' || ch === '\v' || ch === '\f' || ch === '\u00a0') continue;
+      let inComment = false;
+      for (const [s, e] of ranges) {
+        if (col >= s && col < e) {
+          inComment = true;
+          break;
+        }
+      }
+      if (!inComment) {
+        hasCode = true;
+        break;
+      }
+    }
+    if (hasCode) sloc += 1;
+  }
+  return sloc;
+}
+
+function isNoopSingleStmt(stmt, paramName) {
+  if (stmt.type === 'ReturnStatement' && isTrivialLiteralExpr(stmt.argument)) return true;
+  if (stmt.type === 'ExpressionStatement' && isNoopCatchParamExpr(stmt.expression, paramName)) return true;
+  if (isUnusedAliasCatchStmt(stmt, paramName)) return true;
+  return false;
+}
+
+function isNoopOnUnexpectedValue(node, isNoopInScope) {
+  if (!node) return false;
+  if (node.type === 'Identifier' && isNoopInScope(node.name)) return true;
+  if (node.type === 'ObjectMethod') {
+    const stmts = node.body?.body ?? [];
+    if (stmts.length === 0) return true;
+    const paramName = node.params?.[0]?.type === 'Identifier' ? node.params[0].name : null;
+    return stmts.length === 1 && isNoopSingleStmt(stmts[0], paramName);
+  }
+  if (!FN_NODE_TYPES.has(node.type)) return false;
+  if (isNoopFunctionNode(node)) return true;
+  if (node.body?.type === 'BlockStatement' && node.body.body.length === 1) {
+    const paramName = node.params?.[0]?.type === 'Identifier' ? node.params[0].name : null;
+    return isNoopSingleStmt(node.body.body[0], paramName);
+  }
+  return false;
+}
+
 function analyzeFile(relFile, rootDir) {
   const absPath = path.join(rootDir, relFile);
   const raw = readFileSync(absPath, 'utf8');
@@ -474,6 +548,7 @@ function analyzeFile(relFile, rootDir) {
   }
 
   const allComments = ast.comments ?? [];
+  const slocCount = countSloc(raw, allComments);
   const antiCheat = [];
   const expectedReasons = {};
   let silentCatches = 0;
@@ -515,15 +590,37 @@ function analyzeFile(relFile, rootDir) {
     return false;
   }
 
+  const recordedIgnoreCalls = new WeakSet();
+
   function recordIgnoreCalls(calls, fallbackLine) {
     for (const call of calls) {
+      if (recordedIgnoreCalls.has(call)) continue;
+      recordedIgnoreCalls.add(call);
+      const callLine = call.loc?.start?.line ?? fallbackLine;
       const reasonArg = call.arguments[1];
       if (!reasonArg || reasonArg.type !== 'StringLiteral' || !EXPECTED_CLEANUP_REASONS.has(reasonArg.value)) {
-        antiCheat.push(
-          `[anti-cheat:invalid-reason] ${relFile}:${call.loc?.start?.line ?? fallbackLine} 未知或非字面量 reason`,
-        );
+        antiCheat.push(`[anti-cheat:invalid-reason] ${relFile}:${callLine} 未知或非字面量 reason`);
       } else {
         expectedReasons[reasonArg.value] = (expectedReasons[reasonArg.value] ?? 0) + 1;
+      }
+      const optionsArg = call.arguments[2];
+      if (optionsArg && optionsArg.type === 'ObjectExpression') {
+        for (const prop of optionsArg.properties) {
+          if (prop.computed) continue;
+          const keyName =
+            prop.key?.type === 'Identifier'
+              ? prop.key.name
+              : prop.key?.type === 'StringLiteral'
+                ? prop.key.value
+                : null;
+          if (keyName !== 'onUnexpected') continue;
+          const targetNode = prop.type === 'ObjectMethod' ? prop : prop.value;
+          if (isNoopOnUnexpectedValue(targetNode, isNoopInScope)) {
+            antiCheat.push(
+              `[anti-cheat:noop-on-unexpected] ${relFile}:${callLine} 禁止向 onUnexpected 传入空函数或伪回调`,
+            );
+          }
+        }
       }
     }
   }
@@ -648,6 +745,9 @@ function analyzeFile(relFile, rootDir) {
     } else if (node.type === 'CatchClause') {
       inspectCatchClause(node);
     } else if (node.type === 'CallExpression') {
+      if (isIgnoreCallee(node.callee, localIgnoreNames, localIgnoreNamespaces)) {
+        recordIgnoreCalls([node], node.loc?.start?.line ?? 1);
+      }
       inspectPromiseCall(node);
     }
 
@@ -677,7 +777,7 @@ function analyzeFile(relFile, rootDir) {
 
   return {
     relFile,
-    lineCount,
+    lineCount: slocCount,
     parseError: null,
     highComplexity,
     silentCatches,

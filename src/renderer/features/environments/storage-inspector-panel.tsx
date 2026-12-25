@@ -48,7 +48,7 @@ export function StorageInspectorPanel({
             )}
           </div>
         ) : !cookies ? (
-          <p className="font-sans text-muted-foreground">正在读取…</p>
+          <p className="font-sans text-muted-foreground">{cookiesLoading ? '正在读取…' : '尚未读取'}</p>
         ) : null}
         {!cookiesError && cookies?.length === 0 && (
           <p className="font-sans text-muted-foreground">这个环境还没有 cookie。</p>

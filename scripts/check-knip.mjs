@@ -16,6 +16,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { parse } from '@babel/parser';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
@@ -89,6 +90,187 @@ function toStringArray(value) {
   return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
 }
 
+/** @param {any} node @param {(n: any) => void} visit */
+function walkAst(node, visit) {
+  if (!node || typeof node !== 'object') return;
+  if (typeof node.type === 'string') visit(node);
+  for (const [key, val] of Object.entries(node)) {
+    if (
+      key === 'loc' ||
+      key === 'start' ||
+      key === 'end' ||
+      key === 'leadingComments' ||
+      key === 'trailingComments' ||
+      key === 'innerComments'
+    ) {
+      continue;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) walkAst(item, visit);
+    } else if (val && typeof val === 'object' && typeof val.type === 'string') {
+      walkAst(val, visit);
+    }
+  }
+}
+
+/** @param {string} pattern */
+function stripBang(pattern) {
+  return pattern.endsWith('!') ? pattern.slice(0, -1) : pattern;
+}
+
+/** @param {any} node @returns {boolean} */
+function containsFailuresPush(node) {
+  let found = false;
+  walkAst(node, (n) => {
+    if (
+      n.type === 'CallExpression' &&
+      n.callee?.type === 'MemberExpression' &&
+      !n.callee.computed &&
+      n.callee.object?.type === 'Identifier' &&
+      n.callee.object.name === 'failures' &&
+      n.callee.property?.type === 'Identifier' &&
+      n.callee.property.name === 'push'
+    ) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+/** @param {any} node @param {string} name @returns {boolean} */
+function containsIdentifier(node, name) {
+  let found = false;
+  walkAst(node, (n) => {
+    if (n.type === 'Identifier' && n.name === name) found = true;
+  });
+  return found;
+}
+
+/**
+ * 使用 `@babel/parser` AST 结构校验 `scripts/check-knip.mjs` 的 6 大 `=== 0` 硬门：
+ * 1) `hardChecks` 中 `'files'` 必须绑定合并了生产图文件的 `allFiles`，其余 5 项必须调用 `collectItems('<sameKey>')`；
+ * 2) `if (items.length > 0)` 必须直接位于 `for (const [..., items] of hardChecks)` 循环体内；
+ * 3) 该 `if` 的 `consequent` 分支体内必须实际调用 `failures.push(...)`。
+ * @param {string} source
+ * @param {string} scriptRel
+ * @param {string[]} errors
+ */
+function verifyHardChecksAst(source, scriptRel, errors) {
+  let ast;
+  try {
+    ast = parse(source, { sourceType: 'module' });
+  } catch (err) {
+    errors.push(`[ratchet-tamper] 无法解析 ${scriptRel}: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+
+  /** @type {Set<string> | null} */
+  let hardCheckKeys = null;
+  let allFilesMergesProd = false;
+  let hasProductionPass = false;
+  let hasZeroLengthLoopGuard = false;
+
+  walkAst(ast.program, (node) => {
+    if (node.type === 'StringLiteral' && node.value === '--production') {
+      hasProductionPass = true;
+    }
+    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === 'allFiles') {
+      allFilesMergesProd = Boolean(node.init && containsIdentifier(node.init, 'prodFiles'));
+    }
+    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === 'hardChecks') {
+      if (node.init?.type !== 'ArrayExpression') {
+        errors.push(`[ratchet-tamper] ${scriptRel} 的 hardChecks 必须是静态数组字面量`);
+        hardCheckKeys = new Set();
+        return;
+      }
+      const keys = new Set();
+      for (const el of node.init.elements) {
+        if (!el || el.type !== 'ArrayExpression' || el.elements.length !== 2) {
+          errors.push(`[ratchet-tamper] ${scriptRel} 的 hardChecks 含非法元素`);
+          continue;
+        }
+        const keyNode = el.elements[0];
+        const valNode = el.elements[1];
+        if (!keyNode || keyNode.type !== 'StringLiteral') {
+          errors.push(`[ratchet-tamper] ${scriptRel} 的 hardChecks 键必须是字符串字面量`);
+          continue;
+        }
+        const keyName = keyNode.value;
+        keys.add(keyName);
+        if (keyName === 'files') {
+          if (valNode?.type !== 'Identifier' || valNode.name !== 'allFiles') {
+            errors.push(`[ratchet-tamper] ${scriptRel} 的 hardChecks['files'] 必须绑定 allFiles`);
+          }
+        } else {
+          const validCall =
+            valNode?.type === 'CallExpression' &&
+            valNode.callee?.type === 'Identifier' &&
+            valNode.callee.name === 'collectItems' &&
+            valNode.arguments.length === 1 &&
+            valNode.arguments[0]?.type === 'StringLiteral' &&
+            valNode.arguments[0].value === keyName;
+          if (!validCall) {
+            errors.push(
+              `[ratchet-tamper] ${scriptRel} 的 hardChecks['${keyName}'] 必须调用 collectItems('${keyName}')`,
+            );
+          }
+        }
+      }
+      hardCheckKeys = keys;
+    }
+    if (
+      node.type === 'ForOfStatement' &&
+      node.right?.type === 'Identifier' &&
+      node.right.name === 'hardChecks' &&
+      node.left?.type === 'VariableDeclaration' &&
+      node.left.declarations.length === 1 &&
+      node.left.declarations[0]?.id?.type === 'ArrayPattern' &&
+      node.left.declarations[0].id.elements.length >= 2 &&
+      node.left.declarations[0].id.elements[1]?.type === 'Identifier'
+    ) {
+      const itemsName = node.left.declarations[0].id.elements[1].name;
+      const bodyStmts = node.body?.type === 'BlockStatement' ? node.body.body : node.body ? [node.body] : [];
+      for (const stmt of bodyStmts) {
+        if (
+          stmt.type === 'IfStatement' &&
+          stmt.test?.type === 'BinaryExpression' &&
+          stmt.test.operator === '>' &&
+          stmt.test.left?.type === 'MemberExpression' &&
+          !stmt.test.left.computed &&
+          stmt.test.left.object?.type === 'Identifier' &&
+          stmt.test.left.object.name === itemsName &&
+          stmt.test.left.property?.type === 'Identifier' &&
+          stmt.test.left.property.name === 'length' &&
+          stmt.test.right?.type === 'NumericLiteral' &&
+          stmt.test.right.value === 0 &&
+          containsFailuresPush(stmt.consequent)
+        ) {
+          hasZeroLengthLoopGuard = true;
+        }
+      }
+    }
+  });
+
+  const resolvedKeys = /** @type {Set<string> | null} */ (hardCheckKeys);
+  if (!resolvedKeys) {
+    errors.push(`[ratchet-tamper] ${scriptRel} 缺失 hardChecks 数组定义`);
+  } else {
+    for (const key of REQUIRED_ZERO_KEYS) {
+      if (!resolvedKeys.has(key)) {
+        errors.push(`[ratchet-tamper] ${scriptRel} 缺失强制清零项: ${key}`);
+      }
+    }
+  }
+  if (!hasProductionPass || !allFilesMergesProd) {
+    errors.push(`[ratchet-tamper] ${scriptRel} 缺失 --production 文件可达性合并至 allFiles`);
+  }
+  if (!hasZeroLengthLoopGuard) {
+    errors.push(
+      `[ratchet-tamper] ${scriptRel} 缺失 hardChecks 循环体内有效的 if (items.length > 0) { failures.push(...); } 硬门`,
+    );
+  }
+}
+
 /**
  * 校验 `knip-baseline.json`、`knip.json` 与 `scripts/check-knip.mjs` 6 大清零项未被篡改放宽。
  * @param {string} rootDir
@@ -109,19 +291,11 @@ function runVerifyRatchet(rootDir, explicitBase) {
   const currConfigPath = path.join(rootDir, configRel);
   const currScriptPath = path.join(rootDir, scriptRel);
 
-  // 1. 始终校验当前 check-knip.mjs 仍包含 6 大强制清零硬门
+  // 1. 始终以 AST 校验当前 check-knip.mjs 仍包含 6 大强制清零硬门
   if (!existsSync(currScriptPath)) {
     errors.push(`[ratchet-tamper] 缺失 ${scriptRel}`);
   } else {
-    const currScript = readFileSync(currScriptPath, 'utf8');
-    for (const key of REQUIRED_ZERO_KEYS) {
-      if (!new RegExp(`['"]${key}['"]`).test(currScript)) {
-        errors.push(`[ratchet-tamper] ${scriptRel} 缺失强制清零项: ${key}`);
-      }
-    }
-    if (!/items\.length\s*>\s*0/.test(currScript)) {
-      errors.push(`[ratchet-tamper] ${scriptRel} 缺失硬门零容忍判断 (items.length > 0)`);
-    }
+    verifyHardChecksAst(readFileSync(currScriptPath, 'utf8'), scriptRel, errors);
   }
 
   // 2. 对比历史 scripts/knip-baseline.json（只降不升）
@@ -148,6 +322,20 @@ function runVerifyRatchet(rootDir, explicitBase) {
     } else {
       const baseCfg = JSON.parse(readGitFile(rootDir, baseRef, configRel));
       const currCfg = JSON.parse(readFileSync(currConfigPath, 'utf8'));
+      const baseEntryArr = toStringArray(baseCfg.entry);
+      const currEntryArr = toStringArray(currCfg.entry);
+      const currEntries = new Set(currEntryArr);
+      const baseStrippedEntries = new Set(baseEntryArr.map(stripBang));
+      for (const item of baseEntryArr) {
+        if (item.endsWith('!') && !currEntries.has(item)) {
+          errors.push(`[ratchet-tamper] ${configRel}#entry 剥离或移除了生产标记 (!): ${item}`);
+        }
+      }
+      for (const item of currEntryArr) {
+        if (!baseStrippedEntries.has(stripBang(item))) {
+          errors.push(`[ratchet-tamper] ${configRel}#entry 新增了未授权入口: ${item}`);
+        }
+      }
       for (const listField of ['ignore', 'ignoreDependencies', 'ignoreBinaries']) {
         const baseSet = new Set(toStringArray(baseCfg[listField]));
         for (const item of toStringArray(currCfg[listField])) {
@@ -158,7 +346,11 @@ function runVerifyRatchet(rootDir, explicitBase) {
       }
       const currProject = new Set(toStringArray(currCfg.project));
       for (const item of toStringArray(baseCfg.project)) {
-        if (!currProject.has(item)) {
+        if (item.endsWith('!')) {
+          if (!currProject.has(item)) {
+            errors.push(`[ratchet-tamper] ${configRel}#project 剥离或移除了生产标记 (!): ${item}`);
+          }
+        } else if (!currProject.has(item) && !currProject.has(`${item}!`)) {
           errors.push(`[ratchet-tamper] ${configRel}#project 移除了覆盖范围: ${item}`);
         }
       }
@@ -208,32 +400,49 @@ if (!existsSync(knipBin)) {
   process.exit(1);
 }
 
-const proc = spawnSync(knipBin, ['--reporter', 'json'], {
-  cwd: targetRoot,
-  encoding: 'utf8',
-  maxBuffer: 16 * 1024 * 1024,
-});
+function runKnipJson(extraFlags) {
+  const proc = spawnSync(knipBin, [...extraFlags, '--reporter', 'json'], {
+    cwd: targetRoot,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
 
-if (proc.error) {
-  console.error(`check-knip: 运行 knip 失败: ${proc.error.message}`);
-  process.exit(1);
+  if (proc.error) {
+    console.error(`check-knip: 运行 knip 失败: ${proc.error.message}`);
+    process.exit(1);
+  }
+
+  const raw = (proc.stdout ?? '').trim();
+  if (!raw) {
+    console.error(`check-knip: knip 未返回 JSON 输出 (status=${proc.status}):\n${proc.stderr ?? ''}`);
+    process.exit(1);
+  }
+
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    console.error(`check-knip: 解析 knip JSON 失败: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(raw.slice(0, 1000));
+    process.exit(1);
+  }
 }
 
-const raw = (proc.stdout ?? '').trim();
-if (!raw) {
-  console.error(`check-knip: knip 未返回 JSON 输出 (status=${proc.status}):\n${proc.stderr ?? ''}`);
-  process.exit(1);
+function collectReportFiles(parsedReport) {
+  const reportIssues = Array.isArray(parsedReport.issues) ? parsedReport.issues : [];
+  const top = Array.isArray(parsedReport.files) ? parsedReport.files.map(String) : [];
+  const nested = [];
+  for (const issue of reportIssues) {
+    const list = issue?.files;
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      nested.push(`${issue.file}: ${item?.name ?? JSON.stringify(item)}`);
+    }
+  }
+  return [...top, ...nested];
 }
 
-let report;
-try {
-  report = JSON.parse(raw);
-} catch (error) {
-  console.error(`check-knip: 解析 knip JSON 失败: ${error instanceof Error ? error.message : String(error)}`);
-  console.error(raw.slice(0, 1000));
-  process.exit(1);
-}
-
+const report = runKnipJson([]);
+const prodReport = runKnipJson(['--production']);
 const issues = Array.isArray(report.issues) ? report.issues : [];
 
 const collectItems = (key) => {
@@ -248,9 +457,9 @@ const collectItems = (key) => {
   return out;
 };
 
-const topFiles = Array.isArray(report.files) ? report.files.map(String) : [];
-const issueFiles = collectItems('files');
-const allFiles = [...topFiles, ...issueFiles];
+const regularFiles = collectReportFiles(report);
+const prodFiles = collectReportFiles(prodReport).map((f) => `[production] ${f}`);
+const allFiles = [...new Set([...regularFiles, ...prodFiles])];
 
 /** @type {Array<[string, string[]]>} */
 const hardChecks = [

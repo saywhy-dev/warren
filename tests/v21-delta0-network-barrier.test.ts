@@ -5,7 +5,12 @@ import type { WebContents } from 'electron';
 import { BrowserController } from '../src/main/browser/controller.ts';
 import { fetchPage } from '../src/main/browser/escape.ts';
 import { PageOps } from '../src/main/env/page-ops.ts';
-import { flushDeferredWakeLoads } from '../src/main/env/wake-sync.ts';
+import {
+  fetchCachedFavicon,
+  fetchFaviconAfterNetworkSync,
+  flushDeferredWakeLoads,
+  loadUrlAfterNetworkSync,
+} from '../src/main/env/wake-sync.ts';
 import { envRpcEndpoints } from '../src/main/rpc/env.ts';
 import { dispatchRpc } from '../src/main/rpc/registry.ts';
 
@@ -239,4 +244,131 @@ void test('flushDeferredWakeLoads：同步失败时阻断首跳导航并触发�
   );
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(staleRollback, false);
+});
+
+void test('loadUrlAfterNetworkSync 与 fetchFaviconAfterNetworkSync：同步前不发包且等待期间销毁必中止', async () => {
+  // 1. 等待网络同步期间 wc 被销毁 -> 回调内复检 isDestroyed，绝不调用 loadURL
+  let destroyed = false;
+  let loadCalled = false;
+  let releaseSync!: () => void;
+  const syncGate = new Promise<void>((resolve) => {
+    releaseSync = resolve;
+  });
+  loadUrlAfterNetworkSync(
+    'https://example.test/page',
+    () => syncGate,
+    () => {
+      if (destroyed) return Promise.resolve();
+      loadCalled = true;
+      return Promise.resolve();
+    },
+  );
+  destroyed = true;
+  releaseSync();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(loadCalled, false);
+
+  // 1b. 等待网络同步失败时触发 onSyncFailed 回调（供 TabManager.reload 回退 loading: false）
+  let syncFailedFired = false;
+  loadUrlAfterNetworkSync(
+    'https://example.test/page',
+    () => Promise.reject(new Error('RELOAD_SYNC_FAIL')),
+    () => {
+      loadCalled = true;
+      return Promise.resolve();
+    },
+    () => {
+      syncFailedFired = true;
+    },
+  );
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(loadCalled, false);
+  assert.equal(syncFailedFired, true);
+
+  // 2. fetchFaviconAfterNetworkSync：严格先完成 ensureNetworkSynced 再调 session.fetch
+  const order: string[] = [];
+  const iconResult = await fetchFaviconAfterNetworkSync('https://example.test/favicon.png', {
+    ensureNetworkSynced: async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      order.push('sync');
+    },
+    isDestroyed: () => false,
+    fetch: async () => {
+      order.push('fetch');
+      return new Response(Uint8Array.from([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } });
+    },
+    maxBytes: 1024,
+  });
+  assert.deepEqual(order, ['sync', 'fetch']);
+  assert.equal(iconResult.syncFailed, undefined);
+  assert.equal(iconResult.dataUrl, `data:image/png;base64,${Buffer.from([1, 2, 3]).toString('base64')}`);
+
+  // 3. fetchFaviconAfterNetworkSync：同步失败时 fail-closed 返回 syncFailed: true（不写入负缓存），严禁直连 fetch
+  let escapedFetch = false;
+  const failedResult = await fetchFaviconAfterNetworkSync('https://example.test/favicon.png', {
+    ensureNetworkSynced: async () => {
+      throw new Error('SYNC_FAILED');
+    },
+    isDestroyed: () => false,
+    fetch: async () => {
+      escapedFetch = true;
+      return new Response(Uint8Array.from([1]), { status: 200, headers: { 'content-type': 'image/png' } });
+    },
+    maxBytes: 1024,
+  });
+  assert.equal(escapedFetch, false);
+  assert.deepEqual(failedResult, { dataUrl: undefined, syncFailed: true });
+
+  // 4. fetchFaviconAfterNetworkSync：等待同步期间 TabManager 销毁 -> 不调 fetch
+  let managerDestroyed = false;
+  let fetchAfterDestroy = false;
+  const aborted = await fetchFaviconAfterNetworkSync('https://example.test/favicon.png', {
+    ensureNetworkSynced: async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      managerDestroyed = true;
+    },
+    isDestroyed: () => managerDestroyed,
+    fetch: async () => {
+      fetchAfterDestroy = true;
+      return new Response(Uint8Array.from([1]), { status: 200, headers: { 'content-type': 'image/png' } });
+    },
+    maxBytes: 1024,
+  });
+  assert.equal(fetchAfterDestroy, false);
+  assert.deepEqual(aborted, { dataUrl: undefined });
+
+  // 5. fetchCachedFavicon：网络同步失败时不写入负缓存，代理恢复后重试成功
+  const cache = new Map<string, string | undefined>();
+  let failNextSync = true;
+  let fetchCalls = 0;
+  const first = await fetchCachedFavicon(cache, 'https://example.test/retry.png', {
+    ensureNetworkSynced: async () => {
+      if (failNextSync) throw new Error('PROXY_DOWN');
+    },
+    isDestroyed: () => false,
+    fetch: async () => {
+      fetchCalls += 1;
+      return new Response(Uint8Array.from([7, 8]), { status: 200, headers: { 'content-type': 'image/png' } });
+    },
+    maxBytes: 1024,
+    maxCache: 8,
+  });
+  assert.equal(first, undefined);
+  assert.equal(fetchCalls, 0);
+  assert.equal(cache.has('https://example.test/retry.png'), false, '同步失败不得写入负缓存');
+
+  failNextSync = false;
+  const retried = await fetchCachedFavicon(cache, 'https://example.test/retry.png', {
+    ensureNetworkSynced: async () => undefined,
+    isDestroyed: () => false,
+    fetch: async () => {
+      fetchCalls += 1;
+      return new Response(Uint8Array.from([7, 8]), { status: 200, headers: { 'content-type': 'image/png' } });
+    },
+    maxBytes: 1024,
+    maxCache: 8,
+  });
+  assert.equal(fetchCalls, 1);
+  assert.equal(retried, `data:image/png;base64,${Buffer.from([7, 8]).toString('base64')}`);
+  assert.equal(cache.get('https://example.test/retry.png'), retried);
 });

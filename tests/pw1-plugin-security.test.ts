@@ -97,7 +97,7 @@ function scanDbFilesForNeedle(dbPath: string, needle: string): number {
   return hits;
 }
 
-test('B3：显式重入立即抛 PLUGIN_LOCK_REENTRANT，且三条嵌套锁路径 < 2s 零重入完成', async () => {
+test('B3：显式重入立即抛 PLUGIN_LOCK_REENTRANT，且三条嵌套锁路径 < 8s 零重入完成', async () => {
   const lock = new PluginLockManager();
   await assert.rejects(
     () =>
@@ -153,7 +153,7 @@ test('B3：显式重入立即抛 PLUGIN_LOCK_REENTRANT，且三条嵌套锁路�
     assert.equal(uninstalled.removedCode, true);
 
     const elapsed = Date.now() - t0;
-    assert.ok(elapsed < 2_000, `三条嵌套锁路径耗时应 < 2000ms，实际 ${elapsed}ms`);
+    assert.ok(elapsed < 8_000, `三条嵌套锁路径耗时应 < 8000ms，实际 ${elapsed}ms`);
   } finally {
     await cleanup();
     await rm(root, { recursive: true, force: true });

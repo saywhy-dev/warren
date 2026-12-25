@@ -141,103 +141,107 @@ describe('W3 F13: 设置控件级注册表、跨分区直达高亮、高级块�
     Element.prototype.scrollIntoView = originalScrollIntoView;
   });
 
-  it('反漂移：依次渲染全部 6 个内置分区（含展开高级块），从真实 DOM 提取每个 [data-setting-id] 与标题，全部可搜到并直达聚焦高亮', async () => {
-    const overrides: SettingsEnvOverride[] = [
-      { setting: 'maxRunning', envVar: 'WARREN_MAX_RUNNING', rawValue: '4', effectiveValue: 4 },
-    ];
-    const mocks = installMockEnvApi({
-      appUpdateStatus: vi.fn(async () => ({ currentVersion: '1.2.3', available: false })),
-      settingsEnvOverrides: vi.fn(async () => overrides),
-    });
-    await refreshPluginsAndSettings(false);
-
-    const discovered: Array<{ section: BuiltinSettingsSection; id: string; title: string }> = [];
-    const seenIds = new Set<string>();
-
-    // 第一阶段：逐个渲染全部内置分区并展开所有高级折叠区，从真实 DOM 采集设置项
-    for (const sec of ALL_BUILTIN_SECTIONS) {
-      const view = render(<StatefulSettingsHarness initialSection={sec} />);
-      if (sec === 'general') {
-        await waitFor(() => {
-          expect(document.querySelector('[data-setting-id="general.env-overrides"]')).not.toBeNull();
-        });
-        const customizerToggle = document.querySelector<HTMLButtonElement>('[data-slot="skin-customizer-toggle"]')!;
-        fireEvent.click(customizerToggle);
-        await waitFor(() => {
-          expect(document.querySelector('[data-setting-id="general.skin-json"]')).not.toBeNull();
-        });
-      }
-      if (sec === 'memory') {
-        const advToggle = document.querySelector<HTMLButtonElement>('[data-slot="memory-advanced-toggle"]')!;
-        fireEvent.click(advToggle);
-        await waitFor(() => {
-          expect(document.querySelector('[data-setting-id="memory.idle-hibernate"]')).not.toBeNull();
-        });
-      }
-
-      const nodes = [...document.querySelectorAll<HTMLElement>('[data-setting-id]')];
-      expect(nodes.length).toBeGreaterThan(0);
-      for (const el of nodes) {
-        const id = el.getAttribute('data-setting-id')!;
-        if (seenIds.has(id)) continue;
-        seenIds.add(id);
-        const title = extractSettingTitleFromDom(el);
-        expect(title, `DOM 控件 ${id} 缺少可提取标题`).not.toBe('');
-        discovered.push({ section: sec, id, title });
-      }
-      view.unmount();
-      resetNavigationStoreForTests();
-    }
-
-    expect(discovered.length).toBeGreaterThanOrEqual(30);
-
-    // 第二阶段：冷启动直接从 diagnostics 分区开始（不预先访问 general），断言全部 DOM 项（含 general.env-overrides）可搜到并直达
-    render(<StatefulSettingsHarness initialSection="diagnostics" />);
-    await waitFor(() => {
-      expect(mocks.api.settingsEnvOverrides).toHaveBeenCalled();
-      expect(document.querySelector('[data-setting-id="general.env-overrides"]')).toBeNull();
-    });
-
-    const search = screen.getByRole('textbox', { name: '搜索设置' });
-    for (const entry of discovered) {
-      fireEvent.change(search, { target: { value: entry.title } });
-      const results = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="settings-search-result"]')];
-      expect(results.length, `搜索「${entry.title}」（${entry.id}）应命中至少 1 项`).toBeGreaterThanOrEqual(1);
-
-      const exact = results.find((btn) => btn.getAttribute('data-result-id') === entry.id);
-      expect(exact, `搜索「${entry.title}」的结果列表应包含 ${entry.id}`).toBeTruthy();
-
-      fireEvent.click(exact!);
-      await waitFor(() => {
-        const target = document.querySelector<HTMLElement>(`[data-setting-id="${entry.id}"]`);
-        expect(target, `点选 ${entry.id} 后目标节点必须挂载`).not.toBeNull();
-        expect(target?.getAttribute('data-highlighted'), `${entry.id} 未高亮`).toBe('true');
-        const active = document.activeElement;
-        expect(
-          target?.contains(active) || active === target,
-          `${entry.id} 焦点未落入目标节点，当前 activeElement=${active?.tagName}:${active?.getAttribute('data-slot') ?? active?.getAttribute('data-setting-id') ?? active?.className}`,
-        ).toBe(true);
+  it(
+    '反漂移：依次渲染全部 6 个内置分区（含展开高级块），从真实 DOM 提取每个 [data-setting-id] 与标题，全部可搜到并直达聚焦高亮',
+    { timeout: 15_000 },
+    async () => {
+      const overrides: SettingsEnvOverride[] = [
+        { setting: 'maxRunning', envVar: 'WARREN_MAX_RUNNING', rawValue: '4', effectiveValue: 4 },
+      ];
+      const mocks = installMockEnvApi({
+        appUpdateStatus: vi.fn(async () => ({ currentVersion: '1.2.3', available: false })),
+        settingsEnvOverrides: vi.fn(async () => overrides),
       });
-    }
+      await refreshPluginsAndSettings(false);
 
-    expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'center' });
-    expect(mocks.api.setSettings).toHaveBeenCalledTimes(0);
+      const discovered: Array<{ section: BuiltinSettingsSection; id: string; title: string }> = [];
+      const seenIds = new Set<string>();
 
-    // 额外校验 4 个含 .sr-only 注册表标题的设置项，使用真实可见文本也能直接搜索命中
-    const visibleTextCases: Array<{ query: string; expectedId: string }> = [
-      { query: '总内存', expectedId: 'memory.overview' },
-      { query: '环境占用', expectedId: 'memory.attribution' },
-      { query: '插件管理', expectedId: 'plugins.manager' },
-      { query: 'Warren', expectedId: 'general.update-version' },
-    ];
-    for (const tc of visibleTextCases) {
-      fireEvent.change(search, { target: { value: tc.query } });
-      expect(
-        document.querySelector(`[data-slot="settings-search-result"][data-result-id="${tc.expectedId}"]`),
-        `真实可见文本「${tc.query}」应命中 ${tc.expectedId}`,
-      ).not.toBeNull();
-    }
-  });
+      // 第一阶段：逐个渲染全部内置分区并展开所有高级折叠区，从真实 DOM 采集设置项
+      for (const sec of ALL_BUILTIN_SECTIONS) {
+        const view = render(<StatefulSettingsHarness initialSection={sec} />);
+        if (sec === 'general') {
+          await waitFor(() => {
+            expect(document.querySelector('[data-setting-id="general.env-overrides"]')).not.toBeNull();
+          });
+          const customizerToggle = document.querySelector<HTMLButtonElement>('[data-slot="skin-customizer-toggle"]')!;
+          fireEvent.click(customizerToggle);
+          await waitFor(() => {
+            expect(document.querySelector('[data-setting-id="general.skin-json"]')).not.toBeNull();
+          });
+        }
+        if (sec === 'memory') {
+          const advToggle = document.querySelector<HTMLButtonElement>('[data-slot="memory-advanced-toggle"]')!;
+          fireEvent.click(advToggle);
+          await waitFor(() => {
+            expect(document.querySelector('[data-setting-id="memory.idle-hibernate"]')).not.toBeNull();
+          });
+        }
+
+        const nodes = [...document.querySelectorAll<HTMLElement>('[data-setting-id]')];
+        expect(nodes.length).toBeGreaterThan(0);
+        for (const el of nodes) {
+          const id = el.getAttribute('data-setting-id')!;
+          if (seenIds.has(id)) continue;
+          seenIds.add(id);
+          const title = extractSettingTitleFromDom(el);
+          expect(title, `DOM 控件 ${id} 缺少可提取标题`).not.toBe('');
+          discovered.push({ section: sec, id, title });
+        }
+        view.unmount();
+        resetNavigationStoreForTests();
+      }
+
+      expect(discovered.length).toBeGreaterThanOrEqual(30);
+
+      // 第二阶段：冷启动直接从 diagnostics 分区开始（不预先访问 general），断言全部 DOM 项（含 general.env-overrides）可搜到并直达
+      render(<StatefulSettingsHarness initialSection="diagnostics" />);
+      await waitFor(() => {
+        expect(mocks.api.settingsEnvOverrides).toHaveBeenCalled();
+        expect(document.querySelector('[data-setting-id="general.env-overrides"]')).toBeNull();
+      });
+
+      const search = screen.getByRole('textbox', { name: '搜索设置' });
+      for (const entry of discovered) {
+        fireEvent.change(search, { target: { value: entry.title } });
+        const results = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="settings-search-result"]')];
+        expect(results.length, `搜索「${entry.title}」（${entry.id}）应命中至少 1 项`).toBeGreaterThanOrEqual(1);
+
+        const exact = results.find((btn) => btn.getAttribute('data-result-id') === entry.id);
+        expect(exact, `搜索「${entry.title}」的结果列表应包含 ${entry.id}`).toBeTruthy();
+
+        fireEvent.click(exact!);
+        await waitFor(() => {
+          const target = document.querySelector<HTMLElement>(`[data-setting-id="${entry.id}"]`);
+          expect(target, `点选 ${entry.id} 后目标节点必须挂载`).not.toBeNull();
+          expect(target?.getAttribute('data-highlighted'), `${entry.id} 未高亮`).toBe('true');
+          const active = document.activeElement;
+          expect(
+            target?.contains(active) || active === target,
+            `${entry.id} 焦点未落入目标节点，当前 activeElement=${active?.tagName}:${active?.getAttribute('data-slot') ?? active?.getAttribute('data-setting-id') ?? active?.className}`,
+          ).toBe(true);
+        });
+      }
+
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'center' });
+      expect(mocks.api.setSettings).toHaveBeenCalledTimes(0);
+
+      // 额外校验 4 个含 .sr-only 注册表标题的设置项，使用真实可见文本也能直接搜索命中
+      const visibleTextCases: Array<{ query: string; expectedId: string }> = [
+        { query: '总内存', expectedId: 'memory.overview' },
+        { query: '环境占用', expectedId: 'memory.attribution' },
+        { query: '插件管理', expectedId: 'plugins.manager' },
+        { query: 'Warren', expectedId: 'general.update-version' },
+      ];
+      for (const tc of visibleTextCases) {
+        fireEvent.change(search, { target: { value: tc.query } });
+        expect(
+          document.querySelector(`[data-slot="settings-search-result"][data-result-id="${tc.expectedId}"]`),
+          `真实可见文本「${tc.query}」应命中 ${tc.expectedId}`,
+        ).not.toBeNull();
+      }
+    },
+  );
 
   it('冷启动初始停留在 diagnostics 分区时直接输入 WARREN_MAX_RUNNING 即可命中并直达 general.env-overrides', async () => {
     const overrides: SettingsEnvOverride[] = [

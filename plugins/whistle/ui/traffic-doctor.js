@@ -1086,7 +1086,9 @@ export function createTrafficDoctorTabs(ctx) {
                 ),
               ),
             )
-          : h('p', { className: 'text-muted-foreground' }, '正在体检…'),
+          : doctorError
+            ? null
+            : h('p', { className: 'text-muted-foreground' }, '正在体检…'),
         liveAgentRes
           ? h(
               'div',

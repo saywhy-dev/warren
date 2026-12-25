@@ -23,6 +23,7 @@ const REQUIRED_CONSTANTS = [
   'V21_OVERLAP_FILES',
   'V21_LINE_BUFFER',
   'V21_CC_BUFFER',
+  'ERROR_IGNORE_BUDGET_BUFFER',
 ];
 
 function toPosix(p) {
@@ -232,7 +233,13 @@ function compareGovernedConstants(baseConst, currConst, errors) {
   if (currConst.SCANNED_EXT_RE !== baseConst.SCANNED_EXT_RE) {
     errors.push(`[ratchet-tamper] SCANNED_EXT_RE 被篡改: ${baseConst.SCANNED_EXT_RE} -> ${currConst.SCANNED_EXT_RE}`);
   }
-  for (const numKey of ['MAX_FILE_LINES', 'MAX_COMPLEXITY', 'V21_LINE_BUFFER', 'V21_CC_BUFFER']) {
+  for (const numKey of [
+    'MAX_FILE_LINES',
+    'MAX_COMPLEXITY',
+    'V21_LINE_BUFFER',
+    'V21_CC_BUFFER',
+    'ERROR_IGNORE_BUDGET_BUFFER',
+  ]) {
     if (currConst[numKey] > baseConst[numKey]) {
       errors.push(`[ratchet-tamper] ${numKey} 常量被抬高: ${baseConst[numKey]} -> ${currConst[numKey]}`);
     }

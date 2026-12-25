@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { Switch } from '@/components/ui/switch';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { EnvironmentAddressBar } from '@/features/environments/environment-address-bar';
 import { EnvironmentTabstrip } from '@/features/environments/environment-tabstrip';
@@ -307,6 +309,10 @@ describe('v2.1 Wave Δ-1 全量回归断言', () => {
     expect(document.querySelector('[data-slot="storage-cookies-error"]')?.textContent).toContain('COOKIE_READ_BOOM');
     fireEvent.click(document.querySelector('[data-slot="storage-cookies-retry"]')!);
     expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // 未加载且非 loading 时正文与顶栏一致显示「尚未读取」
+    render(<StorageInspectorPanel cookies={undefined} cookiesLoading={false} onRefresh={onRefresh} />);
+    expect(screen.getAllByText('尚未读取').length).toBeGreaterThanOrEqual(2);
     resetTelemetryStoreForTests();
   });
 
@@ -353,13 +359,148 @@ describe('v2.1 Wave Δ-1 全量回归断言', () => {
     expect(proxyPage).toContain('dirtyGuard.run(');
     expect(proxyPage).toContain('environmentId: openEnvId');
     expect(proxyPage).not.toContain('onCreated: (created) => created?.storage && setSelectedStorage(created.storage)');
+    expect(proxyPage).toMatch(
+      /const removed = await run\(\s*\(\) => rpc\.call\('remove',[\s\S]*?if \(removed === null\) return;/,
+    );
 
     const doctor = readFileSync(path.join(REPO_ROOT, 'plugins/whistle/ui/traffic-doctor.js'), 'utf8');
     expect(doctor).toContain('const targetEnvId = environmentId || instance.environmentId;');
     expect(doctor).toContain("'代理状态读取失败', agentError");
+    expect(doctor).toMatch(/doctorRes[\s\S]*?: doctorError\s*\? null\s*: h\('p',[\s\S]*?'正在体检…'\)/);
 
     const inspector = readFileSync(path.join(REPO_ROOT, 'plugins/whistle/ui/inspector.js'), 'utf8');
     expect(inspector).toContain('规则读取失败：${message}');
     expect(inspector).not.toMatch(/\.catch\(\(\) => \{\s*if \(!cancelled\) setRulesView\(null\);\s*\}\)/);
+  });
+
+  it('删除 Whistle 实例失败返回 null 时保留脏状态且不重置选中实例 (S1-P1-1)', async () => {
+    const proxyPage = readFileSync(path.join(REPO_ROOT, 'plugins/whistle/ui/proxy-page.js'), 'utf8');
+    const match = proxyPage.match(
+      /confirmLabel:\s*'移除',[\s\S]*?onConfirm:\s*(async \(\) => \{[\s\S]*?setDeleteTarget\(null\);\s*\})/,
+    );
+    expect(match, 'proxy-page.js 应包含删除确认 onConfirm 处理器').toBeTruthy();
+
+    let dirty = true;
+    const dirtyTabsRef = { current: { rules: true, values: false, presets: false } };
+    let selectedStorage = 'inst-1';
+    let deleteTarget: string | null = 'inst-1';
+    const run = vi.fn(async () => null);
+    const setSelectedStorage = vi.fn((next: string) => {
+      selectedStorage = next;
+    });
+    const setDeleteTarget = vi.fn((next: string | null) => {
+      deleteTarget = next;
+    });
+    const dirtyGuard = {
+      setDirty: vi.fn((next: boolean) => {
+        dirty = next;
+      }),
+    };
+
+    const onConfirm = vm.runInNewContext(`(${match![1]})`, {
+      deleteTarget,
+      run,
+      rpc: { call: async () => null },
+      current: { storage: 'inst-1' },
+      dirtyTabsRef,
+      dirtyGuard,
+      setSelectedStorage,
+      setDeleteTarget,
+    }) as () => Promise<void>;
+
+    await onConfirm();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(dirtyTabsRef.current.rules).toBe(true);
+    expect(dirty).toBe(true);
+    expect(selectedStorage).toBe('inst-1');
+    expect(setSelectedStorage).not.toHaveBeenCalled();
+    expect(setDeleteTarget).not.toHaveBeenCalled();
+  });
+
+  it('非受控 Switch 在 defaultChecked={true} 手动关掉后变更 size 不误弹回 true (S1-P2)', () => {
+    const { rerender } = render(<Switch aria-label="测试开关" defaultChecked size="default" />);
+    const el = screen.getByRole('switch', { name: '测试开关' });
+    expect(el.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(el);
+    expect(el.getAttribute('aria-checked')).toBe('false');
+
+    rerender(<Switch aria-label="测试开关" defaultChecked size="sm" />);
+    expect(screen.getByRole('switch', { name: '测试开关' }).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('窄舞台 (<520px) 停机态含纯 railPage statusBadge 时允许打开页面工具并仅禁用 find/viewport (S1-P2)', async () => {
+    const popupMenu = vi.fn(
+      async (_items: Array<{ id?: string; enabled?: boolean }>) => 'railPage:com.test.onlypage:main',
+    );
+    const onOpenPluginPage = vi.fn();
+    installMockEnvApi({ popupMenu });
+
+    const originalRO = globalThis.ResizeObserver;
+    let roCallback: ((entries: Array<{ contentRect: { width: number } }>) => void) | undefined;
+    globalThis.ResizeObserver = class {
+      constructor(cb: typeof roCallback) {
+        roCallback = cb;
+      }
+      observe() {
+        roCallback?.([{ contentRect: { width: 420 } }]);
+      }
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      render(
+        <TooltipProvider>
+          <EnvironmentAddressBar
+            envId="env-narrow"
+            spaceId="person"
+            url=""
+            loading={false}
+            running={false}
+            editable={false}
+            canGoBack={false}
+            canGoForward={false}
+            zoomFactor={1}
+            viewportPreset="auto"
+            inspectorOpen={false}
+            devToolsOpen={false}
+            devToolsDock="right"
+            pluginStatusBadges={[
+              { kind: 'statusBadge', pluginId: 'com.test.onlypage', id: 'badge', title: '仅管理页' },
+            ]}
+            pluginRailPages={[
+              {
+                kind: 'railPage',
+                pluginId: 'com.test.onlypage',
+                id: 'main',
+                title: '仅管理页',
+                icon: 'Plug',
+                component: () => null,
+              },
+            ]}
+            onOpenPluginPage={onOpenPluginPage}
+            onNavigate={vi.fn()}
+            onResetZoom={vi.fn()}
+            onToggleDevTools={vi.fn()}
+            onChangeDevToolsDock={vi.fn()}
+            onToggleInspector={vi.fn()}
+            onOpenFind={vi.fn()}
+          />
+        </TooltipProvider>,
+      );
+
+      const trigger = screen.getByRole('button', { name: '页面工具' }) as HTMLButtonElement;
+      expect(trigger.disabled).toBe(false);
+      fireEvent.click(trigger);
+
+      await waitFor(() => expect(popupMenu).toHaveBeenCalledTimes(1));
+      const items = popupMenu.mock.calls[0]?.[0] ?? [];
+      expect(items.find((i) => i.id === 'find')?.enabled).toBe(false);
+      expect(items.find((i) => i.id === 'viewport')?.enabled).toBe(false);
+      expect(items.find((i) => i.id === 'railPage:com.test.onlypage:main')?.enabled).toBe(true);
+      await waitFor(() => expect(onOpenPluginPage).toHaveBeenCalledWith('com.test.onlypage', 'main'));
+    } finally {
+      globalThis.ResizeObserver = originalRO;
+    }
   });
 });

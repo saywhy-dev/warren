@@ -56,6 +56,7 @@ export function loadUrlAfterNetworkSync(
   safeUrl: string,
   ensureSynced: (() => Promise<void>) | undefined,
   doLoad: () => Promise<void>,
+  onSyncFailed?: (error: unknown) => void,
 ): void {
   const run = () => {
     doLoad().catch((error: Error) => {
@@ -72,7 +73,96 @@ export function loadUrlAfterNetworkSync(
       safeUrl,
       error instanceof Error ? error.message : String(error),
     );
+    onSyncFailed?.(error);
   });
+}
+
+/** 带 LRU 缓存与代理同步屏障的 favicon 拉取；同步失败时绝不写入负缓存 `undefined`。 */
+export async function fetchCachedFavicon(
+  cache: Map<string, string | undefined>,
+  url: string,
+  options: {
+    ensureNetworkSynced?: () => Promise<void>;
+    isDestroyed: () => boolean;
+    fetch: (input: string) => Promise<Response>;
+    maxBytes: number;
+    maxCache: number;
+  },
+): Promise<string | undefined> {
+  if (cache.has(url)) {
+    const cached = cache.get(url);
+    cache.delete(url);
+    cache.set(url, cached);
+    return cached;
+  }
+  let dataUrl: string | undefined;
+  try {
+    const fetched = await fetchFaviconAfterNetworkSync(url, options);
+    if (fetched.syncFailed) return undefined;
+    dataUrl = fetched.dataUrl;
+  } catch (err) {
+    // 取不到就当没有图标，UI 退回占位图标（仍留痕便于排查代理或站点异常）
+    console.warn('[tab] favicon fetch failed:', url, err instanceof Error ? err.message : String(err));
+  }
+  if (options.isDestroyed()) return undefined;
+  if (cache.size >= options.maxCache) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(url, dataUrl);
+  return dataUrl;
+}
+
+/** 经网络同步屏障执行标签刷新；同步期间销毁则中止，同步失败则回调回退 loading 状态。 */
+export function reloadWithNetworkSync(options: {
+  url: string;
+  ensureNetworkSynced?: () => Promise<void>;
+  isDestroyed: () => boolean;
+  hard?: boolean;
+  reload: () => void;
+  reloadIgnoringCache: () => void;
+  onSyncFailed: () => void;
+}): void {
+  loadUrlAfterNetworkSync(
+    options.url,
+    options.ensureNetworkSynced,
+    async () => {
+      if (options.isDestroyed()) return;
+      if (options.hard) options.reloadIgnoringCache();
+      else options.reload();
+    },
+    options.onSyncFailed,
+  );
+}
+
+/** 冷唤醒窗口期先等待网络同步完成且未销毁再拉取 favicon，严防抢在 setProxy 前直连逃逸。 */
+export async function fetchFaviconAfterNetworkSync(
+  url: string,
+  options: {
+    ensureNetworkSynced?: () => Promise<void>;
+    isDestroyed: () => boolean;
+    fetch: (input: string) => Promise<Response>;
+    maxBytes: number;
+  },
+): Promise<{ dataUrl: string | undefined; syncFailed?: boolean }> {
+  try {
+    await options.ensureNetworkSynced?.();
+  } catch (err) {
+    console.warn(
+      '[tab] favicon fetch blocked by network sync failure',
+      url,
+      err instanceof Error ? err.message : String(err),
+    );
+    return { dataUrl: undefined, syncFailed: true };
+  }
+  if (options.isDestroyed()) return { dataUrl: undefined };
+  const response = await options.fetch(url);
+  if (options.isDestroyed()) return { dataUrl: undefined };
+  const type = response.headers.get('content-type') ?? '';
+  if (!response.ok || !type.startsWith('image/')) throw new Error(`favicon ${response.status} ${type}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.byteLength > options.maxBytes) throw new Error('favicon too large');
+  return { dataUrl: `data:${type};base64,${bytes.toString('base64')}` };
 }
 export function flushDeferredWakeLoads(
   id: string,

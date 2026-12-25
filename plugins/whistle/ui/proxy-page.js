@@ -845,7 +845,12 @@ export function createProxyPageViews(ctx, tabs) {
         onConfirm: async () => {
           if (!deleteTarget) return;
           const target = deleteTarget;
-          await run(() => rpc.call('remove', { storage: target }), '删除实例失败', `已移除实例 ${target}`);
+          const removed = await run(
+            () => rpc.call('remove', { storage: target }),
+            '删除实例失败',
+            `已移除实例 ${target}`,
+          );
+          if (removed === null) return;
           if (target === current?.storage) {
             dirtyTabsRef.current = { rules: false, values: false, presets: false };
             dirtyGuard.setDirty(false);

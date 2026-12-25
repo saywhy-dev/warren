@@ -278,3 +278,108 @@ test('负控：--verify-ratchet 拦截不存在的 baseRef、抬高基线、Obje
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+void test('SLOC 度量：追加 500 行 JSDoc 注释不增加 SLOC，追加有效代码超 1,000 SLOC 必须报红', () => {
+  const dir = makeTempRepo();
+  try {
+    initBaseline(dir);
+    // 800 行有效代码（含行尾注释）+ 500 行纯 JSDoc 注释 => 物理 1300+ 行，但 SLOC 仅 800 <= 1000
+    const jsdoc = [
+      '/**',
+      ...Array.from({ length: 498 }, (_, i) => ` * 防坑注释第 ${i + 1} 行：说明为何不能删减校验`),
+      ' */',
+    ].join('\n');
+    const code800 = Array.from({ length: 800 }, (_, i) => `export const c${i} = ${i}; // 行尾注释计为 1 SLOC`).join(
+      '\n',
+    );
+    writeFileSync(path.join(dir, 'src', 'commented.ts'), `${jsdoc}\n${code800}\n`, 'utf8');
+    const okRes = runHealth(dir);
+    assert.equal(okRes.status, 0, `800 SLOC + 500 行注释必须通过门禁: ${okRes.output}`);
+
+    // 1001 行纯有效代码 => 必须触发 [large-file] 报红
+    const code1001 = Array.from({ length: 1001 }, (_, i) => `export const x${i} = ${i};`).join('\n');
+    writeFileSync(path.join(dir, 'src', 'over-sloc.ts'), `${code1001}\n`, 'utf8');
+    const badRes = runHealth(dir);
+    assert.notEqual(badRes.status, 0);
+    assert.match(badRes.output, /\[large-file\].*over-sloc\.ts \(1001L\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test('负控：AST 反作弊拦截 ignoreExpectedCleanupError 伪造 noop onUnexpected 回调', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['empty arrow', `{ onUnexpected: () => {} }`],
+    ['literal return arrow', `{ onUnexpected: () => null }`],
+    ['empty method', `{ onUnexpected() {} }`],
+    ['alias method', `{ onUnexpected(e) { const _ = e; } }`],
+    ['void param arrow', `{ onUnexpected: (e) => { void e; } }`],
+    ['local noop ref', `{ onUnexpected: noop }`],
+  ];
+  for (const [label, optsExpr] of cases) {
+    const dir = makeTempRepo();
+    try {
+      initBaseline(dir);
+      writeFileSync(
+        path.join(dir, 'src', 'fake-cb.ts'),
+        `import { ignoreExpectedCleanupError } from './shared/expected-error.ts';
+const noop = () => {};
+export function f() {
+  try { g(); } catch (err) { ignoreExpectedCleanupError(err, 'enoent', ${optsExpr}); }
+}
+function g() {}
+`,
+        'utf8',
+      );
+      const res = runHealth(dir);
+      assert.notEqual(res.status, 0, `${label} 必须被拦截`);
+      assert.match(res.output, /\[anti-cheat:noop-on-unexpected\]/, `${label} 应触发 noop-on-unexpected`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+void test('负控：catch 外部包装函数调用 ignoreExpectedCleanupError 仍校验 reason 与 onUnexpected', () => {
+  const dir = makeTempRepo();
+  try {
+    initBaseline(dir);
+    writeFileSync(
+      path.join(dir, 'src', 'wrap.ts'),
+      `import { ignoreExpectedCleanupError } from './shared/expected-error.ts';
+export function wrap(err: unknown) {
+  return ignoreExpectedCleanupError(err, 'bad-reason', { onUnexpected: () => {} });
+}
+`,
+      'utf8',
+    );
+    const res = runHealth(dir);
+    assert.notEqual(res.status, 0);
+    assert.match(res.output, /\[anti-cheat:invalid-reason\]/);
+    assert.match(res.output, /\[anti-cheat:noop-on-unexpected\]/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test('负控：--verify-ratchet 拦截抬高 ERROR_IGNORE_BUDGET_BUFFER 受控常量', () => {
+  const dir = makeTempRepo();
+  try {
+    const checkerRaw = readFileSync(SCRIPT, 'utf8');
+    mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+    writeFileSync(path.join(dir, 'scripts', 'check-code-health.mjs'), checkerRaw, 'utf8');
+    initBaseline(dir);
+    initGitRepo(dir);
+
+    const tamperedScript = checkerRaw.replace(
+      'const ERROR_IGNORE_BUDGET_BUFFER = 15;',
+      'const ERROR_IGNORE_BUDGET_BUFFER = 99;',
+    );
+    writeFileSync(path.join(dir, 'scripts', 'check-code-health.mjs'), tamperedScript, 'utf8');
+    const res = runHealth(dir, ['--verify-ratchet', '--base=HEAD']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.output, /\[ratchet-tamper\] ERROR_IGNORE_BUDGET_BUFFER 常量被抬高: 15 -> 99/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

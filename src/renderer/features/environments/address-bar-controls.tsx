@@ -25,6 +25,8 @@ interface Props {
   editable: boolean;
   /** 窄舞台 (<520px) 时自动收折插件快捷按钮与状态徽章至「页面工具」菜单，保底地址框可读宽度。 */
   compact?: boolean;
+  /** 窄舞台收折时是否存在可在停机态直接访问的插件菜单入口。 */
+  hasPluginToolsMenu?: boolean;
   zoomPercent: number;
   presetLabel: string | null;
   hasActiveDownload: boolean;
@@ -70,6 +72,7 @@ export function AddressBarRightControls({
   running,
   editable,
   compact = false,
+  hasPluginToolsMenu = false,
   zoomPercent,
   presetLabel,
   hasActiveDownload,
@@ -249,13 +252,22 @@ export function AddressBarRightControls({
         <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden />
       )}
 
-      <ActionTooltip label={running ? '页面工具（查找 / 视口 / 复制链接）' : '启动环境后可用页面工具'} side="top">
+      <ActionTooltip
+        label={
+          running
+            ? '页面工具（查找 / 视口 / 复制链接）'
+            : hasPluginToolsMenu
+              ? '页面工具（插件入口）'
+              : '启动环境后可用页面工具'
+        }
+        side="top"
+      >
         <IconButton
           ref={pageToolsBtnRef}
           variant="ghost"
           data-slot="page-tools-trigger"
           aria-label="页面工具"
-          disabled={!running}
+          disabled={!running && !hasPluginToolsMenu}
           onClick={onOpenPageToolsMenu}
           className="disabled:opacity-50"
         >

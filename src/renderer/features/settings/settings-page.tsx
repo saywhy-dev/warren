@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PluginSurfaceHost } from '@/app/plugin-surfaces';
 import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Icon, type IconName } from '@/components/icons';
@@ -163,6 +163,25 @@ function findBySettingId(root: HTMLElement | null, id: string): HTMLElement | nu
   const escaped = id.replace(/["\\]/g, '\\$&');
   return root.querySelector<HTMLElement>(`[data-setting-id="${escaped}"]`);
 }
+
+const SettingsSectionPanel = memo(function SettingsSectionPanel({
+  descriptor,
+  renderCtx,
+  active,
+}: {
+  descriptor: SectionDescriptor;
+  renderCtx: Omit<SectionRenderContext, 'active'>;
+  active: boolean;
+}) {
+  const content = descriptor.render({ ...renderCtx, active });
+  return descriptor.pluginSection ? (
+    <div data-slot="settings-plugin-panel" tabIndex={-1} className="outline-none">
+      {content}
+    </div>
+  ) : (
+    content
+  );
+});
 
 interface Props {
   section: SettingsSection;
@@ -535,15 +554,18 @@ export function SettingsPage({
   }, []);
 
   const activeDescriptor = allSections.find((item) => item.id === effectiveSection);
-  const baseRenderCtx = {
-    onChanged,
-    plugins,
-    pluginErrors,
-    environments,
-    expandPaletteNonce: paletteExpandNonce,
-    expandMemoryNonce: memoryExpandNonce,
-    onEnvOverridesChange: handleEnvOverridesChange,
-  };
+  const baseRenderCtx = useMemo(
+    () => ({
+      onChanged,
+      plugins,
+      pluginErrors,
+      environments,
+      expandPaletteNonce: paletteExpandNonce,
+      expandMemoryNonce: memoryExpandNonce,
+      onEnvOverridesChange: handleEnvOverridesChange,
+    }),
+    [onChanged, plugins, pluginErrors, environments, paletteExpandNonce, memoryExpandNonce, handleEnvOverridesChange],
+  );
   const noSearchMatches = Boolean(trimmedQuery) && unifiedResults.length === 0;
 
   return (
@@ -758,13 +780,7 @@ export function SettingsPage({
                 return (
                   <TabsContent key={item.id} value={item.id} keepMounted={keepMounted}>
                     {shouldRenderBody ? (
-                      item.pluginSection ? (
-                        <div data-slot="settings-plugin-panel" tabIndex={-1} className="outline-none">
-                          {item.render({ ...baseRenderCtx, active: isActive })}
-                        </div>
-                      ) : (
-                        item.render({ ...baseRenderCtx, active: isActive })
-                      )
+                      <SettingsSectionPanel descriptor={item} renderCtx={baseRenderCtx} active={isActive} />
                     ) : null}
                   </TabsContent>
                 );

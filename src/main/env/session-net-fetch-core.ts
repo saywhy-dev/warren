@@ -1,10 +1,11 @@
 /**
  * 绑定目标 Electron Session 的底层请求转发核心（零运行时 `electron` 依赖，支持无头单测）。
  *
- * 通过注入 `createRequest` 适配 `electron.net.request`，完整覆盖：
- * - `POST/PUT/PATCH` 请求头与请求体流式透传（`credentials: 'omit'` 时同时剥离入站 `cookie` 头）；
- * - 响应前/响应后 `request.signal` abort、`req:abort` 与 `req:error` 全路径收敛与 `reader` 锁释放；
- * - 代理认证挑战仅允许匹配目标环境自身凭据，缺凭据直接 `callback()` 拒绝。
+ * 统一承载 `fetchRequestInSession`（`NetInterceptor` 标准 `Request` 透传）与
+ * `pluginFetchInProxySession`（插件 `host.net.fetch` 受控代理通道）的共享 `net.request` 流式桥接：
+ * - `POST/PUT/PATCH` 请求头与请求体（`string` 或 `ReadableStream`）流式透传（`stripSetCookie` 时同时剥离入站 `cookie`）；
+ * - 响应前/响应后 `signal` abort、`req:abort`、`req:error` 与 Electron 45 `res:close` 全路径收敛与 `reader` 锁释放；
+ * - 代理认证挑战统一经 `normalizeProxyHost`（大小写 + IPv6 方括号剥离 + 默认端口回退）匹配凭据，缺凭据直接拒绝。
  */
 import type { Session } from 'electron';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
@@ -49,11 +50,58 @@ interface NetRequestOptionsLike {
 
 export type NetRequestFactory = (options: NetRequestOptionsLike) => NetClientRequestLike;
 
-function normalizeProxyHost(host: string): string {
+export interface NetRequestStreamOptions {
+  session: Session;
+  url: string;
+  method: string;
+  headers: Iterable<[string, string]>;
+  body?: string | ReadableStream<Uint8Array> | null;
+  signal: AbortSignal;
+  credentials?: string;
+  useSessionCookies?: boolean;
+  cache?: string;
+  redirect: 'follow' | 'manual' | 'error';
+  stripSetCookie?: boolean;
+  fallbackAbortError?: () => Error;
+  resolveProxyCreds?: () => ProxyCredentials | undefined;
+  logContext?: string;
+}
+
+export interface NetRequestStreamResult {
+  status: number;
+  statusText: string;
+  url: string;
+  headers: Array<[string, string]>;
+  isRedirect: boolean;
+  redirectUrl?: string;
+  body: ReadableStream<Uint8Array> | null;
+  cancel: () => void;
+  cleanup: () => Promise<void>;
+}
+
+/** 归一化代理主机名：去首尾空白、转小写、剥离 IPv6 方括号。 */
+export function normalizeProxyHost(host: string): string {
   return host
     .trim()
     .toLowerCase()
     .replace(/^\[|\]$/g, '');
+}
+
+function defaultPortForProtocol(protocol: string): string {
+  switch (protocol.toLowerCase()) {
+    case 'http:':
+      return '80';
+    case 'https:':
+      return '443';
+    case 'socks:':
+    case 'socks4:':
+    case 'socks4a:':
+    case 'socks5:':
+    case 'socks5h:':
+      return '1080';
+    default:
+      return '';
+  }
 }
 
 /** 从代理 URL 中解析可选认证凭据（支持单用户名或单密码令牌；仅用于主进程 `login` 事件校验）。 */
@@ -64,7 +112,7 @@ export function parseProxyCredentials(proxyUrl: string | null | undefined): Prox
     if (!parsed.username && !parsed.password) return undefined;
     return {
       host: normalizeProxyHost(parsed.hostname),
-      port: parsed.port,
+      port: parsed.port || defaultPortForProtocol(parsed.protocol),
       username: decodeURIComponent(parsed.username),
       password: decodeURIComponent(parsed.password),
     };
@@ -74,8 +122,40 @@ export function parseProxyCredentials(proxyUrl: string | null | undefined): Prox
   }
 }
 
-function buildResponseHeaders(raw: Record<string, string | string[] | undefined>, stripSetCookie: boolean): Headers {
-  const headers = new Headers();
+/** 校验 Electron `login` 挑战的 `authInfo` 是否匹配给定代理凭据（主机名归一化 + 默认端口回退）。 */
+export function matchProxyCredential(
+  creds: ProxyCredentials | undefined,
+  authInfo: { isProxy?: boolean; host?: string; port?: number },
+): boolean {
+  if (!creds || !authInfo.isProxy || typeof authInfo.host !== 'string') return false;
+  if (normalizeProxyHost(authInfo.host) !== creds.host) return false;
+  if (creds.port && authInfo.port) {
+    return Number(creds.port) === authInfo.port;
+  }
+  return true;
+}
+
+/** 从多个环境代理 URL 中解析匹配指定 `host[:port]` 的首个凭据（用于 `app.on('login')`）。 */
+export function resolveProxyCredentialFromUrls(
+  proxyUrls: Iterable<string | null | undefined>,
+  host: string,
+  port?: number,
+): { username: string; password: string } | null {
+  for (const proxyUrl of proxyUrls) {
+    if (!proxyUrl) continue;
+    const creds = parseProxyCredentials(proxyUrl);
+    if (creds && matchProxyCredential(creds, { isProxy: true, host, port })) {
+      return { username: creds.username, password: creds.password };
+    }
+  }
+  return null;
+}
+
+function buildResponseHeaderEntries(
+  raw: Record<string, string | string[] | undefined>,
+  stripSetCookie: boolean,
+): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
   for (const [key, value] of Object.entries(raw)) {
     if (value === undefined) continue;
     const lower = key.toLowerCase();
@@ -84,38 +164,57 @@ function buildResponseHeaders(raw: Record<string, string | string[] | undefined>
     if (stripSetCookie && (lower === 'set-cookie' || lower === 'set-cookie2')) continue;
     const items = Array.isArray(value) ? value : [String(value)];
     for (const item of items) {
-      try {
-        headers.append(lower, item);
-      } catch (err) {
-        console.warn(`[session-net-fetch] 跳过非法响应头 ${lower}:`, err instanceof Error ? err.message : String(err));
-      }
+      entries.push([lower, item]);
     }
+  }
+  return entries;
+}
+
+function toHeaders(entries: ReadonlyArray<[string, string]>, redirectUrl?: string): Headers {
+  const headers = new Headers();
+  for (const [key, value] of entries) {
+    try {
+      headers.append(key, value);
+    } catch (err) {
+      console.warn(`[session-net-fetch] 跳过非法响应头 ${key}:`, err instanceof Error ? err.message : String(err));
+    }
+  }
+  if (redirectUrl && !headers.has('location')) {
+    headers.set('location', redirectUrl);
   }
   return headers;
 }
 
-function toAbortError(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : Object.assign(new Error('Request aborted'), { name: 'AbortError' });
+function toAbortError(signal: AbortSignal, fallback?: () => Error): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  if (fallback) return fallback();
+  return Object.assign(new Error('Request aborted'), { name: 'AbortError' });
 }
 
 function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
-function forwardBody(
+function forwardRequestBody(
   req: NetClientRequestLike,
-  request: Request,
+  method: string,
+  body: string | ReadableStream<Uint8Array> | null | undefined,
   isCancelled: () => boolean,
   onReaderChange: (reader: ReadableStreamDefaultReader<Uint8Array> | null) => void,
 ): Promise<void> {
-  const method = request.method.toUpperCase();
-  if (method === 'GET' || method === 'HEAD' || !request.body) {
+  const upperMethod = method.toUpperCase();
+  if (upperMethod === 'GET' || upperMethod === 'HEAD' || body === undefined || body === null) {
     if (!isCancelled()) req.end();
     return Promise.resolve();
   }
-  const bodyReader = request.body.getReader();
+  if (typeof body === 'string') {
+    if (!isCancelled()) {
+      req.write(body);
+      req.end();
+    }
+    return Promise.resolve();
+  }
+  const bodyReader = body.getReader();
   onReaderChange(bodyReader);
   return (async () => {
     try {
@@ -134,52 +233,50 @@ function forwardBody(
   })();
 }
 
-/** 使用指定 `createRequest` 工厂执行绑定 `Session` 的 `net.request` 转发。 */
-function fetchViaNetRequestWith(
+/** 共享 `net.request` 流式桥接原语，供 `fetchRequestInSession` 与 `pluginFetchInProxySession` 共用。 */
+export function executeNetRequestStreamWith(
   createRequest: NetRequestFactory,
-  ses: Session,
-  request: Request,
-  resolveProxyCreds?: () => ProxyCredentials | undefined,
-): Promise<Response> {
-  const signal = request.signal;
+  options: NetRequestStreamOptions,
+): Promise<NetRequestStreamResult> {
+  const { signal, logContext = 'session-net-fetch', stripSetCookie = false } = options;
+  const abortError = () => toAbortError(signal, options.fallbackAbortError);
   if (signal.aborted) {
-    return Promise.reject(toAbortError(signal));
+    return Promise.reject(abortError());
   }
 
-  return new Promise<Response>((resolve, reject) => {
+  return new Promise<NetRequestStreamResult>((resolve, reject) => {
     let settled = false;
     let streamEnded = false;
     let cancelled = false;
     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
-    const stripSetCookie = request.credentials === 'omit';
 
     const req = createRequest({
-      session: ses,
-      url: request.url,
-      method: request.method,
-      credentials: request.credentials,
-      useSessionCookies: request.credentials !== 'omit',
-      cache: request.cache,
-      redirect: request.redirect,
+      session: options.session,
+      url: options.url,
+      method: options.method,
+      credentials: options.credentials,
+      useSessionCookies: options.useSessionCookies,
+      cache: options.cache,
+      redirect: options.redirect,
       bypassCustomProtocolHandlers: true,
     });
 
-    request.headers.forEach((value, key) => {
-      if (stripSetCookie && key.toLowerCase() === 'cookie') return;
+    for (const [key, value] of options.headers) {
+      if (stripSetCookie && key.toLowerCase() === 'cookie') continue;
       try {
         req.setHeader(key, value);
       } catch (err) {
-        console.warn(`[session-net-fetch] 跳过受保护请求头 ${key}:`, err instanceof Error ? err.message : String(err));
+        console.warn(`[${logContext}] 跳过受保护请求头 ${key}:`, err instanceof Error ? err.message : String(err));
       }
-    });
+    }
 
     const cancelBodyReader = () => {
       const current = activeReader;
       activeReader = null;
       if (!current) return;
       void current.cancel().catch((err) => {
-        ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'session-net-fetch:cancelReader' });
+        ignoreExpectedCleanupError(err, 'stream-aborted', { context: `${logContext}:cancelReader` });
       });
     };
 
@@ -189,7 +286,7 @@ function fetchViaNetRequestWith(
       try {
         req.abort();
       } catch (err) {
-        ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'session-net-fetch:abortReq' });
+        ignoreExpectedCleanupError(err, 'stream-aborted', { context: `${logContext}:abortReq` });
       }
     };
 
@@ -199,7 +296,7 @@ function fetchViaNetRequestWith(
       try {
         streamController?.error(toError(err));
       } catch (streamErr) {
-        ignoreExpectedCleanupError(streamErr, 'stream-aborted', { context: 'session-net-fetch:failStream' });
+        ignoreExpectedCleanupError(streamErr, 'stream-aborted', { context: `${logContext}:failStream` });
       }
     };
 
@@ -208,7 +305,12 @@ function fetchViaNetRequestWith(
     };
 
     const onPreResponseAbort = () => {
-      rejectOnce(new Error('Request aborted'));
+      rejectOnce(options.fallbackAbortError ? options.fallbackAbortError() : new Error('Request aborted'));
+    };
+
+    const cleanup = async () => {
+      detachAbort();
+      req.removeListener('abort', onPreResponseAbort);
     };
 
     const rejectOnce = (err: unknown) => {
@@ -222,7 +324,7 @@ function fetchViaNetRequestWith(
     };
 
     const onAbort = () => {
-      const err = toAbortError(signal);
+      const err = abortError();
       abortReq();
       if (!settled) {
         rejectOnce(err);
@@ -237,14 +339,8 @@ function fetchViaNetRequestWith(
     req.on('login', (rawAuthInfo, rawCallback) => {
       const authInfo = rawAuthInfo as { isProxy?: boolean; host?: string; port?: number };
       const callback = rawCallback as (username?: string, password?: string) => void;
-      const creds = resolveProxyCreds?.();
-      if (
-        authInfo.isProxy &&
-        creds &&
-        typeof authInfo.host === 'string' &&
-        normalizeProxyHost(authInfo.host) === creds.host &&
-        (!creds.port || !authInfo.port || Number(creds.port) === authInfo.port)
-      ) {
+      const creds = options.resolveProxyCreds?.();
+      if (creds && matchProxyCredential(creds, authInfo)) {
         callback(creds.username, creds.password);
         return;
       }
@@ -255,21 +351,29 @@ function fetchViaNetRequestWith(
     req.on('redirect', (rawStatusCode, _method, rawRedirectUrl, rawResponseHeaders) => {
       const statusCode = Number(rawStatusCode);
       const redirectUrl = typeof rawRedirectUrl === 'string' ? rawRedirectUrl : '';
-      if (request.redirect === 'manual') {
+      if (options.redirect === 'manual') {
         if (settled) return;
         settled = true;
         req.removeListener('abort', onPreResponseAbort);
-        detachAbort();
-        const headers = buildResponseHeaders(
+        const headers = buildResponseHeaderEntries(
           rawResponseHeaders as Record<string, string | string[] | undefined>,
           stripSetCookie,
         );
-        if (redirectUrl && !headers.has('location')) headers.set('location', redirectUrl);
         abortReq();
-        resolve(new Response(null, { status: statusCode, headers }));
+        resolve({
+          status: statusCode,
+          statusText: '',
+          url: options.url,
+          headers,
+          isRedirect: true,
+          ...(redirectUrl ? { redirectUrl } : {}),
+          body: null,
+          cancel: abortReq,
+          cleanup,
+        });
         return;
       }
-      if (request.redirect === 'error') {
+      if (options.redirect === 'error') {
         abortReq();
         rejectOnce(new TypeError('Redirect was cancelled'));
         return;
@@ -283,11 +387,20 @@ function fetchViaNetRequestWith(
       settled = true;
       req.removeListener('abort', onPreResponseAbort);
       const status = res.statusCode;
-      const headers = buildResponseHeaders(res.headers, stripSetCookie);
+      const headers = buildResponseHeaderEntries(res.headers, stripSetCookie);
       const bodyless = status < 200 || status === 204 || status === 205 || status === 304;
       if (bodyless) {
         detachAbort();
-        resolve(new Response(null, { status, statusText: res.statusMessage ?? '', headers }));
+        resolve({
+          status,
+          statusText: res.statusMessage ?? '',
+          url: options.url,
+          headers,
+          isRedirect: false,
+          body: null,
+          cancel: abortReq,
+          cleanup,
+        });
         return;
       }
       const body = new ReadableStream<Uint8Array>({
@@ -302,7 +415,7 @@ function fetchViaNetRequestWith(
                 res.pause?.();
               }
             } catch (err) {
-              ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'session-net-fetch:enqueue' });
+              ignoreExpectedCleanupError(err, 'stream-aborted', { context: `${logContext}:enqueue` });
               streamEnded = true;
               detachAbort();
               abortReq();
@@ -315,7 +428,7 @@ function fetchViaNetRequestWith(
             try {
               controller.close();
             } catch (err) {
-              ignoreExpectedCleanupError(err, 'already-closed', { context: 'session-net-fetch:close' });
+              ignoreExpectedCleanupError(err, 'already-closed', { context: `${logContext}:close` });
             }
           });
           res.on('error', (err) => {
@@ -326,6 +439,7 @@ function fetchViaNetRequestWith(
             detachAbort();
             failStream(new Error('response aborted'));
           });
+          // Electron 45 实测：响应头到达后调 req.abort() 仅触发 res:close（不发 aborted/end/error）
           res.on('close', () => {
             detachAbort();
             failStream(new Error('response closed'));
@@ -340,7 +454,19 @@ function fetchViaNetRequestWith(
           abortReq();
         },
       });
-      resolve(new Response(body, { status, statusText: res.statusMessage ?? '', headers }));
+      resolve({
+        status,
+        statusText: res.statusMessage ?? '',
+        url: options.url,
+        headers,
+        isRedirect: false,
+        body,
+        cancel: () => {
+          failStream(abortError());
+          abortReq();
+        },
+        cleanup,
+      });
     });
 
     req.on('error', (err) => {
@@ -353,9 +479,10 @@ function fetchViaNetRequestWith(
       failStream(err);
     });
 
-    void forwardBody(
+    void forwardRequestBody(
       req,
-      request,
+      options.method,
+      options.body,
       () => cancelled || signal.aborted,
       (nextReader) => {
         activeReader = nextReader;
@@ -369,14 +496,44 @@ function fetchViaNetRequestWith(
 }
 
 /** 严格绑定指定 `Session` 发起请求，杜绝全局 `net.fetch` 漂移至 `defaultSession`。 */
-export function fetchRequestInSessionWith(
+export async function fetchRequestInSessionWith(
   createRequest: NetRequestFactory,
   ses: Session,
   request: Request,
   resolveProxyCreds?: () => ProxyCredentials | undefined,
 ): Promise<Response> {
   if (request.redirect === 'manual' || request.credentials === 'omit') {
-    return fetchViaNetRequestWith(createRequest, ses, request, resolveProxyCreds);
+    const result = await executeNetRequestStreamWith(createRequest, {
+      session: ses,
+      url: request.url,
+      method: request.method,
+      headers: request.headers.entries(),
+      body: request.body,
+      signal: request.signal,
+      credentials: request.credentials,
+      useSessionCookies: request.credentials !== 'omit',
+      cache: request.cache,
+      redirect: request.redirect,
+      stripSetCookie: request.credentials === 'omit',
+      resolveProxyCreds,
+    });
+    if (result.isRedirect) {
+      await result.cleanup();
+      return new Response(null, { status: result.status, headers: toHeaders(result.headers, result.redirectUrl) });
+    }
+    if (result.body === null) {
+      await result.cleanup();
+      return new Response(null, {
+        status: result.status,
+        statusText: result.statusText,
+        headers: toHeaders(result.headers),
+      });
+    }
+    return new Response(result.body, {
+      status: result.status,
+      statusText: result.statusText,
+      headers: toHeaders(result.headers),
+    });
   }
   return ses.fetch(request, { bypassCustomProtocolHandlers: true });
 }

@@ -5,7 +5,7 @@ import { TabList, closeAgentOnlySet, closeSet } from './domain/tabs.ts';
 import { tabReclaimDecision } from './domain/reclaim-policy.ts';
 import { leafSignedByCa } from './domain/trusted-ca.ts';
 import { browserShortcut } from './browser-shortcuts.ts';
-import { loadUrlAfterNetworkSync } from './env/wake-sync.ts';
+import { fetchCachedFavicon, loadUrlAfterNetworkSync, reloadWithNetworkSync } from './env/wake-sync.ts';
 import type { BrowserController } from './browser/controller.ts';
 import type { BackgroundHostLike } from './ui/background-host.ts';
 import type { WindowLayerManager } from './ui/layer-manager.ts';
@@ -94,9 +94,12 @@ interface TabOptions {
   url?: string;
   /** 初始主框架文档代际版本（默认 1；从休眠重建时延续单调递增）。 */
   documentVersion?: number;
-  editSeq?: number; /** 初始编辑代际序号（默认 0；从休眠重建时延续单调递增）。 */
-  deferLoad?: boolean; /** 仅创建视图暂缓首跳导航（供唤醒期等待代理同步屏障完成）。 */
-  ensureNetworkSynced?: () => Promise<void>; /** 导航前网络同步屏障（失败 fail-closed）。 */
+  /** 初始编辑代际序号（默认 0；从休眠重建时延续单调递增）。 */
+  editSeq?: number;
+  /** 仅创建视图暂缓首跳导航（供唤醒期等待代理同步屏障完成）。 */
+  deferLoad?: boolean;
+  /** 导航前网络同步屏障（失败 fail-closed）。 */
+  ensureNetworkSynced?: () => Promise<void>;
 }
 
 /**
@@ -124,11 +127,17 @@ export class Tab {
     this.#documentVersion = options.documentVersion ?? 1;
     this.#editSeq = options.editSeq ?? 0;
     this.#ensureNetworkSynced = options.ensureNetworkSynced;
+    // 传了 guest 就必须复用；自己新建会阻塞 opener 的同步 window.open
+    // （见 docs/TAB-MODULE-PLAN.md §10 坑 2/3）
     const WebContentsViewCtor = electron.WebContentsView;
     this.view = options.webContents
       ? new WebContentsViewCtor({ webContents: options.webContents })
       : new WebContentsViewCtor({
-          webPreferences: { ...VIEW_PREFERENCES, ...options.webPreferences, session: options.session },
+          webPreferences: {
+            ...VIEW_PREFERENCES,
+            ...options.webPreferences,
+            session: options.session,
+          },
         });
     this.#wireCertificateTrust(options.trustedCa);
   }
@@ -251,7 +260,13 @@ export class Tab {
     const safeUrl = validateNavigationUrl(url, { allowViewSource: true });
     const wc = this.webContents;
     if (!wc || wc.isDestroyed()) return;
-    loadUrlAfterNetworkSync(safeUrl, this.#ensureNetworkSynced, () => wc.loadURL(safeUrl));
+    // 导航失败页面自己会显示错误页，不打断流程 —— 但**必须留痕**：
+    // 静默失败最难查（内置页 / 插件页加载不了时表现就是「标签一片空白」）。
+    // 等待网络同步异步返回后必须复检 isDestroyed，防等待期间标签被关抛 Object has been destroyed。
+    loadUrlAfterNetworkSync(safeUrl, this.#ensureNetworkSynced, () => {
+      if (wc.isDestroyed()) return Promise.resolve();
+      return wc.loadURL(safeUrl);
+    });
   }
 
   destroy(): void {
@@ -359,6 +374,7 @@ export class TabManager {
    */
   #closed: Array<{ url: string; title: string }> = [];
   #nextShortSeq = 1;
+  #destroyed = false;
 
   constructor(options: TabManagerOptions) {
     this.#options = options;
@@ -865,10 +881,18 @@ export class TabManager {
       throw Object.assign(new Error(`TAB_NOT_FOUND: tab not found: ${String(ref)}`), { code: 'TAB_NOT_FOUND' });
     }
     existing.setLoadError(undefined);
-    loadUrlAfterNetworkSync(existing.state.url, this.#options.ensureNetworkSynced, async () => {
-      if (wc.isDestroyed()) return;
-      if (options.hard) wc.reloadIgnoringCache();
-      else wc.reload();
+    reloadWithNetworkSync({
+      url: existing.state.url,
+      ensureNetworkSynced: this.#options.ensureNetworkSynced,
+      isDestroyed: () => wc.isDestroyed(),
+      hard: options.hard,
+      reload: () => wc.reload(),
+      reloadIgnoringCache: () => wc.reloadIgnoringCache(),
+      onSyncFailed: () => {
+        if (this.#destroyed || this.#tabs.get(id) !== existing) return;
+        this.#list.update(id, { ...existing.state, loading: false });
+        this.#notify();
+      },
     });
     this.#list.update(id, { ...existing.state, loading: true, error: undefined });
     this.#notify();
@@ -1072,6 +1096,7 @@ export class TabManager {
   }
 
   destroy(): void {
+    this.#destroyed = true;
     if (this.#changeTimer) {
       clearTimeout(this.#changeTimer);
       this.#changeTimer = undefined;
@@ -1215,29 +1240,13 @@ export class TabManager {
   }
 
   async #fetchFavicon(url: string): Promise<string | undefined> {
-    if (this.#favicons.has(url)) {
-      const cached = this.#favicons.get(url);
-      this.#favicons.delete(url);
-      this.#favicons.set(url, cached);
-      return cached;
-    }
-    let dataUrl: string | undefined;
-    try {
-      const response = await this.#options.session.fetch(url);
-      const type = response.headers.get('content-type') ?? '';
-      if (!response.ok || !type.startsWith('image/')) throw new Error(`favicon ${response.status} ${type}`);
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.byteLength > MAX_FAVICON_BYTES) throw new Error('favicon too large');
-      dataUrl = `data:${type};base64,${bytes.toString('base64')}`;
-    } catch {
-      // 取不到就当没有图标，UI 退回占位图标
-    }
-    if (this.#favicons.size >= MAX_FAVICON_CACHE) {
-      const oldest = this.#favicons.keys().next().value;
-      if (oldest !== undefined) this.#favicons.delete(oldest);
-    }
-    this.#favicons.set(url, dataUrl);
-    return dataUrl;
+    return fetchCachedFavicon(this.#favicons, url, {
+      ensureNetworkSynced: this.#options.ensureNetworkSynced,
+      isDestroyed: () => this.#destroyed,
+      fetch: (targetUrl) => this.#options.session.fetch(targetUrl),
+      maxBytes: MAX_FAVICON_BYTES,
+      maxCache: MAX_FAVICON_CACHE,
+    });
   }
 
   /**

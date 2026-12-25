@@ -3,10 +3,13 @@
  */
 import { net, type Session } from 'electron';
 import {
+  executeNetRequestStreamWith,
   fetchRequestInSessionWith,
   parseProxyCredentials,
   type NetClientRequestLike,
   type NetRequestFactory,
+  type NetRequestStreamOptions,
+  type NetRequestStreamResult,
   type ProxyCredentials,
 } from './session-net-fetch-core.ts';
 
@@ -28,4 +31,9 @@ export function fetchRequestInSession(
   resolveProxyCreds?: () => ProxyCredentials | undefined,
 ): Promise<Response> {
   return fetchRequestInSessionWith(electronNetRequestFactory, ses, request, resolveProxyCreds);
+}
+
+/** 绑定指定 `Session` 的底层 `net.request` 流式转发（供 `pluginFetchInProxySession` 共用核心）。 */
+export function executeNetRequestStream(options: NetRequestStreamOptions): Promise<NetRequestStreamResult> {
+  return executeNetRequestStreamWith(electronNetRequestFactory, options);
 }

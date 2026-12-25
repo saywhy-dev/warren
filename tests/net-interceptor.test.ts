@@ -4,8 +4,12 @@ import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type { Session } from 'electron';
 import {
+  executeNetRequestStreamWith,
   fetchRequestInSessionWith,
+  matchProxyCredential,
+  normalizeProxyHost,
   parseProxyCredentials,
+  resolveProxyCredentialFromUrls,
   type NetClientRequestLike,
   type NetRequestFactory,
 } from '../src/main/env/session-net-fetch-core.ts';
@@ -426,4 +430,97 @@ void test('fetchRequestInSessionWith：net.request 分支完整透传 POST 头�
     new Request('http://example.test/err', { credentials: 'omit' }),
   );
   await assert.rejects(() => errResp.text(), /NET_RESET/);
+});
+
+void test('normalizeProxyHost / matchProxyCredential / resolveProxyCredentialFromUrls 与 executeNetRequestStreamWith 共用核心', async () => {
+  // 1. 大小写归一化与 IPv6 方括号剥离
+  assert.equal(normalizeProxyHost('  [2001:DB8::1] '), '2001:db8::1');
+  assert.equal(normalizeProxyHost('[::1]'), '::1');
+  assert.equal(normalizeProxyHost('PROXY.EXAMPLE.COM'), 'proxy.example.com');
+
+  const urls = [
+    'http://u1:p1@[::1]:8080',
+    'http://u2:p2@PROXY.EXAMPLE.COM',
+    'http://single-token@10.0.0.2:3128',
+    'https://u3:p3@Secure.Proxy.Local',
+  ];
+
+  // IPv6 [::1] 与 ::1 双向匹配
+  assert.deepEqual(resolveProxyCredentialFromUrls(urls, '::1', 8080), { username: 'u1', password: 'p1' });
+  assert.deepEqual(resolveProxyCredentialFromUrls(urls, '[::1]', 8080), { username: 'u1', password: 'p1' });
+  assert.equal(resolveProxyCredentialFromUrls(urls, '::1', 9999), null);
+
+  // 大写域名 + http 默认端口 80 回退匹配（并拒绝错误端口 8080）
+  assert.deepEqual(resolveProxyCredentialFromUrls(urls, 'proxy.example.com', 80), { username: 'u2', password: 'p2' });
+  assert.equal(resolveProxyCredentialFromUrls(urls, 'proxy.example.com', 8080), null);
+
+  // https 默认端口 443 回退匹配
+  assert.deepEqual(resolveProxyCredentialFromUrls(urls, 'SECURE.PROXY.LOCAL', 443), {
+    username: 'u3',
+    password: 'p3',
+  });
+  assert.equal(resolveProxyCredentialFromUrls(urls, 'secure.proxy.local', 80), null);
+
+  // 单 token 凭据匹配
+  assert.deepEqual(resolveProxyCredentialFromUrls(urls, '10.0.0.2', 3128), {
+    username: 'single-token',
+    password: '',
+  });
+  assert.equal(
+    matchProxyCredential(parseProxyCredentials('http://u:p@host:8080'), { isProxy: false, host: 'host', port: 8080 }),
+    false,
+  );
+
+  // 2. executeNetRequestStreamWith：pluginFetch 策略（string body + stripSetCookie + manual redirect + login IPv6 匹配）
+  let loginReply: [string?, string?] | undefined;
+  let capturedBody = '';
+  const pluginCreds = parseProxyCredentials('http://u:p@[::1]:8080');
+  const redirectFactory: NetRequestFactory = () => {
+    const ee = new EventEmitter();
+    return Object.assign(ee, {
+      setHeader() {},
+      write(chunk: Buffer | Uint8Array | string) {
+        capturedBody += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      },
+      end() {
+        ee.emit('login', { isProxy: true, host: '::1', port: 8080 }, (u?: string, p?: string) => {
+          loginReply = [u, p];
+        });
+        ee.emit('redirect', 302, 'POST', 'https://next.test/target', {
+          'set-cookie': ['secret=1'],
+          'content-encoding': 'gzip',
+          'x-keep': 'yes',
+        });
+      },
+      abort() {},
+      followRedirect() {},
+    }) as unknown as NetClientRequestLike;
+  };
+  const fake = createFakeSession('s-plugin');
+  const hop = await executeNetRequestStreamWith(redirectFactory, {
+    session: fake.session,
+    url: 'https://origin.test/post',
+    method: 'POST',
+    headers: [
+      ['cookie', 'drop=me'],
+      ['x-ok', '1'],
+    ],
+    body: 'hello=1',
+    signal: new AbortController().signal,
+    credentials: 'omit',
+    useSessionCookies: false,
+    cache: 'no-store',
+    redirect: 'manual',
+    stripSetCookie: true,
+    resolveProxyCreds: () => pluginCreds,
+    logContext: 'test-plugin',
+  });
+  assert.deepEqual(loginReply, ['u', 'p']);
+  assert.equal(capturedBody, 'hello=1');
+  assert.equal(hop.isRedirect, true);
+  assert.equal(hop.status, 302);
+  assert.equal(hop.redirectUrl, 'https://next.test/target');
+  assert.equal(hop.body, null);
+  assert.deepEqual(hop.headers, [['x-keep', 'yes']]);
+  await hop.cleanup();
 });

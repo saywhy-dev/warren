@@ -202,11 +202,17 @@ export class PageOps {
       action.kind === 'goto' ? { ...action, url: validateNavigationUrl(action.url) } : action;
     const controller = this.#deps.ensureController(id, undefined, space);
     const dispatch = () => {
+      const warn = (err: unknown) => {
+        console.error(
+          `[page-ops] humanNavigate(${id}, ${safeAction.kind}) failed:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      };
       if (safeAction.kind === 'back') controller.goBack();
       else if (safeAction.kind === 'forward') controller.goForward();
-      else if (safeAction.kind === 'goto') void controller.navigate(safeAction.url);
-      else if (safeAction.kind === 'hardReload') void controller.hardReload();
-      else void controller.reload();
+      else if (safeAction.kind === 'goto') void controller.navigate(safeAction.url).catch(warn);
+      else if (safeAction.kind === 'hardReload') void controller.hardReload().catch(warn);
+      else void controller.reload().catch(warn);
     };
     if (this.#deps.ensureNetworkSynced) {
       void this.#deps.ensureNetworkSynced(id).then(dispatch, (err: unknown) => {

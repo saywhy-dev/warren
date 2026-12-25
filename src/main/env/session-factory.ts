@@ -1,5 +1,5 @@
 import type { X509Certificate } from 'node:crypto';
-import { BrowserWindow, net, session, type Session, type WebContents } from 'electron';
+import { BrowserWindow, session, type Session, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import type { EphemeralReaderHandle } from '../browser/ops/batch-reader.ts';
@@ -12,13 +12,12 @@ import {
   type CookieInput,
 } from '../browser/cookies.ts';
 import { makeEvent } from '../domain/environment.ts';
-import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { leafSignedByCa, parseCa } from '../domain/trusted-ca.ts';
 import { chromeUserAgent } from '../domain/user-agent.ts';
 import { addExtension, listExtensions, removeExtension } from '../extensions.ts';
 import { NetInterceptor } from '../net/interceptor.ts';
 import { EnvironmentNetOps, type NetInterceptable } from '../net/ops.ts';
-import { fetchRequestInSession, parseProxyCredentials } from './session-net-fetch.ts';
+import { executeNetRequestStream, fetchRequestInSession, parseProxyCredentials } from './session-net-fetch.ts';
 import { demoPage } from '../demo-page.ts';
 import { newTabPage } from '../newtab.ts';
 import { redactUrl } from '../../shared/redact.ts';
@@ -327,243 +326,43 @@ export class EnvSessionFactory {
       );
     }
 
-    const normalizeHost = (host: string) =>
-      host
-        .trim()
-        .toLowerCase()
-        .replace(/^\[|\]$/g, '');
-    let proxyCreds: { host: string; port: string; username: string; password: string } | undefined;
-    try {
-      const parsed = new URL(effectiveProxy);
-      if (parsed.username || parsed.password) {
-        proxyCreds = {
-          host: normalizeHost(parsed.hostname),
-          port: parsed.port,
-          username: decodeURIComponent(parsed.username),
-          password: decodeURIComponent(parsed.password),
-        };
-      }
-    } catch {
-      // 忽略非法代理 URL（已通过 validateProxyUrl 复验）
+    const proxyCreds = parseProxyCredentials(effectiveProxy);
+    const result = await executeNetRequestStream({
+      session: ses,
+      url: request.url,
+      method: request.method,
+      headers: Object.entries(request.headers),
+      body: request.body,
+      signal: request.signal,
+      credentials: 'omit',
+      useSessionCookies: false,
+      cache: 'no-store',
+      redirect: 'manual',
+      stripSetCookie: true,
+      fallbackAbortError: () => Object.assign(new Error('PLUGIN_CALL_CANCELLED'), { code: 'PLUGIN_CALL_CANCELLED' }),
+      resolveProxyCreds: () => proxyCreds,
+      logContext: 'session-factory',
+    });
+
+    const headers: Record<string, string> = {};
+    for (const [key, value] of result.headers) {
+      headers[key] = Object.hasOwn(headers, key) ? `${headers[key]}, ${value}` : value;
+    }
+    if (result.isRedirect && result.redirectUrl) {
+      headers.location = result.redirectUrl;
     }
 
-    return new Promise((resolve, reject) => {
-      if (request.signal.aborted) {
-        reject(
-          request.signal.reason instanceof Error
-            ? request.signal.reason
-            : Object.assign(new Error('PLUGIN_CALL_CANCELLED'), { code: 'PLUGIN_CALL_CANCELLED' }),
-        );
-        return;
-      }
-
-      let settled = false;
-      let streamEnded = false;
-      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
-      const req = net.request({
-        session: ses,
-        url: request.url,
-        method: request.method,
-        credentials: 'omit',
-        useSessionCookies: false,
-        cache: 'no-store',
-        redirect: 'manual',
-        bypassCustomProtocolHandlers: true,
-      } as Electron.ClientRequestConstructorOptions & {
-        credentials?: string;
-        cache?: string;
-        bypassCustomProtocolHandlers?: boolean;
-      });
-
-      for (const [key, value] of Object.entries(request.headers)) {
-        try {
-          req.setHeader(key, value);
-        } catch {
-          // 忽略受保护或非法头
-        }
-      }
-
-      const abortErr = () =>
-        request.signal.reason instanceof Error
-          ? request.signal.reason
-          : Object.assign(new Error('PLUGIN_CALL_CANCELLED'), { code: 'PLUGIN_CALL_CANCELLED' });
-
-      const abortReq = () => {
-        try {
-          req.abort();
-        } catch (err) {
-          ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'session-factory:abortReq' });
-        }
-      };
-
-      const failStream = (err: unknown) => {
-        if (streamEnded) return;
-        streamEnded = true;
-        try {
-          streamController?.error(err);
-        } catch (streamErr) {
-          ignoreExpectedCleanupError(streamErr, 'stream-aborted', { context: 'session-factory:failStream' });
-        }
-      };
-
-      const cleanup = async () => {
-        request.signal.removeEventListener('abort', onAbort);
-        req.removeListener('abort', onPreResponseAbort);
-      };
-
-      const rejectPreResponse = (err: unknown) => {
-        if (settled) return;
-        settled = true;
-        void cleanup();
-        reject(err);
-      };
-
-      const onPreResponseAbort = () => rejectPreResponse(abortErr());
-
-      const onAbort = () => {
-        const err = abortErr();
-        abortReq();
-        if (!settled) {
-          rejectPreResponse(err);
-          return;
-        }
-        failStream(err);
-      };
-      request.signal.addEventListener('abort', onAbort, { once: true });
-      req.once('abort', onPreResponseAbort);
-
-      const normalizeHeaders = (raw: Record<string, string | string[] | undefined>): Record<string, string> => {
-        const out: Record<string, string> = {};
-        for (const [k, v] of Object.entries(raw)) {
-          if (v === undefined) continue;
-          const lower = k.toLowerCase();
-          // Electron net.request 已自动解压 gzip/deflate/br，剥离压缩头与压缩前长度避免下游误判
-          if (
-            lower === 'set-cookie' ||
-            lower === 'set-cookie2' ||
-            lower === 'content-encoding' ||
-            lower === 'content-length'
-          ) {
-            continue;
-          }
-          out[lower] = Array.isArray(v) ? v.join(', ') : String(v);
-        }
-        return out;
-      };
-
-      req.on('login', (authInfo, callback) => {
-        if (
-          authInfo.isProxy &&
-          proxyCreds &&
-          normalizeHost(authInfo.host) === proxyCreds.host &&
-          (!proxyCreds.port || !authInfo.port || Number(proxyCreds.port) === authInfo.port)
-        ) {
-          callback(proxyCreds.username, proxyCreds.password);
-          return;
-        }
-        // 缺凭据直接拒绝认证，严禁静默放行
-        callback();
-      });
-
-      req.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
-        if (settled) return;
-        settled = true;
-        req.removeListener('abort', onPreResponseAbort);
-        const headers = normalizeHeaders(responseHeaders as Record<string, string | string[] | undefined>);
-        if (redirectUrl) headers.location = redirectUrl;
-        abortReq();
-        resolve({
-          response: {
-            status: statusCode,
-            statusText: '',
-            url: request.url,
-            headers,
-            body: null,
-            cancel: abortReq,
-          },
-          cleanup,
-        });
-      });
-
-      req.on('response', (res) => {
-        if (settled) return;
-        settled = true;
-        req.removeListener('abort', onPreResponseAbort);
-        const headers = normalizeHeaders(res.headers as Record<string, string | string[] | undefined>);
-        const resStream = res as unknown as {
-          on: (event: string, listener: (...args: unknown[]) => void) => void;
-          pause?: () => void;
-          resume?: () => void;
-        };
-        const body = new ReadableStream<Uint8Array>({
-          start(controller) {
-            streamController = controller;
-            resStream.on('data', (rawChunk) => {
-              if (streamEnded) return;
-              const chunk = rawChunk as Buffer;
-              try {
-                controller.enqueue(new Uint8Array(chunk));
-                if (controller.desiredSize !== null && controller.desiredSize <= 0) {
-                  resStream.pause?.();
-                }
-              } catch {
-                streamEnded = true;
-                abortReq();
-              }
-            });
-            resStream.on('end', () => {
-              if (streamEnded) return;
-              streamEnded = true;
-              try {
-                controller.close();
-              } catch (err) {
-                ignoreExpectedCleanupError(err, 'already-closed', { context: 'session-factory:closeStream' });
-              }
-            });
-            resStream.on('error', (err) => {
-              failStream(err);
-            });
-            resStream.on('aborted', () => {
-              failStream(new Error('response aborted'));
-            });
-            // Electron 45 实测：响应头到达后调 req.abort() 仅触发 res:close（不发 aborted/end/error）
-            resStream.on('close', () => {
-              failStream(new Error('response closed'));
-            });
-          },
-          pull() {
-            resStream.resume?.();
-          },
-          cancel() {
-            streamEnded = true;
-            abortReq();
-          },
-        });
-        resolve({
-          response: {
-            status: res.statusCode,
-            statusText: res.statusMessage ?? '',
-            url: request.url,
-            headers,
-            body,
-            cancel: () => {
-              failStream(abortErr());
-              abortReq();
-            },
-          },
-          cleanup,
-        });
-      });
-
-      req.on('error', (err) => {
-        rejectPreResponse(err);
-      });
-
-      if (request.body !== undefined && request.method !== 'GET' && request.method !== 'HEAD') {
-        req.write(request.body);
-      }
-      req.end();
-    });
+    return {
+      response: {
+        status: result.status,
+        statusText: result.statusText,
+        url: result.url,
+        headers,
+        body: result.body,
+        cancel: result.cancel,
+      },
+      cleanup: result.cleanup,
+    };
   }
 
   /**

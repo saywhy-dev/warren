@@ -23,6 +23,7 @@ import { closeDatabases } from './db';
 import { captureStartupEnvSnapshot } from './domain/effective-settings.ts';
 import { makeEvent } from './domain/environment';
 import { EnvironmentManager, type WorkspaceChangeHint } from './environments';
+import { resolveProxyCredentialFromUrls } from './env/session-net-fetch-core.ts';
 import { WorkspaceStream } from './env/workspace-stream.ts';
 import { isOpenableExternalUrl } from './external-url';
 import { registerIpcRoutes } from './ipc-routes.ts';
@@ -261,22 +262,11 @@ const broadcastPluginChanged = (reason?: string): void => broadcast('plugin:chan
 
 /** 代理认证挑战从对应环境的代理 URL 凭据段解析；未配置凭据则拒绝，禁止静默放行裸奔。 */
 function resolveProxyCredential(host: string, port?: number): { username: string; password: string } | null {
-  for (const env of store.list()) {
-    if (!env.proxy) continue;
-    try {
-      const parsed = new URL(env.proxy);
-      if (parsed.hostname !== host) continue;
-      if (port && parsed.port && Number(parsed.port) !== port) continue;
-      if (!parsed.username && !parsed.password) continue;
-      return {
-        username: decodeURIComponent(parsed.username),
-        password: decodeURIComponent(parsed.password),
-      };
-    } catch {
-      // 忽略非法代理 URL
-    }
-  }
-  return null;
+  return resolveProxyCredentialFromUrls(
+    store.list().map((env) => env.proxy),
+    host,
+    port,
+  );
 }
 
 function resolveNativeScheme(theme: AppSettings['theme']): 'dark' | 'light' {

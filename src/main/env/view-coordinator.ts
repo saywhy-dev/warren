@@ -498,6 +498,7 @@ export class EnvViewCoordinator {
     }
   }
 
+  /** 为指定环境与 Space 构建 `TabManager`，接入遥测、总线事件、缩放到位与右键菜单。 */
   createSpaceManager(
     id: string,
     space: SpaceId,

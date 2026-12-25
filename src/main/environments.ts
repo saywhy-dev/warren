@@ -272,6 +272,8 @@ export class EnvironmentManager {
     });
   }
 
+  // ── 视图、标签、窗口与导航 ─────────────────────────────────────────
+
   selectSpace(id: string, space: SpaceId): void {
     this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:selectSpace' }], () =>
       this.#views.selectSpace(id, space),
@@ -1112,27 +1114,39 @@ export class EnvironmentManager {
     }
   }
 
+  /** 在环境独立 Session 下以离屏隐藏并发池读取多条 URL（不干扰当前 Tab）。 */
   readUrlsBatch(id: string, urls: readonly string[], options: BatchReadOptions = {}): Promise<BatchReadResult> {
     return readUrlsConcurrently(urls, options, () => this.#sessions.openOffscreenReaderPage(id));
   }
+
+  /** 在环境独立 Session 下直接发起同环境登录态只读 GET（供 Saved Flow 跨 Tab 后台安全复跑）。 */
   fetchInEnvSession(id: string, url: string, opts: { method?: string; headers?: Record<string, string> } = {}) {
     return this.#sessions.fetchInSession(id, url, opts);
   }
+
+  /** 同步 O(1) 判断当前环境 Session 是否已完成代理与 CA 同步。 */
   isNetworkSynced(id: string): boolean {
     return this.#sessions.isNetworkSynced(id);
   }
+
+  /** 确保目标环境 Session 的代理与 CA 同步队列已完成。 */
   ensureNetworkSynced(id: string): Promise<void> {
     return this.#sessions.ensureNetworkSynced(id);
   }
+
+  /** 插件 `host.net.fetch` 受控代理会话请求（PB2 / H5）。 */
   pluginFetchInProxySession(
     id: string,
     request: { url: string; method: string; headers: Record<string, string>; body?: string; signal: AbortSignal },
   ) {
     return this.#sessions.pluginFetchInProxySession(id, request);
   }
+
+  /** 返回当前接管指定环境 `proxy` 的插件 ID（供 PB2 回环代理归属校验使用，不外泄至前端）。 */
   proxyOwnerOf(id: string): string | undefined {
     return this.#store.configFor(id)?.proxyOwnerPlugin;
   }
+
   // ── 内部装配 ───────────────────────────────────────────────────────
   #emitChange = (): void => this.#emitWorkspaceHints(this.#activeWorkspaceHints ?? []);
 
