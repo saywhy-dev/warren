@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TabList, closeSet } from '../src/main/domain/tabs.ts';
+import { EventEmitter } from 'node:events';
+import type { BrowserWindow, Session } from 'electron';
+import { TabList, closeAgentOnlySet, closeSet } from '../src/main/domain/tabs.ts';
+import { NEW_TAB_URL, TabManager, isCrossOriginSubframeUrl, newTabUrl } from '../src/main/tabs.ts';
+import { WindowLayerManager } from '../src/main/ui/layer-manager.ts';
 import type { TabState } from '../src/shared/types.ts';
 
 const NOW = '2026-01-01T00:00:00.000Z';
@@ -143,4 +147,199 @@ test('closeSet 给出「关闭其他 / 关闭右侧」的目标，顺序从右�
   assert.deepEqual(closeSet(tabs, 'b', 'right'), ['d', 'c']);
   assert.deepEqual(closeSet(tabs, 'd', 'right'), [], '最右一个的右边是空的');
   assert.deepEqual(closeSet(tabs, 'nope', 'others'), [], '未知 id 不猜');
+});
+
+void test('newTabUrl / isCrossOriginSubframeUrl / closeAgentOnlySet 基础行为锁', () => {
+  assert.equal(NEW_TAB_URL, 'warren://newtab');
+  assert.equal(newTabUrl('env a/b'), 'warren://newtab/?env=env%20a%2Fb');
+
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/x', 'about:blank'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/x', 'about:srcdoc'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/x', 'javascript:void(0)'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/x', 'https://app.test/y'), false);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/x', 'https://other.test/y'), true);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/x', 'data:text/html,hi'), true);
+  assert.equal(isCrossOriginSubframeUrl('', 'https://app.test/y'), true);
+  assert.equal(isCrossOriginSubframeUrl('not-a-url', 'https://app.test/y'), true);
+  assert.equal(isCrossOriginSubframeUrl('https://app.test/x', 'not-a-url'), true);
+
+  const list = new TabList();
+  list.add({ ...tab('h1'), openedBy: 'human' }, { activate: true });
+  list.add({ ...tab('a1'), openedBy: 'agent' }, { activate: false });
+  list.add({ ...tab('p1'), openedBy: 'popup' }, { activate: false });
+  assert.deepEqual(closeAgentOnlySet(list.list, 'h1'), ['p1', 'a1']);
+
+  const agentOnly = new TabList();
+  agentOnly.add({ ...tab('a1'), openedBy: 'agent' }, { activate: true });
+  agentOnly.add({ ...tab('a2'), openedBy: 'agent' }, { activate: false });
+  assert.deepEqual(closeAgentOnlySet(agentOnly.list, 'a1'), ['a2'], '全为 agent 标签时至少保留 1 个激活标签');
+});
+
+void test('TabManager：休眠/物化保留 documentVersion 与 editSeq、跨源 subframe 标记 unknown、关签重开栈与 reload 同步失败回退', async () => {
+  let nextWcId = 100;
+  let nowMs = 1_000;
+  let failSync = false;
+  const events: string[] = [];
+
+  class FakeWc extends EventEmitter {
+    id = nextWcId++;
+    destroyed = false;
+    url = '';
+    title = '';
+    loading = false;
+    audible = false;
+    muted = false;
+    throttling = true;
+    devTools = false;
+    isDestroyed() {
+      return this.destroyed;
+    }
+    getURL() {
+      return this.url;
+    }
+    getTitle() {
+      return this.title;
+    }
+    isLoading() {
+      return this.loading;
+    }
+    isCurrentlyAudible() {
+      return this.audible;
+    }
+    isAudioMuted() {
+      return this.muted;
+    }
+    isDevToolsOpened() {
+      return this.devTools;
+    }
+    setAudioMuted(m: boolean) {
+      this.muted = m;
+    }
+    setBackgroundThrottling(enabled: boolean) {
+      this.throttling = enabled;
+    }
+    setWindowOpenHandler() {}
+    getOSProcessId() {
+      return 4321;
+    }
+    loadURL(u: string) {
+      this.url = u;
+      this.title = `Title:${u}`;
+      return Promise.resolve();
+    }
+    reload() {}
+    reloadIgnoringCache() {}
+    close() {
+      this.destroyed = true;
+      this.emit('destroyed');
+    }
+  }
+
+  class FakeView {
+    webContents = new FakeWc();
+    bounds = { x: 0, y: 0, width: 800, height: 600 };
+    visible = false;
+    setBounds(b: { x: number; y: number; width: number; height: number }) {
+      this.bounds = { ...b };
+    }
+    getBounds() {
+      return { ...this.bounds };
+    }
+    setVisible(v: boolean) {
+      this.visible = v;
+    }
+    setBorderRadius() {}
+    setBackgroundColor() {}
+  }
+
+  const children: FakeView[] = [];
+  const win = {
+    isDestroyed: () => false,
+    webContents: { send: () => {} },
+    contentView: {
+      children,
+      addChildView(v: FakeView, idx?: number) {
+        if (typeof idx === 'number') children.splice(idx, 0, v);
+        else children.push(v);
+      },
+      removeChildView(v: FakeView) {
+        const i = children.indexOf(v);
+        if (i >= 0) children.splice(i, 1);
+      },
+    },
+  } as unknown as BrowserWindow;
+
+  const layers = new WindowLayerManager(win);
+  const mgr = new TabManager({
+    envId: 'e1',
+    space: 'person',
+    window: win,
+    layers,
+    session: { fetch: async () => new Response('', { status: 404 }) } as unknown as Session,
+    ensureNetworkSynced: async () => {
+      if (failSync) throw new Error('SYNC_DOWN');
+    },
+    onChanged: () => {},
+    onViewChanged: () => {},
+    onEmpty: () => events.push('empty'),
+    onEvent: (type) => events.push(type),
+    createController: () => ({ attach: () => {}, detach: () => {} }) as never,
+    onTabDestroyed: () => {},
+    viewCtor: FakeView as never,
+    now: () => nowMs,
+  });
+
+  // 1. 创建两个标签：t1 为激活，t2 在后台
+  const t1 = mgr.create({ url: 'https://a.test/', activate: true });
+  const t2 = mgr.create({ url: 'https://b.test/', activate: false });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // 2. 跨源 subframe 导航标记 t2 为 unknown -> 禁止休眠；同源导航不标记
+  const wc2 = t2.webContents as unknown as FakeWc;
+  wc2.emit('did-frame-navigate', {}, 'https://b.test/inner', 200, 'OK', false);
+  assert.equal(mgr.editDirtinessOf(t2.id), 'clean');
+  wc2.emit('did-frame-navigate', {}, 'https://other.test/embed', 200, 'OK', false);
+  assert.equal(mgr.editDirtinessOf(t2.id), 'unknown');
+  assert.equal(mgr.editSeqOf(t2.id), 1);
+  assert.equal(mgr.sleep(t2.id), false, 'unknown 脏态标签禁止休眠');
+
+  // 3. 主框架导航重置 editDirtiness -> clean 但保留 editSeq 单调递增并递增 documentVersion
+  wc2.emit('did-navigate', {}, 'https://b.test/next');
+  assert.equal(mgr.editDirtinessOf(t2.id), 'clean');
+  assert.equal(mgr.editSeqOf(t2.id), 1);
+  const vBeforeSleep = mgr.item(t2.id).documentVersion!;
+  assert.ok(vBeforeSleep >= 2);
+
+  // 4. sleepIdle 休眠闲置干净后台标签 t2，物化后 documentVersion 严格递增且 editSeq 延续
+  nowMs += 60_000;
+  assert.equal(mgr.sleepIdle(30_000, nowMs), 1);
+  assert.equal(mgr.item(t2.id).sleeping, true);
+  const metrics = mgr.tabProcessMetrics();
+  assert.equal(metrics.find((m) => m.id === t2.id)?.pid, undefined);
+  assert.equal(metrics.find((m) => m.id === t1.id)?.pid, 4321);
+
+  const woken = mgr.ensureMaterialized(t2.id)!;
+  assert.ok(woken.documentVersion > vBeforeSleep);
+  assert.equal(woken.editSeq, 1);
+  assert.equal(mgr.list().find((item) => item.id === t2.id)?.sleeping, false);
+
+  // 5. reload 网络同步失败回退 loading: false
+  failSync = true;
+  mgr.reload(t1.id);
+  assert.equal(mgr.list().find((item) => item.id === t1.id)?.loading, true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(mgr.list().find((item) => item.id === t1.id)?.loading, false);
+  failSync = false;
+
+  // 6. 关签重开栈排除 about:blank 并按 LIFO 重开
+  const blankTab = mgr.create({ url: 'about:blank', activate: false });
+  assert.equal(mgr.close(blankTab.id), true);
+  assert.equal(mgr.recentlyClosed.length, 0);
+  assert.equal(mgr.close(t2.id), true);
+  assert.equal(mgr.recentlyClosed.length, 1);
+  const reopened = mgr.reopen();
+  assert.ok(reopened);
+  assert.ok(events.includes('tab.reopened'));
+
+  mgr.destroy();
 });

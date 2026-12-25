@@ -1,33 +1,32 @@
-import electron, { type BrowserWindow, type Session, type WebContents, type WebContentsView } from 'electron';
+import type { BrowserWindow, Session, WebContents } from 'electron';
 import type { X509Certificate } from 'node:crypto';
-import path from 'node:path';
 import { TabList, closeAgentOnlySet, closeSet } from './domain/tabs.ts';
-import { tabReclaimDecision } from './domain/reclaim-policy.ts';
-import { leafSignedByCa } from './domain/trusted-ca.ts';
-import { browserShortcut } from './browser-shortcuts.ts';
-import { fetchCachedFavicon, loadUrlAfterNetworkSync, reloadWithNetworkSync } from './env/wake-sync.ts';
+import { fetchCachedFavicon, reloadWithNetworkSync } from './env/wake-sync.ts';
 import type { BrowserController } from './browser/controller.ts';
+import {
+  NEW_TAB_URL,
+  Tab,
+  isCrossOriginSubframeUrl,
+  newTabUrl,
+  type TabOptions,
+  type WebContentsViewConstructor,
+} from './tab-entity.ts';
+import { wireTabWebContents } from './tab-navigation-wiring.ts';
+import { TabViewMount } from './tab-view-mount.ts';
+import {
+  aggregateTabProcessMetrics,
+  canSleepTab,
+  isTabUnthrottled,
+  pushRecentlyClosed,
+  selectSleepableTabIds,
+  type SleepBatchOptions,
+  type TabProcessMetric,
+} from './tab-sleep-policy.ts';
 import type { BackgroundHostLike } from './ui/background-host.ts';
 import type { WindowLayerManager } from './ui/layer-manager.ts';
-import type { EditDirtiness, EnvRunPhase, SpaceId, TabRef, TabState, ViewportRect } from '../shared/types.ts';
-import { validateNavigationUrl } from '../shared/validation.ts';
+import type { EditDirtiness, SpaceId, TabRef, TabState, ViewportRect } from '../shared/types.ts';
 
-const PAGE_PRELOAD_PATH = path.join(
-  typeof __dirname === 'string' ? __dirname : import.meta.dirname,
-  'page-preload.cjs',
-);
-
-/** 视图缺省安全设置。和 Environment 原来的一致，不要在这里放松。 */
-const VIEW_PREFERENCES = {
-  contextIsolation: true,
-  sandbox: true,
-  nodeIntegration: false,
-  webSecurity: true,
-  // 默认允许 Chromium 对不可见后台标签降频省内存；当前可见或 Agent 持 lease 时由 TabManager 动态关闭降频。
-  backgroundThrottling: true,
-  // 环境页的 preload：补 window.chrome 的 API 表面，见该文件顶部注释
-  preload: PAGE_PRELOAD_PATH,
-} as const;
+export { NEW_TAB_URL, Tab, isCrossOriginSubframeUrl, newTabUrl, type TabOptions };
 
 /** 标签状态变化合并到这个窗口再通知渲染层，否则一次加载会触发十几次全量刷新。 */
 const CHANGE_THROTTLE_MS = 100;
@@ -38,243 +37,6 @@ const MAX_FAVICON_CACHE = 128;
 
 /** 「最近关闭」栈的深度（⌘⇧T 用）。Chrome 是 25，我们用不着那么多。 */
 const CLOSED_STACK_MAX = 10;
-
-/**
- * 新标签的落地页。
- *
- * 走我们自己的 `warren://` scheme（主进程供给一张静态页），不是 `about:blank`：
- * 空白页在标签条上只剩一行「新标签页」，而这张页能说清「你在哪个环境里」。
- */
-export const NEW_TAB_URL = 'warren://newtab';
-
-/** 新标签页带上环境 id，那张静态页才知道自己该显示哪个环境的身份。 */
-export function newTabUrl(environmentId: string): string {
-  return `${NEW_TAB_URL}/?env=${encodeURIComponent(environmentId)}`;
-}
-
-/**
- * `setWindowOpenHandler` 的 `createWindow` 回调实参会多带这两个字段，
- * 但 Electron 的 d.ts 只声明了 `BrowserWindowConstructorOptions`。
- * 官方文档的 BrowserView 示例也是直接解构它们，所以这里显式收窄。
- */
-type CreateWindowOptions = Electron.BrowserWindowConstructorOptions & {
-  webContents?: WebContents;
-  webPreferences?: Electron.WebPreferences;
-};
-
-/**
- * 判断子帧 URL 与主框架 URL 是否跨源。
- * `about:blank` / `about:srcdoc` / `javascript:` 继承宿主同源；opaque origin（`'null'`）或解析失败时保守视为跨源。
- */
-export function isCrossOriginSubframeUrl(mainUrl: string, frameUrl: string): boolean {
-  if (!frameUrl || frameUrl === 'about:blank' || frameUrl === 'about:srcdoc' || frameUrl.startsWith('javascript:')) {
-    return false;
-  }
-  if (!mainUrl) return true;
-  try {
-    const mainOrigin = new URL(mainUrl).origin;
-    const frameOrigin = new URL(frameUrl).origin;
-    if (frameOrigin === 'null' || mainOrigin === 'null') return true;
-    return mainOrigin !== frameOrigin;
-  } catch {
-    return true;
-  }
-}
-
-interface TabOptions {
-  session: Session;
-  space: SpaceId;
-  shortRef?: string;
-  openedBy?: 'human' | 'agent' | 'popup';
-  /** 该环境额外信任的 CA 或动态解析器；用于每张 webContents 的证书兜底。 */
-  trustedCa?: X509Certificate | (() => X509Certificate | undefined);
-  /** `window.open` 场景下 Electron 已经建好的 guest，必须复用它 */
-  webContents?: WebContents;
-  webPreferences?: Electron.WebPreferences;
-  url?: string;
-  /** 初始主框架文档代际版本（默认 1；从休眠重建时延续单调递增）。 */
-  documentVersion?: number;
-  /** 初始编辑代际序号（默认 0；从休眠重建时延续单调递增）。 */
-  editSeq?: number;
-  /** 仅创建视图暂缓首跳导航（供唤醒期等待代理同步屏障完成）。 */
-  deferLoad?: boolean;
-  /** 导航前网络同步屏障（失败 fail-closed）。 */
-  ensureNetworkSynced?: () => Promise<void>;
-}
-
-/**
- * 一个标签：只持有 `WebContentsView` 和它的生命周期。
- * 顺序/激活在 `TabList`，事件接线和挂载在 `TabManager`。
- */
-export class Tab {
-  readonly id: string;
-  readonly space: SpaceId;
-  readonly shortRef?: string;
-  readonly openedBy?: 'human' | 'agent' | 'popup';
-  readonly view: WebContentsView;
-  #createdAt = new Date().toISOString();
-  #error?: string;
-  #documentVersion: number;
-  #editDirtiness: EditDirtiness = 'clean';
-  #editSeq: number;
-  #ensureNetworkSynced?: () => Promise<void>;
-
-  constructor(id: string, options: TabOptions) {
-    this.id = id;
-    this.space = options.space;
-    this.shortRef = options.shortRef;
-    this.openedBy = options.openedBy;
-    this.#documentVersion = options.documentVersion ?? 1;
-    this.#editSeq = options.editSeq ?? 0;
-    this.#ensureNetworkSynced = options.ensureNetworkSynced;
-    // 传了 guest 就必须复用；自己新建会阻塞 opener 的同步 window.open
-    // （见 docs/TAB-MODULE-PLAN.md §10 坑 2/3）
-    const WebContentsViewCtor = electron.WebContentsView;
-    this.view = options.webContents
-      ? new WebContentsViewCtor({ webContents: options.webContents })
-      : new WebContentsViewCtor({
-          webPreferences: {
-            ...VIEW_PREFERENCES,
-            ...options.webPreferences,
-            session: options.session,
-          },
-        });
-    this.#wireCertificateTrust(options.trustedCa);
-  }
-
-  /**
-   * Session 的 `setCertificateVerifyProc` 仍负责正常链路；这里再给每个 tab 装一层
-   * `certificate-error`。原因是 Chromium 会把证书失败按域名缓存在网络服务里：
-   * 环境先直连失败、之后才 bind 代理/CA 时，同一个 Session 重启后仍可能直接命中缓存。
-   * 实测新 webContents 上的 `certificate-error` 能绕过该缓存；校验仍是同一张 CA 的验签，
-   * 不是无脑放行。
-   */
-  #wireCertificateTrust(trustedCa?: X509Certificate | (() => X509Certificate | undefined)): void {
-    if (!trustedCa) return;
-    const wc = this.view.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    const resolveCa = typeof trustedCa === 'function' ? trustedCa : () => trustedCa;
-    wc.on('certificate-error', (event, _url, _error, certificate, callback) => {
-      const currentCa = resolveCa();
-      if (currentCa && leafSignedByCa(certificate.data, currentCa)) {
-        event.preventDefault();
-        callback(true);
-      } else {
-        callback(false);
-      }
-    });
-  }
-
-  /**
-   * 页面自己调 `window.close()` 之后 `view.webContents` 会变成 `undefined`。
-   * 所以每次访问都过这一层，不要直接摸 `view.webContents`。
-   */
-  get webContents(): WebContents | undefined {
-    return this.view.webContents as WebContents | undefined;
-  }
-
-  /** 主框架加载失败 / 重新开始加载时由 `TabManager` 调。 */
-  setLoadError(message?: string): void {
-    this.#error = message;
-  }
-
-  get documentVersion(): number {
-    return this.#documentVersion;
-  }
-
-  get editDirtiness(): EditDirtiness {
-    return this.#editDirtiness;
-  }
-
-  get editSeq(): number {
-    return this.#editSeq;
-  }
-
-  /** 标记当前文档存在未提交编辑（零载荷单向跃迁并递增编辑代际序号）。 */
-  markEdited(): void {
-    this.#editDirtiness = 'edited';
-    this.#editSeq += 1;
-  }
-
-  /** 若当前为 clean 且无法确认无编辑（如探针异常或跨源子帧），升为 unknown 保守保护并递增编辑代际序号。 */
-  markEditUnknown(): void {
-    if (this.#editDirtiness === 'clean') {
-      this.#editDirtiness = 'unknown';
-      this.#editSeq += 1;
-    }
-  }
-
-  /** 主框架完成新文档导航时重置为 clean（保持 editSeq 单调递增，避免代际撞车）。 */
-  resetEditDirtiness(): void {
-    this.#editDirtiness = 'clean';
-  }
-
-  /** 推进当前标签主框架文档代际版本（严格单调递增）。 */
-  bumpDocumentVersion(): number {
-    this.#documentVersion += 1;
-    return this.#documentVersion;
-  }
-
-  get state(): TabState {
-    const wc = this.webContents;
-    const live = wc && !wc.isDestroyed() ? wc : undefined;
-    return {
-      id: this.id,
-      space: this.space,
-      ...(this.shortRef ? { shortRef: this.shortRef } : {}),
-      ...(this.openedBy ? { openedBy: this.openedBy } : {}),
-      title: live?.getTitle() ?? '',
-      url: live?.getURL() ?? '',
-      loading: live?.isLoading() ?? false,
-      audible: live?.isCurrentlyAudible() ?? false,
-      muted: live?.isAudioMuted() ?? false,
-      error: this.#error,
-      documentVersion: this.#documentVersion,
-      editDirtiness: this.#editDirtiness,
-      createdAt: this.#createdAt,
-    };
-  }
-
-  setMuted(muted: boolean): void {
-    const wc = this.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    wc.setAudioMuted(muted);
-  }
-
-  /** 动态切换后台降频：当前显示或 Agent 持权时关掉，切走后台时重新打开。 */
-  setBackgroundThrottling(enabled: boolean): void {
-    const wc = this.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    wc.setBackgroundThrottling(enabled);
-  }
-
-  /** 当前标签所属 Chromium 渲染进程的 OS PID（供内存归因使用）。 */
-  get osProcessId(): number | undefined {
-    const wc = this.webContents;
-    if (!wc || wc.isDestroyed()) return undefined;
-    const pid = wc.getOSProcessId();
-    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-  }
-
-  loadURL(url: string): void {
-    const safeUrl = validateNavigationUrl(url, { allowViewSource: true });
-    const wc = this.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    // 导航失败页面自己会显示错误页，不打断流程 —— 但**必须留痕**：
-    // 静默失败最难查（内置页 / 插件页加载不了时表现就是「标签一片空白」）。
-    // 等待网络同步异步返回后必须复检 isDestroyed，防等待期间标签被关抛 Object has been destroyed。
-    loadUrlAfterNetworkSync(safeUrl, this.#ensureNetworkSynced, () => {
-      if (wc.isDestroyed()) return Promise.resolve();
-      return wc.loadURL(safeUrl);
-    });
-  }
-
-  destroy(): void {
-    const wc = this.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    wc.close();
-  }
-}
 
 /** `list()` 的返回比 `TabState` 多一个 `active` —— UI 和 CLI 都要知道哪个是当前标签。 */
 export type TabListItem = TabState & { active: boolean };
@@ -320,6 +82,8 @@ export interface TabManagerOptions {
   throttleBackgroundTabs?: boolean;
   /** 永久隐藏宿主窗：提供后 `attachBelow()` 改挂到隐藏宿主窗，彻底不碰主窗口 `'below'` 槽与用户浮层。 */
   backgroundHost?: BackgroundHostLike;
+  /** 可选注入点：供无 Electron 单测构建真实 `TabManager`。 */
+  viewCtor?: WebContentsViewConstructor;
   now?: () => number;
 }
 
@@ -339,20 +103,7 @@ export class TabManager {
   #list = new TabList();
   #tabs = new Map<string, Tab>();
   #controllers = new Map<string, BrowserController>();
-  #viewport: ViewportRect = { x: 0, y: 0, width: 800, height: 600 };
-  #attached: WebContentsView | undefined;
-  /** 当前 `#attached` 所占用的主窗口原生槽位（单面为 `'page'`，双面同屏 Agent 槽为 `'pageSecondary'`）。 */
-  #attachedSlot: 'page' | 'pageSecondary' = 'page';
-  /** `attachBelow()` 挂上去的那个视图（临时「让后台环境收得到输入」用）。 */
-  #below: WebContentsView | undefined;
-  /** 这个环境的页面是否正在右侧区域显示。**没显示就绝不往窗口里塞视图**。 */
-  #visible = false;
-  /**
-   * 原生视图要不要真的画出来。和 `#visible` 分开：`#visible` 是「这个环境的页面
-   * 归不归这个窗口」，这个是「这一刻让不让它露脸」——渲染层有浮层压到页面区域时
-   * 要临时让开，因为原生视图永远在 DOM 之上。
-   */
-  #viewVisible = true;
+  #mount: TabViewMount;
   #changeTimer?: ReturnType<typeof setTimeout>;
   /** 每个标签最后一次被选中或使用的时间戳，供后台标签自动睡眠判断。 */
   #tabLastActive = new Map<string, number>();
@@ -379,9 +130,17 @@ export class TabManager {
   constructor(options: TabManagerOptions) {
     this.#options = options;
     this.#throttlingAllowed = options.throttleBackgroundTabs ?? true;
-    if (options.getViewport) {
-      this.#viewport = options.getViewport();
-    }
+    this.#mount = new TabViewMount({
+      layers: options.layers,
+      backgroundHost: options.backgroundHost,
+      getViewport: options.getViewport,
+      isViewportReady: options.isViewportReady,
+      onMountChanged: () => this.#syncThrottling(),
+      onViewChanged: () => options.onViewChanged(),
+      onTouchActive: (tabId) => {
+        this.#tabLastActive.set(tabId, this.#now());
+      },
+    });
   }
 
   get activeId(): string | undefined {
@@ -398,17 +157,17 @@ export class TabManager {
 
   /** 当前标签的视图是否挂在窗口上。用来断言「窗口里同时只有一个环境的页面」。 */
   get showing(): boolean {
-    return this.#attached !== undefined;
+    return this.#mount.showing;
   }
 
   /** 当前挂在主窗口上的原生槽位。 */
   get attachedSlot(): 'page' | 'pageSecondary' {
-    return this.#attachedSlot;
+    return this.#mount.attachedSlot;
   }
 
   /** 视图挂在窗口上、但可能正为渲染层浮层让位。诊断用。 */
   get viewVisible(): boolean {
-    return this.#viewVisible;
+    return this.#mount.viewVisible;
   }
 
   /** 当前标签的 DevTools 开着没。诊断用（不唤醒休眠标签）。 */
@@ -551,6 +310,7 @@ export class TabManager {
       documentVersion: nextVersion,
       editSeq: this.#editSeqs.get(id) ?? 0,
       ensureNetworkSynced: this.#options.ensureNetworkSynced,
+      viewCtor: this.#options.viewCtor,
     });
     this.#tabs.set(id, tab);
     this.#wire(tab);
@@ -628,17 +388,20 @@ export class TabManager {
   sleep(ref: TabRef, options: { allowActive?: boolean } = {}): boolean {
     const id = this.#list.resolve(ref);
     if (!id) return false;
-    const isActive = id === this.#list.activeId;
-    if (isActive && (!options.allowActive || this.#visible || this.#attached !== undefined)) {
-      return false;
-    }
     const tab = this.#tabs.get(id);
     if (!tab) return false;
     const state = tab.state;
-    const editDirtiness = tab.editDirtiness ?? this.#list.get(id)?.editDirtiness ?? 'clean';
-    if (state.audible || state.loading || editDirtiness === 'edited' || editDirtiness === 'unknown') return false;
     const wc = tab.webContents;
-    if (wc && !wc.isDestroyed() && wc.isDevToolsOpened()) return false;
+    const allowed = canSleepTab({
+      isActive: id === this.#list.activeId,
+      allowActive: Boolean(options.allowActive),
+      spaceVisible: this.#mount.visible,
+      spaceAttached: this.#mount.showing,
+      state,
+      editDirtiness: tab.editDirtiness ?? this.#list.get(id)?.editDirtiness ?? 'clean',
+      devToolsOpened: Boolean(wc && !wc.isDestroyed() && wc.isDevToolsOpened()),
+    });
+    if (!allowed) return false;
 
     const previousFavicon = this.#list.get(id)?.favicon;
     this.#list.update(id, {
@@ -658,108 +421,43 @@ export class TabManager {
     this.#controllers.get(id)?.detach();
     this.#controllers.delete(id);
     this.#options.onTabDestroyed(id);
-    if (this.#below === tab.view) this.detachBelow({ restorePage: false });
+    this.#mount.releaseView(tab.view, false);
     tab.destroy();
     this.#notify();
     return true;
   }
 
   /** 休眠超过指定闲置时长的后台标签（统一经 `tabReclaimDecision` 判定并在销毁前复核）。 */
-  sleepIdle(
-    idleMs: number,
-    now = this.#now(),
-    options: {
-      includeActiveIfHidden?: boolean;
-      envPhase?: EnvRunPhase;
-      isEnvSelected?: boolean;
-      isEnvPinned?: boolean;
-      hasActiveLease?: boolean;
-      hasManagedSession?: boolean;
-      inFlightCommands?: number;
-      hasActiveNetSession?: boolean;
-    } = {},
-  ): number {
+  sleepIdle(idleMs: number, now = this.#now(), options: SleepBatchOptions = {}): number {
     if (idleMs <= 0) return 0;
-    const allowActive = Boolean(options.includeActiveIfHidden) && !this.#visible && this.#attached === undefined;
-    let slept = 0;
-    for (const id of [...this.#tabs.keys()]) {
-      const tab = this.#tabs.get(id);
-      if (!tab) continue;
-      const isActive = id === this.#list.activeId;
-      if (isActive && !allowActive) continue;
-      const state = tab.state;
-      const decision = tabReclaimDecision(
-        {
-          envId: this.#options.envId,
-          tabId: id,
-          envPhase: options.envPhase ?? 'ready',
-          isEnvSelected: options.isEnvSelected ?? false,
-          isEnvPinned: options.isEnvPinned ?? false,
-          isActiveTab: isActive && !allowActive,
-          isVisibleInUi: isActive && (this.#visible || this.#attached !== undefined),
-          hasActiveLease: options.hasActiveLease ?? this.#leaseActive,
-          hasManagedSession: options.hasManagedSession ?? false,
-          inFlightCommands: options.inFlightCommands ?? 0,
-          isAudible: state.audible,
-          isLoading: state.loading,
-          hasActiveNetSession: options.hasActiveNetSession ?? false,
-          editDirtiness: tab.editDirtiness,
-          lastActiveMonoMs: this.tabLastActiveMonoMs(id),
-          idleThresholdMs: idleMs,
-        },
-        now,
-      );
-      if (decision.allowed && this.sleep(id, { allowActive })) {
-        slept += 1;
-      }
-    }
-    return slept;
+    return this.#sleepByThreshold(idleMs, now, options);
   }
 
   /** 立即休眠当前 Space 内全部可安全释放的非激活标签（统一经 `tabReclaimDecision` 判定）。 */
-  sleepAllInactive(
-    options: {
-      includeActiveIfHidden?: boolean;
-      envPhase?: EnvRunPhase;
-      isEnvSelected?: boolean;
-      isEnvPinned?: boolean;
-      hasActiveLease?: boolean;
-      hasManagedSession?: boolean;
-      inFlightCommands?: number;
-      hasActiveNetSession?: boolean;
-    } = {},
-  ): number {
-    const allowActive = Boolean(options.includeActiveIfHidden) && !this.#visible && this.#attached === undefined;
-    const now = this.#now();
+  sleepAllInactive(options: SleepBatchOptions = {}): number {
+    return this.#sleepByThreshold(0, this.#now(), options);
+  }
+
+  #sleepByThreshold(idleThresholdMs: number, now: number, options: SleepBatchOptions): number {
+    const snapshots = [...this.#tabs.values()].map((tab) => ({
+      id: tab.id,
+      state: tab.state,
+      editDirtiness: tab.editDirtiness,
+    }));
+    const { allowActive, ids } = selectSleepableTabIds(snapshots, {
+      envId: this.#options.envId,
+      activeId: this.#list.activeId,
+      spaceVisible: this.#mount.visible,
+      spaceAttached: this.#mount.showing,
+      leaseActive: this.#leaseActive,
+      idleThresholdMs,
+      now,
+      lastActiveMonoMs: (id) => this.tabLastActiveMonoMs(id),
+      options,
+    });
     let slept = 0;
-    for (const id of [...this.#tabs.keys()]) {
-      const tab = this.#tabs.get(id);
-      if (!tab) continue;
-      const isActive = id === this.#list.activeId;
-      if (isActive && !allowActive) continue;
-      const state = tab.state;
-      const decision = tabReclaimDecision(
-        {
-          envId: this.#options.envId,
-          tabId: id,
-          envPhase: options.envPhase ?? 'ready',
-          isEnvSelected: options.isEnvSelected ?? false,
-          isEnvPinned: options.isEnvPinned ?? false,
-          isActiveTab: isActive && !allowActive,
-          isVisibleInUi: isActive && (this.#visible || this.#attached !== undefined),
-          hasActiveLease: options.hasActiveLease ?? this.#leaseActive,
-          hasManagedSession: options.hasManagedSession ?? false,
-          inFlightCommands: options.inFlightCommands ?? 0,
-          isAudible: state.audible,
-          isLoading: state.loading,
-          hasActiveNetSession: options.hasActiveNetSession ?? false,
-          editDirtiness: tab.editDirtiness,
-          lastActiveMonoMs: this.tabLastActiveMonoMs(id),
-          idleThresholdMs: 0,
-        },
-        now,
-      );
-      if (decision.allowed && this.sleep(id, { allowActive })) slept += 1;
+    for (const id of ids) {
+      if (this.sleep(id, { allowActive })) slept += 1;
     }
     return slept;
   }
@@ -778,28 +476,17 @@ export class TabManager {
   }
 
   /** 返回当前 Space 全部标签的进程归因信息（不触发休眠标签唤醒）。 */
-  tabProcessMetrics(): Array<{
-    id: string;
-    space: SpaceId;
-    title: string;
-    url: string;
-    active: boolean;
-    sleeping: boolean;
-    audible: boolean;
-    pid?: number;
-  }> {
-    return this.#list.list.map((entry) => {
-      const live = this.#tabs.get(entry.id);
-      const sleeping = Boolean(entry.sleeping) || !live;
+  tabProcessMetrics(): TabProcessMetric[] {
+    return aggregateTabProcessMetrics(this.#list.list, this.#list.activeId, (id) => {
+      const live = this.#tabs.get(id);
+      if (!live) return undefined;
+      const wc = live.webContents;
       return {
-        id: entry.id,
-        space: entry.space,
-        title: live ? live.state.title || entry.title : entry.title,
-        url: live ? live.state.url || entry.url : entry.url,
-        active: entry.id === this.#list.activeId,
-        sleeping,
-        audible: live ? live.state.audible : false,
-        pid: sleeping ? undefined : live?.osProcessId,
+        id,
+        state: live.state,
+        editDirtiness: live.editDirtiness,
+        osProcessId: live.osProcessId,
+        devToolsOpened: Boolean(wc && !wc.isDestroyed() && wc.isDevToolsOpened()),
       };
     });
   }
@@ -823,6 +510,7 @@ export class TabManager {
       url: options.url,
       documentVersion: 1,
       ensureNetworkSynced: this.#options.ensureNetworkSynced,
+      viewCtor: options.viewCtor ?? this.#options.viewCtor,
     });
 
     this.#tabs.set(id, tab);
@@ -962,137 +650,35 @@ export class TabManager {
     return this.#closed;
   }
 
-  /**
-   * 把当前标签的视图附到窗口**最底层**：不抢显示，但让 Chromium 认为它是 visible 的。
-   *
-   * 为什么需要它：视图没附到窗口上时（后台环境），页面自报 `visibility: hidden`，
-   * Chromium 会把输入事件**直接丢掉**（CDP 的和原生的都丢）——实测三次全失败。
-   * 附到最底层之后页面自报 visible，**CDP 输入能落进去**，而人看到的仍是上面那个视图。
-   *
-   * 附上去会**抢走 webContents 焦点**（实测），所以调用方必须马上把焦点还给正在显示的那个
-   * （见 `EnvironmentManager.ensureOperable`）——不然人打字会打进一个看不见的页面。
-   */
   attachBelow(): boolean {
     const tab = this.active();
-    if (!tab) return false;
-    const view = tab.view;
-    if (this.#below === view) return false;
-    const bounds = this.#effectiveViewport();
-    this.#viewport = bounds;
-    if (this.#options.backgroundHost) {
-      // 当前视图正挂在主窗口页面槽：仅在被浮层/插件页让开（viewVisible=false）时临时借挂到隐藏宿主窗
-      if (this.#attached === view) {
-        if (this.#viewVisible) return false;
-        if (this.#options.layers.slotView(this.#attachedSlot) === view) {
-          this.#options.layers.setSlot(this.#attachedSlot, undefined);
-        }
-        this.#attached = undefined;
-      }
-      this.#options.backgroundHost.attach(view, bounds);
-      this.#below = view;
-      this.#syncThrottling();
-      return true;
-    }
-    if (this.#attached === view) return false; // 已经挂着了（就是被显示的那个）
-    this.#options.layers.setSlot('below', view, { visible: true, bounds });
-    this.#below = view;
-    this.#syncThrottling();
-    return true;
+    return tab ? this.#mount.attachBelow(tab.view) : false;
   }
 
   /** 摘掉 `attachBelow` 挂上去的那个视图；若属于当前显示中的 Space 且被浮层让开时借走的，用完归还主窗口 `'page'` 槽。 */
   detachBelow(options?: { restorePage?: boolean }): void {
-    if (!this.#below) return;
-    const detached = this.#below;
-    this.#below = undefined;
-    if (this.#options.backgroundHost) {
-      this.#options.backgroundHost.detach(detached);
-      if (this.#visible && !this.#attached && options?.restorePage !== false) {
-        const activeTab = this.#peekActive();
-        if (activeTab && activeTab.view === detached) {
-          const bounds = this.#effectiveViewport();
-          this.#viewport = bounds;
-          const visible = this.#viewVisible && this.#viewportReady();
-          this.#attached = detached;
-          this.#options.layers.setSlot(this.#attachedSlot, detached, { visible, bounds });
-        }
-      }
-    } else if (this.#options.layers.slotView('below') === detached) {
-      this.#options.layers.setSlot('below', undefined);
-    }
-    this.#syncThrottling();
+    this.#mount.detachBelow(this.#peekActive()?.view, options);
   }
 
   get attachedBelow(): boolean {
-    return this.#below !== undefined;
+    return this.#mount.attachedBelow;
   }
 
   setViewport(bounds: ViewportRect): void {
-    this.#viewport = bounds;
-    const tab = this.#peekActive();
-    const visible = this.#viewVisible && this.#viewportReady();
-    if (tab && this.#attached === tab.view) {
-      this.#options.layers.setBounds(this.#attachedSlot, bounds);
-      this.#options.layers.setVisible(this.#attachedSlot, visible);
-    }
-    if (this.#below) {
-      if (this.#options.backgroundHost) {
-        this.#options.backgroundHost.setSize(this.#below, bounds);
-      } else {
-        this.#options.layers.setBounds('below', bounds);
-      }
-    }
+    this.#mount.setViewport(bounds, this.#peekActive()?.view);
   }
 
-  /**
-   * 让开 / 收回页面视图。不改变 attach 状态——只是画不画的问题，
-   * 所以浮层关掉后页面还在原位，不会重新加载。
-   */
   setViewVisible(visible: boolean): void {
-    this.#viewVisible = visible;
-    if (visible && this.#visible && !this.#attached && this.#below) {
-      // 用户关闭浮层/插件页时立刻收回正在隐藏宿主窗借挂的前台视图，避免页面短暂空白
-      this.detachBelow({ restorePage: true });
-      return;
-    }
-    if (!this.#attached) return;
-    const effective = visible && this.#viewportReady();
-    if (this.#options.layers.slotView(this.#attachedSlot) === this.#attached) {
-      this.#options.layers.setVisible(this.#attachedSlot, effective);
-    }
+    this.#mount.setViewVisible(visible, this.#peekActive()?.view);
   }
 
   /** 把当前标签的视图放进指定原生槽位（默认 `'page'`，双面同屏 Agent 槽为 `'pageSecondary'`）。 */
   attach(slot: 'page' | 'pageSecondary' = 'page'): void {
-    // 从 attachBelow 的临时宿主升级成显示中的视图时，先清掉底层引用，
-    // 否则之后 detachBelow 会把刚提到顶层的同一个视图再摘掉。
-    this.detachBelow({ restorePage: false });
-    if (this.#attached && this.#attachedSlot !== slot) {
-      if (this.#options.layers.slotView(this.#attachedSlot) === this.#attached) {
-        this.#options.layers.setSlot(this.#attachedSlot, undefined);
-      }
-      this.#attached = undefined;
-    }
-    this.#attachedSlot = slot;
-    this.#visible = true;
-    this.#showActive();
-    this.#syncThrottling();
+    this.#mount.attach(slot, () => this.active());
   }
 
   detach(): void {
-    this.#visible = false;
-    // 切走之后「被界面让开」这个状态就没意义了：下次再挂上来应当从不让开开始
-    // （不复位的话，后台环境会因为一个陈旧的 false 被 assertInputOnScreen 拒绝）
-    this.#viewVisible = true;
-    this.detachBelow({ restorePage: false });
-    if (this.#attached) {
-      if (this.#options.layers.slotView(this.#attachedSlot) === this.#attached) {
-        this.#options.layers.setSlot(this.#attachedSlot, undefined);
-      }
-      this.#attached = undefined;
-    }
-    this.#attachedSlot = 'page';
-    this.#syncThrottling();
+    this.#mount.detach();
   }
 
   destroy(): void {
@@ -1126,99 +712,27 @@ export class TabManager {
   }
 
   #wire(tab: Tab): void {
-    const wc = tab.webContents;
-    if (!wc) return;
-    const id = tab.id;
-
-    wc.setWindowOpenHandler((details) => this.#onWindowOpen(details));
-
-    // 页面获得焦点时键盘事件只发给它自己的 webContents，不会经过 app shell。
-    wc.on('before-input-event', (event, input) => {
-      if (this.#options.onBeforeInput?.(event, input)) {
-        return;
-      }
-      const shortcut = browserShortcut(input);
-      if (!shortcut) return;
-      event.preventDefault();
-      this.#options.window.webContents.send('browser:shortcut', shortcut);
-    });
-
-    const sync = (patch: Partial<TabState> = {}) => {
-      this.#list.update(id, { ...tab.state, ...patch });
-      this.#notify();
-    };
-
-    wc.on('page-title-updated', () => sync());
-    wc.on('will-navigate', (event, url) => {
-      try {
-        validateNavigationUrl(url);
-      } catch (error) {
-        event.preventDefault();
-        const message = error instanceof Error ? error.message : '不允许导航到不安全的协议';
-        this.#options.onEvent('browser.navBlocked', `已拦截不安全导航：${message}`);
-      }
-    });
-    wc.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument) {
-        tab.setLoadError(undefined);
-        sync({ loading: true });
-      }
-    });
-    wc.on('did-navigate', (_event, url) => {
-      const documentVersion = this.#bumpDocumentVersion(id, tab);
-      tab.resetEditDirtiness();
-      this.#options.onEvent('browser.navigated', `标签 ${this.#list.indexOf(id) + 1} → ${url}`);
-      this.#options.onUrlVisited?.(url);
-      this.#options.onOriginZoomNeeded?.(tab, url);
-      // 换了页面，上一个页面的图标就不是这个标签的了（和 Chrome 一致）
-      sync({ url, favicon: undefined, documentVersion, editDirtiness: 'clean' });
-    });
-    wc.on('context-menu', (_event, params) => {
-      this.#options.onContextMenu?.(tab, params);
-    });
-    wc.on('update-target-url', (_event, url) => {
-      this.#options.onTargetUrl?.(url);
-    });
-    wc.on('found-in-page', (_event, result) => {
-      this.#options.onFoundInPage?.(result);
-    });
-    wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame === false) return;
-      const documentVersion = this.#bumpDocumentVersion(id, tab);
-      this.#options.onUrlVisited?.(url);
-      sync({ url, documentVersion });
-    });
-    // 跨源子帧挂载或导航时主框架同源探针无法覆盖其编辑状态，保守标记 unknown（若已 edited 则保持 edited）
-    wc.on('did-frame-navigate', (_event, url, _httpResponseCode, _httpStatusText, isMainFrame) => {
-      if (isMainFrame) return;
-      const mainUrl = wc.isDestroyed() ? '' : wc.getURL();
-      if (isCrossOriginSubframeUrl(mainUrl, url)) {
-        this.markEditUnknown(id);
-      }
-    });
-    wc.on('page-favicon-updated', (_event, favicons) => {
-      const url = favicons[0];
-      if (url) void this.#loadFavicon(id, url);
-    });
-    // 重新开始加载就清掉上一次的错误——不然「换了个好地址」之后界面还挂着旧报错
-    wc.on('did-start-loading', () => {
-      tab.setLoadError(undefined);
-      sync({ loading: true });
-    });
-    wc.on('did-stop-loading', () => sync({ loading: false }));
-    // 只有主框架失败才算这个标签是坏的；iframe / 子资源失败不该把整个页面标红
-    wc.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
-      if (!isMainFrame) return;
-      tab.setLoadError(`${errorDescription || 'ERR_FAILED'} (${errorCode})`);
-      sync();
-    });
-    wc.on('media-started-playing', () => sync({ audible: true }));
-    wc.on('media-paused', () => sync({ audible: false }));
-
-    // 页面自己调 window.close() 会走到这里：Electron 已经把 webContents 销毁了；
-    // 若该标签已因 sleep() 从 #tabs 摘除，则保留休眠占位标签，不误删。
-    wc.on('destroyed', () => {
-      if (this.#tabs.get(id) === tab) this.#remove(id, false);
+    wireTabWebContents(tab, {
+      window: this.#options.window,
+      indexOf: (tabId) => this.#list.indexOf(tabId),
+      updateState: (tabId, patch) => this.#list.update(tabId, patch),
+      notify: () => this.#notify(),
+      bumpDocumentVersion: (tabId, target) => this.#bumpDocumentVersion(tabId, target),
+      markEditUnknown: (tabId) => {
+        this.markEditUnknown(tabId);
+      },
+      loadFavicon: (tabId, url) => this.#loadFavicon(tabId, url),
+      createPopupTab: (opts) => this.create(opts),
+      isCurrentTab: (tabId, target) => this.#tabs.get(tabId) === target,
+      onDestroyed: (tabId) => this.#remove(tabId, false),
+      onEvent: (type, message) => this.#options.onEvent(type, message),
+      onPopup: this.#options.onPopup,
+      onUrlVisited: this.#options.onUrlVisited,
+      onOriginZoomNeeded: this.#options.onOriginZoomNeeded,
+      onContextMenu: this.#options.onContextMenu,
+      onTargetUrl: this.#options.onTargetUrl,
+      onFoundInPage: this.#options.onFoundInPage,
+      onBeforeInput: this.#options.onBeforeInput,
     });
   }
 
@@ -1232,62 +746,17 @@ export class TabManager {
    *    站点取不到图标，还会把请求从应用自己的出口发出去。
    */
   async #loadFavicon(tabId: string, url: string): Promise<void> {
-    const dataUrl = await this.#fetchFavicon(url);
-    // 取的过程中标签可能已经关了、或者又导航到别处了
-    if (!this.#tabs.has(tabId)) return;
-    this.#list.update(tabId, { favicon: dataUrl });
-    this.#notify();
-  }
-
-  async #fetchFavicon(url: string): Promise<string | undefined> {
-    return fetchCachedFavicon(this.#favicons, url, {
+    const dataUrl = await fetchCachedFavicon(this.#favicons, url, {
       ensureNetworkSynced: this.#options.ensureNetworkSynced,
       isDestroyed: () => this.#destroyed,
       fetch: (targetUrl) => this.#options.session.fetch(targetUrl),
       maxBytes: MAX_FAVICON_BYTES,
       maxCache: MAX_FAVICON_CACHE,
     });
-  }
-
-  /**
-   * 新窗口分流。只有三档会真的进来 —— `default`（`_self`/`_parent`）由 Electron
-   * 自己原地导航，具名窗口由 Electron 自己复用，都不会调到 handler（见计划文档 §7.2）。
-   */
-  #onWindowOpen(details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
-    switch (details.disposition) {
-      case 'foreground-tab':
-      case 'background-tab':
-      case 'new-window': {
-        const activate = details.disposition !== 'background-tab';
-        return {
-          action: 'allow',
-          outlivesOpener: true,
-          createWindow: (rawOptions) => {
-            const opts = rawOptions as CreateWindowOptions;
-            const tab = this.create({
-              webContents: opts.webContents,
-              webPreferences: opts.webPreferences,
-              url: details.url,
-              activate,
-              openedBy: 'popup',
-            });
-            const collapsed = details.disposition === 'new-window' ? '（弹窗收敛成标签）' : '';
-            this.#options.onEvent(
-              'tab.opened',
-              `${details.disposition} → 标签 ${this.#list.indexOf(tab.id) + 1}${collapsed} ${details.url}`,
-            );
-            this.#options.onPopup?.(tab.id, details.url);
-            const wc = tab.webContents;
-            if (!wc) throw new Error('新标签没有可用的 webContents');
-            return wc;
-          },
-        };
-      }
-      default:
-        // 实测到不了这里。纯防御：绝不让页面开出不受 Environment 管控的窗口。
-        this.#options.onEvent('popup.denied', `${details.disposition} ${details.url}`);
-        return { action: 'deny' };
-    }
+    // 取的过程中标签可能已经关了、或者又导航到别处了
+    if (!this.#tabs.has(tabId)) return;
+    this.#list.update(tabId, { favicon: dataUrl });
+    this.#notify();
   }
 
   #remove(id: string, destroyWebContents: boolean, options: { silent?: boolean } = {}): void {
@@ -1297,7 +766,7 @@ export class TabManager {
 
     const wasActive = this.#list.activeId === id;
     // 入「最近关闭」栈：⌘⇧T 靠它。环境整体停掉走的是 silent 那条（`destroy()`），不入栈。
-    if (!options.silent) this.#rememberClosedState(tab ? tab.state : listState!);
+    if (!options.silent) pushRecentlyClosed(this.#closed, tab ? tab.state : listState!, CLOSED_STACK_MAX);
     this.#tabs.delete(id);
     this.#tabLastActive.delete(id);
     this.#documentVersions.delete(id);
@@ -1307,13 +776,7 @@ export class TabManager {
     if (tab) this.#options.onTabDestroyed(id);
     const { empty } = this.#list.remove(id);
 
-    if (tab && wasActive && this.#attached === tab.view) {
-      if (this.#options.layers.slotView(this.#attachedSlot) === tab.view) {
-        this.#options.layers.setSlot(this.#attachedSlot, undefined);
-      }
-      this.#attached = undefined;
-    }
-    if (tab && this.#below === tab.view) this.detachBelow({ restorePage: false });
+    if (tab) this.#mount.releaseView(tab.view, wasActive);
     if (tab && destroyWebContents) tab.destroy();
 
     if (options.silent) return;
@@ -1328,13 +791,6 @@ export class TabManager {
     this.#notify();
   }
 
-  /** 记一条「刚关掉的标签」。没有地址的标签（about:blank）不入栈——重开一个空白页没意义。 */
-  #rememberClosedState(state: TabState): void {
-    if (!state.url || state.url === 'about:blank') return;
-    this.#closed.unshift({ url: state.url, title: state.title });
-    if (this.#closed.length > CLOSED_STACK_MAX) this.#closed.length = CLOSED_STACK_MAX;
-  }
-
   #peekActive(): Tab | undefined {
     return this.#list.activeId ? this.#tabs.get(this.#list.activeId) : undefined;
   }
@@ -1345,43 +801,18 @@ export class TabManager {
 
   #syncThrottling(): void {
     for (const tab of this.#tabs.values()) {
-      const unthrottled =
-        !this.#throttlingAllowed || this.#leaseActive || this.#attached === tab.view || this.#below === tab.view;
+      const unthrottled = isTabUnthrottled({
+        throttlingAllowed: this.#throttlingAllowed,
+        leaseActive: this.#leaseActive,
+        isAttached: this.#mount.isViewAttached(tab.view),
+        isBelow: this.#mount.isViewBelow(tab.view),
+      });
       tab.setBackgroundThrottling(!unthrottled);
     }
   }
 
-  #effectiveViewport(): ViewportRect {
-    return this.#options.getViewport?.() ?? this.#viewport;
-  }
-
-  #viewportReady(): boolean {
-    return this.#options.isViewportReady ? this.#options.isViewportReady() : true;
-  }
-
   #showActive(): void {
-    // 没显示在右侧区域就不要往窗口里加视图。
-    // 否则后台环境的页面自己开标签时，新视图会盖到当前显示的页面上面。
-    if (!this.#visible) return;
-
-    const tab = this.active();
-    if (!tab) return;
-
-    // 防止同一 WebContentsView 同时挂在隐藏宿主窗与主窗口
-    if (this.#below === tab.view) this.detachBelow({ restorePage: false });
-
-    const bounds = this.#effectiveViewport();
-    this.#viewport = bounds;
-    const visible = this.#viewVisible && this.#viewportReady();
-
-    this.#attached = tab.view;
-    this.#tabLastActive.set(tab.id, this.#now());
-    this.#options.layers.setSlot(this.#attachedSlot, tab.view, {
-      visible,
-      bounds,
-    });
-    this.#syncThrottling();
-    this.#options.onViewChanged();
+    this.#mount.showActive(() => this.active());
   }
 
   #notify(): void {

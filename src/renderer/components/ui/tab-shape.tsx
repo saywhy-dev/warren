@@ -25,6 +25,119 @@ function computeSlideDurationMs(element: HTMLElement): number {
   return Math.max(0, ...durations.map((duration, index) => duration + (delays[index % delays.length] ?? 0)));
 }
 
+function syncObservedParts(
+  sizes: ResizeObserver | null,
+  observed: Set<Element>,
+  row: HTMLElement,
+  sized: string,
+): void {
+  for (const part of observed) {
+    if (!part.isConnected) {
+      sizes?.unobserve(part);
+      observed.delete(part);
+    }
+  }
+  if (!sizes) return;
+  for (const part of row.querySelectorAll(sized)) {
+    if (observed.has(part)) continue;
+    sizes.observe(part);
+    observed.add(part);
+  }
+}
+
+interface TabShapeGeometry {
+  left: number;
+  right: number;
+  width: number;
+  top: number;
+  height: number;
+  clipStart: boolean;
+  clipEnd: boolean;
+  scale: number;
+  areaLeft: number;
+}
+
+function computeTabShapeGeometry(
+  tab: HTMLElement,
+  parent: HTMLElement,
+  row: HTMLElement,
+  list: HTMLElement | null,
+): TabShapeGeometry | null {
+  const area = parent.getBoundingClientRect();
+  const box = tab.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  if (area.width <= 0 || box.width <= 0) return null;
+
+  const scale = parent.offsetWidth > 0 ? area.width / parent.offsetWidth : 1;
+  let start = box.left;
+  let end = box.right;
+  let clipStart = false;
+  let clipEnd = false;
+  if (list && list.contains(tab)) {
+    const view = list.getBoundingClientRect();
+    clipStart = box.left < view.left + 2;
+    clipEnd = box.right > view.right - 2;
+    start = Math.max(start, view.left);
+    end = Math.min(end, view.right);
+  }
+  if (end - start < 6) return null;
+
+  const left = (start - area.left) / scale - parent.clientLeft;
+  const width = (end - start) / scale;
+  const right = Math.max(0, parent.clientWidth - left - width);
+  const top = Math.max(0, (box.top - area.top) / scale - parent.clientTop);
+  const bottom = (rowRect.bottom - area.top) / scale - parent.clientTop;
+  return {
+    left,
+    right,
+    width,
+    top,
+    height: Math.max(0, bottom - top),
+    clipStart,
+    clipEnd,
+    scale,
+    areaLeft: area.left,
+  };
+}
+
+function applyTabShapeSlideDelays(
+  element: HTMLElement,
+  row: HTMLElement,
+  parent: HTMLElement,
+  selected: string,
+  geom: TabShapeGeometry,
+  prev: { shown: boolean; lastTab: Element | null; lastLeft: number | null; lastRight: number; slideEnd: number },
+  now: number,
+): number {
+  const moved =
+    prev.shown &&
+    prev.lastTab !== null &&
+    prev.lastLeft !== null &&
+    (row.contains(prev.lastTab)
+      ? !prev.lastTab.matches(selected)
+      : geom.left >= prev.lastRight || geom.left + geom.width <= prev.lastLeft);
+
+  // 连续快速切签打断上一段过渡时，以当前实际视觉左边缘作为新方向基准，防止反向折返抖动
+  let originLeft = prev.lastLeft;
+  if (moved && now < prev.slideEnd) {
+    const visualRect = element.getBoundingClientRect();
+    if (visualRect.width > 0) {
+      originLeft = (visualRect.left - geom.areaLeft) / geom.scale - parent.clientLeft;
+    }
+  }
+  const towardEnd = originLeft !== null && geom.left > originLeft;
+  element.style.setProperty('--tab-shape-start-delay', towardEnd ? TRAILING_EDGE_DELAY : '0ms');
+  element.style.setProperty('--tab-shape-end-delay', towardEnd ? '0ms' : TRAILING_EDGE_DELAY);
+  return moved ? now + computeSlideDurationMs(element) : 0;
+}
+
+function applyClipAttributes(element: HTMLElement, clipStart: boolean, clipEnd: boolean): void {
+  if (clipStart) element.dataset.clipStart = 'true';
+  else delete element.dataset.clipStart;
+  if (clipEnd) element.dataset.clipEnd = 'true';
+  else delete element.dataset.clipEnd;
+}
+
 /**
  * 顶栏凹角无界滑动标签背景（对齐 OpenBot TabShape 几何、描边与流体回弹机制）。
  *
@@ -85,31 +198,13 @@ export function TabShape({
       frame = 0;
       if (disposed) return;
 
-      if (suppressed) {
-        hide();
-        return;
-      }
-
-      if (typeof getComputedStyle === 'function' && getComputedStyle(element).display === 'none') {
+      if (suppressed || (typeof getComputedStyle === 'function' && getComputedStyle(element).display === 'none')) {
         hide();
         return;
       }
 
       watchList();
-
-      for (const part of observed) {
-        if (!part.isConnected) {
-          sizes?.unobserve(part);
-          observed.delete(part);
-        }
-      }
-      if (sizes) {
-        for (const part of row.querySelectorAll(sized)) {
-          if (observed.has(part)) continue;
-          sizes.observe(part);
-          observed.add(part);
-        }
-      }
+      syncObservedParts(sizes, observed, row, sized);
 
       const tab = row.querySelector<HTMLElement>(selected);
       const parent = element.offsetParent instanceof HTMLElement ? element.offsetParent : row;
@@ -122,79 +217,37 @@ export function TabShape({
         return;
       }
 
-      const area = parent.getBoundingClientRect();
-      const box = tab.getBoundingClientRect();
-      const rowRect = row.getBoundingClientRect();
-      if (area.width <= 0 || box.width <= 0) {
+      const geom = computeTabShapeGeometry(tab, parent, row, list);
+      if (!geom) {
         hide();
         return;
       }
-
-      const scale = parent.offsetWidth > 0 ? area.width / parent.offsetWidth : 1;
-      let start = box.left;
-      let end = box.right;
-      let clipStart = false;
-      let clipEnd = false;
-      if (list && list.contains(tab)) {
-        const view = list.getBoundingClientRect();
-        clipStart = box.left < view.left + 2;
-        clipEnd = box.right > view.right - 2;
-        start = Math.max(start, view.left);
-        end = Math.min(end, view.right);
-      }
-
-      if (end - start < 6) {
-        hide();
-        return;
-      }
-
-      const left = (start - area.left) / scale - parent.clientLeft;
-      const width = (end - start) / scale;
-      const right = Math.max(0, parent.clientWidth - left - width);
-      const top = Math.max(0, (box.top - area.top) / scale - parent.clientTop);
-      const bottom = (rowRect.bottom - area.top) / scale - parent.clientTop;
-      const height = Math.max(0, bottom - top);
 
       const shown = lastLeft !== null && element.dataset.hidden === undefined;
       const now = performance.now();
-
       if (tab !== lastTab) {
-        const moved =
-          shown &&
-          lastTab !== null &&
-          lastLeft !== null &&
-          (row.contains(lastTab) ? !lastTab.matches(selected) : left >= lastRight || left + width <= lastLeft);
-
-        // 连续快速切签打断上一段过渡时，以当前实际视觉左边缘作为新方向基准，防止反向折返抖动
-        let originLeft = lastLeft;
-        if (moved && now < slideEnd) {
-          const visualRect = element.getBoundingClientRect();
-          if (visualRect.width > 0) {
-            originLeft = (visualRect.left - area.left) / scale - parent.clientLeft;
-          }
-        }
-        const towardEnd = originLeft !== null && left > originLeft;
-        element.style.setProperty('--tab-shape-start-delay', towardEnd ? TRAILING_EDGE_DELAY : '0ms');
-        element.style.setProperty('--tab-shape-end-delay', towardEnd ? '0ms' : TRAILING_EDGE_DELAY);
-        slideEnd = moved ? now + computeSlideDurationMs(element) : 0;
+        slideEnd = applyTabShapeSlideDelays(
+          element,
+          row,
+          parent,
+          selected,
+          geom,
+          { shown, lastTab, lastLeft, lastRight, slideEnd },
+          now,
+        );
       }
 
       lastTab = tab;
       const instant = !shown || now >= slideEnd;
-      if (instant) {
-        element.dataset.instant = 'true';
-      }
+      if (instant) element.dataset.instant = 'true';
       delete element.dataset.hidden;
       element.dataset.ready = 'true';
-      if (clipStart) element.dataset.clipStart = 'true';
-      else delete element.dataset.clipStart;
-      if (clipEnd) element.dataset.clipEnd = 'true';
-      else delete element.dataset.clipEnd;
+      applyClipAttributes(element, geom.clipStart, geom.clipEnd);
 
-      element.style.setProperty('--tab-shape-left', `${left}px`);
-      element.style.setProperty('--tab-shape-right', `${right}px`);
-      element.style.setProperty('--tab-shape-top', `${top}px`);
-      element.style.setProperty('--tab-shape-height', `${height}px`);
+      element.style.setProperty('--tab-shape-left', `${geom.left}px`);
+      element.style.setProperty('--tab-shape-right', `${geom.right}px`);
+      element.style.setProperty('--tab-shape-top', `${geom.top}px`);
+      element.style.setProperty('--tab-shape-height', `${geom.height}px`);
 
       if (instant) {
         // 强制同步刷新一次布局，确保首次落位或跨环境切换不产生滑入残影
@@ -202,8 +255,8 @@ export function TabShape({
         delete element.dataset.instant;
       }
 
-      lastLeft = left;
-      lastRight = left + width;
+      lastLeft = geom.left;
+      lastRight = geom.left + geom.width;
     };
 
     const schedule = () => {

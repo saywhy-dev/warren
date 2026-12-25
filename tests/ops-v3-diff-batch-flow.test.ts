@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { computeUnifiedLineDiff, diffScreenshots, diffSnapshots } from '../src/main/browser/ops/diff.ts';
 import { decodePngRgba, encodePngRgba } from '../src/main/browser/png-codec.ts';
 import { hasWriteSteps, parseBatchLines, summarizeNetworkDelta } from '../src/main/browser/ops/batch.ts';
@@ -263,4 +264,49 @@ void test('finalizeActionDelta 与 buildHierarchicalAxNodes 锁死变化回执�
   const merged = tree.find((n) => n.role === 'StaticText');
   assert.equal(merged?.name, 'Hello World');
   assert.ok(tree.some((n) => n.role === 'link' && n.name === 'More'));
+});
+
+void test('decodePngRgba 覆盖 Gray / GrayA / RGB / RGBA、全部 5 种行滤镜与畸形输入拒绝', () => {
+  const buildChunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    return Buffer.concat([len, Buffer.from(type, 'ascii'), data, Buffer.alloc(4)]);
+  };
+  const makePng = (width: number, height: number, colorType: number, scanlines: number[]) => {
+    const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = colorType;
+    return Buffer.concat([
+      sig,
+      buildChunk('IHDR', ihdr),
+      buildChunk('IDAT', deflateSync(Buffer.from(scanlines))),
+      buildChunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+
+  // Gray (colorType=0), 2x2: row0 filter=Sub, row1 filter=Up
+  const gray = decodePngRgba(makePng(2, 2, 0, [1, 10, 20, 2, 5, 5]));
+  assert.deepEqual([...(gray?.rgba ?? [])], [10, 10, 10, 255, 30, 30, 30, 255, 15, 15, 15, 255, 35, 35, 35, 255]);
+
+  // GrayA (colorType=4), 1x2: row0 filter=None, row1 filter=Average
+  const grayA = decodePngRgba(makePng(1, 2, 4, [0, 80, 200, 3, 10, 5]));
+  assert.deepEqual([...(grayA?.rgba ?? [])], [80, 80, 80, 200, 50, 50, 50, 105]);
+
+  // RGB (colorType=2), 2x2: row0 filter=None, row1 filter=Paeth
+  const rgb = decodePngRgba(makePng(2, 2, 2, [0, 10, 20, 30, 40, 50, 60, 4, 1, 2, 3, 4, 5, 6]));
+  assert.deepEqual([...(rgb?.rgba ?? [])], [10, 20, 30, 255, 40, 50, 60, 255, 11, 22, 33, 255, 44, 55, 66, 255]);
+
+  // 非 PNG 签名 / 截断 / 不支持的 colorType / 损坏 zlib 均返回 null
+  assert.equal(decodePngRgba(Buffer.from('not-a-png')), null);
+  assert.equal(decodePngRgba(makePng(1, 1, 3, [0, 0])), null);
+  const badZlib = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    buildChunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])),
+    buildChunk('IDAT', Buffer.from([0xde, 0xad, 0xbe, 0xef])),
+    buildChunk('IEND', Buffer.alloc(0)),
+  ]);
+  assert.equal(decodePngRgba(badZlib), null);
 });

@@ -20,7 +20,23 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c;
 }
 
-export function decodePngRgba(buf: Buffer): DecodedPng | null {
+interface PngHeader {
+  width: number;
+  height: number;
+  bitDepth: number;
+  colorType: number;
+  interlace: number;
+  idatChunks: Buffer[];
+}
+
+const COLOR_TYPE_BPP = new Map<number, number>([
+  [0, 1], // Gray
+  [2, 3], // RGB
+  [4, 2], // GrayA
+  [6, 4], // RGBA
+]);
+
+function parsePngChunks(buf: Buffer): PngHeader | null {
   if (buf.length < 33 || buf.readUInt32BE(0) !== 0x89504e47 || buf.readUInt32BE(4) !== 0x0d0a1a0a) return null;
   let offset = 8;
   let width = 0;
@@ -51,20 +67,27 @@ export function decodePngRgba(buf: Buffer): DecodedPng | null {
   }
 
   if (width <= 0 || height <= 0 || bitDepth !== 8 || interlace !== 0 || idatChunks.length === 0) return null;
-  // colorType: 0=Gray(1), 2=RGB(3), 4=GrayA(2), 6=RGBA(4)
-  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 ? 1 : 0;
-  if (bpp === 0) return null;
+  return { width, height, bitDepth, colorType, interlace, idatChunks };
+}
 
-  let inflated: Buffer;
-  try {
-    inflated = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: 64 * 1024 * 1024 });
-  } catch {
-    return null;
+function unfilterByte(filter: number, byte: number, left: number, up: number, upLeft: number): number {
+  switch (filter) {
+    case 1:
+      return (byte + left) & 0xff;
+    case 2:
+      return (byte + up) & 0xff;
+    case 3:
+      return (byte + ((left + up) >> 1)) & 0xff;
+    case 4:
+      return (byte + paethPredictor(left, up, upLeft)) & 0xff;
+    default:
+      return byte;
   }
+}
 
+function unfilterScanlines(inflated: Buffer, width: number, height: number, bpp: number): Uint8Array | null {
   const rowBytes = width * bpp;
   if (inflated.length < height * (rowBytes + 1)) return null;
-
   const raw = new Uint8Array(height * rowBytes);
   for (let y = 0; y < height; y++) {
     const filter = inflated[y * (rowBytes + 1)]!;
@@ -72,30 +95,31 @@ export function decodePngRgba(buf: Buffer): DecodedPng | null {
     const dstOff = y * rowBytes;
     const prevOff = (y - 1) * rowBytes;
     for (let x = 0; x < rowBytes; x++) {
-      const byte = inflated[srcOff + x]!;
       const left = x >= bpp ? raw[dstOff + x - bpp]! : 0;
       const up = y > 0 ? raw[prevOff + x]! : 0;
       const upLeft = y > 0 && x >= bpp ? raw[prevOff + x - bpp]! : 0;
-      let val = byte;
-      if (filter === 1) val = (byte + left) & 0xff;
-      else if (filter === 2) val = (byte + up) & 0xff;
-      else if (filter === 3) val = (byte + ((left + up) >> 1)) & 0xff;
-      else if (filter === 4) val = (byte + paethPredictor(left, up, upLeft)) & 0xff;
-      raw[dstOff + x] = val;
+      raw[dstOff + x] = unfilterByte(filter, inflated[srcOff + x]!, left, up, upLeft);
     }
   }
+  return raw;
+}
 
+function expandToRgba(raw: Uint8Array, width: number, height: number, colorType: number): Uint8Array {
   const rgba = new Uint8Array(width * height * 4);
   if (colorType === 6) {
     rgba.set(raw);
-  } else if (colorType === 2) {
+    return rgba;
+  }
+  if (colorType === 2) {
     for (let i = 0, j = 0; i < raw.length; i += 3, j += 4) {
       rgba[j] = raw[i]!;
       rgba[j + 1] = raw[i + 1]!;
       rgba[j + 2] = raw[i + 2]!;
       rgba[j + 3] = 255;
     }
-  } else if (colorType === 4) {
+    return rgba;
+  }
+  if (colorType === 4) {
     for (let i = 0, j = 0; i < raw.length; i += 2, j += 4) {
       const g = raw[i]!;
       rgba[j] = g;
@@ -103,17 +127,38 @@ export function decodePngRgba(buf: Buffer): DecodedPng | null {
       rgba[j + 2] = g;
       rgba[j + 3] = raw[i + 1]!;
     }
-  } else {
-    for (let i = 0, j = 0; i < raw.length; i += 1, j += 4) {
-      const g = raw[i]!;
-      rgba[j] = g;
-      rgba[j + 1] = g;
-      rgba[j + 2] = g;
-      rgba[j + 3] = 255;
-    }
+    return rgba;
+  }
+  for (let i = 0, j = 0; i < raw.length; i += 1, j += 4) {
+    const g = raw[i]!;
+    rgba[j] = g;
+    rgba[j + 1] = g;
+    rgba[j + 2] = g;
+    rgba[j + 3] = 255;
+  }
+  return rgba;
+}
+
+export function decodePngRgba(buf: Buffer): DecodedPng | null {
+  const header = parsePngChunks(buf);
+  if (!header) return null;
+  const bpp = COLOR_TYPE_BPP.get(header.colorType);
+  if (!bpp) return null;
+
+  let inflated: Buffer;
+  try {
+    inflated = inflateSync(Buffer.concat(header.idatChunks), { maxOutputLength: 64 * 1024 * 1024 });
+  } catch {
+    return null;
   }
 
-  return { width, height, rgba };
+  const raw = unfilterScanlines(inflated, header.width, header.height, bpp);
+  if (!raw) return null;
+  return {
+    width: header.width,
+    height: header.height,
+    rgba: expandToRgba(raw, header.width, header.height, header.colorType),
+  };
 }
 
 const CRC_TABLE = (() => {

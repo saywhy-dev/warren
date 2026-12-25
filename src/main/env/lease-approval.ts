@@ -386,7 +386,7 @@ export async function prepareBackgroundViewport(
 ): Promise<boolean> {
   if (!controller) return false;
   const size = (await controller.evaluate('({ width: innerWidth, height: innerHeight })').catch((err) => {
-    ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'lease.prepareBackgroundInput.eval' });
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'lease.prepareBackgroundInput.eval' });
     return null;
   })) as { width?: number; height?: number } | null;
   if ((size?.width ?? 0) > 0 && (size?.height ?? 0) > 0) return false;

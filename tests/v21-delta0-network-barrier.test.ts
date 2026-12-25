@@ -11,6 +11,7 @@ import {
   fetchFaviconAfterNetworkSync,
   flushDeferredWakeLoads,
   loadUrlAfterNetworkSync,
+  reloadWithNetworkSync,
 } from '../src/main/env/wake-sync.ts';
 import { envRpcEndpoints } from '../src/main/rpc/env.ts';
 import { dispatchRpc } from '../src/main/rpc/registry.ts';
@@ -372,6 +373,82 @@ void test('loadUrlAfterNetworkSync 与 fetchFaviconAfterNetworkSync：同步前�
   assert.equal(fetchCalls, 1);
   assert.equal(retried, `data:image/png;base64,${Buffer.from([7, 8]).toString('base64')}`);
   assert.equal(cache.get('https://example.test/retry.png'), retried);
+});
+
+void test('reloadWithNetworkSync：同步失败回退 onSyncFailed、等待期销毁中止、hard/soft 分支精确分发', async () => {
+  let reloads = 0;
+  let hardReloads = 0;
+  let failed = 0;
+
+  reloadWithNetworkSync({
+    url: 'https://example.test/a',
+    ensureNetworkSynced: () => Promise.resolve(),
+    isDestroyed: () => false,
+    reload: () => {
+      reloads += 1;
+    },
+    reloadIgnoringCache: () => {
+      hardReloads += 1;
+    },
+    onSyncFailed: () => {
+      failed += 1;
+    },
+  });
+  reloadWithNetworkSync({
+    url: 'https://example.test/b',
+    ensureNetworkSynced: () => Promise.resolve(),
+    isDestroyed: () => false,
+    hard: true,
+    reload: () => {
+      reloads += 1;
+    },
+    reloadIgnoringCache: () => {
+      hardReloads += 1;
+    },
+    onSyncFailed: () => {
+      failed += 1;
+    },
+  });
+  let destroyedDuringSync = false;
+  let release!: () => void;
+  reloadWithNetworkSync({
+    url: 'https://example.test/c',
+    ensureNetworkSynced: () =>
+      new Promise<void>((r) => {
+        release = r;
+      }),
+    isDestroyed: () => destroyedDuringSync,
+    reload: () => {
+      reloads += 1;
+    },
+    reloadIgnoringCache: () => {
+      hardReloads += 1;
+    },
+    onSyncFailed: () => {
+      failed += 1;
+    },
+  });
+  destroyedDuringSync = true;
+  release();
+  reloadWithNetworkSync({
+    url: 'https://example.test/d',
+    ensureNetworkSynced: () => Promise.reject(new Error('SYNC_ERR')),
+    isDestroyed: () => false,
+    reload: () => {
+      reloads += 1;
+    },
+    reloadIgnoringCache: () => {
+      hardReloads += 1;
+    },
+    onSyncFailed: () => {
+      failed += 1;
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(reloads, 1);
+  assert.equal(hardReloads, 1);
+  assert.equal(failed, 1);
 });
 
 void test('EnvLifecycle.wake 完整保留 wake-sync 屏障与失败自动 stop(wake-network-sync-failed) 回滚', async () => {

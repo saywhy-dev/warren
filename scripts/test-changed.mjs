@@ -83,7 +83,8 @@ const PATH_RULES = [
     unit: allUnitTests.filter((t) => /rpc|browser|env-|memory-management|wave0/.test(t)),
   },
   {
-    match: /^src\/main\/(environments\.ts|env\/|tabs\.ts|domain\/|memory-monitor\.ts|telemetry\.ts)/,
+    match:
+      /^src\/main\/(environments\.ts|env\/|tabs\.ts|tab-[\w-]+\.ts|domain\/|memory-monitor\.ts|telemetry\.ts|telemetry-[\w-]+\.ts)/,
     unit: allUnitTests.filter((t) =>
       /environment|env-|tabs|spaces|store|group|external-url|cookies|devtools|layer|paths|pending|memory-management|approval|window-visibility|session-factory|w2-lifecycle-g3-integration|w5-nine-chains-regression|w3-control-session-and-demo|w4-telemetry-budget|wave0/.test(
         t,

@@ -134,7 +134,7 @@ export function resolveErrorDetails(error: unknown, ctx: RemedyContext = {}): Er
   const code = ctx.code ?? errObj?.code ?? '';
   const existing = errObj?.details;
   const env = ctx.envId && /^[\w.-]+$/.test(ctx.envId) ? ctx.envId : '<env>';
-  const template = REMEDY_TEMPLATES[code]?.(env, errObj?.reason);
+  const template = Object.hasOwn(REMEDY_TEMPLATES, code) ? REMEDY_TEMPLATES[code]?.(env, errObj?.reason) : undefined;
 
   const hint = existing?.hint ?? template?.hint;
   const remedy = existing?.remedy ?? template?.remedy;

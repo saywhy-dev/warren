@@ -10,6 +10,7 @@ import { EnvViewCoordinator, SPLIT_PANE_HEADER_HEIGHT } from '../src/main/env/vi
 import type { Tab, TabListItem, TabManager } from '../src/main/tabs.ts';
 import type { BackgroundHostLike } from '../src/main/ui/background-host.ts';
 import { WindowLayerManager } from '../src/main/ui/layer-manager.ts';
+import { LAYER_SLOTS } from '../src/main/ui/layer-order.ts';
 import type {
   DomainPref,
   EnvironmentConfig,
@@ -1003,4 +1004,54 @@ test('EnvViewCoordinator：DevTools 外部关闭与无 origin 页 setZoom/setVie
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.ok(h.pagePrefsEvents.length > openEvents, 'DevTools 外部关闭应触发 pagePrefs');
   assert.equal(h.pagePrefsEvents.at(-1), 'alpha');
+});
+
+void test('EnvViewCoordinator：7 层原生视窗槽顺序契约、setSplitViewport 非法矩形拒绝与隐藏窗口跳过抓图', async () => {
+  assert.deepEqual(LAYER_SLOTS, ['below', 'page', 'pageSecondary', 'devtools', 'shield', 'splitter', 'overlay']);
+
+  const h = createHarness();
+  const alpha = h.addEnv('alpha');
+  const stageViewport: ViewportRect = { x: 200, y: 100, width: 1000, height: 700 };
+  h.coordinator.setViewport(stageViewport);
+  h.coordinator.select('alpha', 'person');
+  assert.equal(h.coordinator.setSpaceLayoutMode('split').mode, 'split');
+
+  // 挂齐 below -> page -> pageSecondary -> devtools -> shield -> splitter -> overlay 校验严格底→顶顺序
+  const belowView = new FakeView('below') as unknown as WebContentsView;
+  const splitterView = new FakeView('splitter') as unknown as WebContentsView;
+  const overlayView = new FakeView('overlay') as unknown as WebContentsView;
+  h.layers.setSlot('below', belowView, { visible: true, bounds: stageViewport });
+  h.leases.acquire('alpha', 'agent', 'Bot', 'agent');
+  h.layers.setSlot('splitter', splitterView, { visible: true, bounds: { x: 700, y: 100, width: 6, height: 700 } });
+  h.layers.setSlot('overlay', overlayView, { visible: true, bounds: stageViewport });
+
+  const pageView = alpha.person.tabs[0]!.view as unknown as WebContentsView;
+  const secView = alpha.agent.tabs[0]!.view as unknown as WebContentsView;
+  const shieldView = h.getShieldView() as unknown as WebContentsView;
+  assert.deepEqual(h.win.children, [belowView, pageView, secView, shieldView, splitterView, overlayView]);
+
+  // 非法 split 矩形（零宽高或 NaN）必须静默拒绝，不污染现有布局
+  const beforePrimary = { ...alpha.person.lastViewport! };
+  h.coordinator.setSplitViewport({
+    primary: { x: 0, y: 0, width: 0, height: 500 },
+    secondary: { x: 10, y: 0, width: 500, height: 500 },
+  });
+  h.coordinator.setSplitViewport({
+    primary: { x: Number.NaN, y: 0, width: 500, height: 500 },
+    secondary: { x: 500, y: 0, width: 500, height: 500 },
+  });
+  assert.deepEqual(alpha.person.lastViewport, beforePrimary);
+
+  // 空请求列表返回 []；窗口隐藏时 captureThumbnails 跳过 capturePage 返回 WINDOW_HIDDEN 且去重
+  let captureCalls = 0;
+  alpha.person.tabs[0]!.webContents.captureHandler = async () => {
+    captureCalls += 1;
+    return new FakeNativeImage();
+  };
+  assert.deepEqual(await h.coordinator.captureThumbnails([]), []);
+  h.coordinator.hideWindow();
+  const hidden = await h.coordinator.captureThumbnails(['alpha', 'alpha']);
+  assert.equal(hidden.length, 1);
+  assert.equal(hidden[0]?.skippedReason, 'WINDOW_HIDDEN');
+  assert.equal(captureCalls, 0);
 });

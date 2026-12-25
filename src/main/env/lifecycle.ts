@@ -731,6 +731,7 @@ export class EnvLifecycle {
   ): void {
     if (!options.skipRememberTabs) this.rememberTabs(id, { force: true });
     this.#tabSnapshot.delete(id);
+    // 先摘网络拦截：session 之后可能被复用
     this.#deps.detachNet(id);
     if (options.hibernating) this.#hibernating.add(id);
     if (this.#deps.getSelectedId() === id) spaces[spaces.active].detach();

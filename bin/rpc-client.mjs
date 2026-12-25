@@ -251,7 +251,7 @@ function enrichLeaseError(error, environmentId, { mode }) {
     };
     return error;
   }
-  const fallback = simpleFallbacks[code];
+  const fallback = Object.hasOwn(simpleFallbacks, code) ? simpleFallbacks[code] : undefined;
   if (fallback) {
     error.details = { ...existing, hint: existing.hint ?? fallback.hint, remedy: existing.remedy ?? fallback.remedy };
   }
