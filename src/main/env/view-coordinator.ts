@@ -1,19 +1,8 @@
-import {
-  app,
-  clipboard,
-  dialog,
-  ipcMain,
-  screen,
-  shell,
-  webContents,
-  WebContentsView,
-  type BrowserWindow,
-  type Session,
-} from 'electron';
+import electron, { type BrowserWindow, type Session, type WebContents, type WebContentsView } from 'electron';
 import type { X509Certificate } from 'node:crypto';
 import path from 'node:path';
 import { buildPageContextMenu } from '../browser-context-menu.ts';
-import { BrowserController } from '../browser/controller.ts';
+import type { BrowserController } from '../browser/controller.ts';
 import { getDownloadPath, listDownloads } from '../browser/downloads.ts';
 import type { EnvPending } from '../browser/pending.ts';
 import { redactUrl } from '../browser/redact.ts';
@@ -21,21 +10,34 @@ import { makeEvent } from '../domain/environment.ts';
 import { nextViewTransition } from '../environment-view-state.ts';
 import type { Store } from '../store.ts';
 import { TabManager, newTabUrl, type Tab, type TabListItem } from '../tabs.ts';
-import { BackgroundHostWindow, type BackgroundHostLike } from '../ui/background-host.ts';
+import type { BackgroundHostLike } from '../ui/background-host.ts';
 import { DevToolsHost, type DevToolsSplitterInput } from '../ui/devtools-host.ts';
 import { WindowLayerManager } from '../ui/layer-manager.ts';
-import { popupNativeMenu } from '../ui/native-menu.ts';
+import {
+  canEnterSpaceSplit,
+  resolveShieldBounds,
+  resolveSpaceContainer,
+  shouldAttachSecondaryOnTabCreate,
+  shouldClearPageSecondaryOnStop,
+  shouldExitSplitForDevTools,
+  shouldSwitchSpaceForDevTools,
+} from '../ui/layer-order.ts';
+import { isDockedDevToolsMode } from '../../shared/devtools-layout.ts';
 import { placeWindowOnItsDisplay, shouldEmulateRenderFocus } from '../ui/window-visibility.ts';
 import type {
   BrowserShortcut,
   ControlOwner,
   DevToolsDockMode,
   DownloadItemInfo,
+  EnvironmentThumbnailItem,
   FindInPageResult,
+  NativeMenuItem,
   NavigationAction,
   NavigationState,
   PluginBusEventType,
   SpaceId,
+  SpaceLayoutMode,
+  SplitViewportRects,
   TabRef,
   ViewportPresetId,
   ViewportRect,
@@ -44,6 +46,89 @@ import { computeSimulatedPageBounds, type SimulatedPageLayout } from '../../shar
 import type { EnvSessionFactory } from './session-factory.ts';
 import { SPACE_IDS, type EnvironmentSpaces, type EnvLifecycle } from './lifecycle.ts';
 import type { LeaseCoordinator, TabManagerLike } from './lease-coordinator.ts';
+
+/** 双面分屏面板标题栏固定高度（与渲染层 SplitStagePane h-7 = 28px 对齐）。 */
+export const SPLIT_PANE_HEADER_HEIGHT = 28;
+const CAPTURE_THUMBNAIL_TIMEOUT_MS = 5_000;
+
+/** 为单次异步操作增加超时保护，并在结束时清理定时器避免句柄泄漏。 */
+export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function getElectron(): typeof import('electron') | undefined {
+  const raw: unknown = electron;
+  return typeof raw === 'object' && raw !== null ? (raw as typeof import('electron')) : undefined;
+}
+
+type BrowserControllerCtor = (typeof import('../browser/controller.ts'))['BrowserController'];
+let browserControllerCtor: BrowserControllerCtor | undefined;
+if (getElectron()) {
+  void import('../browser/controller.ts')
+    .then((mod) => {
+      browserControllerCtor = mod.BrowserController;
+    })
+    .catch((err) => {
+      console.warn(
+        '[view-coordinator] preload BrowserController failed:',
+        err instanceof Error ? err.message : String(err),
+      );
+    });
+}
+
+function createLazyBackgroundHost(): BackgroundHostLike {
+  let impl: BackgroundHostLike | undefined;
+  let destroyed = false;
+  const pending = new Map<WebContentsView, ViewportRect>();
+  if (getElectron()) {
+    void import('../ui/background-host.ts')
+      .then(({ BackgroundHostWindow }) => {
+        if (destroyed) return;
+        impl = new BackgroundHostWindow();
+        for (const [view, bounds] of pending) {
+          impl.attach(view, bounds);
+        }
+        pending.clear();
+      })
+      .catch((err) => {
+        console.warn(
+          '[view-coordinator] load BackgroundHostWindow failed:',
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+  }
+  return {
+    attach(view, bounds) {
+      if (destroyed) return;
+      if (impl) impl.attach(view, bounds);
+      else pending.set(view, bounds);
+    },
+    setSize(view, bounds) {
+      if (destroyed) return;
+      if (impl) impl.setSize(view, bounds);
+      else if (pending.has(view)) pending.set(view, bounds);
+    },
+    detach(view) {
+      pending.delete(view);
+      impl?.detach(view);
+    },
+    has(view) {
+      return impl ? impl.has(view) : pending.has(view);
+    },
+    destroy() {
+      destroyed = true;
+      pending.clear();
+      impl?.destroy();
+    },
+  };
+}
 
 export interface ViewCoordinatorDeps {
   window: BrowserWindow;
@@ -90,7 +175,17 @@ export interface ViewCoordinatorDeps {
   onTargetUrl?: (payload: { envId: string; url: string }) => void;
   onFindResult?: (result: FindInPageResult) => void;
   onDevToolsSizeCommitted?: (mode: 'right' | 'bottom', size: number) => void;
+  onSpaceLayoutModeChange?: (mode: SpaceLayoutMode) => void;
   emitBusEvent: (type: PluginBusEventType, environmentId: string, payload: Record<string, unknown>) => void;
+  /** 可选注入点：供无 Electron 单测直接驱动真实 EnvViewCoordinator 与 DevToolsHost。 */
+  createDockView?: () => WebContentsView;
+  createSplitterView?: () => WebContentsView;
+  createBrowserController?: (
+    wc: WebContents,
+    ctx: ConstructorParameters<typeof BrowserController>[1],
+  ) => BrowserController;
+  popupNativeMenu?: (window: BrowserWindow, items: NativeMenuItem[]) => Promise<string | null>;
+  captureThumbnailTimeoutMs?: number;
 }
 
 /**
@@ -105,46 +200,63 @@ export class EnvViewCoordinator {
   #backgroundHost: BackgroundHostLike;
   #devtools: DevToolsHost;
   #selected?: string;
+  #layoutMode: SpaceLayoutMode = 'single';
+  #splitRects?: SplitViewportRects;
   #presets = new Map<string, ViewportPresetId>();
   #defaultViewport: ViewportPresetId = 'auto';
+  #reconciling = false;
   #disposeWindowListeners?: () => void;
 
   constructor(deps: ViewCoordinatorDeps) {
     this.#deps = deps;
     this.#window = deps.window;
     this.#layers = deps.layers ?? new WindowLayerManager(deps.window);
-    this.#backgroundHost = deps.backgroundHost ?? new BackgroundHostWindow();
-    this.#devtools = new DevToolsHost(
-      this.#layers,
-      () => this.#syncAfterDevToolsChange(),
-      () =>
-        new WebContentsView({
+    this.#backgroundHost = deps.backgroundHost ?? createLazyBackgroundHost();
+    const el = getElectron();
+    const createDockView =
+      deps.createDockView ??
+      (() => {
+        if (!el) throw new Error('WebContentsView unavailable outside Electron runtime');
+        return new el.WebContentsView({
           webPreferences: {
             contextIsolation: true,
             sandbox: true,
             nodeIntegration: false,
             backgroundThrottling: false,
           },
-        }),
+        });
+      });
+    const createSplitterView =
+      deps.createSplitterView ??
+      (el
+        ? () =>
+            new el.WebContentsView({
+              webPreferences: {
+                preload: path.join(
+                  typeof __dirname === 'string' ? __dirname : import.meta.dirname,
+                  'splitter-preload.cjs',
+                ),
+                contextIsolation: true,
+                sandbox: true,
+                nodeIntegration: false,
+                backgroundThrottling: false,
+              },
+            })
+        : undefined);
+    this.#devtools = new DevToolsHost(
+      this.#layers,
+      () => this.#syncAfterDevToolsChange(),
+      createDockView,
       () => !this.#window.isDestroyed() && this.#window.isFocused(),
       {
-        createSplitterView: () =>
-          new WebContentsView({
-            webPreferences: {
-              preload: path.join(__dirname, 'splitter-preload.cjs'),
-              contextIsolation: true,
-              sandbox: true,
-              nodeIntegration: false,
-              backgroundThrottling: false,
-            },
-          }),
+        createSplitterView,
         // 页面槽位尺寸由 ViewCoordinator 结合模拟视口预设统一计算，禁止 DevToolsHost 直接覆盖 page bounds
         managePageBounds: false,
         onLayoutChanged: () => {
-          if (this.#selected) this.reapplySplitBounds(this.#selected, { syncEmulation: false });
+          if (this.#selected) this.#syncSplitBounds(this.#selected, { syncEmulation: false });
         },
         onSizeCommitted: (mode, size) => {
-          if (this.#selected) this.reapplySplitBounds(this.#selected);
+          if (this.#selected) this.#syncSplitBounds(this.#selected);
           this.#deps.onDevToolsSizeCommitted?.(mode, size);
         },
       },
@@ -164,12 +276,12 @@ export class EnvViewCoordinator {
     const onWindowHide = () => {
       this.#syncHiddenFocus();
     };
-    ipcMain?.on('devtools:splitter', onSplitterMessage);
+    el?.ipcMain?.on('devtools:splitter', onSplitterMessage);
     this.#window.on?.('blur', onWindowBlur);
     this.#window.on?.('focus', onWindowFocus);
     this.#window.on?.('hide', onWindowHide);
     this.#disposeWindowListeners = () => {
-      ipcMain?.removeListener('devtools:splitter', onSplitterMessage);
+      el?.ipcMain?.removeListener('devtools:splitter', onSplitterMessage);
       this.#window.removeListener?.('blur', onWindowBlur);
       this.#window.removeListener?.('focus', onWindowFocus);
       this.#window.removeListener?.('hide', onWindowHide);
@@ -186,6 +298,23 @@ export class EnvViewCoordinator {
 
   get selected(): string | undefined {
     return this.#selected;
+  }
+
+  get spaceLayoutMode(): SpaceLayoutMode {
+    return this.#layoutMode;
+  }
+
+  isSpaceSplit(id?: string): boolean {
+    return this.#layoutMode === 'split' && Boolean(this.#selected && (!id || this.#selected === id));
+  }
+
+  shieldBounds(id: string): ViewportRect {
+    const splitActive = this.isSpaceSplit(id);
+    return resolveShieldBounds({
+      splitActive,
+      singleBounds: this.pageBounds(),
+      splitRects: splitActive ? (this.#splitRects ?? this.#defaultSplitRects()) : undefined,
+    });
   }
 
   get viewVisible(): boolean {
@@ -211,6 +340,16 @@ export class EnvViewCoordinator {
     return this.#devtools.computeSplitBounds().page;
   }
 
+  #spaceContainer(id: string, space: SpaceId): ViewportRect {
+    const splitActive = this.isSpaceSplit(id);
+    return resolveSpaceContainer({
+      splitActive,
+      space,
+      singleContainer: this.#splitPageContainer(),
+      splitRects: splitActive ? (this.#splitRects ?? this.#defaultSplitRects()) : undefined,
+    });
+  }
+
   #layoutForContainer(id: string, space: SpaceId, container: ViewportRect): SimulatedPageLayout {
     const preset = this.getViewportPreset(id, space).preset;
     return computeSimulatedPageBounds(container, preset);
@@ -218,12 +357,25 @@ export class EnvViewCoordinator {
 
   #layoutFor(id: string, space?: SpaceId): SimulatedPageLayout {
     const targetSpace = space ?? this.#deps.getLifecycle().activeSpaceOf(id);
-    return this.#layoutForContainer(id, targetSpace, this.#splitPageContainer());
+    return this.#layoutForContainer(id, targetSpace, this.#spaceContainer(id, targetSpace));
   }
 
   #syncControllerViewport(id: string, space: SpaceId, layout: SimulatedPageLayout): void {
     const controller = this.#deps.getLifecycle().spaceManager(id, space)?.peekController();
-    if (controller) void controller.setViewportPreset(layout.preset, layout.scale).catch(() => {});
+    if (controller) {
+      void controller.setViewportPreset(layout.preset, layout.scale).catch((err) => {
+        console.warn(
+          '[view-coordinator] syncControllerViewport failed:',
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+    }
+  }
+
+  #setLayoutMode(next: SpaceLayoutMode): void {
+    if (this.#layoutMode === next) return;
+    this.#layoutMode = next;
+    this.#deps.onSpaceLayoutModeChange?.(next);
   }
 
   pageBounds(): ViewportRect {
@@ -232,7 +384,19 @@ export class EnvViewCoordinator {
   }
 
   clearSelectedIf(id: string): void {
-    if (this.#selected === id) this.#selected = undefined;
+    this.#detachBothSpaces(id);
+    if (this.#selected === id) {
+      this.#selected = undefined;
+      this.#setLayoutMode('single');
+    }
+  }
+
+  /** 环境停止/休眠/删除时彻底摘除双 Space 并清空 `'pageSecondary'`，避免幽灵原生视图残留。 */
+  onEnvironmentStopped(id: string): void {
+    this.#detachBothSpaces(id);
+    if (this.#selected === id) {
+      this.#setLayoutMode('single');
+    }
   }
 
   /** 为指定环境与 Space 构建 `TabManager`，接入遥测、总线事件、缩放到位与右键菜单。 */
@@ -259,10 +423,10 @@ export class EnvViewCoordinator {
         this.#deps.getLifecycle().rememberTabs(id);
       },
       onViewChanged: () => {
-        if (this.#selected === id && this.#deps.getLifecycle().activeSpaceOf(id) === space) {
-          this.#devtools.activateTab(this.#deps.getLifecycle().spaceManager(id, space)?.activeId);
-          this.reapplySplitBounds(id);
-          this.#deps.getLeases().syncShield(id, { createIfMissing: true });
+        if (this.#selected !== id) return;
+        if (this.#layoutMode === 'split' || this.#deps.getLifecycle().activeSpaceOf(id) === space) {
+          const { exitedSplit } = this.#reconcileDisplay(id);
+          if (exitedSplit) this.#deps.onChange();
         }
       },
       onEmpty: () => this.#deps.getLifecycle().onSpaceEmpty(id, space),
@@ -302,8 +466,12 @@ export class EnvViewCoordinator {
       createController: (tabId, wc) => {
         try {
           this.#deps.sessions.attachTabTelemetry(id, tabId, wc);
-        } catch {
+        } catch (err) {
           // 遥测挂不上不能影响环境启动
+          console.warn(
+            '[view-coordinator] attachTabTelemetry failed:',
+            err instanceof Error ? err.message : String(err),
+          );
         }
         wc.on('did-navigate', (_event, url) => {
           this.#deps.emitBusEvent('nav.committed', id, { tabId, space, url: redactUrl(url) });
@@ -313,7 +481,7 @@ export class EnvViewCoordinator {
             this.#deps.emitBusEvent('nav.committed', id, { tabId, space, url: redactUrl(url) });
           }
         });
-        const controller = new BrowserController(wc, {
+        const controllerCtx = {
           envId: id,
           tabId,
           tabIndex: () =>
@@ -326,14 +494,23 @@ export class EnvViewCoordinator {
           lastActivityAt: () => this.#deps.sessions.lastActivityAt(tabId),
           inFlightCount: () => this.#deps.sessions.inFlightCount(tabId),
           lastNavigationError: () => this.#deps.sessions.lastNavigationError(tabId),
-          downloadById: (downloadId) => pending.downloadById(downloadId),
-          record: (type, message) => {
+          downloadById: (downloadId: string) => pending.downloadById(downloadId),
+          record: (type: string, message: string) => {
             this.#deps.store.record(makeEvent(type, message, 'agent', id));
           },
-          onVisualAction: (action) => {
+          onVisualAction: (action: Parameters<LeaseCoordinator['showVisualAction']>[1]) => {
             if (space === 'agent') this.#deps.getLeases().showVisualAction(id, action);
           },
-        });
+        };
+        let controller: BrowserController;
+        if (this.#deps.createBrowserController) {
+          controller = this.#deps.createBrowserController(wc, controllerCtx);
+        } else {
+          if (!browserControllerCtor) {
+            throw new Error('BrowserController is not loaded in current runtime');
+          }
+          controller = new browserControllerCtor(wc, controllerCtx);
+        }
         controller.attach();
         return controller;
       },
@@ -356,6 +533,16 @@ export class EnvViewCoordinator {
     if (space === 'agent' && !tabs.active()) {
       const visibleUrl = this.#deps.getLifecycle().spaceManager(id, 'person')?.active()?.state.url;
       tabs.create({ url: visibleUrl || newTabUrl(id) });
+      if (
+        shouldAttachSecondaryOnTabCreate({
+          envId: id,
+          selectedEnvId: this.#selected,
+          layoutMode: this.#layoutMode,
+          space,
+        })
+      ) {
+        this.#reconcileDisplay(id);
+      }
     }
     const controller = tabs.controllerFor(ref);
     if (!controller) {
@@ -505,7 +692,7 @@ export class EnvViewCoordinator {
 
   // ── 视图切换、窗口与 DevTools ──────────────────────────────────────
 
-  /** 只切「当前显示哪个 Space」，不等于获取控制权。 */
+  /** 只切「当前显示哪个 Space」，不等于获取控制权；双面态下切换单空间会自动退出双面并清理 `'pageSecondary'`。 */
   selectSpace(id: string, space: SpaceId): void {
     const spaces = this.#deps.getLifecycle().spacesFor(id);
     if (!spaces) {
@@ -514,20 +701,22 @@ export class EnvViewCoordinator {
     if (!SPACE_IDS.includes(space)) {
       throw Object.assign(new Error(`unknown space ${String(space)}`), { code: 'BAD_REQUEST' });
     }
-    if (spaces.active === space) return;
+    const exitingSplit = this.#selected === id && this.#layoutMode === 'split';
+    if (spaces.active === space && !exitingSplit) return;
     this.#deps.getLifecycle().touch(id);
-    if (this.#selected === id) spaces[spaces.active].detach();
+    const prevSpace = spaces.active;
+    if (this.#selected === id) {
+      if (exitingSplit) {
+        this.#detachBothSpaces(id);
+        this.#deps.getLeases().detachShieldOnly(id);
+        this.#setLayoutMode('single');
+      } else {
+        spaces[prevSpace].detach();
+      }
+    }
     spaces.active = space;
     if (this.#selected === id) {
-      this.#devtools.activateTab(spaces[space].activeId);
-      const layout = this.#layoutFor(id, space);
-      spaces[space].setViewport(layout.bounds);
-      spaces[space].setViewVisible(this.#layers.viewVisible());
-      spaces[space].attach();
-      this.#syncControllerViewport(id, space, layout);
-      this.#devtools.syncVisibility();
-      this.#deps.getLeases().syncShield(id, { createIfMissing: true });
-      this.#syncDisplayedVisibilityFocus();
+      this.#reconcileDisplay(id, { exitedSplit: exitingSplit });
     }
     this.#deps.emitBusEvent('space.switched', id, {
       space,
@@ -537,11 +726,158 @@ export class EnvViewCoordinator {
     this.#deps.onChange();
   }
 
+  /** 切换单面 / 双面同屏原生视图布局；无选中运行环境或存在停靠 DevTools 时绝不进入或预置 split。 */
+  setSpaceLayoutMode(mode: SpaceLayoutMode): { mode: SpaceLayoutMode } {
+    const next: SpaceLayoutMode = mode === 'split' ? 'split' : 'single';
+    const selectedId = this.#selected;
+    const spaces = selectedId ? this.#deps.getLifecycle().spacesFor(selectedId) : undefined;
+    const devToolsState = this.#devtools.state();
+    const splitActiveTabIds = spaces
+      ? [spaces.person.activeId, spaces.agent.activeId].filter((tabId): tabId is string => Boolean(tabId))
+      : [];
+    const devToolsDocked =
+      Boolean(devToolsState.open && isDockedDevToolsMode(devToolsState.dock)) ||
+      this.#devtools.hasDockedOpenForTabs(splitActiveTabIds);
+
+    const resolvedNext: SpaceLayoutMode =
+      next === 'split' &&
+      !canEnterSpaceSplit({
+        selectedEnvId: selectedId,
+        hasSpaces: Boolean(spaces),
+        devToolsDocked,
+      })
+        ? 'single'
+        : next;
+
+    if (this.#layoutMode === resolvedNext) return { mode: this.#layoutMode };
+
+    const exitedSplit = this.#layoutMode === 'split' && resolvedNext === 'single';
+    if (selectedId) {
+      this.#detachBothSpaces(selectedId);
+      this.#deps.getLeases().detachShieldOnly(selectedId);
+    } else if (this.#layers.slotView('pageSecondary') !== undefined) {
+      this.#layers.setSlot('pageSecondary', undefined);
+    }
+    this.#setLayoutMode(resolvedNext);
+    if (selectedId) {
+      this.#reconcileDisplay(selectedId, { exitedSplit });
+    }
+    this.#deps.onChange();
+    return { mode: this.#layoutMode };
+  }
+
+  /** 更新双面同屏左右槽位矩形，同步维护基线视口一致性，并仅将 InputShield 定位在右侧 Agent 槽位。 */
+  setSplitViewport(rects: SplitViewportRects): void {
+    if (!rects || !isValidRect(rects.primary) || !isValidRect(rects.secondary)) return;
+    this.#splitRects = {
+      primary: { ...rects.primary },
+      secondary: { ...rects.secondary },
+    };
+    if (this.#layoutMode === 'split' || !this.#layers.isViewportReady()) {
+      const baseline = this.#baselineViewportFromSplit(this.#splitRects);
+      this.#layers.setViewport(baseline);
+      this.#devtools.setViewport(baseline);
+      for (const [envId, spaces] of this.#deps.getLifecycle().allSpacesEntries()) {
+        if (envId === this.#selected && this.#layoutMode === 'split') continue;
+        for (const space of SPACE_IDS) {
+          const layout = this.#layoutForContainer(envId, space, baseline);
+          spaces[space].setViewport(layout.bounds);
+        }
+      }
+    }
+    if (this.#layoutMode !== 'split' || !this.#selected) return;
+    this.#syncSplitBounds(this.#selected, { syncVisibility: true });
+  }
+
+  /** 按需抓拍运行中环境活跃 Space 活跃标签缩略图（仅复用 capturePage，限制并发 3，零常驻定时器）。 */
+  async captureThumbnails(envIds?: string[]): Promise<EnvironmentThumbnailItem[]> {
+    const lifecycle = this.#deps.getLifecycle();
+    const entries = lifecycle.allSpacesEntries();
+    const entryMap = new Map(entries);
+    const targets = Array.isArray(envIds) ? [...new Set(envIds)] : entries.map(([id]) => id);
+    if (targets.length === 0) return [];
+
+    const results: EnvironmentThumbnailItem[] = [];
+    let cursor = 0;
+    const concurrency = Math.min(3, targets.length);
+
+    const worker = async (): Promise<void> => {
+      while (cursor < targets.length) {
+        const index = cursor;
+        cursor += 1;
+        const envId = targets[index]!;
+        const spaces = entryMap.get(envId);
+        if (!spaces) {
+          if (Array.isArray(envIds)) {
+            results[index] = {
+              envId,
+              space: 'person',
+              capturedAt: Date.now(),
+              error: 'environment not running',
+            };
+          }
+          continue;
+        }
+        const space = spaces.active;
+        const tab = spaces[space].peekActive();
+        const wc = tab?.webContents;
+        if (!wc || wc.isDestroyed()) {
+          results[index] = {
+            envId,
+            space,
+            capturedAt: Date.now(),
+            error: 'no active webContents',
+          };
+          continue;
+        }
+        try {
+          const timeoutMs = this.#deps.captureThumbnailTimeoutMs ?? CAPTURE_THUMBNAIL_TIMEOUT_MS;
+          const image = await withTimeout(
+            wc.capturePage(undefined, { stayHidden: true }),
+            timeoutMs,
+            'capture timeout',
+          );
+          if (image.isEmpty()) {
+            results[index] = {
+              envId,
+              space,
+              capturedAt: Date.now(),
+              error: 'empty capture',
+            };
+            continue;
+          }
+          const size = image.getSize();
+          const resized = size.width > 480 ? image.resize({ width: 480 }) : image;
+          results[index] = {
+            envId,
+            space,
+            dataUrl: resized.toDataURL(),
+            capturedAt: Date.now(),
+          };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn('[view-coordinator] captureThumbnail failed', envId, message);
+          results[index] = {
+            envId,
+            space,
+            capturedAt: Date.now(),
+            error: message,
+          };
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return results.filter(Boolean);
+  }
+
   /** 选中不等于获得写权限：只负责把该环境的当前标签放进右侧区域。 */
   select(id: string, space?: SpaceId): void {
     const spaces = this.#deps.getLifecycle().spacesFor(id);
     if (spaces && space && SPACE_IDS.includes(space) && spaces.active !== space) {
-      if (this.#selected === id) spaces[spaces.active].detach();
+      if (this.#selected === id) {
+        this.#detachBothSpaces(id);
+      }
       spaces.active = space;
     }
     const target = spaces?.[spaces.active];
@@ -555,43 +891,34 @@ export class EnvViewCoordinator {
     this.#deps.getLifecycle().touch(id);
     this.#deps.getLifecycle().rememberRunning();
 
-    if (!attachTarget || !target) {
-      this.#devtools.activateTab(undefined);
+    if (!attachTarget || !target || !spaces) {
+      this.#reconcileDisplay(id);
       this.#deps.onChange();
       return;
     }
 
-    this.#devtools.activateTab(target.activeId);
-    const layout = this.#layoutFor(id, spaces.active);
-    target.setViewport(layout.bounds);
-    target.setViewVisible(this.#layers.viewVisible());
-    target.attach();
-    this.#syncControllerViewport(id, spaces.active, layout);
-    this.#devtools.syncVisibility();
-
-    this.#deps.getLeases().syncShield(id, { createIfMissing: true });
-    this.#syncDisplayedVisibilityFocus();
+    this.#reconcileDisplay(id, { detachFirst: this.#layoutMode === 'split' });
     this.#deps.onChange();
   }
 
   setViewport(viewport: ViewportRect): void {
     if (viewport.width <= 0 || viewport.height <= 0) return;
+    if (this.#layoutMode !== 'split') {
+      this.#splitRects = undefined;
+    }
     this.#layers.setViewport(viewport);
     this.#devtools.setViewport(viewport);
     const split = this.#devtools.computeSplitBounds();
     // 同步全部运行中环境的双 Space 视口，确保后台/非激活 Space attachBelow 绝不回退到 0,0,800,600
     for (const [envId, spaces] of this.#deps.getLifecycle().allSpacesEntries()) {
+      if (envId === this.#selected && this.#layoutMode === 'split') continue;
       for (const space of SPACE_IDS) {
         const layout = this.#layoutForContainer(envId, space, split.page);
         spaces[space].setViewport(layout.bounds);
       }
     }
     if (this.#selected) {
-      const activeSpace = this.#deps.getLifecycle().activeSpaceOf(this.#selected);
-      const selectedLayout = this.#layoutForContainer(this.#selected, activeSpace, split.page);
-      this.#deps.getLifecycle().spaceManager(this.#selected, activeSpace)?.setViewVisible(this.#layers.viewVisible());
-      this.#deps.getLeases().repositionShield(this.#selected, selectedLayout.bounds);
-      this.#syncControllerViewport(this.#selected, activeSpace, selectedLayout);
+      this.#syncSplitBounds(this.#selected, { syncVisibility: true });
     }
     this.#devtools.syncVisibility();
   }
@@ -599,22 +926,23 @@ export class EnvViewCoordinator {
   setViewVisible(visible: boolean): void {
     this.#layers.setViewVisible(visible);
     if (this.#selected) {
-      this.#deps.getLifecycle().spaceManager(this.#selected)?.setViewVisible(visible);
+      if (this.#layoutMode === 'split') {
+        const spaces = this.#deps.getLifecycle().spacesFor(this.#selected);
+        if (spaces) {
+          for (const space of SPACE_IDS) {
+            spaces[space].setViewVisible(visible);
+          }
+        }
+      } else {
+        this.#deps.getLifecycle().spaceManager(this.#selected)?.setViewVisible(visible);
+      }
       this.#deps.getLeases().setShieldVisible(this.#selected, visible);
     }
     this.#devtools.syncVisibility();
   }
 
   reapplySplitBounds(id: string, options: { syncEmulation?: boolean } = {}): void {
-    if (this.#selected !== id) return;
-    const split = this.#devtools.computeSplitBounds();
-    const activeSpace = this.#deps.getLifecycle().activeSpaceOf(id);
-    const layout = this.#layoutForContainer(id, activeSpace, split.page);
-    this.#deps.getLifecycle().spaceManager(id, activeSpace)?.setViewport(layout.bounds);
-    this.#deps.getLeases().repositionShield(id, layout.bounds);
-    if (options.syncEmulation !== false) {
-      this.#syncControllerViewport(id, activeSpace, layout);
-    }
+    this.#syncSplitBounds(id, options);
   }
 
   closeEnvDevTools(spaces: EnvironmentSpaces): void {
@@ -633,17 +961,34 @@ export class EnvViewCoordinator {
   }
 
   openDevTools(id: string, space: SpaceId = 'agent', dock?: DevToolsDockMode): void {
-    const target = this.#prepareDevToolsTarget(id, space, '打开开发者工具');
+    const target = this.#prepareDevToolsTarget(id, space, '打开开发者工具', dock);
     if (!target) return;
     this.#devtools.openForTab(target.tab.id, target.wc, dock);
     this.reapplySplitBounds(id);
   }
 
   closeDevTools(id: string, space: SpaceId = 'agent'): void {
-    const tab = this.#deps.getLifecycle().spaceManager(id, space)?.peekActive();
-    if (!tab) return;
-    this.#devtools.closeForTab(tab.id);
-    this.reapplySplitBounds(id);
+    const spaces = this.#deps.getLifecycle().spacesFor(id);
+    if (!spaces) return;
+    const primaryTab = spaces[space]?.peekActive();
+    if (primaryTab && (!this.isSpaceSplit(id) || this.#devtools.isOpen(primaryTab.id))) {
+      this.#devtools.closeForTab(primaryTab.id);
+      this.reapplySplitBounds(id);
+      return;
+    }
+    if (this.isSpaceSplit(id)) {
+      const otherSpace: SpaceId = space === 'agent' ? 'person' : 'agent';
+      const otherTab = spaces[otherSpace]?.peekActive();
+      if (otherTab && this.#devtools.isOpen(otherTab.id)) {
+        this.#devtools.closeForTab(otherTab.id);
+        this.reapplySplitBounds(id);
+        return;
+      }
+    }
+    if (primaryTab) {
+      this.#devtools.closeForTab(primaryTab.id);
+      this.reapplySplitBounds(id);
+    }
   }
 
   inspectAt(id: string, space: SpaceId, x: number, y: number): void {
@@ -654,6 +999,27 @@ export class EnvViewCoordinator {
   }
 
   setDevToolsDock(dock: DevToolsDockMode, size?: number): void {
+    if (this.#layoutMode === 'split' && dock !== 'detach' && this.#selected) {
+      const spaces = this.#deps.getLifecycle().spacesFor(this.#selected);
+      if (spaces) {
+        const splitTabs: Array<{ space: SpaceId; tabId: string }> = [];
+        for (const s of SPACE_IDS) {
+          const tabId = spaces[s].activeId;
+          if (tabId) splitTabs.push({ space: s, tabId });
+        }
+        const activeId = this.#devtools.activeTabId;
+        const openMatch =
+          (activeId && this.#devtools.isOpen(activeId)
+            ? splitTabs.find((item) => item.tabId === activeId)
+            : undefined) ?? splitTabs.find((item) => this.#devtools.isOpen(item.tabId));
+        if (openMatch) {
+          if (spaces.active !== openMatch.space) {
+            spaces.active = openMatch.space;
+          }
+          this.setSpaceLayoutMode('single');
+        }
+      }
+    }
     this.#devtools.setDockConfig(dock, size);
     if (this.#selected) this.reapplySplitBounds(this.#selected);
     if (typeof size === 'number' && Number.isFinite(size) && (dock === 'right' || dock === 'bottom')) {
@@ -722,14 +1088,24 @@ export class EnvViewCoordinator {
       wc.setZoomFactor(pref.zoomFactor);
     }
     const targetPreset = pref?.viewportPreset ?? this.#presets.get(`${id}:${tab.space}`) ?? this.#defaultViewport;
-    const layout = computeSimulatedPageBounds(this.#splitPageContainer(), targetPreset);
+    const layout = computeSimulatedPageBounds(this.#spaceContainer(id, tab.space), targetPreset);
     const tabs = this.#deps.getLifecycle().spaceManager(id, tab.space);
     const controller = tabs?.controllerFor(tab.id);
-    if (controller) void controller.setViewportPreset(layout.preset, layout.scale).catch(() => {});
+    if (controller) {
+      void controller.setViewportPreset(layout.preset, layout.scale).catch((err) => {
+        console.warn(
+          '[view-coordinator] setViewportPreset on zoom failed:',
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+    }
     if (tabs && tabs.activeId === tab.id) {
       tabs.setViewport(layout.bounds);
-      if (this.#selected === id && this.#deps.getLifecycle().activeSpaceOf(id) === tab.space) {
-        this.#deps.getLeases().repositionShield(id, layout.bounds);
+      if (
+        this.#selected === id &&
+        (this.isSpaceSplit(id) || this.#deps.getLifecycle().activeSpaceOf(id) === tab.space)
+      ) {
+        this.#deps.getLeases().repositionShield(id, this.shieldBounds(id));
       }
       this.#deps.onChange();
     }
@@ -742,14 +1118,14 @@ export class EnvViewCoordinator {
     if (!tabs || !controller || !wc || wc.isDestroyed()) {
       throw Object.assign(new Error(`environment ${id} active tab is not ready`), { code: 'ENV_NOT_RUNNING' });
     }
-    const layout = computeSimulatedPageBounds(this.#splitPageContainer(), preset);
+    const layout = computeSimulatedPageBounds(this.#spaceContainer(id, space), preset);
     await controller.setViewportPreset(layout.preset, layout.scale);
     this.#presets.set(`${id}:${space}`, preset);
     const origin = this.#originOf(wc.getURL());
     if (origin) this.#deps.store.setDomainPref(id, origin, { viewportPreset: preset === 'auto' ? null : preset });
     tabs.setViewport(layout.bounds);
-    if (this.#selected === id && this.#deps.getLifecycle().activeSpaceOf(id) === space) {
-      this.#deps.getLeases().repositionShield(id, layout.bounds);
+    if (this.#selected === id && (this.isSpaceSplit(id) || this.#deps.getLifecycle().activeSpaceOf(id) === space)) {
+      this.#deps.getLeases().repositionShield(id, this.shieldBounds(id));
     }
     this.#deps.onChange();
     return { preset };
@@ -798,7 +1174,7 @@ export class EnvViewCoordinator {
 
   revealDownload(downloadId: string): void {
     const target = getDownloadPath(downloadId);
-    if (target) shell.showItemInFolder(target);
+    if (target) getElectron()?.shell?.showItemInFolder(target);
   }
 
   printPage(id: string, space: SpaceId): void {
@@ -809,9 +1185,10 @@ export class EnvViewCoordinator {
 
   async savePageAs(id: string, space: SpaceId): Promise<{ saved: boolean; path?: string }> {
     const wc = this.#deps.getLifecycle().spaceManager(id, space)?.active()?.webContents;
-    if (!wc || wc.isDestroyed()) return { saved: false };
+    const dialogApi = getElectron()?.dialog;
+    if (!wc || wc.isDestroyed() || !dialogApi) return { saved: false };
     const title = (wc.getTitle() || 'page').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 64);
-    const result = await dialog.showSaveDialog(this.#window, {
+    const result = await dialogApi.showSaveDialog(this.#window, {
       title: '将页面另存为',
       defaultPath: `${title}.html`,
       filters: [{ name: 'Webpage, Complete', extensions: ['html', 'htm'] }],
@@ -840,14 +1217,16 @@ export class EnvViewCoordinator {
       canNavigate,
       editFlags: params.editFlags,
     });
-    const picked = await popupNativeMenu(this.#window, items);
+    const popup = this.#deps.popupNativeMenu ?? (await import('../ui/native-menu.ts')).popupNativeMenu;
+    const picked = await popup(this.#window, items);
     if (!picked || wc.isDestroyed()) return;
+    const clipboardApi = getElectron()?.clipboard;
     switch (picked) {
       case 'link:openTab':
         if (canNavigate && params.linkURL) this.newTab(id, params.linkURL, { activate: true }, space);
         break;
       case 'link:copy':
-        if (params.linkURL) clipboard.writeText(params.linkURL);
+        if (params.linkURL) clipboardApi?.writeText(params.linkURL);
         break;
       case 'image:openTab':
         if (canNavigate && params.srcURL) this.newTab(id, params.srcURL, { activate: true }, space);
@@ -856,7 +1235,7 @@ export class EnvViewCoordinator {
         wc.copyImageAt(params.x, params.y);
         break;
       case 'image:copyUrl':
-        if (params.srcURL) clipboard.writeText(params.srcURL);
+        if (params.srcURL) clipboardApi?.writeText(params.srcURL);
         break;
       case 'image:saveAs':
         if (params.srcURL) wc.downloadURL(params.srcURL);
@@ -918,7 +1297,7 @@ export class EnvViewCoordinator {
 
   hideWindow(): void {
     this.#window.hide();
-    if (process.platform === 'darwin') app.dock?.hide();
+    if (process.platform === 'darwin') getElectron()?.app?.dock?.hide();
     this.#syncHiddenFocus();
     this.#deps.onChange();
   }
@@ -926,7 +1305,7 @@ export class EnvViewCoordinator {
   showWindow(focus = false): void {
     this.#ensureOnScreen();
     if (focus) {
-      if (process.platform === 'darwin') app.dock?.show();
+      if (process.platform === 'darwin') getElectron()?.app?.dock?.show();
       this.#window.show();
       this.#window.focus();
       this.focusDisplayedPage(undefined, { forceRealFocus: true });
@@ -951,46 +1330,71 @@ export class EnvViewCoordinator {
     const winVisible = !this.#window.isDestroyed() && this.#window.isVisible();
     const winFocused = !this.#window.isDestroyed() && this.#window.isFocused();
     if ((options?.forceRealFocus || (winVisible && winFocused)) && wc && !wc.isDestroyed()) {
-      void ctrl?.clearEmulatedFocus().catch(() => {});
+      void ctrl?.clearEmulatedFocus().catch((err) => {
+        console.warn('[view-coordinator] clearEmulatedFocus failed:', err instanceof Error ? err.message : String(err));
+      });
       wc.focus();
       return;
     }
-    void ctrl?.emulateFocus().catch(() => {});
+    void ctrl?.emulateFocus().catch((err) => {
+      console.warn('[view-coordinator] emulateFocus failed:', err instanceof Error ? err.message : String(err));
+    });
   }
 
   async focusForInput(id: string, space: SpaceId = 'agent'): Promise<void> {
-    const tabs = this.#deps.getLifecycle().spaceManager(id, space);
+    const lifecycle = this.#deps.getLifecycle();
+    const tabs = lifecycle.spaceManager(id, space);
     const controller = tabs?.controller();
     if (!controller || !tabs?.active()) return;
-    const emulate = shouldEmulateRenderFocus({
-      windowVisible: !this.#window.isDestroyed() && this.#window.isVisible(),
-      windowFocused: !this.#window.isDestroyed() && this.#window.isFocused(),
-      isSelected: id === this.#selected,
-      isActiveSpace: space === this.#deps.getLifecycle().activeSpaceOf(id),
-      mountedInHiddenHost: tabs.attachedBelow,
-    });
+    const splitActive = this.isSpaceSplit(id);
+    const otherSpace: SpaceId = space === 'agent' ? 'person' : 'agent';
+    const otherWc = splitActive ? lifecycle.spaceManager(id, otherSpace)?.peekActive()?.webContents : undefined;
+    const oppositeFocused = Boolean(otherWc && !otherWc.isDestroyed() && otherWc.isFocused());
+    // 双面同屏下 Agent 侧操作或对侧人工视图正在聚焦时一律走焦点仿真，绝不抢走左侧人工键盘焦点
+    const emulate =
+      (splitActive && (space === 'agent' || oppositeFocused)) ||
+      shouldEmulateRenderFocus({
+        windowVisible: !this.#window.isDestroyed() && this.#window.isVisible(),
+        windowFocused: !this.#window.isDestroyed() && this.#window.isFocused(),
+        isSelected: id === this.#selected,
+        isActiveSpace: space === lifecycle.activeSpaceOf(id),
+        mountedInHiddenHost: tabs.attachedBelow,
+      });
     if (!emulate) {
-      void controller.clearEmulatedFocus().catch(() => {});
+      void controller.clearEmulatedFocus().catch((err) => {
+        console.warn('[view-coordinator] clearEmulatedFocus failed:', err instanceof Error ? err.message : String(err));
+      });
       controller.webContents.focus();
       return;
     }
-    await controller.emulateFocus().catch(() => {});
+    await controller.emulateFocus().catch((err) => {
+      console.warn('[view-coordinator] emulateFocus failed:', err instanceof Error ? err.message : String(err));
+    });
   }
 
   /** 确保隐藏/失焦/后台视图的合成器与 rAF 保持唤醒以便截图；不抢前台且不夺取地址栏键盘焦点。 */
   async ensureRenderFocus(id: string, space: SpaceId = 'agent'): Promise<void> {
-    const tabs = this.#deps.getLifecycle().spaceManager(id, space);
+    const lifecycle = this.#deps.getLifecycle();
+    const tabs = lifecycle.spaceManager(id, space);
     const controller = tabs?.controller();
     if (!controller || !tabs?.active()) return;
-    const emulate = shouldEmulateRenderFocus({
-      windowVisible: !this.#window.isDestroyed() && this.#window.isVisible(),
-      windowFocused: !this.#window.isDestroyed() && this.#window.isFocused(),
-      isSelected: id === this.#selected,
-      isActiveSpace: space === this.#deps.getLifecycle().activeSpaceOf(id),
-      mountedInHiddenHost: tabs.attachedBelow,
-    });
+    const splitActive = this.isSpaceSplit(id);
+    const otherSpace: SpaceId = space === 'agent' ? 'person' : 'agent';
+    const otherWc = splitActive ? lifecycle.spaceManager(id, otherSpace)?.peekActive()?.webContents : undefined;
+    const oppositeFocused = Boolean(otherWc && !otherWc.isDestroyed() && otherWc.isFocused());
+    const emulate =
+      (splitActive && (space === 'agent' || oppositeFocused)) ||
+      shouldEmulateRenderFocus({
+        windowVisible: !this.#window.isDestroyed() && this.#window.isVisible(),
+        windowFocused: !this.#window.isDestroyed() && this.#window.isFocused(),
+        isSelected: id === this.#selected,
+        isActiveSpace: space === lifecycle.activeSpaceOf(id),
+        mountedInHiddenHost: tabs.attachedBelow,
+      });
     if (!emulate) return;
-    await controller.emulateFocus().catch(() => {});
+    await controller.emulateFocus().catch((err) => {
+      console.warn('[view-coordinator] emulateFocus failed:', err instanceof Error ? err.message : String(err));
+    });
   }
 
   evalInRenderer<T = unknown>(script: string): Promise<T> {
@@ -1056,7 +1460,7 @@ export class EnvViewCoordinator {
       telemetryWrite: this.#deps.sessions.telemetryWriteStats,
       viewVisible: tabs?.viewVisible ?? true,
       devToolsOpen: this.#devtools.isOpen() || (tabs?.devToolsOpen ?? false),
-      webContents: webContents.getAllWebContents().length,
+      webContents: getElectron()?.webContents?.getAllWebContents().length ?? 0,
       running: entries.length,
       maxRunning: lifecycle.maxRunning,
       shieldAttached: this.#selected ? leases.shieldAttached(this.#selected) : false,
@@ -1074,12 +1478,162 @@ export class EnvViewCoordinator {
     return tabs;
   }
 
-  #afterTabChange(id: string): void {
-    if (this.#selected === id) {
-      this.#devtools.activateTab(this.#deps.getLifecycle().spaceManager(id)?.activeId);
-      this.reapplySplitBounds(id);
+  /**
+   * 单源显示调和原语：统一处理单/双面槽位挂载、停靠 DevTools 自动退出守卫、
+   * 退出双面时后台空间模拟视口/缩放重置、护盾同步与窗口可见性焦点对齐。
+   */
+  #reconcileDisplay(
+    id: string,
+    options: { detachFirst?: boolean; exitedSplit?: boolean } = {},
+  ): { exitedSplit: boolean } {
+    if (this.#selected !== id || this.#reconciling) return { exitedSplit: false };
+    this.#reconciling = true;
+    try {
+      const spaces = this.#deps.getLifecycle().spacesFor(id);
+      if (!spaces) {
+        const wasSplit = this.#layoutMode === 'split';
+        this.#setLayoutMode('single');
+        this.#devtools.activateTab(undefined);
+        if (this.#layers.slotView('pageSecondary') !== undefined) {
+          this.#layers.setSlot('pageSecondary', undefined);
+        }
+        return { exitedSplit: wasSplit };
+      }
+
+      const splitActiveTabIds = [spaces.person.activeId, spaces.agent.activeId].filter((tabId): tabId is string =>
+        Boolean(tabId),
+      );
+      let detachFirst = Boolean(options.detachFirst);
+      let exitedSplit = Boolean(options.exitedSplit);
+
+      // 入口统一守卫：双面态下任一活跃标签存在停靠 DevTools 时自动退回 single，并将 spaces.active 对齐到停靠空间
+      if (this.#layoutMode === 'split' && this.#devtools.hasDockedOpenForTabs(splitActiveTabIds)) {
+        const currentTabId = spaces[spaces.active].activeId;
+        if (!currentTabId || !this.#devtools.isDockedOpen(currentTabId)) {
+          const dockedSpace = SPACE_IDS.find((s) => {
+            const tabId = spaces[s].activeId;
+            return Boolean(tabId && this.#devtools.isDockedOpen(tabId));
+          });
+          if (dockedSpace) spaces.active = dockedSpace;
+        }
+        detachFirst = true;
+        exitedSplit = true;
+        this.#setLayoutMode('single');
+      }
+
+      if (detachFirst) {
+        this.#detachBothSpaces(id);
+        this.#deps.getLeases().detachShieldOnly(id);
+      }
+
+      const visible = this.#layers.viewVisible();
+
+      if (this.#layoutMode === 'split') {
+        this.#devtools.syncSplitActiveTab(splitActiveTabIds);
+        const rects = this.#splitRects ?? this.#defaultSplitRects();
+        const personLayout = this.#layoutForContainer(id, 'person', rects.primary);
+        spaces.person.setViewport(personLayout.bounds);
+        spaces.person.setViewVisible(visible);
+        spaces.person.attach('page');
+        this.#syncControllerViewport(id, 'person', personLayout);
+
+        if (spaces.agent.size > 0) {
+          const agentLayout = this.#layoutForContainer(id, 'agent', rects.secondary);
+          spaces.agent.setViewport(agentLayout.bounds);
+          spaces.agent.setViewVisible(visible);
+          spaces.agent.attach('pageSecondary');
+          this.#syncControllerViewport(id, 'agent', agentLayout);
+        } else {
+          spaces.agent.detach();
+          if (this.#layers.slotView('pageSecondary') !== undefined) {
+            this.#layers.setSlot('pageSecondary', undefined);
+          }
+        }
+        this.#deps.getLeases().syncShield(id, { createIfMissing: true });
+        this.#deps.getLeases().repositionShield(id, this.shieldBounds(id));
+        this.#syncDisplayedVisibilityFocus();
+        return { exitedSplit: false };
+      }
+
+      if (this.#layers.slotView('pageSecondary') !== undefined) {
+        this.#layers.setSlot('pageSecondary', undefined);
+      }
+      const activeSpace = spaces.active;
+      const inactiveSpace: SpaceId = activeSpace === 'person' ? 'agent' : 'person';
+      if (exitedSplit) {
+        this.#resetSpaceToSingleViewport(id, inactiveSpace);
+      }
+      const activeTarget = spaces[activeSpace];
+      this.#devtools.activateTab(activeTarget.activeId);
+      const layout = this.#layoutFor(id, activeSpace);
+      activeTarget.setViewport(layout.bounds);
+      activeTarget.setViewVisible(visible);
+      activeTarget.attach('page');
+      this.#syncControllerViewport(id, activeSpace, layout);
+      this.#devtools.syncVisibility();
       this.#deps.getLeases().syncShield(id, { createIfMissing: true });
       this.#syncDisplayedVisibilityFocus();
+      return { exitedSplit };
+    } finally {
+      this.#reconciling = false;
+    }
+  }
+
+  /** 单源视口矩形与模拟视口同步原语（覆盖单面与双面态）。 */
+  #syncSplitBounds(id: string, options: { syncEmulation?: boolean; syncVisibility?: boolean } = {}): void {
+    if (this.#selected !== id) return;
+    const syncEmulation = options.syncEmulation !== false;
+    const syncVisibility = options.syncVisibility === true;
+    const visible = this.#layers.viewVisible();
+
+    if (this.#layoutMode === 'split') {
+      const rects = this.#splitRects ?? this.#defaultSplitRects();
+      const spaces = this.#deps.getLifecycle().spacesFor(id);
+      if (spaces) {
+        const personLayout = this.#layoutForContainer(id, 'person', rects.primary);
+        spaces.person.setViewport(personLayout.bounds);
+        if (syncVisibility) spaces.person.setViewVisible(visible);
+        if (syncEmulation) this.#syncControllerViewport(id, 'person', personLayout);
+        if (spaces.agent.size > 0) {
+          const agentLayout = this.#layoutForContainer(id, 'agent', rects.secondary);
+          spaces.agent.setViewport(agentLayout.bounds);
+          if (syncVisibility) spaces.agent.setViewVisible(visible);
+          if (syncEmulation) this.#syncControllerViewport(id, 'agent', agentLayout);
+        }
+      }
+      this.#deps.getLeases().repositionShield(id, this.shieldBounds(id));
+      return;
+    }
+
+    const split = this.#devtools.computeSplitBounds();
+    const activeSpace = this.#deps.getLifecycle().activeSpaceOf(id);
+    const layout = this.#layoutForContainer(id, activeSpace, split.page);
+    const activeTabs = this.#deps.getLifecycle().spaceManager(id, activeSpace);
+    activeTabs?.setViewport(layout.bounds);
+    if (syncVisibility) activeTabs?.setViewVisible(visible);
+    this.#deps.getLeases().repositionShield(id, layout.bounds);
+    if (syncEmulation) this.#syncControllerViewport(id, activeSpace, layout);
+  }
+
+  /** 退出双面时将不再展示的后台空间重置回单面容器视口与缩放，避免窄分屏模拟视口串态。 */
+  #resetSpaceToSingleViewport(id: string, space: SpaceId): void {
+    const spaces = this.#deps.getLifecycle().spacesFor(id);
+    if (!spaces) return;
+    const container = this.#layers.isViewportReady() ? this.#layers.viewport() : this.#splitPageContainer();
+    const layout = this.#layoutForContainer(id, space, container);
+    spaces[space].setViewport(layout.bounds);
+    this.#syncControllerViewport(id, space, layout);
+  }
+
+  #resetSpacesToSingleViewport(id: string): void {
+    for (const space of SPACE_IDS) {
+      this.#resetSpaceToSingleViewport(id, space);
+    }
+  }
+
+  #afterTabChange(id: string): void {
+    if (this.#selected === id) {
+      this.#reconcileDisplay(id);
     }
     this.#deps.onChange();
   }
@@ -1088,29 +1642,99 @@ export class EnvViewCoordinator {
     id: string,
     space: SpaceId,
     busyVerb: string,
+    dock?: DevToolsDockMode,
   ): { tab: Tab; wc: Electron.WebContents } | undefined {
     if (space === 'agent' && this.#deps.getLeases().isAgentControlling(id)) {
       throw Object.assign(new Error(`ENV_BUSY: Agent 正在操作 ${id}，请先接管控制权再${busyVerb}`), {
         code: 'ENV_BUSY',
       });
     }
+    const effectiveDock = dock ?? this.#devtools.state().dock;
     const tab = this.#deps.getLifecycle().spaceManager(id, space)?.active();
     const wc = tab?.webContents;
-    if (!tab || !wc || wc.isDestroyed()) return undefined;
+    const hasValidTarget = Boolean(tab && wc && !wc.isDestroyed());
+    if (!hasValidTarget || !tab || !wc) return undefined;
+    if (shouldExitSplitForDevTools({ isSplit: this.#layoutMode === 'split', effectiveDock, hasValidTarget })) {
+      this.setSpaceLayoutMode('single');
+    }
     if (this.#selected !== id) this.select(id, space);
-    else if (this.#deps.getLifecycle().activeSpaceOf(id) !== space) this.selectSpace(id, space);
+    else if (
+      shouldSwitchSpaceForDevTools({
+        isSplit: this.isSpaceSplit(id),
+        effectiveDock,
+        activeSpace: this.#deps.getLifecycle().activeSpaceOf(id),
+        targetSpace: space,
+      })
+    ) {
+      this.selectSpace(id, space);
+    }
     return { tab, wc };
+  }
+
+  #defaultSplitRects(): SplitViewportRects {
+    const container = this.#splitPageContainer();
+    const gap = 6;
+    const half = Math.max(100, Math.floor((container.width - gap) / 2));
+    const y = container.y + SPLIT_PANE_HEADER_HEIGHT;
+    const height = Math.max(100, container.height - SPLIT_PANE_HEADER_HEIGHT);
+    return {
+      primary: { x: container.x, y, width: half, height },
+      secondary: {
+        x: container.x + half + gap,
+        y,
+        width: Math.max(100, container.width - half - gap),
+        height,
+      },
+    };
+  }
+
+  #baselineViewportFromSplit(rects: SplitViewportRects): ViewportRect {
+    const minX = Math.min(rects.primary.x, rects.secondary.x);
+    const minY = Math.min(rects.primary.y, rects.secondary.y);
+    const maxX = Math.max(rects.primary.x + rects.primary.width, rects.secondary.x + rects.secondary.width);
+    const maxY = Math.max(rects.primary.y + rects.primary.height, rects.secondary.y + rects.secondary.height);
+    const headerOffset = Math.min(SPLIT_PANE_HEADER_HEIGHT, Math.max(0, minY));
+    return {
+      x: minX,
+      y: minY - headerOffset,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY + headerOffset),
+    };
+  }
+
+  #detachBothSpaces(id: string): void {
+    const spaces = this.#deps.getLifecycle().spacesFor(id);
+    if (spaces) {
+      for (const space of SPACE_IDS) {
+        spaces[space].detach();
+      }
+    }
+    // 仅允许当前选中环境清理全局 'pageSecondary' 槽，绝不误摘前台正在显示的他环境 Agent 视图
+    if (
+      shouldClearPageSecondaryOnStop({
+        stoppedEnvId: id,
+        selectedEnvId: this.#selected,
+      }) &&
+      this.#layers.slotView('pageSecondary') !== undefined
+    ) {
+      this.#layers.setSlot('pageSecondary', undefined);
+    }
   }
 
   #detachSelected(): void {
     if (!this.#selected) return;
+    const prevId = this.#selected;
+    const wasSplit = this.#layoutMode === 'split';
     this.#devtools.activateTab(undefined);
-    this.#deps.getLifecycle().spaceManager(this.#selected)?.detach();
-    this.#deps.getLeases().detachShieldOnly(this.#selected);
+    this.#detachBothSpaces(prevId);
+    if (wasSplit) {
+      this.#resetSpacesToSingleViewport(prevId);
+    }
+    this.#deps.getLeases().detachShieldOnly(prevId);
   }
 
   #syncAfterDevToolsChange(): void {
-    if (this.#selected) this.reapplySplitBounds(this.#selected);
+    if (this.#selected) this.#syncSplitBounds(this.#selected);
     this.#deps.onChange();
   }
 
@@ -1119,10 +1743,12 @@ export class EnvViewCoordinator {
    * 将窗口贴回距它最近的那块屏的工作区中央；窗口仍在任一显示器工作区内时保持原位不动。
    */
   #ensureOnScreen(): void {
+    const screenApi = getElectron()?.screen;
+    if (!screenApi) return;
     const bounds = this.#window.getBounds();
     const next = placeWindowOnItsDisplay(
       bounds,
-      screen.getAllDisplays().map((display) => ({ bounds: display.bounds, workArea: display.workArea })),
+      screenApi.getAllDisplays().map((display) => ({ bounds: display.bounds, workArea: display.workArea })),
     );
     if (next.x === bounds.x && next.y === bounds.y && next.width === bounds.width && next.height === bounds.height) {
       return;
@@ -1132,16 +1758,27 @@ export class EnvViewCoordinator {
 
   #syncHiddenFocus(): void {
     if (this.#window.isDestroyed() || !this.#selected) return;
-    const tabs = this.#deps.getLifecycle().spaceManager(this.#selected);
-    const ctrl = tabs?.peekController ? tabs.peekController() : tabs?.controller();
-    void ctrl?.emulateFocus().catch(() => {});
+    const lifecycle = this.#deps.getLifecycle();
+    const targetSpaces: readonly SpaceId[] =
+      this.#layoutMode === 'split' ? SPACE_IDS : [lifecycle.activeSpaceOf(this.#selected)];
+    for (const space of targetSpaces) {
+      const tabs = lifecycle.spaceManager(this.#selected, space);
+      const ctrl = tabs?.peekController ? tabs.peekController() : tabs?.controller();
+      void ctrl?.emulateFocus().catch((err) => {
+        console.warn('[view-coordinator] emulateFocus failed:', err instanceof Error ? err.message : String(err));
+      });
+    }
   }
 
   #clearDisplayedEmulatedFocus(): void {
     if (this.#window.isDestroyed() || !this.#selected) return;
-    const tabs = this.#deps.getLifecycle().spaceManager(this.#selected);
+    const lifecycle = this.#deps.getLifecycle();
+    const targetSpace = this.#layoutMode === 'split' ? 'person' : lifecycle.activeSpaceOf(this.#selected);
+    const tabs = lifecycle.spaceManager(this.#selected, targetSpace);
     const ctrl = tabs?.peekController ? tabs.peekController() : tabs?.controller();
-    void ctrl?.clearEmulatedFocus().catch(() => {});
+    void ctrl?.clearEmulatedFocus().catch((err) => {
+      console.warn('[view-coordinator] clearEmulatedFocus failed:', err instanceof Error ? err.message : String(err));
+    });
   }
 
   #syncDisplayedVisibilityFocus(): void {
@@ -1159,6 +1796,18 @@ export class EnvViewCoordinator {
       return undefined;
     }
   }
+}
+
+function isValidRect(rect?: ViewportRect): rect is ViewportRect {
+  return Boolean(
+    rect &&
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height) &&
+    rect.width > 0 &&
+    rect.height > 0,
+  );
 }
 
 function parseSplitterInput(raw: unknown): DevToolsSplitterInput | undefined {

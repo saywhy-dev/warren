@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { Icon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { cn } from '@/lib/utils';
@@ -8,7 +9,11 @@ interface Props {
   spaces: EnvironmentSpace[];
   activeSpaceId: SpaceId;
   leaseLabel?: string;
+  splitActive?: boolean;
+  canSplit?: boolean;
+  splitDisabledReason?: string;
   onSelect: (space: SpaceId) => void;
+  onToggleSplit?: () => void;
 }
 
 function isAgentSpaceOperating(space?: EnvironmentSpace): boolean {
@@ -21,8 +26,17 @@ function agentTone(space?: EnvironmentSpace): StatusDotTone {
   return 'idle';
 }
 
-/** Space 是 Environment 里的控制分组，不是另一个 Environment（OpenBot SlidingTabs 胶囊交互）。 */
-export function EnvironmentSpaceSwitcher({ spaces, activeSpaceId, leaseLabel, onSelect }: Props) {
+/** Space 是 Environment 里的控制分组，不是另一个 Environment（OpenBot SlidingTabs 三段胶囊交互）。 */
+export function EnvironmentSpaceSwitcher({
+  spaces,
+  activeSpaceId,
+  leaseLabel,
+  splitActive = false,
+  canSplit = true,
+  splitDisabledReason,
+  onSelect,
+  onToggleSplit,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLSpanElement>(null);
 
@@ -51,10 +65,11 @@ export function EnvironmentSpaceSwitcher({ spaces, activeSpaceId, leaseLabel, on
     const observer = new ResizeObserver(sync);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [activeSpaceId, spaces]);
+  }, [activeSpaceId, spaces, splitActive]);
 
   if (!spaces.length) return null;
   const agent = spaces.find((space) => space.id === 'agent');
+  const splitDisabled = !canSplit && !splitActive;
   return (
     <div
       ref={containerRef}
@@ -63,7 +78,7 @@ export function EnvironmentSpaceSwitcher({ spaces, activeSpaceId, leaseLabel, on
     >
       <span ref={thumbRef} aria-hidden data-slot="space-switcher-thumb" className="warren-sliding-pill opacity-0" />
       {spaces.map((space) => {
-        const active = space.id === activeSpaceId;
+        const active = !splitActive && space.id === activeSpaceId;
         const agentRunning = space.id === 'agent' && isAgentSpaceOperating(space);
         const agentCaller = space.agentSession?.label || leaseLabel || 'AI';
         const agentThinking = space.owner !== 'agent' && space.agentSession?.phase === 'thinking';
@@ -86,6 +101,7 @@ export function EnvironmentSpaceSwitcher({ spaces, activeSpaceId, leaseLabel, on
             )}
             data-space={space.id}
             data-active={active ? 'true' : undefined}
+            aria-pressed={active}
             onClick={() => onSelect(space.id)}
             title={agentState || space.label}
           >
@@ -99,6 +115,31 @@ export function EnvironmentSpaceSwitcher({ spaces, activeSpaceId, leaseLabel, on
           </Button>
         );
       })}
+      {onToggleSplit && (
+        <Button
+          size="xs"
+          variant="ghost"
+          className={cn(
+            'relative z-10 h-full gap-1 border-0 hover:bg-transparent active:scale-100',
+            splitActive ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+          )}
+          data-space="split"
+          data-active={splitActive ? 'true' : undefined}
+          aria-pressed={splitActive}
+          disabled={splitDisabled}
+          onClick={onToggleSplit}
+          title={
+            splitDisabled
+              ? (splitDisabledReason ?? '窗口宽度 ≥960px 可启用双面同屏')
+              : splitActive
+                ? '退出双面同屏 (⌘\\)'
+                : '双面同屏 (⌘\\)'
+          }
+        >
+          <Icon name="DockRight" className="size-3" />
+          双面
+        </Button>
+      )}
     </div>
   );
 }

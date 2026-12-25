@@ -741,6 +741,10 @@ test('redactBusUrl：脱敏 URL 密码与敏感 query 参数且保留普通参�
     redactUrl('https://alice:topsecret@example.test/path'),
     'https://alice:%5BREDACTED%5D@example.test/path',
   );
+  assert.equal(
+    redactUrl('https://ghp_single_token@example.test/org/repo'),
+    'https://%5BREDACTED%5D@example.test/org/repo',
+  );
   assert.equal(redactUrl('not a url'), 'not a url');
 });
 
@@ -1048,20 +1052,28 @@ test('LeaseCoordinator：灵动岛避让锚点、recentSteps 脱敏/截断/保�
     now: () => now,
   });
 
-  // 挂载前预设锚点应在护盾创建时自动同步
+  // 会话未激活时调用 recordAgentActivity 不应写入孤立步骤
+  coordinator.recordAgentActivity('alpha', '孤立步骤');
+  assert.equal(coordinator.recentSteps('alpha').length, 0);
+
+  // 挂载前预设锚点应在护盾创建时自动同步；acquire 不重复把调用方名写入 lastAction / recentSteps
   coordinator.setShieldDockAnchor('top-right-compact');
   const lease = coordinator.acquire('alpha', 'agent', 'Claude', 'agent');
   assert.equal(shield?.dockAnchor, 'top-right-compact');
+  assert.equal(coordinator.agentSession('alpha')?.label, 'Claude');
+  assert.equal(coordinator.agentSession('alpha')?.lastAction, undefined);
+  assert.equal(coordinator.recentSteps('alpha').length, 0);
 
   coordinator.setShieldDockAnchor('bottom-center');
   assert.equal(shield?.dockAnchor, 'bottom-center');
 
-  // 敏感字段在 recordAgentActivity 和 showVisualAction 中均须脱敏，且仅保留最新 5 条
+  // 敏感字段在 recordAgentActivity 和 showVisualAction 中均须脱敏（含单用户名 token），且仅保留最新 5 条
   now += 1_000;
   coordinator.recordAgentActivity('alpha', '打开登录页', {
-    detail: 'https://example.com/auth?token=super-secret',
+    detail: 'https://tok_secret@example.com/auth?token=super-secret',
     tone: 'info',
   });
+  assert.equal(coordinator.recentSteps('alpha')[0]?.detail, 'https://%5BREDACTED%5D@example.com/auth?token=[REDACTED]');
   now += 1_000;
   coordinator.showVisualAction('alpha', {
     kind: 'fill',
@@ -1070,6 +1082,12 @@ test('LeaseCoordinator：灵动岛避让锚点、recentSteps 脱敏/截断/保�
     label: 'fill("密码", "raw-secret-123")',
   });
   assert.equal(shield?.actionLabels.at(-1), 'fill("密码", "[REDACTED]")');
+
+  // 同一托管会话内再次 acquire 续入执行态时，不应用调用方名覆盖 lastAction 或向 recentSteps 追加调用方名
+  coordinator.release('alpha', lease.leaseId, 'agent', { keepSession: true });
+  const lease2 = coordinator.acquire('alpha', 'agent', 'Claude', 'agent');
+  assert.equal(coordinator.agentSession('alpha')?.lastAction, 'fill("密码", "[REDACTED]")');
+  assert.equal(coordinator.recentSteps('alpha').length, 2);
 
   for (let i = 1; i <= 5; i += 1) {
     now += 500;
@@ -1085,7 +1103,7 @@ test('LeaseCoordinator：灵动岛避让锚点、recentSteps 脱敏/截断/保�
   assert.equal(shield?.session?.recentSteps?.length, 5);
 
   // keepSession 释放瞬时锁进入 thinking 时保留最近步骤供用户展开查看
-  coordinator.release('alpha', lease.leaseId, 'agent', { keepSession: true });
+  coordinator.release('alpha', lease2.leaseId, 'agent', { keepSession: true });
   assert.equal(coordinator.recentSteps('alpha').length, 5);
   assert.equal(shield?.session?.recentSteps?.length, 5);
 
@@ -1093,14 +1111,81 @@ test('LeaseCoordinator：灵动岛避让锚点、recentSteps 脱敏/截断/保�
   shield?.onOpenInspector?.();
   assert.deepEqual(openedInspector, [{ id: 'alpha', tab: 'events' }]);
 
-  // 结束托管会话后清空最近步骤
+  // 结束托管会话后清空最近步骤，且此后调用 recordAgentActivity 不写入孤立步骤
   coordinator.finishAgentSession('alpha', 'human');
+  assert.equal(coordinator.recentSteps('alpha').length, 0);
+  coordinator.recordAgentActivity('alpha', '结束后孤立步骤');
   assert.equal(coordinator.recentSteps('alpha').length, 0);
 
   // 重新托管并触发人工接管，同样清空最近步骤
   coordinator.acquire('alpha', 'agent', 'Claude', 'agent');
   coordinator.recordAgentActivity('alpha', 'click("提交")');
-  assert.ok(coordinator.recentSteps('alpha').length >= 1);
+  assert.equal(coordinator.recentSteps('alpha').length, 1);
   coordinator.takeover('alpha', 'human', 'agent');
   assert.equal(coordinator.recentSteps('alpha').length, 0);
+});
+
+test('LeaseCoordinator：双面同屏模式下护盾固定覆盖右侧 Agent 槽位，且接管不强制切离双面视图', () => {
+  const now = 20_000;
+  const primaryRect = { x: 240, y: 120, width: 520, height: 700 };
+  const secondaryRect = { x: 766, y: 120, width: 520, height: 700 };
+  const configs = new Map<string, EnvironmentConfig>([
+    ['alpha', createEnvironmentConfig({ id: 'alpha', storagePath: '/tmp/alpha', createdBy: 'human' })],
+  ]);
+  const spaceManagers = new Map<string, ReturnType<typeof makeFakeTabManager>>([
+    ['alpha:person', makeFakeTabManager('person', { showing: true })],
+    ['alpha:agent', makeFakeTabManager('agent', { showing: true })],
+  ]);
+  let shield: ReturnType<typeof makeFakeShield> | undefined;
+  let selectSpaceViewCalls = 0;
+
+  const coordinator = new LeaseCoordinator({
+    getEnvironment: (id) => {
+      const cfg = configs.get(id);
+      return cfg ? toEnvironment(cfg, { owner: 'none' }) : undefined;
+    },
+    getConfig: (id) => configs.get(id),
+    getControlPolicy: () => 'ask',
+    getSpaceManager: (id, space = 'agent') => spaceManagers.get(`${id}:${space}`),
+    getSelectedId: () => 'alpha',
+    getActiveSpace: () => 'person',
+    getViewVisible: () => true,
+    getPageBounds: () => primaryRect,
+    isSpaceSplit: (id) => id === 'alpha',
+    getShieldBounds: () => secondaryRect,
+    getViewportSize: () => ({ width: 1046, height: 700 }),
+    selectSpaceView: () => {
+      selectSpaceViewCalls += 1;
+    },
+    restoreDisplayedFocus: () => {},
+    touch: () => {},
+    recordEvent: () => {},
+    onChange: () => {},
+    emitBusEvent: () => {},
+    createShield: () => {
+      shield = makeFakeShield();
+      return shield;
+    },
+    attachAndRaiseShield: (s, bounds) => {
+      (s as { attached: boolean }).attached = true;
+      s.setBounds(bounds);
+    },
+    detachShield: (s) => {
+      (s as { attached: boolean }).attached = false;
+    },
+    now: () => now,
+  });
+
+  // 即使 activeSpace 为 person，双面态下 Agent 持权仍须把护盾精确挂载在右侧 secondaryRect
+  coordinator.acquire('alpha', 'agent', 'Codex', 'agent');
+  assert.equal(shield?.attached, true);
+  assert.deepEqual(shield?.bounds, secondaryRect);
+
+  coordinator.showVisualAction('alpha', { kind: 'click', x: 120, y: 80, label: '点击提交' });
+  assert.equal(shield?.actions.length, 1);
+
+  // 接管时不得调用 selectSpaceView 拆散双面视图，并应立即摘除护盾
+  coordinator.takeover('alpha', 'human', 'agent');
+  assert.equal(shield?.attached, false);
+  assert.equal(selectSpaceViewCalls, 0);
 });

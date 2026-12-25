@@ -123,6 +123,10 @@ export class DevToolsHost {
     return Boolean(this.#dragState);
   }
 
+  get activeTabId(): string | undefined {
+    return this.#activeTabId;
+  }
+
   splitterWebContents(): WebContents | undefined {
     if (!this.#splitterView) return undefined;
     const wc = this.#splitterView.webContents as WebContents | undefined;
@@ -227,6 +231,13 @@ export class DevToolsHost {
     return Boolean(this.#isEntryOpen(entry) && entry && entry.mode !== 'detach' && entry.dockView);
   }
 
+  /** 判断指定标签是否正以独立窗口（detach）模式打开 DevTools。 */
+  isDetachedOpen(tabId?: string): boolean {
+    const id = tabId ?? this.#activeTabId;
+    if (!id) return false;
+    return this.isOpen(id) && !this.isDockedOpen(id);
+  }
+
   state(): { open: boolean; dock: DevToolsDockMode; size: number } {
     return {
       open: this.isOpen(),
@@ -247,16 +258,47 @@ export class DevToolsHost {
     this.#layoutActive();
   }
 
+  /** 仅卸载停靠 DevTools 与 splitter 槽位，保留 `#activeTabId`（供双面下独立窗口 DevTools 保活）。 */
+  detachDockedSlot(): void {
+    this.cancelDrag();
+    this.#layers.setSlot('devtools', undefined);
+    this.#detachSplitter();
+  }
+
+  /** 双面态同步活跃标签集合：先摘停靠槽位，仅追踪已开启的 detach 独立窗口标签，绝不把已卸载的停靠条目留在 activeTabId。 */
+  syncSplitActiveTab(tabIds: readonly string[]): void {
+    this.detachDockedSlot();
+    const prevTabId = this.#activeTabId;
+    if (prevTabId && tabIds.includes(prevTabId) && this.isDetachedOpen(prevTabId)) {
+      return;
+    }
+    const nextTabId = tabIds.find((tabId) => this.isDetachedOpen(tabId));
+    this.#activeTabId = nextTabId;
+    if (this.#activeTabId !== prevTabId) {
+      this.#onStateChanged();
+    }
+  }
+
+  /** 判断给定标签集合中是否存在任意已开启的停靠式 DevTools。 */
+  hasDockedOpenForTabs(tabIds: readonly string[]): boolean {
+    return tabIds.some((tabId) => this.isDockedOpen(tabId));
+  }
+
   /** 将某个 Tab 设为当前展示舞台上的激活 Tab（隐藏其余 Tab 的 DevTools 视图）。 */
   activateTab(tabId: string | undefined): void {
+    const entry = tabId ? this.#entries.get(tabId) : undefined;
+    const docked = Boolean(this.#isEntryOpen(entry) && entry && entry.mode !== 'detach' && entry.dockView);
     if (this.#activeTabId === tabId) {
+      if (docked && entry?.dockView && this.#layers.slotView('devtools') !== entry.dockView) {
+        this.#layers.setSlot('devtools', entry.dockView, { visible: this.#desiredSlotVisible() });
+        this.#ensureSplitterAttached();
+      }
       this.#layoutActive();
       return;
     }
     this.cancelDrag();
     this.#activeTabId = tabId;
-    const entry = tabId ? this.#entries.get(tabId) : undefined;
-    if (this.#isEntryOpen(entry) && entry && entry.mode !== 'detach' && entry.dockView) {
+    if (docked && entry?.dockView) {
       this.#layers.setSlot('devtools', entry.dockView, { visible: this.#desiredSlotVisible() });
       this.#ensureSplitterAttached();
     } else {

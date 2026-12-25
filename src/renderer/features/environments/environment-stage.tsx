@@ -8,6 +8,7 @@ import { DevToolsResizeHandle } from './devtools-resize-handle';
 import { EnvironmentAddressBar } from './environment-address-bar';
 import { EnvironmentInspector } from './environment-inspector';
 import { InspectorResizeHandle } from './inspector-resize-handle';
+import { SplitStagePane } from './split-stage-pane';
 import {
   PanelExclusivityNoticeBar,
   SimulatedViewportBackdrop,
@@ -54,6 +55,7 @@ import type {
   ShieldDockAnchor,
   SnapshotResult,
   SpaceId,
+  SpaceLayoutMode,
   TabRef,
   ViewportPresetId,
   ViewportRect,
@@ -73,14 +75,21 @@ interface Props {
   netHits: NetHit[];
   onNetRuleToggle: (id: string, ruleId: string, enabled: boolean) => void;
   stageRef: RefObject<HTMLDivElement | null>;
+  personStageRef?: RefObject<HTMLDivElement | null>;
+  agentStageRef?: RefObject<HTMLDivElement | null>;
+  spaceLayoutMode?: SpaceLayoutMode;
   stageReplaced?: boolean;
   onInspectorMaximizedChange?: (maximized: boolean) => void;
+  onDevToolsDockedChange?: (docked: boolean) => void;
+  onExitSplit?: () => void;
+  onRegisterOpenInspector?: (handler: ((tab?: string, targetEnvId?: string) => void) | null) => void;
   onStart: (id: string) => void;
   onStartAndNavigate: (id: string, space: SpaceId, url: string) => void;
   onTabSelect: (id: string, space: SpaceId, ref: TabRef) => void;
   onTabClose: (id: string, space: SpaceId, ref: TabRef) => void;
   onTabCreate: (id: string, space: SpaceId) => void;
   onTabReopen: (id: string, space: SpaceId) => void;
+  onTakeover?: (id: string) => void;
   onRelease?: (id: string) => void;
   nav?: NavigationState | null;
   onNavigate: (action: NavigationAction) => void;
@@ -141,14 +150,21 @@ export function EnvironmentStage({
   netHits,
   onNetRuleToggle,
   stageRef,
+  personStageRef,
+  agentStageRef,
+  spaceLayoutMode = 'single',
   stageReplaced = false,
   onInspectorMaximizedChange,
+  onDevToolsDockedChange,
+  onExitSplit,
+  onRegisterOpenInspector,
   onStart,
   onStartAndNavigate,
   onTabSelect,
   onTabClose,
   onTabCreate,
   onTabReopen,
+  onTakeover,
   onRelease,
   nav,
   onNavigate,
@@ -158,18 +174,27 @@ export function EnvironmentStage({
   pluginRailPages = [],
 }: Props) {
   const running = current?.status === 'running';
-  const activeSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
+  const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
+  const splitActive = Boolean(running && spaceLayoutMode === 'split');
+  // 双面同屏时顶栏/地址栏默认锚定「我的空间」，避免 Agent 托管锁死左侧人工操作
+  const activeSpaceId: SpaceId = splitActive ? 'person' : rawActiveSpaceId;
   const activeSpace = (current?.spaces ?? []).find((space) => space.id === activeSpaceId);
   const agentSpace = (current?.spaces ?? []).find((space) => space.id === 'agent');
-  const humanTakenOver = Boolean(running && activeSpaceId === 'agent' && agentSpace?.owner === 'human');
-  const tabs = activeSpace?.tabs ?? current?.tabs ?? [];
-  const activeTabId = activeSpace?.activeTabId ?? current?.activeTabId;
+  // 双面态右侧分屏面板头已提供「交还给 Agent」按钮，隐藏顶部重复接管条
+  const humanTakenOver = Boolean(
+    running && !splitActive && rawActiveSpaceId === 'agent' && agentSpace?.owner === 'human',
+  );
+  const tabs = activeSpace?.tabs ?? (activeSpaceId === rawActiveSpaceId ? current?.tabs : undefined) ?? [];
+  const activeTabId =
+    activeSpace?.activeTabId ?? (activeSpaceId === rawActiveSpaceId ? current?.activeTabId : undefined);
   const locked =
     activeSpaceId === 'agent' &&
     (activeSpace?.owner === 'agent' || Boolean(activeSpace?.agentSession?.active ?? current?.agentSession?.active));
-  const canNavigate = running && !locked;
+  const canNavigate = Boolean(running) && !locked;
   const canStartOnSubmit = Boolean(current && !running);
-  const currentUrl = nav?.url || current?.currentUrl || '';
+  const activeTabUrl =
+    activeSpace?.tabs.find((tab) => tab.id === activeSpace.activeTabId)?.url || activeSpace?.tabs[0]?.url || '';
+  const currentUrl = nav?.url || (splitActive ? activeTabUrl : current?.currentUrl || activeTabUrl) || '';
   const [addressFocusToken, setAddressFocusToken] = useState(0);
   const [activePopoverKey, setActivePopoverKey] = useState<string | null>(null);
   const [exclusivityNotice, setExclusivityNotice] = useState<{
@@ -285,9 +310,17 @@ export function EnvironmentStage({
     onInspectorMaximizedChange?.(inspectorOpen && inspectorMaximized);
   }, [inspectorOpen, inspectorMaximized, onInspectorMaximizedChange]);
 
+  const devToolsDockedAny = Boolean(running && devToolsState.open && isDockedDevToolsMode(devToolsState.dock));
   useEffect(() => {
-    return () => onInspectorMaximizedChange?.(false);
-  }, [onInspectorMaximizedChange]);
+    onDevToolsDockedChange?.(devToolsDockedAny);
+  }, [devToolsDockedAny, onDevToolsDockedChange]);
+
+  useEffect(() => {
+    return () => {
+      onInspectorMaximizedChange?.(false);
+      onDevToolsDockedChange?.(false);
+    };
+  }, [onInspectorMaximizedChange, onDevToolsDockedChange]);
 
   useEffect(() => {
     return window.envApi.onTargetUrl((payload) => setHoverTarget(payload));
@@ -357,15 +390,32 @@ export function EnvironmentStage({
   }, [currentId, running, activeSpaceId, activeTabId, nav?.url, stageReplaced]);
 
   const shouldExcludeRight = useCallback(
-    (dock: DevToolsDockMode = devToolsState.dock, targetInspectorDock: InspectorDockMode = inspectorDock) =>
+    (
+      dock: DevToolsDockMode = devToolsState.dock,
+      targetInspectorDock: InspectorDockMode = inspectorDock,
+      size: number = devToolsState.size,
+    ) =>
       shouldExcludeRightPanels({
         stageContainerWidth: stageContainerRef.current?.getBoundingClientRect().width ?? 0,
         inspectorWidth: inspectorWidthRef.current,
         inspectorDock: targetInspectorDock,
         devToolsDock: dock,
-        devToolsSize: devToolsState.size,
+        devToolsSize: size,
       }),
     [devToolsState.dock, devToolsState.size, inspectorDock],
+  );
+
+  const closeConflictingDevTools = useCallback(
+    (envId: string) => {
+      void window.envApi
+        .closeDevTools(envId, activeSpaceId)
+        .then(() => void syncPagePrefs())
+        .catch((err) => {
+          console.warn('[warren] closeDevTools failed:', err instanceof Error ? err.message : String(err));
+        });
+      showExclusivityNotice('devtools');
+    },
+    [activeSpaceId, syncPagePrefs, showExclusivityNotice],
   );
 
   const handleInspectorDockChange = useCallback(
@@ -378,8 +428,7 @@ export function EnvironmentStage({
         devToolsState.open &&
         shouldExcludeRight(devToolsState.dock, 'right')
       ) {
-        void window.envApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
-        showExclusivityNotice('devtools');
+        closeConflictingDevTools(current.id);
       } else {
         dismissExclusivityNotice();
       }
@@ -391,10 +440,8 @@ export function EnvironmentStage({
       running,
       devToolsState.open,
       devToolsState.dock,
-      activeSpaceId,
       shouldExcludeRight,
-      syncPagePrefs,
-      showExclusivityNotice,
+      closeConflictingDevTools,
       dismissExclusivityNotice,
     ],
   );
@@ -403,33 +450,54 @@ export function EnvironmentStage({
     dismissExclusivityNotice();
     setInspectorMaximized(false);
     setInspectorOpen(false);
-  }, [dismissExclusivityNotice]);
+  }, [dismissExclusivityNotice, setInspectorMaximized]);
+
+  const openInspectorWithExclusivity = useCallback(
+    (tab?: string, targetEnvId?: string) => {
+      if (tab) setInspectorTab(tab);
+      const envId = targetEnvId || current?.id;
+      const canCheck = Boolean(envId && (targetEnvId ? true : running));
+      if (canCheck && envId && devToolsState.open && shouldExcludeRight(devToolsState.dock)) {
+        closeConflictingDevTools(envId);
+      } else if (canCheck && envId && inspectorDock === 'right') {
+        void window.envApi
+          .getDevToolsState()
+          .then((dt) => {
+            if (dt.open && shouldExcludeRight(dt.dock, 'right', dt.size)) closeConflictingDevTools(envId);
+          })
+          .catch((err) => {
+            console.warn('[warren] getDevToolsState failed:', err instanceof Error ? err.message : String(err));
+          });
+      } else if (!inspectorOpen) {
+        dismissExclusivityNotice();
+      }
+      setInspectorOpen(true);
+    },
+    [
+      current?.id,
+      running,
+      devToolsState.open,
+      devToolsState.dock,
+      inspectorDock,
+      inspectorOpen,
+      shouldExcludeRight,
+      closeConflictingDevTools,
+      dismissExclusivityNotice,
+    ],
+  );
+
+  useEffect(() => {
+    onRegisterOpenInspector?.(openInspectorWithExclusivity);
+    return () => onRegisterOpenInspector?.(null);
+  }, [onRegisterOpenInspector, openInspectorWithExclusivity]);
 
   const toggleInspector = useCallback(() => {
     if (inspectorOpen) {
       closeInspector();
       return;
     }
-    if (current && running && devToolsState.open && shouldExcludeRight(devToolsState.dock)) {
-      void window.envApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
-      showExclusivityNotice('devtools');
-    } else {
-      dismissExclusivityNotice();
-    }
-    setInspectorOpen(true);
-  }, [
-    inspectorOpen,
-    closeInspector,
-    current,
-    running,
-    devToolsState.open,
-    devToolsState.dock,
-    activeSpaceId,
-    shouldExcludeRight,
-    syncPagePrefs,
-    showExclusivityNotice,
-    dismissExclusivityNotice,
-  ]);
+    openInspectorWithExclusivity();
+  }, [inspectorOpen, closeInspector, openInspectorWithExclusivity]);
 
   const toggleDevTools = useCallback(() => {
     if (!current || !canNavigate) return;
@@ -437,6 +505,10 @@ export function EnvironmentStage({
       dismissExclusivityNotice();
       void window.envApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
     } else {
+      // 独立窗口（detach）DevTools 不占用主窗停靠区域，不拆掉双面同屏
+      if (splitActive && isDockedDevToolsMode(devToolsState.dock)) {
+        onExitSplit?.();
+      }
       if (inspectorOpen && shouldExcludeRight(devToolsState.dock)) {
         setInspectorMaximized(false);
         setInspectorOpen(false);
@@ -453,14 +525,20 @@ export function EnvironmentStage({
     devToolsState.open,
     devToolsState.dock,
     inspectorOpen,
+    splitActive,
+    onExitSplit,
     shouldExcludeRight,
     syncPagePrefs,
     showExclusivityNotice,
     dismissExclusivityNotice,
+    setInspectorMaximized,
   ]);
 
   const changeDevToolsDock = useCallback(
     (dock: DevToolsDockMode) => {
+      if (splitActive && devToolsState.open && isDockedDevToolsMode(dock)) {
+        onExitSplit?.();
+      }
       if (dock === 'right' && devToolsState.open && inspectorOpen && shouldExcludeRight('right')) {
         setInspectorMaximized(false);
         setInspectorOpen(false);
@@ -471,12 +549,15 @@ export function EnvironmentStage({
       void window.envApi.setDevToolsDock(dock).then(() => void syncPagePrefs());
     },
     [
+      splitActive,
+      onExitSplit,
       devToolsState.open,
       inspectorOpen,
       shouldExcludeRight,
       syncPagePrefs,
       showExclusivityNotice,
       dismissExclusivityNotice,
+      setInspectorMaximized,
     ],
   );
 
@@ -518,7 +599,15 @@ export function EnvironmentStage({
     if (!devToolsState.open) {
       void window.envApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
     }
-  }, [current, running, devToolsState.open, activeSpaceId, dismissExclusivityNotice, syncPagePrefs]);
+  }, [
+    current,
+    running,
+    devToolsState.open,
+    activeSpaceId,
+    dismissExclusivityNotice,
+    syncPagePrefs,
+    setInspectorMaximized,
+  ]);
 
   const openPluginPopover = useCallback(
     (
@@ -546,7 +635,8 @@ export function EnvironmentStage({
         };
       }
       if (!resolvedAnchor) {
-        const stageRect = stageRef.current?.getBoundingClientRect();
+        const stageEl = splitActive ? (personStageRef?.current ?? agentStageRef?.current) : stageRef.current;
+        const stageRect = stageEl?.getBoundingClientRect();
         resolvedAnchor = stageRect
           ? { x: Math.max(16, Math.round(stageRect.right - 24)), y: Math.round(stageRect.top), width: 1, height: 1 }
           : { x: 400, y: 76, width: 1, height: 1 };
@@ -570,12 +660,29 @@ export function EnvironmentStage({
         },
       });
     },
-    [activePopoverKey, pluginPopovers, stageRef, current?.id, activeSpaceId, currentUrl],
+    [
+      activePopoverKey,
+      pluginPopovers,
+      splitActive,
+      personStageRef,
+      agentStageRef,
+      stageRef,
+      current?.id,
+      activeSpaceId,
+      currentUrl,
+    ],
   );
 
   const openFindPopover = useCallback(() => {
-    if (!current || !running || !stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
+    if (!current || !running) return;
+    const anchorEl = splitActive
+      ? ((rawActiveSpaceId === 'agent' ? agentStageRef?.current : personStageRef?.current) ??
+        personStageRef?.current ??
+        stageRef.current)
+      : stageRef.current;
+    if (!anchorEl) return;
+    const findSpace: SpaceId = splitActive ? (anchorEl === agentStageRef?.current ? 'agent' : 'person') : activeSpaceId;
+    const rect = anchorEl.getBoundingClientRect();
     void window.envApi.openPopover({
       id: 'find-in-page',
       anchorRect: {
@@ -588,13 +695,13 @@ export function EnvironmentStage({
       placement: 'bottom-end',
       focusable: true,
       beyondWindow: true,
-      props: { envId: current.id, space: activeSpaceId },
+      props: { envId: current.id, space: findSpace },
     });
-  }, [current, running, activeSpaceId, stageRef]);
+  }, [current, running, splitActive, rawActiveSpaceId, activeSpaceId, agentStageRef, personStageRef, stageRef]);
 
   useEffect(() => {
     return window.envApi.onBrowserShortcut((shortcut) => {
-      if (shortcut === 'commandBar') return;
+      if (shortcut === 'commandBar' || shortcut === 'toggleSplit' || shortcut === 'fleetWall') return;
       if (shortcut === 'devtools') {
         if (canNavigate && current) toggleDevTools();
         return;
@@ -684,6 +791,7 @@ export function EnvironmentStage({
   ]);
 
   useEffect(() => {
+    if (splitActive) return;
     const node = stageRef.current;
     if (!node) return;
     const sync = () => {
@@ -699,7 +807,7 @@ export function EnvironmentStage({
       window.cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [stageRef]);
+  }, [stageRef, splitActive]);
 
   useEffect(() => {
     const node = stageContainerRef.current;
@@ -722,8 +830,12 @@ export function EnvironmentStage({
     if (!current || running || stageReplaced) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, button, a, [contenteditable="true"], [role="dialog"]')) return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest('input, textarea, select, button, a, [contenteditable="true"], [role="dialog"]')
+      )
+        return;
       event.preventDefault();
       onStart(current.id);
     };
@@ -733,27 +845,9 @@ export function EnvironmentStage({
 
   const openInspectorPluginTab = useCallback(
     (pluginId: string, surfaceId: string) => {
-      setInspectorTab(`plugin:${pluginId}:${surfaceId}`);
-      if (!inspectorOpen && current && running && devToolsState.open && shouldExcludeRight(devToolsState.dock)) {
-        void window.envApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
-        showExclusivityNotice('devtools');
-      } else if (!inspectorOpen) {
-        dismissExclusivityNotice();
-      }
-      setInspectorOpen(true);
+      openInspectorWithExclusivity(`plugin:${pluginId}:${surfaceId}`);
     },
-    [
-      inspectorOpen,
-      current,
-      running,
-      devToolsState.open,
-      devToolsState.dock,
-      activeSpaceId,
-      shouldExcludeRight,
-      syncPagePrefs,
-      showExclusivityNotice,
-      dismissExclusivityNotice,
-    ],
+    [openInspectorWithExclusivity],
   );
 
   const openPluginSurface = useCallback(
@@ -913,7 +1007,14 @@ export function EnvironmentStage({
             className="h-5 shrink-0 rounded-full border-success/40 bg-background/80 px-2.5 text-[11px] whitespace-nowrap hover:bg-background"
             onClick={() => {
               if (onRelease) onRelease(current.id);
-              else void window.envApi.release(current.id, 'agent');
+              else {
+                void window.envApi.release(current.id, 'agent').catch((err) => {
+                  console.warn(
+                    '[warren] release agent space failed:',
+                    err instanceof Error ? err.message : String(err),
+                  );
+                });
+              }
             }}
           >
             <Icon name="Release" className="size-3" />
@@ -947,44 +1048,56 @@ export function EnvironmentStage({
             inspectorOpen && inspectorMaximized && 'hidden',
           )}
         >
-          <div
-            ref={stageRef}
-            data-slot="stage-placeholder"
-            className={cn(
-              'relative h-full overflow-hidden rounded-[var(--shell-stage-radius)] border border-border-strong',
-              devToolsDocked ? 'bg-sheet-inset' : 'bg-canvas',
-            )}
-          >
-            {(!running || tabs.length === 0) && (
-              <StageEmptyPlaceholder
-                current={current}
-                running={Boolean(running)}
-                locked={locked}
-                activeSpaceId={activeSpaceId}
-                onStart={onStart}
-                onTabCreate={onTabCreate}
-              />
-            )}
-            {simLayout?.emulated && (
-              <SimulatedViewportBackdrop
-                container={splitPageRect}
-                layout={simLayout}
-                roundedOuter={!devToolsDocked}
-                onReset={resetViewportPreset}
-              />
-            )}
-            {devToolsDocked && devToolsSplit?.gap && isDockedDevToolsMode(devToolsState.dock) && (
-              <DevToolsResizeHandle
-                dock={devToolsState.dock}
-                size={devToolsState.size}
-                viewport={stageViewport}
-                gap={devToolsSplit.gap}
-                onResize={resizeDevTools}
-                onReset={resetDevToolsSize}
-              />
-            )}
-            {showTargetUrl && <TargetUrlPreviewPill url={hoverTarget.url} />}
-          </div>
+          {splitActive && current ? (
+            <SplitStagePane
+              current={current}
+              personStageRef={personStageRef}
+              agentStageRef={agentStageRef}
+              onStart={onStart}
+              onTabCreate={onTabCreate}
+              onTakeover={onTakeover}
+              onRelease={onRelease}
+            />
+          ) : (
+            <div
+              ref={stageRef}
+              data-slot="stage-placeholder"
+              className={cn(
+                'relative h-full overflow-hidden rounded-[var(--shell-stage-radius)] border border-border-strong',
+                devToolsDocked ? 'bg-sheet-inset' : 'bg-canvas',
+              )}
+            >
+              {(!running || tabs.length === 0) && (
+                <StageEmptyPlaceholder
+                  current={current}
+                  running={Boolean(running)}
+                  locked={locked}
+                  activeSpaceId={activeSpaceId}
+                  onStart={onStart}
+                  onTabCreate={onTabCreate}
+                />
+              )}
+              {simLayout?.emulated && (
+                <SimulatedViewportBackdrop
+                  container={splitPageRect}
+                  layout={simLayout}
+                  roundedOuter={!devToolsDocked}
+                  onReset={resetViewportPreset}
+                />
+              )}
+              {devToolsDocked && devToolsSplit?.gap && isDockedDevToolsMode(devToolsState.dock) && (
+                <DevToolsResizeHandle
+                  dock={devToolsState.dock}
+                  size={devToolsState.size}
+                  viewport={stageViewport}
+                  gap={devToolsSplit.gap}
+                  onResize={resizeDevTools}
+                  onReset={resetDevToolsSize}
+                />
+              )}
+              {showTargetUrl && <TargetUrlPreviewPill url={hoverTarget.url} />}
+            </div>
+          )}
         </div>
 
         {inspectorOpen && !inspectorMaximized && !isBottomDock && (

@@ -1,10 +1,12 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { toast } from 'sonner';
 import { AppTitlebar } from '@/app/app-titlebar';
 import { PluginSurfaceHost } from '@/app/plugin-surfaces';
 import { PanelResizer } from '@/components/ui/panel-resizer';
 import { SidebarProvider } from '@/components/ui/sidebar';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { EnvironmentFleetWall } from '@/features/environments/environment-fleet-wall';
 import { EnvironmentSidebar } from '@/features/environments/environment-sidebar';
 import { EnvironmentStage } from '@/features/environments/environment-stage';
 import { usePluginBadges } from '@/lib/plugin-badges';
@@ -19,12 +21,14 @@ import {
   setInspectorOpen,
   setInspectorTab,
   setSettingsSection,
+  toggleFleetWall,
+  toggleSettings,
   useNavigationState,
   type SettingsSection,
 } from '@/state/navigation-store';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { configureTelemetryTarget, telemetryActions, useTelemetryState } from '@/state/telemetry-store';
-import type { NavigationAction, SpaceId, TabRef } from '@shared/types';
+import type { NavigationAction, SpaceId, SpaceLayoutMode, TabRef } from '@shared/types';
 
 const SettingsPage = lazy(() => import('@/features/settings/settings-page').then((m) => ({ default: m.SettingsPage })));
 
@@ -45,6 +49,7 @@ const SIDEBAR_WIDTH = {
 
 const SIDEBAR_WIDTH_KEY = 'warren.sidebar.width';
 const SIDEBAR_COMPACT_KEY = 'warren.sidebar.compact';
+const SPLIT_MIN_WIDTH = 960;
 
 type SidebarMode = 'expanded' | 'compact';
 
@@ -83,9 +88,25 @@ export function App() {
   );
   const [sidebarSearchFocusToken, setSidebarSearchFocusToken] = useState(0);
   const [inspectorMaximized, setInspectorMaximized] = useState(false);
+  const [spaceLayoutMode, setSpaceLayoutMode] = useState<SpaceLayoutMode>('single');
+  const [stageWidth, setStageWidth] = useState(0);
+  const [devToolsDocked, setDevToolsDocked] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const personStageRef = useRef<HTMLDivElement>(null);
+  const agentStageRef = useRef<HTMLDivElement>(null);
+  const workbenchCardRef = useRef<HTMLDivElement>(null);
   const workbenchGridRef = useRef<HTMLDivElement>(null);
+  const prevLayoutModeRef = useRef<SpaceLayoutMode>('single');
+  const layoutSyncSeqRef = useRef(0);
+  const layoutSyncPromiseRef = useRef<Promise<SpaceLayoutMode | undefined>>(Promise.resolve(undefined));
+  const pendingSelectPromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const lastShortcutRef = useRef<{ name: 'toggleSplit' | 'fleetWall'; at: number } | undefined>(undefined);
+  const canSplitRef = useRef(false);
+  const openInspectorHandlerRef = useRef<((tab?: string, targetEnvId?: string) => void) | null>(null);
+  const registerOpenInspector = useCallback((handler: ((tab?: string, targetEnvId?: string) => void) | null) => {
+    openInspectorHandlerRef.current = handler;
+  }, []);
 
   // 窄窗口自动降为 62px 紧凑图标轨道
   useEffect(() => {
@@ -126,19 +147,91 @@ export function App() {
       : undefined;
 
   const settingsOpen = route === 'settings';
-  const effectiveRoute = settingsOpen ? 'settings' : activePluginPage ? 'pluginPage' : 'environments';
+  const fleetOpen = route === 'fleet';
+  const effectiveRoute = settingsOpen
+    ? 'settings'
+    : fleetOpen
+      ? 'fleet'
+      : activePluginPage
+        ? 'pluginPage'
+        : 'environments';
   const stageReplaced = effectiveRoute !== 'environments';
 
   const current = environments.find((env) => env.id === selected);
   const running = current?.status === 'running';
-  const activeSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
+  const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
+
+  const runningKey = `${selected ?? ''}:${running ? 1 : 0}`;
+  const [prevRunningKey, setPrevRunningKey] = useState(runningKey);
+  if (prevRunningKey !== runningKey) {
+    setPrevRunningKey(runningKey);
+    if (!running && spaceLayoutMode === 'split') {
+      setSpaceLayoutMode('single');
+    }
+  }
+
+  const effectiveStageWidth = stageWidth > 0 ? stageWidth : typeof window !== 'undefined' ? window.innerWidth : 0;
+  const splitBlockedByWidth = effectiveStageWidth > 0 && effectiveStageWidth < SPLIT_MIN_WIDTH;
+  const canSplit = Boolean(running) && !splitBlockedByWidth && !devToolsDocked;
+  const splitDisabledReason = !running
+    ? '请先启动环境'
+    : devToolsDocked
+      ? '停靠 DevTools 时暂不可用双面同屏'
+      : '窗口宽度 ≥960px 可启用双面同屏';
+  const effectiveLayoutMode: SpaceLayoutMode = spaceLayoutMode === 'split' && canSplit && running ? 'split' : 'single';
+
+  // 双面同屏时顶栏标签与地址栏锚定「我的空间」，不随 Agent 托管锁死左侧人工操作
+  const activeSpaceId: SpaceId = effectiveLayoutMode === 'split' ? 'person' : rawActiveSpaceId;
   const activeSpace = (current?.spaces ?? []).find((space) => space.id === activeSpaceId);
-  const tabs = activeSpace?.tabs ?? current?.tabs ?? [];
-  const activeTabId = activeSpace?.activeTabId ?? current?.activeTabId;
+  const tabs = activeSpace?.tabs ?? (activeSpaceId === rawActiveSpaceId ? current?.tabs : undefined) ?? [];
+  const activeTabId =
+    activeSpace?.activeTabId ?? (activeSpaceId === rawActiveSpaceId ? current?.activeTabId : undefined);
   const locked =
     activeSpaceId === 'agent' &&
     (activeSpace?.owner === 'agent' || Boolean(activeSpace?.agentSession?.active ?? current?.agentSession?.active));
   const canNavigate = Boolean(running) && !locked;
+
+  useEffect(() => {
+    canSplitRef.current = canSplit && Boolean(running);
+  }, [canSplit, running]);
+
+  const handleDevToolsDockedChange = useCallback((docked: boolean) => {
+    setDevToolsDocked(docked);
+    if (docked) {
+      setSpaceLayoutMode((prev) => (prev === 'split' ? 'single' : prev));
+    }
+  }, []);
+
+  const isDuplicateShortcut = useCallback((name: 'toggleSplit' | 'fleetWall') => {
+    const now = Date.now();
+    const prev = lastShortcutRef.current;
+    if (prev && prev.name === name && now - prev.at < 80) return true;
+    lastShortcutRef.current = { name, at: now };
+    return false;
+  }, []);
+
+  const handleToggleSplit = useCallback(() => {
+    if (effectiveRoute !== 'environments') openEnvironments();
+    if (effectiveLayoutMode === 'split') {
+      setSpaceLayoutMode('single');
+      return;
+    }
+    if (!canSplit) {
+      toast.info(splitDisabledReason);
+      return;
+    }
+    setSpaceLayoutMode('split');
+  }, [effectiveRoute, effectiveLayoutMode, canSplit, splitDisabledReason]);
+
+  const handleToggleSplitShortcut = useCallback(() => {
+    if (isDuplicateShortcut('toggleSplit')) return;
+    handleToggleSplit();
+  }, [isDuplicateShortcut, handleToggleSplit]);
+
+  const handleFleetShortcut = useCallback(() => {
+    if (isDuplicateShortcut('fleetWall')) return;
+    toggleFleetWall();
+  }, [isDuplicateShortcut]);
 
   const openCommandBar = useCallback(() => {
     void window.envApi
@@ -179,12 +272,14 @@ export function App() {
     setSidebarSearchFocusToken((token) => token + 1);
   }, [setSidebarCompact]);
 
-  // ⌘K 全局命令栏（走 OverlayHost 独立透明层，不挡也不藏底层网页）
+  // ⌘K 全局命令栏 / ⌘\ 双面同屏 / ⌘E 实时巡检墙
   useEffect(() => {
     return window.envApi.onBrowserShortcut((shortcut) => {
       if (shortcut === 'commandBar') openCommandBar();
+      else if (shortcut === 'toggleSplit') handleToggleSplitShortcut();
+      else if (shortcut === 'fleetWall') handleFleetShortcut();
     });
-  }, [openCommandBar]);
+  }, [openCommandBar, handleToggleSplitShortcut, handleFleetShortcut]);
 
   // 响应侧栏内存速览 Popover 的「打开完整内存面板」动作
   useEffect(() => {
@@ -195,36 +290,70 @@ export function App() {
     });
   }, []);
 
-  // 响应原生 Agent 灵动岛「查看完整轨迹」：切回环境工作台并打开底部检查器至对应 Tab
+  const selectEnvFromView = useCallback(
+    (id: string) => {
+      if (!id || id === selected) return;
+      pendingSelectPromiseRef.current = environmentActions.select(id).catch((err) => {
+        console.warn('[warren] select environment failed:', err instanceof Error ? err.message : String(err));
+      });
+    },
+    [selected],
+  );
+
+  // 响应原生 Agent 灵动岛「查看完整轨迹」：切回环境工作台并路由至统一检查器互斥打开逻辑
   useEffect(() => {
     return window.envApi.onOpenInspector((payload) => {
-      if (payload.envId && payload.envId !== selected) {
-        void environmentActions.select(payload.envId);
+      if (payload.envId) {
+        selectEnvFromView(payload.envId);
       }
       openEnvironments();
-      setInspectorTab(payload.tab || 'events');
-      setInspectorOpen(true);
+      const targetTab = payload.tab || 'events';
+      if (openInspectorHandlerRef.current) {
+        openInspectorHandlerRef.current(targetTab, payload.envId);
+      } else {
+        setInspectorTab(targetTab);
+        setInspectorOpen(true);
+      }
     });
-  }, [selected]);
+  }, [selectEnvFromView]);
 
-  // ⌘B 切换 expanded ↔ compact；插件全屏页按 Esc 返回环境工作台
+  // ⌘B / Ctrl+B 切换 expanded ↔ compact；⌘\ / Ctrl+\ 双面同屏兜底；⌘E / Ctrl+E 巡检墙兜底；插件全屏页/巡检墙按 Esc 返回环境工作台
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
-        event.preventDefault();
-        toggleSidebar();
-        return;
+      const target = event.target;
+      const inEditable = Boolean(
+        target instanceof Element &&
+        target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"]'),
+      );
+      const isDarwin = window.envApi.platform === 'darwin';
+      const primaryMod = isDarwin ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!inEditable && primaryMod && !event.shiftKey && !event.altKey) {
+        const key = event.key.toLowerCase();
+        if (key === 'b') {
+          event.preventDefault();
+          toggleSidebar();
+          return;
+        }
+        if (key === '\\') {
+          event.preventDefault();
+          handleToggleSplitShortcut();
+          return;
+        }
+        if (key === 'e') {
+          event.preventDefault();
+          handleFleetShortcut();
+          return;
+        }
       }
-      if (event.key === 'Escape' && activePluginPage) {
-        const target = event.target as HTMLElement | null;
-        if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
+      if (event.key === 'Escape' && (activePluginPage || fleetOpen)) {
+        if (inEditable) return;
         event.preventDefault();
         openEnvironments();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activePluginPage, toggleSidebar]);
+  }, [activePluginPage, fleetOpen, toggleSidebar, handleToggleSplitShortcut, handleFleetShortcut]);
 
   /*
    * 主窗里的 DOM 模态（插件用 Dialog / AlertDialog）也走 portal 居中，同样会被原生视图盖住。
@@ -250,50 +379,189 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  // 全屏设置 / 插件页 / 检查器最大化 / 模态浮层时，隐藏原生 WebContentsView 避免压盖 DOM
+  // 全屏设置 / 巡检墙 / 插件页 / 检查器最大化 / 模态浮层时，隐藏原生 WebContentsView 避免压盖 DOM
   const hideNativeView = stageReplaced || inspectorMaximized || modalOpen;
+
+  // 监测右侧舞台宽度：低于 960px 时自动回落单面模式，且拉宽后不再意外弹回双面
   useEffect(() => {
-    void window.envApi.setViewVisible(!hideNativeView);
-  }, [hideNativeView]);
+    const card = workbenchCardRef.current;
+    if (!card) return;
+    const syncWidth = () => {
+      const width = Math.round(card.getBoundingClientRect().width);
+      if (width > 0) {
+        setStageWidth((prev) => (prev === width ? prev : width));
+        if (width < SPLIT_MIN_WIDTH) {
+          setSpaceLayoutMode((prev) => (prev === 'split' ? 'single' : prev));
+        }
+      }
+    };
+    syncWidth();
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(card);
+    window.addEventListener('resize', syncWidth);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', syncWidth);
+    };
+  }, []);
+
+  // 订阅主进程权威 spaceLayoutMode 广播，作废在途过期同步请求，确保原子对齐
+  useEffect(() => {
+    return window.envApi.onSpaceLayoutMode((mode) => {
+      const next: SpaceLayoutMode = mode === 'split' ? 'split' : 'single';
+      layoutSyncSeqRef.current += 1;
+      prevLayoutModeRef.current = next;
+      setSpaceLayoutMode(next);
+    });
+  }, []);
+
+  // 仅在有效布局模式真正变化时同步给主进程；在途请求被新广播或新请求作废时丢弃过期校正，失败时回滚切换前状态
+  useEffect(() => {
+    if (prevLayoutModeRef.current === effectiveLayoutMode) return;
+    const previous = prevLayoutModeRef.current;
+    const requested = effectiveLayoutMode;
+    const seq = ++layoutSyncSeqRef.current;
+    prevLayoutModeRef.current = requested;
+    const syncTask = window.envApi
+      .setSpaceLayoutMode(requested)
+      .then((res): SpaceLayoutMode | undefined => {
+        if (seq !== layoutSyncSeqRef.current) return undefined;
+        if (res && (res.mode === 'split' || res.mode === 'single') && res.mode !== requested) {
+          prevLayoutModeRef.current = res.mode;
+          setSpaceLayoutMode(res.mode);
+          return res.mode;
+        }
+        return requested;
+      })
+      .catch((err): SpaceLayoutMode | undefined => {
+        console.warn('[warren] setSpaceLayoutMode failed:', err instanceof Error ? err.message : String(err));
+        if (seq !== layoutSyncSeqRef.current) return undefined;
+        const rollback: SpaceLayoutMode = previous === 'split' && canSplitRef.current ? 'split' : 'single';
+        prevLayoutModeRef.current = rollback;
+        setSpaceLayoutMode(rollback);
+        return rollback;
+      });
+    layoutSyncPromiseRef.current = syncTask;
+  }, [effectiveLayoutMode]);
 
   /*
    * WebContentsView 是原生视图，不遵守 DOM 布局；把占位区的实际矩形实时报给主进程。
-   * 侧栏 240ms 平滑过渡期间也通过 ResizeObserver + transitionend 追踪终点，确保坐标零漂移。
+   * 切回浏览态时严格等待布局同步完成且拿到非 0×0 矩形完成上报后，才调用 setViewVisible(true)，杜绝旧坐标闪跳。
    */
   useEffect(() => {
-    const node = stageRef.current;
     const grid = workbenchGridRef.current;
-    if (!node) return;
-    const report = () => {
-      if (hideNativeView) return;
-      const rect = node.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      void window.envApi.setViewport({
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
+    if (hideNativeView) {
+      void window.envApi.setViewVisible(false).catch((err) => {
+        console.warn('[warren] setViewVisible(false) failed:', err instanceof Error ? err.message : String(err));
       });
+      return;
+    }
+
+    let cancelled = false;
+    let visibleNotified = false;
+    const report = async (): Promise<boolean> => {
+      if (effectiveLayoutMode === 'split') {
+        const personNode = personStageRef.current;
+        const agentNode = agentStageRef.current;
+        if (!personNode || !agentNode) return false;
+        const primaryRect = personNode.getBoundingClientRect();
+        const secondaryRect = agentNode.getBoundingClientRect();
+        if (
+          primaryRect.width <= 0 ||
+          primaryRect.height <= 0 ||
+          secondaryRect.width <= 0 ||
+          secondaryRect.height <= 0
+        ) {
+          return false;
+        }
+        try {
+          await window.envApi.setSplitViewport({
+            primary: {
+              x: Math.round(primaryRect.x),
+              y: Math.round(primaryRect.y),
+              width: Math.round(primaryRect.width),
+              height: Math.round(primaryRect.height),
+            },
+            secondary: {
+              x: Math.round(secondaryRect.x),
+              y: Math.round(secondaryRect.y),
+              width: Math.round(secondaryRect.width),
+              height: Math.round(secondaryRect.height),
+            },
+          });
+          return true;
+        } catch (err) {
+          console.warn('[warren] setSplitViewport failed:', err instanceof Error ? err.message : String(err));
+          return false;
+        }
+      }
+      const node = stageRef.current;
+      if (!node) return false;
+      const rect = node.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      try {
+        await window.envApi.setViewport({
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        });
+        return true;
+      } catch (err) {
+        console.warn('[warren] setViewport failed:', err instanceof Error ? err.message : String(err));
+        return false;
+      }
     };
-    report();
+
+    const reportAndReveal = async (): Promise<void> => {
+      await pendingSelectPromiseRef.current;
+      const syncedMode = await layoutSyncPromiseRef.current;
+      if (cancelled || (syncedMode && syncedMode !== effectiveLayoutMode)) return;
+      const reported = await report();
+      if (!cancelled && reported && !visibleNotified) {
+        visibleNotified = true;
+        void window.envApi.setViewVisible(true).catch((err) => {
+          console.warn('[warren] setViewVisible(true) failed:', err instanceof Error ? err.message : String(err));
+        });
+      }
+    };
+
+    void reportAndReveal();
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
-      report();
-      raf2 = window.requestAnimationFrame(report);
+      void reportAndReveal();
+      raf2 = window.requestAnimationFrame(() => {
+        void reportAndReveal();
+      });
     });
-    const observer = new ResizeObserver(report);
-    observer.observe(node);
-    const onTransitionEnd = () => report();
+    const observer = new ResizeObserver(() => {
+      void reportAndReveal();
+    });
+    if (effectiveLayoutMode === 'split') {
+      if (personStageRef.current) observer.observe(personStageRef.current);
+      if (agentStageRef.current) observer.observe(agentStageRef.current);
+    } else if (stageRef.current) {
+      observer.observe(stageRef.current);
+    }
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === grid && event.propertyName === 'grid-template-columns') {
+        void reportAndReveal();
+      }
+    };
+    const onResize = () => {
+      void reportAndReveal();
+    };
     grid?.addEventListener('transitionend', onTransitionEnd);
-    window.addEventListener('resize', report);
+    window.addEventListener('resize', onResize);
     return () => {
+      cancelled = true;
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
       observer.disconnect();
       grid?.removeEventListener('transitionend', onTransitionEnd);
-      window.removeEventListener('resize', report);
+      window.removeEventListener('resize', onResize);
     };
-  }, [hideNativeView, leftPanelPx]);
+  }, [hideNativeView, leftPanelPx, effectiveLayoutMode, running]);
 
   // 将观测焦点同步给 TelemetryStore：收起检查器时完全停掉 1.5s 轮询
   useEffect(() => {
@@ -318,21 +586,20 @@ export function App() {
 
   const navigate = (action: NavigationAction) => {
     if (!current) return;
-    void environmentActions.navigate(current.id, current.activeSpaceId ?? 'person', action);
+    void environmentActions.navigate(current.id, activeSpaceId, action);
   };
 
   /** 对右键菜单指定的标签执行刷新：若目标不是当前激活标签，先切换过去再刷新，避免误刷前景页。 */
   const reloadTab = (ref: TabRef | undefined, hard: boolean) => {
     if (!current) return;
-    const space = current.activeSpaceId ?? 'person';
     const action: NavigationAction = { kind: hard ? 'hardReload' : 'reload' };
     if (ref !== undefined && ref !== activeTabId) {
-      void environmentActions.tabSelect(current.id, space, ref).then(() => {
-        void environmentActions.navigate(current.id, space, action);
+      void environmentActions.tabSelect(current.id, activeSpaceId, ref).then(() => {
+        void environmentActions.navigate(current.id, activeSpaceId, action);
       });
       return;
     }
-    void environmentActions.navigate(current.id, space, action);
+    void environmentActions.navigate(current.id, activeSpaceId, action);
   };
 
   const shellStyle: CSSProperties = {
@@ -384,7 +651,7 @@ export function App() {
               activePluginPage={activePluginPage}
               onSelect={(id) => {
                 if (effectiveRoute !== 'environments') openEnvironments();
-                void environmentActions.select(id);
+                selectEnvFromView(id);
               }}
               onStart={(id) => void environmentActions.start(id)}
               onStop={(id) => void environmentActions.stop(id)}
@@ -394,8 +661,19 @@ export function App() {
               onTakeover={(id) => void environmentActions.takeover(id)}
               onRelease={(id) => void environmentActions.release(id)}
               onOpenCommandBar={openCommandBar}
-              onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
-              onOpenSettings={(section) => openSettings(section)}
+              onToggleFleetWall={handleFleetShortcut}
+              onOpenPluginPage={(pluginId, surfaceId) => {
+                if (
+                  effectiveRoute === 'pluginPage' &&
+                  activePluginPage?.pluginId === pluginId &&
+                  activePluginPage?.id === surfaceId
+                ) {
+                  openEnvironments();
+                  return;
+                }
+                openPluginPage(pluginId, surfaceId);
+              }}
+              onOpenSettings={(section) => toggleSettings(section)}
               onRenameGroup={(id, name) => void environmentActions.renameGroup(id, name)}
               onRemoveGroup={(id) => void environmentActions.removeGroup(id)}
               onToggleGroup={(id, collapsed) => void environmentActions.toggleGroup(id, collapsed)}
@@ -456,7 +734,32 @@ export function App() {
                 locked={locked}
                 canNavigate={canNavigate}
                 sidebarCompact={sidebarMode === 'compact'}
-                onSpaceSelect={(id, space) => void environmentActions.selectSpace(id, space)}
+                splitActive={effectiveLayoutMode === 'split'}
+                canSplit={canSplit}
+                splitDisabledReason={splitDisabledReason}
+                onSpaceSelect={(id, space) => {
+                  if (effectiveLayoutMode === 'split') {
+                    const seq = ++layoutSyncSeqRef.current;
+                    prevLayoutModeRef.current = 'single';
+                    setSpaceLayoutMode('single');
+                    const selectTask = environmentActions
+                      .selectSpace(id, space)
+                      .then((): SpaceLayoutMode => 'single')
+                      .catch((err): SpaceLayoutMode | undefined => {
+                        console.warn('[warren] selectSpace failed:', err instanceof Error ? err.message : String(err));
+                        if (seq === layoutSyncSeqRef.current && canSplitRef.current) {
+                          prevLayoutModeRef.current = 'split';
+                          setSpaceLayoutMode('split');
+                          return 'split';
+                        }
+                        return undefined;
+                      });
+                    layoutSyncPromiseRef.current = selectTask;
+                    return;
+                  }
+                  void environmentActions.selectSpace(id, space);
+                }}
+                onToggleSplit={handleToggleSplit}
                 onTabSelect={(id, space, ref) => void environmentActions.tabSelect(id, space, ref)}
                 onTabClose={(id, space, ref) => void environmentActions.tabClose(id, space, ref)}
                 onTabCreate={(id, space) => void environmentActions.tabCreate(id, space)}
@@ -471,6 +774,7 @@ export function App() {
             )}
 
             <div
+              ref={workbenchCardRef}
               data-slot="workbench-card"
               className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--shell-card-radius)] border border-border bg-canvas"
             >
@@ -495,14 +799,21 @@ export function App() {
                   netHits={netHits}
                   onNetRuleToggle={(id, ruleId, enabled) => void telemetryActions.toggleNetRule(id, ruleId, enabled)}
                   stageRef={stageRef}
+                  personStageRef={personStageRef}
+                  agentStageRef={agentStageRef}
+                  spaceLayoutMode={effectiveLayoutMode}
                   stageReplaced={stageReplaced}
                   onInspectorMaximizedChange={setInspectorMaximized}
+                  onDevToolsDockedChange={handleDevToolsDockedChange}
+                  onExitSplit={() => setSpaceLayoutMode('single')}
+                  onRegisterOpenInspector={registerOpenInspector}
                   onStart={(id) => void environmentActions.start(id)}
                   onStartAndNavigate={(id, space, url) => void environmentActions.startAndNavigate(id, space, url)}
                   onTabSelect={(id, space, ref) => void environmentActions.tabSelect(id, space, ref)}
                   onTabClose={(id, space, ref) => void environmentActions.tabClose(id, space, ref)}
                   onTabCreate={(id, space) => void environmentActions.tabCreate(id, space)}
                   onTabReopen={(id, space) => void environmentActions.tabReopen(id, space)}
+                  onTakeover={(id) => void environmentActions.takeover(id)}
                   onRelease={(id) => void environmentActions.release(id)}
                   nav={nav}
                   onNavigate={navigate}
@@ -512,6 +823,24 @@ export function App() {
                   pluginRailPages={registry.railPages}
                 />
               </div>
+
+              {fleetOpen && (
+                <div className="warren-page-enter absolute inset-0 z-20 flex min-h-0 flex-col bg-canvas">
+                  <EnvironmentFleetWall
+                    environments={environments}
+                    selected={selected}
+                    onOpenEnvironment={(id) => {
+                      openEnvironments();
+                      selectEnvFromView(id);
+                    }}
+                    onStart={(id) => void environmentActions.start(id)}
+                    onHibernate={(id) => void environmentActions.hibernate(id)}
+                    onTakeover={(id) => void environmentActions.takeover(id)}
+                    onRelease={(id) => void environmentActions.release(id)}
+                    onClose={openEnvironments}
+                  />
+                </div>
+              )}
 
               {settingsOpen && (
                 <div className="warren-page-enter absolute inset-0 z-20 flex min-h-0 flex-col bg-canvas">

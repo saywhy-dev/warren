@@ -345,3 +345,62 @@ test('DevToolsHost 拖拽分栏手柄：实时扩展捕获层、夹紧边界、�
   host.destroyAll();
   assert.equal(splitterViews[0]?.webContents.closeCount, 1);
 });
+
+test('DevToolsHost：syncSplitActiveTab 保留双面 detach 活跃态并卸载停靠槽，hasDockedOpenForTabs 准确检出停靠态', () => {
+  const layers = createFakeLayers();
+  let stateChanges = 0;
+  const host = new DevToolsHost(
+    layers,
+    () => {
+      stateChanges += 1;
+    },
+    () => new FakeDockView() as unknown as WebContentsView,
+    () => true,
+  );
+  host.setViewport({ x: 300, y: 120, width: 1200, height: 800 });
+
+  const personWc = new FakeWebContents();
+  const agentWc = new FakeWebContents();
+
+  // 双面态打开 Agent 侧 detach 独立 DevTools，syncSplitActiveTab 须保留 activeTabId 与 state().open=true
+  host.openForTab('agent-1', agentWc as unknown as WebContents, 'detach');
+  assert.equal(host.activeTabId, 'agent-1');
+  const changesBeforeSync = stateChanges;
+  host.syncSplitActiveTab(['person-1', 'agent-1']);
+  assert.equal(host.activeTabId, 'agent-1');
+  assert.deepEqual(host.state(), { open: true, dock: 'detach', size: 420 });
+  assert.equal(stateChanges, changesBeforeSync);
+  assert.equal(host.hasDockedOpenForTabs(['person-1', 'agent-1']), false);
+
+  // 原 activeTabId 不再在双面活跃集合中时清空并触发 onStateChanged
+  host.syncSplitActiveTab(['person-1', 'agent-2']);
+  assert.equal(host.activeTabId, undefined);
+  assert.equal(host.state().open, false);
+  assert.equal(stateChanges, changesBeforeSync + 1);
+
+  // 当集合内存在停靠 DevTools 标签时，hasDockedOpenForTabs 返回 true，但 syncSplitActiveTab 绝不把 docked tab 留在 activeTabId
+  host.openForTab('person-1', personWc as unknown as WebContents, 'right');
+  assert.equal(host.hasDockedOpenForTabs(['person-1', 'agent-2']), true);
+  assert.equal(host.isDetachedOpen('person-1'), false);
+  assert.equal(layers.snapshot().devtools.attached, true);
+  host.detachDockedSlot();
+  assert.equal(layers.snapshot().devtools.attached, false);
+  assert.equal(host.activeTabId, 'person-1', 'detachDockedSlot 绝不清空 activeTabId');
+
+  // 同一 activeTabId 再次 activateTab 时，须重新挂回被 detachDockedSlot 卸载的停靠槽位
+  host.activateTab('person-1');
+  assert.equal(layers.snapshot().devtools.attached, true);
+
+  // syncSplitActiveTab 只保留 detach 标签，绝不追踪已卸载的停靠条目
+  host.syncSplitActiveTab(['person-1', 'agent-2']);
+  assert.equal(host.activeTabId, undefined);
+  assert.equal(host.state().open, false);
+
+  // 若另一侧为已开启的 detach 标签，syncSplitActiveTab 仅对齐到该 detach 标签
+  const agentDetachWc = new FakeWebContents();
+  host.openForTab('agent-detach', agentDetachWc as unknown as WebContents, 'detach');
+  assert.equal(host.isDetachedOpen('agent-detach'), true);
+  host.syncSplitActiveTab(['person-1', 'agent-detach']);
+  assert.equal(host.activeTabId, 'agent-detach');
+  assert.deepEqual(host.state(), { open: true, dock: 'detach', size: 420 });
+});

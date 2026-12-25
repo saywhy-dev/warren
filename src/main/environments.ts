@@ -22,6 +22,7 @@ import type {
   DownloadItemInfo,
   Environment,
   EnvironmentSpace,
+  EnvironmentThumbnailItem,
   FindInPageResult,
   Group,
   NavigationAction,
@@ -31,6 +32,8 @@ import type {
   AppSettings,
   ShieldDockAnchor,
   SpaceId,
+  SpaceLayoutMode,
+  SplitViewportRects,
   TabRef,
   ViewportPresetId,
   ViewportRect,
@@ -85,6 +88,11 @@ export class EnvironmentManager {
       onDevToolsSizeCommitted: (mode, size) => {
         this.#store.setAppSettings(mode === 'right' ? { devtoolsRightSize: size } : { devtoolsBottomSize: size });
       },
+      onSpaceLayoutModeChange: (mode) => {
+        if (!this.#window.isDestroyed() && !this.#window.webContents.isDestroyed()) {
+          this.#window.webContents.send('env:spaceLayoutMode', mode);
+        }
+      },
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
     });
 
@@ -97,6 +105,8 @@ export class EnvironmentManager {
       getActiveSpace: (id) => this.#lifecycle.activeSpaceOf(id),
       getViewVisible: () => this.#views.viewVisible,
       getPageBounds: () => this.#views.pageBounds(),
+      isSpaceSplit: (id) => this.#views.isSpaceSplit(id),
+      getShieldBounds: (id) => this.#views.shieldBounds(id),
       getViewportSize: () => this.#views.viewport,
       selectSpaceView: (id, space) => this.#views.select(id, space),
       restoreDisplayedFocus: (selected) => this.#views.restoreDisplayedFocus(selected),
@@ -154,6 +164,7 @@ export class EnvironmentManager {
       clearLeaseAndShield: (id) => {
         this.#leases.clearEnv(id);
         this.#views.clearEnvPresets(id);
+        this.#views.onEnvironmentStopped(id);
       },
       closeEnvDevTools: (spaces) => this.#views.closeEnvDevTools(spaces),
       destroyAllDevTools: () => this.#views.destroyAllDevTools(),
@@ -178,6 +189,15 @@ export class EnvironmentManager {
   }
   setViewport(viewport: ViewportRect): void {
     this.#views.setViewport(viewport);
+  }
+  setSpaceLayoutMode(mode: SpaceLayoutMode): { mode: SpaceLayoutMode } {
+    return this.#views.setSpaceLayoutMode(mode);
+  }
+  setSplitViewport(rects: SplitViewportRects): void {
+    this.#views.setSplitViewport(rects);
+  }
+  captureThumbnails(envIds?: string[]): Promise<EnvironmentThumbnailItem[]> {
+    return this.#views.captureThumbnails(envIds);
   }
   setViewVisible(visible: boolean): void {
     this.#views.setViewVisible(visible);

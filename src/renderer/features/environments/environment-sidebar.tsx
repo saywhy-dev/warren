@@ -68,6 +68,7 @@ interface Props {
   onTakeover: (id: string) => void;
   onRelease: (id: string) => void;
   onOpenCommandBar?: () => void;
+  onToggleFleetWall?: () => void;
   onOpenPluginPage?: (pluginId: string, surfaceId: string) => void;
   onOpenSettings?: (section?: SettingsSection) => void;
   pluginActions?: PluginEnvAction[];
@@ -144,6 +145,7 @@ export function EnvironmentSidebar({
   onTakeover,
   onRelease,
   onOpenCommandBar,
+  onToggleFleetWall,
   onOpenPluginPage,
   onOpenSettings,
   pluginActions = [],
@@ -241,6 +243,7 @@ export function EnvironmentSidebar({
 
   const buckets = useMemo(() => buildBuckets(filtered, groups), [filtered, groups]);
   const runningCount = environments.filter((env) => env.status === 'running').length;
+  const fleetActive = activeRoute === 'fleet';
   const settingsActive = activeRoute === 'settings';
 
   return (
@@ -265,35 +268,73 @@ export function EnvironmentSidebar({
         data-slot="sidebar-window-bar"
         className={cn(
           'relative z-[1] flex h-[var(--shell-top-row-height)] w-full shrink-0 items-center',
-          compact ? 'justify-center px-1' : 'justify-end px-2',
+          compact ? 'justify-center px-1' : 'justify-end gap-0.5 px-2',
           DRAG_CLASS,
         )}
       >
-        {!compact && onToggleCompact && (
-          <div className={NO_DRAG_CLASS}>
-            <ActionTooltip label="收起为图标轨" shortcut="⌘B" side="bottom">
-              <IconButton
-                variant="ghost"
-                data-slot="sidebar-toggle"
-                aria-label="收起为图标轨"
-                aria-expanded
-                onClick={onToggleCompact}
-              >
-                <Icon name="PanelLeftClose" />
-              </IconButton>
-            </ActionTooltip>
+        {!compact && (onToggleFleetWall || onToggleCompact) && (
+          <div className={cn('flex items-center gap-0.5', NO_DRAG_CLASS)}>
+            {onToggleFleetWall && (
+              <ActionTooltip label="实时巡检墙" shortcut="⌘E" side="bottom">
+                <IconButton
+                  variant={fleetActive ? 'secondary' : 'ghost'}
+                  data-slot="fleet-wall-trigger"
+                  data-active={fleetActive ? 'true' : undefined}
+                  aria-label="实时巡检墙"
+                  aria-pressed={fleetActive}
+                  className={cn(fleetActive && 'border-surface-selected-border bg-surface-selected text-foreground')}
+                  onClick={onToggleFleetWall}
+                >
+                  <Icon name="Desktop" />
+                </IconButton>
+              </ActionTooltip>
+            )}
+            {onToggleCompact && (
+              <ActionTooltip label="收起为图标轨" shortcut="⌘B" side="bottom">
+                <IconButton
+                  variant="ghost"
+                  data-slot="sidebar-toggle"
+                  aria-label="收起为图标轨"
+                  aria-expanded
+                  onClick={onToggleCompact}
+                >
+                  <Icon name="PanelLeftClose" />
+                </IconButton>
+              </ActionTooltip>
+            )}
           </div>
         )}
       </div>
 
       <SidebarHeader
         className={cn(
-          'relative z-[1] flex h-[var(--shell-address-row-height)] shrink-0 flex-row items-center py-0',
-          compact ? 'justify-center px-1.5' : 'px-2',
+          'relative z-[1] flex shrink-0 items-center py-0',
+          compact
+            ? 'h-auto flex-col justify-center gap-1.5 px-1.5 pb-1.5'
+            : 'h-[var(--shell-address-row-height)] flex-row px-2',
         )}
       >
         {compact ? (
-          <div className="flex w-full items-center justify-center">
+          <div className="flex w-full flex-col items-center justify-center gap-1">
+            {onToggleFleetWall && (
+              <ActionTooltip label="实时巡检墙" shortcut="⌘E" side="right">
+                <IconButton
+                  variant={fleetActive ? 'secondary' : 'ghost'}
+                  size="icon"
+                  data-slot="fleet-wall-trigger"
+                  data-active={fleetActive ? 'true' : undefined}
+                  aria-label="实时巡检墙"
+                  aria-pressed={fleetActive}
+                  className={cn(
+                    'size-8',
+                    fleetActive && 'border-surface-selected-border bg-surface-selected text-foreground',
+                  )}
+                  onClick={onToggleFleetWall}
+                >
+                  <Icon name="Desktop" />
+                </IconButton>
+              </ActionTooltip>
+            )}
             <ActionTooltip label="展开并搜索环境" side="right">
               <IconButton
                 variant="ghost"

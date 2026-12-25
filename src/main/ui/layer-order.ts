@@ -1,12 +1,12 @@
-import type { ViewportRect } from '../../shared/types.ts';
+import type { SpaceId, SpaceLayoutMode, SplitViewportRects, ViewportRect } from '../../shared/types.ts';
 
 /**
- * 窗口子视图的固定 6 层 Z-Order 栈（从底到顶）。
+ * 窗口子视图的固定 7 层 Z-Order 栈（从底到顶）。
  *
  * 任何视图切换与挂载都必须经由这一张表重排，禁止业务模块直接调 `addChildView`
  * 去猜当前排在谁上面（历史事故：切 Tab 后新页把 InputShield 盖掉、attachBelow 残影）。
  */
-export const LAYER_SLOTS = ['below', 'page', 'devtools', 'shield', 'splitter', 'overlay'] as const;
+export const LAYER_SLOTS = ['below', 'page', 'pageSecondary', 'devtools', 'shield', 'splitter', 'overlay'] as const;
 
 export type LayerSlot = (typeof LAYER_SLOTS)[number];
 
@@ -23,6 +23,7 @@ export class LayerOrderModel<T> {
   #slots: Record<LayerSlot, SlotRecord<T>> = {
     below: { visible: true },
     page: { visible: true },
+    pageSecondary: { visible: false },
     devtools: { visible: false },
     shield: { visible: false },
     splitter: { visible: false },
@@ -32,7 +33,9 @@ export class LayerOrderModel<T> {
   setSlot(slot: LayerSlot, view: T | undefined, bounds?: ViewportRect, visible?: boolean): void {
     const prev = this.#slots[slot];
     const defaultVisible =
-      prev.view === undefined && view !== undefined ? slot === 'below' || slot === 'page' : prev.visible;
+      prev.view === undefined && view !== undefined
+        ? slot === 'below' || slot === 'page' || slot === 'pageSecondary'
+        : prev.visible;
     this.#slots[slot] = {
       view,
       visible: view !== undefined ? (visible ?? defaultVisible) : false,
@@ -88,6 +91,11 @@ export class LayerOrderModel<T> {
         visible: this.#slots.page.visible && this.#slots.page.view !== undefined,
         bounds: this.#slots.page.bounds,
       },
+      pageSecondary: {
+        attached: this.#slots.pageSecondary.view !== undefined,
+        visible: this.#slots.pageSecondary.visible && this.#slots.pageSecondary.view !== undefined,
+        bounds: this.#slots.pageSecondary.bounds,
+      },
       devtools: {
         attached: this.#slots.devtools.view !== undefined,
         visible: this.#slots.devtools.visible && this.#slots.devtools.view !== undefined,
@@ -110,4 +118,70 @@ export class LayerOrderModel<T> {
       },
     };
   }
+}
+
+/**
+ * 双槽纯调度策略（供主进程 `EnvViewCoordinator` 复用与 `node --test` 独立单测）。
+ */
+export function resolveSpaceContainer(input: {
+  splitActive: boolean;
+  space: SpaceId;
+  singleContainer: ViewportRect;
+  splitRects?: SplitViewportRects;
+}): ViewportRect {
+  if (input.splitActive && input.splitRects) {
+    return input.space === 'agent' ? input.splitRects.secondary : input.splitRects.primary;
+  }
+  return input.singleContainer;
+}
+
+export function resolveShieldBounds(input: {
+  splitActive: boolean;
+  singleBounds: ViewportRect;
+  splitRects?: SplitViewportRects;
+}): ViewportRect {
+  if (input.splitActive && input.splitRects) {
+    return input.splitRects.secondary;
+  }
+  return input.singleBounds;
+}
+
+export function shouldClearPageSecondaryOnStop(input: { stoppedEnvId: string; selectedEnvId?: string }): boolean {
+  return Boolean(input.selectedEnvId && input.stoppedEnvId === input.selectedEnvId);
+}
+
+export function canEnterSpaceSplit(input: {
+  selectedEnvId?: string;
+  hasSpaces: boolean;
+  devToolsDocked: boolean;
+}): boolean {
+  return Boolean(input.selectedEnvId && input.hasSpaces && !input.devToolsDocked);
+}
+
+export function shouldAttachSecondaryOnTabCreate(input: {
+  envId: string;
+  selectedEnvId?: string;
+  layoutMode: SpaceLayoutMode;
+  space: SpaceId;
+}): boolean {
+  return input.space === 'agent' && input.layoutMode === 'split' && input.envId === input.selectedEnvId;
+}
+
+export function shouldSwitchSpaceForDevTools(input: {
+  isSplit: boolean;
+  effectiveDock: 'right' | 'bottom' | 'detach';
+  activeSpace: SpaceId;
+  targetSpace: SpaceId;
+}): boolean {
+  if (input.isSplit && input.effectiveDock === 'detach') return false;
+  return input.activeSpace !== input.targetSpace;
+}
+
+/** 仅在无停靠 DevTools 且目标标签无效时不拆双面：先校验目标标签再判定是否退出 split。 */
+export function shouldExitSplitForDevTools(input: {
+  isSplit: boolean;
+  effectiveDock: 'right' | 'bottom' | 'detach';
+  hasValidTarget: boolean;
+}): boolean {
+  return input.isSplit && input.hasValidTarget && input.effectiveDock !== 'detach';
 }

@@ -75,6 +75,10 @@ export interface LeaseCoordinatorDeps {
   getActiveSpace: (id: string) => SpaceId;
   getViewVisible: () => boolean;
   getPageBounds: () => ViewportRect;
+  /** 当环境处于双面同屏模式时返回 true，此时护盾固定覆盖右侧 Agent 槽位。 */
+  isSpaceSplit?: (id: string) => boolean;
+  /** 读取护盾目标矩形（双面同屏时返回右侧 Agent 槽矩形，单面态回退 `getPageBounds()`）。 */
+  getShieldBounds?: (id: string) => ViewportRect;
   getViewportSize: () => { width: number; height: number };
   selectSpaceView: (id: string, space: SpaceId) => void;
   restoreDisplayedFocus: (selected: TabManagerLike | undefined) => void;
@@ -173,16 +177,15 @@ export class LeaseCoordinator {
     return this.isAgentControlling(id) || Boolean(this.#agentSessions.get(id)?.active);
   }
 
-  /** 记录 Agent 托管会话内的动作/状态步骤（脱敏并保留最近 5 条），同步推送至灵动岛。 */
+  /** 记录 Agent 托管会话内的动作/状态步骤（脱敏并保留最近 5 条），仅在活跃托管会话内写入，同步推送至灵动岛。 */
   recordAgentActivity(id: string, label: string, options: { detail?: string; tone?: ShieldStepTone } = {}): void {
+    const session = this.#agentSessions.get(id);
+    if (!session?.active) return;
     const safeLabel = redactShieldText(label, 56);
     if (!safeLabel) return;
     const now = this.#now();
-    const session = this.#agentSessions.get(id);
-    if (session?.active) {
-      session.lastActivityAt = now;
-      session.lastAction = safeLabel;
-    }
+    session.lastActivityAt = now;
+    session.lastAction = safeLabel;
     this.#appendStep(id, safeLabel, options.tone ?? 'info', options.detail, now);
     this.#pushSession(id);
   }
@@ -382,7 +385,9 @@ export class LeaseCoordinator {
     );
     const session = this.#agentSessions.get(id);
     const agentOperating = agentControlling || Boolean(session?.active);
-    const active = this.#deps.getSelectedId() === id && this.#deps.getActiveSpace(id) === 'agent' && agentOperating;
+    const split = Boolean(this.#deps.isSpaceSplit?.(id));
+    const active =
+      this.#deps.getSelectedId() === id && (split || this.#deps.getActiveSpace(id) === 'agent') && agentOperating;
     if (!active) {
       if (this.#sharedShield && this.#shieldOwnerEnvId === id) {
         this.#sharedShield.setMode?.('idle');
@@ -433,7 +438,8 @@ export class LeaseCoordinator {
     this.#sharedShield.setCallerLabel(lease?.label ?? session?.label);
     this.#pushSession(id, agentControlling ? 'acting' : (session?.phase ?? 'thinking'));
     this.#sharedShield.setVisible(this.#deps.getViewVisible());
-    this.#deps.attachAndRaiseShield(this.#sharedShield, this.#deps.getPageBounds());
+    const shieldBounds = this.#deps.getShieldBounds ? this.#deps.getShieldBounds(id) : this.#deps.getPageBounds();
+    this.#deps.attachAndRaiseShield(this.#sharedShield, shieldBounds);
   }
 
   /** 将 AI 正在执行的视口坐标/控件矩形同步给当前可见的透明遮罩层绘制轨迹动画，并记录最近步骤。 */
@@ -452,7 +458,8 @@ export class LeaseCoordinator {
       this.#pushSession(id);
     }
     if (this.#deps.getSelectedId() !== id) return;
-    if (this.#deps.getActiveSpace(id) !== 'agent') return;
+    const split = Boolean(this.#deps.isSpaceSplit?.(id));
+    if (!split && this.#deps.getActiveSpace(id) !== 'agent') return;
     if (!this.#deps.getViewVisible() || !this.isAgentOperating(id)) return;
     if (this.#shieldOwnerEnvId !== id) return;
     this.#sharedShield?.showAction?.(safeAction);
@@ -528,8 +535,6 @@ export class LeaseCoordinator {
         existingSession.actionCount += 1;
         if (safeLabel) {
           existingSession.label = safeLabel;
-          existingSession.lastAction = safeLabel;
-          this.#appendStep(id, safeLabel, 'info', undefined, now);
         }
       } else {
         this.#recentSteps.delete(id);
@@ -539,10 +544,8 @@ export class LeaseCoordinator {
           label: safeLabel || 'Agent',
           startedAt: now,
           lastActivityAt: now,
-          lastAction: safeLabel || undefined,
           actionCount: 1,
         });
-        this.#appendStep(id, safeLabel ? `开始托管 · ${safeLabel}` : '开始托管', 'info', undefined, now);
       }
     } else {
       this.#agentSessions.delete(id);
@@ -633,7 +636,9 @@ export class LeaseCoordinator {
       this.syncShield(id);
     }
     const lease = this.acquire(id, 'human', label, space);
-    if (this.#deps.getSelectedId() === id) this.#deps.selectSpaceView(id, space);
+    if (this.#deps.getSelectedId() === id && !this.#deps.isSpaceSplit?.(id)) {
+      this.#deps.selectSpaceView(id, space);
+    }
     return lease;
   }
 

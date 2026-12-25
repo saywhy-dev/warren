@@ -22,6 +22,7 @@ import type { MemorySnapshot } from './memory.ts';
 import type {
   BrowserShortcut,
   DownloadItemInfo,
+  EnvironmentThumbnailItem,
   FindInPageResult,
   NativeMenuItem,
   OpenInspectorPayload,
@@ -33,6 +34,8 @@ import type {
   PopoverState,
   PopoverUpdateOptions,
   ShieldDockAnchor,
+  SpaceLayoutMode,
+  SplitViewportRects,
 } from './ui.ts';
 
 export interface RpcRequest {
@@ -255,6 +258,14 @@ export interface EnvApi {
   ): Promise<{ pluginId: string; command: string; result: unknown }>;
   onPluginSignal(cb: (signal: PluginSignal) => void): () => void;
   setViewport(v: ViewportRect): Promise<void>;
+  /** 切换单面 / 人机双面同屏原生视图编排模式，并返回主进程实际生效的权威模式。 */
+  setSpaceLayoutMode(mode: SpaceLayoutMode): Promise<{ mode: SpaceLayoutMode }>;
+  /** 订阅主进程广播的权威 `spaceLayoutMode` 变更。 */
+  onSpaceLayoutMode(callback: (mode: SpaceLayoutMode) => void): () => void;
+  /** 上报双面同屏左右两个原生槽位的实测矩形（primary=我的空间，secondary=Agent 空间）。 */
+  setSplitViewport(rects: SplitViewportRects): Promise<void>;
+  /** 按需抓拍运行中环境当前活跃标签缩略图（仅复用 capturePage，无常驻后台定时器）。 */
+  captureThumbnails(envIds?: string[]): Promise<EnvironmentThumbnailItem[]>;
   /**
    * 让开 / 收回原生页面视图。原生 `WebContentsView` 永远画在渲染层 DOM 之上，
    * 所以渲染层一开右键菜单 / 下拉 / 对话框，压到页面区域的部分会被它盖住。

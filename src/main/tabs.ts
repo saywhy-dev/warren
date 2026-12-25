@@ -1,13 +1,18 @@
-import { WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron';
+import electron, { type BrowserWindow, type Session, type WebContents, type WebContentsView } from 'electron';
 import type { X509Certificate } from 'node:crypto';
 import path from 'node:path';
 import { TabList, closeAgentOnlySet, closeSet } from './domain/tabs.ts';
 import { leafSignedByCa } from './domain/trusted-ca.ts';
-import { browserShortcut } from './browser-shortcuts';
+import { browserShortcut } from './browser-shortcuts.ts';
 import type { BrowserController } from './browser/controller.ts';
 import type { BackgroundHostLike } from './ui/background-host.ts';
 import type { WindowLayerManager } from './ui/layer-manager.ts';
-import type { SpaceId, TabRef, TabState, ViewportRect } from '../shared/types';
+import type { SpaceId, TabRef, TabState, ViewportRect } from '../shared/types.ts';
+
+const PAGE_PRELOAD_PATH = path.join(
+  typeof __dirname === 'string' ? __dirname : import.meta.dirname,
+  'page-preload.cjs',
+);
 
 /** 视图缺省安全设置。和 Environment 原来的一致，不要在这里放松。 */
 const VIEW_PREFERENCES = {
@@ -18,7 +23,7 @@ const VIEW_PREFERENCES = {
   // 默认允许 Chromium 对不可见后台标签降频省内存；当前可见或 Agent 持 lease 时由 TabManager 动态关闭降频。
   backgroundThrottling: true,
   // 环境页的 preload：补 window.chrome 的 API 表面，见该文件顶部注释
-  preload: path.join(__dirname, 'page-preload.cjs'),
+  preload: PAGE_PRELOAD_PATH,
 } as const;
 
 /** 标签状态变化合并到这个窗口再通知渲染层，否则一次加载会触发十几次全量刷新。 */
@@ -87,9 +92,10 @@ export class Tab {
     this.openedBy = options.openedBy;
     // 传了 guest 就必须复用；自己新建会阻塞 opener 的同步 window.open
     // （见 docs/TAB-MODULE-PLAN.md §10 坑 2/3）
+    const WebContentsViewCtor = electron.WebContentsView;
     this.view = options.webContents
-      ? new WebContentsView({ webContents: options.webContents })
-      : new WebContentsView({
+      ? new WebContentsViewCtor({ webContents: options.webContents })
+      : new WebContentsViewCtor({
           webPreferences: {
             ...VIEW_PREFERENCES,
             ...options.webPreferences,
@@ -253,6 +259,8 @@ export class TabManager {
   #controllers = new Map<string, BrowserController>();
   #viewport: ViewportRect = { x: 0, y: 0, width: 800, height: 600 };
   #attached: WebContentsView | undefined;
+  /** 当前 `#attached` 所占用的主窗口原生槽位（单面为 `'page'`，双面同屏 Agent 槽为 `'pageSecondary'`）。 */
+  #attachedSlot: 'page' | 'pageSecondary' = 'page';
   /** `attachBelow()` 挂上去的那个视图（临时「让后台环境收得到输入」用）。 */
   #below: WebContentsView | undefined;
   /** 这个环境的页面是否正在右侧区域显示。**没显示就绝不往窗口里塞视图**。 */
@@ -304,6 +312,11 @@ export class TabManager {
   /** 当前标签的视图是否挂在窗口上。用来断言「窗口里同时只有一个环境的页面」。 */
   get showing(): boolean {
     return this.#attached !== undefined;
+  }
+
+  /** 当前挂在主窗口上的原生槽位。 */
+  get attachedSlot(): 'page' | 'pageSecondary' {
+    return this.#attachedSlot;
   }
 
   /** 视图挂在窗口上、但可能正为渲染层浮层让位。诊断用。 */
@@ -673,11 +686,11 @@ export class TabManager {
     const bounds = this.#effectiveViewport();
     this.#viewport = bounds;
     if (this.#options.backgroundHost) {
-      // 当前视图正挂在主窗口 'page' 槽：仅在被浮层/插件页让开（viewVisible=false）时临时借挂到隐藏宿主窗
+      // 当前视图正挂在主窗口页面槽：仅在被浮层/插件页让开（viewVisible=false）时临时借挂到隐藏宿主窗
       if (this.#attached === view) {
         if (this.#viewVisible) return false;
-        if (this.#options.layers.slotView('page') === view) {
-          this.#options.layers.setSlot('page', undefined);
+        if (this.#options.layers.slotView(this.#attachedSlot) === view) {
+          this.#options.layers.setSlot(this.#attachedSlot, undefined);
         }
         this.#attached = undefined;
       }
@@ -707,7 +720,7 @@ export class TabManager {
           this.#viewport = bounds;
           const visible = this.#viewVisible && this.#viewportReady();
           this.#attached = detached;
-          this.#options.layers.setSlot('page', detached, { visible, bounds });
+          this.#options.layers.setSlot(this.#attachedSlot, detached, { visible, bounds });
         }
       }
     } else if (this.#options.layers.slotView('below') === detached) {
@@ -725,8 +738,8 @@ export class TabManager {
     const tab = this.#peekActive();
     const visible = this.#viewVisible && this.#viewportReady();
     if (tab && this.#attached === tab.view) {
-      this.#options.layers.setBounds('page', bounds);
-      this.#options.layers.setVisible('page', visible);
+      this.#options.layers.setBounds(this.#attachedSlot, bounds);
+      this.#options.layers.setVisible(this.#attachedSlot, visible);
     }
     if (this.#below) {
       if (this.#options.backgroundHost) {
@@ -750,16 +763,23 @@ export class TabManager {
     }
     if (!this.#attached) return;
     const effective = visible && this.#viewportReady();
-    if (this.#options.layers.slotView('page') === this.#attached) {
-      this.#options.layers.setVisible('page', effective);
+    if (this.#options.layers.slotView(this.#attachedSlot) === this.#attached) {
+      this.#options.layers.setVisible(this.#attachedSlot, effective);
     }
   }
 
-  /** 把当前标签的视图放进窗口。切换环境时由 EnvironmentManager 调用。 */
-  attach(): void {
+  /** 把当前标签的视图放进指定原生槽位（默认 `'page'`，双面同屏 Agent 槽为 `'pageSecondary'`）。 */
+  attach(slot: 'page' | 'pageSecondary' = 'page'): void {
     // 从 attachBelow 的临时宿主升级成显示中的视图时，先清掉底层引用，
     // 否则之后 detachBelow 会把刚提到顶层的同一个视图再摘掉。
     this.detachBelow({ restorePage: false });
+    if (this.#attached && this.#attachedSlot !== slot) {
+      if (this.#options.layers.slotView(this.#attachedSlot) === this.#attached) {
+        this.#options.layers.setSlot(this.#attachedSlot, undefined);
+      }
+      this.#attached = undefined;
+    }
+    this.#attachedSlot = slot;
     this.#visible = true;
     this.#showActive();
     this.#syncThrottling();
@@ -772,11 +792,12 @@ export class TabManager {
     this.#viewVisible = true;
     this.detachBelow({ restorePage: false });
     if (this.#attached) {
-      if (this.#options.layers.slotView('page') === this.#attached) {
-        this.#options.layers.setSlot('page', undefined);
+      if (this.#options.layers.slotView(this.#attachedSlot) === this.#attached) {
+        this.#options.layers.setSlot(this.#attachedSlot, undefined);
       }
       this.#attached = undefined;
     }
+    this.#attachedSlot = 'page';
     this.#syncThrottling();
   }
 
@@ -959,8 +980,8 @@ export class TabManager {
     const { empty } = this.#list.remove(id);
 
     if (tab && wasActive && this.#attached === tab.view) {
-      if (this.#options.layers.slotView('page') === tab.view) {
-        this.#options.layers.setSlot('page', undefined);
+      if (this.#options.layers.slotView(this.#attachedSlot) === tab.view) {
+        this.#options.layers.setSlot(this.#attachedSlot, undefined);
       }
       this.#attached = undefined;
     }
@@ -1027,7 +1048,7 @@ export class TabManager {
 
     this.#attached = tab.view;
     this.#tabLastActive.set(tab.id, this.#now());
-    this.#options.layers.setSlot('page', tab.view, {
+    this.#options.layers.setSlot(this.#attachedSlot, tab.view, {
       visible,
       bounds,
     });

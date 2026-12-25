@@ -7,7 +7,7 @@ import type { BuiltinSettingsSection } from '@shared/types';
 export type { BuiltinSettingsSection };
 export type SettingsSection = BuiltinSettingsSection | `plugin:${string}:${string}`;
 
-export type StageRoute = 'environments' | 'settings' | 'pluginPage';
+export type StageRoute = 'environments' | 'fleet' | 'settings' | 'pluginPage';
 export type InspectorDockMode = 'bottom' | 'right';
 
 export interface PluginPopoverRequest {
@@ -119,6 +119,20 @@ export function openEnvironments(): void {
   if (state.route === 'environments' && !state.requestedPage) return;
   state = { ...state, route: 'environments', requestedPage: undefined };
   emit();
+}
+
+export function openFleetWall(): void {
+  if (state.route === 'fleet') return;
+  state = { ...state, route: 'fleet', requestedPage: undefined };
+  emit();
+}
+
+export function toggleFleetWall(): void {
+  if (state.route === 'fleet') {
+    openEnvironments();
+    return;
+  }
+  openFleetWall();
 }
 
 export function openSettings(section?: SettingsSection): void {

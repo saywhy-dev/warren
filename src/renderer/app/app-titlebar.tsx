@@ -16,7 +16,11 @@ interface Props {
   canNavigate: boolean;
   /** 左环境轨处于 62px 紧凑图标轨态时，macOS 上预留最小避让以免绿色窗口按钮贴边。 */
   sidebarCompact?: boolean;
+  splitActive?: boolean;
+  canSplit?: boolean;
+  splitDisabledReason?: string;
   onSpaceSelect: (id: string, space: SpaceId) => void;
+  onToggleSplit?: () => void;
   onTabSelect: (id: string, space: SpaceId, ref: TabRef) => void;
   onTabClose: (id: string, space: SpaceId, ref: TabRef) => void;
   onTabCreate: (id: string, space: SpaceId) => void;
@@ -43,7 +47,11 @@ export function AppTitlebar({
   locked,
   canNavigate,
   sidebarCompact = false,
+  splitActive = false,
+  canSplit = true,
+  splitDisabledReason,
   onSpaceSelect,
+  onToggleSplit,
   onTabSelect,
   onTabClose,
   onTabCreate,
@@ -72,7 +80,11 @@ export function AppTitlebar({
             spaces={environment.spaces ?? []}
             activeSpaceId={activeSpaceId}
             leaseLabel={environment.leaseLabel}
+            splitActive={splitActive}
+            canSplit={canSplit}
+            splitDisabledReason={splitDisabledReason}
             onSelect={(space) => onSpaceSelect(environment.id, space)}
+            onToggleSplit={onToggleSplit}
           />
           <span className="h-3.5 w-px shrink-0 bg-border-strong" aria-hidden />
         </div>

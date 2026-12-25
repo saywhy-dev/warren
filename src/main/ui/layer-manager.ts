@@ -7,8 +7,8 @@ export type { LayerSlot };
 /**
  * 窗口原生子视图的统一 Z-Order 控制器。
  *
- * 强制维护 `below → page → devtools → shield → splitter → overlay` 六层固定顺序，
- * 并统一在 `'page'`、`'devtools'` 与 `'shield'` 槽位应用圆角。
+ * 强制维护 `below → page → pageSecondary → devtools → shield → splitter → overlay` 七层固定顺序，
+ * 并统一在 `'page'`、`'pageSecondary'`、`'devtools'` 与 `'shield'` 槽位应用圆角。
  */
 export class WindowLayerManager {
   #window: BaseWindow;
@@ -48,7 +48,7 @@ export class WindowLayerManager {
 
   setPageRadius(radius: number): void {
     this.#pageRadius = Math.max(0, Math.round(radius));
-    for (const slot of ['page', 'devtools', 'shield'] as const) {
+    for (const slot of ['page', 'pageSecondary', 'devtools', 'shield'] as const) {
       const view = this.#model.get(slot).view;
       if (view) this.#applyBorderRadius(view, this.#pageRadius);
     }
@@ -66,7 +66,7 @@ export class WindowLayerManager {
     this.#model.setSlot(slot, view, options?.bounds);
     if (options?.visible !== undefined) this.#model.setVisible(slot, options.visible);
     if (view) {
-      if (slot === 'page' || slot === 'devtools' || slot === 'shield') {
+      if (slot === 'page' || slot === 'pageSecondary' || slot === 'devtools' || slot === 'shield') {
         this.#applyBorderRadius(view, this.#pageRadius);
       }
       this.restack();

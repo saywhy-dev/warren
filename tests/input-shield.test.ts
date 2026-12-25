@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
   buildShieldHtml,
   MAX_SHIELD_STEPS,
@@ -40,6 +41,14 @@ test('redactShieldText：脱敏密码框、Bearer、API Key、敏感 URL 参数�
   assert.equal(
     redactShieldText('goto https://example.com/login?token=abc123&user=alice'),
     'goto https://example.com/login?token=[REDACTED]&user=alice',
+  );
+  assert.equal(
+    redactShieldText('goto https://ghp_secret_tok@github.com/org/repo'),
+    'goto https://%5BREDACTED%5D@github.com/org/repo',
+  );
+  assert.equal(
+    redactShieldText('goto https://alice:hunter2@example.com/app'),
+    'goto https://alice:%5BREDACTED%5D@example.com/app',
   );
   assert.equal(redactShieldText('api_key=sk-test-secret'), 'api_key=[REDACTED]');
   assert.equal(redactShieldText('  hello\n\tworld  '), 'hello world');
@@ -121,4 +130,29 @@ test('buildShieldHtml：采用 WebGL2 空心四边物理光场、高对比深液
   assert.ok(!html.includes('outerHTML'));
   assert.ok(!html.includes('insertAdjacentHTML'));
   assert.ok(html.includes('textContent'));
+});
+
+test('buildShieldHtml 内联 sanitizeText 与主进程脱敏对齐（含单用户名 token、user:pass 与敏感 query）', () => {
+  const html = buildShieldHtml();
+  const start = html.indexOf('const URL_RE =');
+  const end = html.indexOf('const state = {');
+  assert.ok(start > 0 && end > start, '应能提取内联 sanitizeText 定义');
+  const snippet = `${html.slice(start, end)}\nsanitizeText;`;
+  const sanitizeText = vm.runInNewContext(snippet, { URL }) as (raw: string, maxLen?: number) => string;
+
+  assert.equal(
+    sanitizeText('goto https://tok_secret@host.test/dashboard'),
+    'goto https://%5BREDACTED%5D@host.test/dashboard',
+  );
+  assert.equal(
+    sanitizeText('goto https://alice:hunter2@host.test/path?token=sec123&x-api-key=k1&ok=1', 200),
+    'goto https://alice:%5BREDACTED%5D@host.test/path?token=[REDACTED]&x-api-key=[REDACTED]&ok=1',
+  );
+  assert.equal(
+    sanitizeText('proxy socks5://ghp_only_token@127.0.0.1:1080'),
+    'proxy socks5://%5BREDACTED%5D@127.0.0.1:1080',
+  );
+  assert.equal(sanitizeText('fill("密码", "raw-secret")'), 'fill("密码", "[REDACTED]")');
+  assert.equal(sanitizeText('Authorization: Bearer eyJabc.secret'), 'Authorization: [REDACTED]');
+  assert.equal(sanitizeText('click("提交订单")'), 'click("提交订单")');
 });

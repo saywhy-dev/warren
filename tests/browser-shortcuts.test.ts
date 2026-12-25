@@ -37,6 +37,16 @@ test('编辑类快捷键和 keyUp 一律不认，免得吞掉页面的按键', (
   assert.equal(browserShortcut(key('1', { meta: true, shift: true })), null, '⌘⇧1 不是切标签');
 });
 
+test('菜单承载的 ⌘\\ 与 ⌘E 不在 browserShortcut() 里重复识别（避免与 NSMenu 双触发）', () => {
+  assert.equal(browserShortcut(key('\\', { meta: true })), null);
+  assert.equal(browserShortcut(key('\\', { control: true })), null);
+  assert.equal(browserShortcut(key('e', { meta: true })), null);
+  assert.equal(browserShortcut(key('E', { control: true })), null);
+  assert.equal(browserShortcut(key('\\', { meta: true, shift: true })), null);
+  assert.equal(browserShortcut(key('e', { meta: true, alt: true })), null);
+  assert.equal(browserShortcut(key('e', { meta: true }, 'keyUp')), null);
+});
+
 test('菜单里的加速键不重复（重复的话先注册的赢，另一个静默失效）', () => {
   const accelerators = BROWSER_MENU_SHORTCUTS.map((item) => item.accelerator);
   assert.equal(new Set(accelerators).size, accelerators.length);
@@ -46,5 +56,13 @@ test('菜单里的加速键不重复（重复的话先注册的赢，另一个�
       (item) => item.shortcut === 'quickAutofill' && item.accelerator === 'CmdOrCtrl+Shift+L',
     ),
     '菜单应注册 CmdOrCtrl+Shift+L 快捷填充快捷键',
+  );
+  assert.ok(
+    BROWSER_MENU_SHORTCUTS.some((item) => item.shortcut === 'toggleSplit' && item.accelerator === 'CmdOrCtrl+\\'),
+    '菜单应注册 CmdOrCtrl+\\ 双面同屏快捷键',
+  );
+  assert.ok(
+    BROWSER_MENU_SHORTCUTS.some((item) => item.shortcut === 'fleetWall' && item.accelerator === 'CmdOrCtrl+E'),
+    '菜单应注册 CmdOrCtrl+E 实时巡检墙快捷键',
   );
 });

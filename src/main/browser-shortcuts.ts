@@ -56,6 +56,8 @@ export const BROWSER_MENU_SHORTCUTS = [
   { shortcut: 'print', accelerator: 'CmdOrCtrl+P', label: '打印或存为 PDF' },
   { shortcut: 'savePage', accelerator: 'CmdOrCtrl+S', label: '将页面另存为' },
   { shortcut: 'quickAutofill', accelerator: 'CmdOrCtrl+Shift+L', label: '快捷填充账号' },
+  { shortcut: 'toggleSplit', accelerator: 'CmdOrCtrl+\\', label: '双面同屏' },
+  { shortcut: 'fleetWall', accelerator: 'CmdOrCtrl+E', label: '实时巡检墙' },
 ] as const satisfies ReadonlyArray<{
   shortcut: BrowserShortcut;
   accelerator: string;

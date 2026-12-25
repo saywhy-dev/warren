@@ -10,6 +10,7 @@ import type {
   NavigationState,
   OpenInspectorPayload,
   PopoverActionEvent,
+  SpaceLayoutMode,
   SystemDiagnosticsReport,
   TabState,
 } from '@shared/types';
@@ -26,8 +27,12 @@ export interface MockEnvApiControls {
   showTooltip: ReturnType<typeof vi.fn>;
   hideTooltip: ReturnType<typeof vi.fn>;
   setShieldDockAnchor: ReturnType<typeof vi.fn>;
+  setSpaceLayoutMode: ReturnType<typeof vi.fn>;
+  setSplitViewport: ReturnType<typeof vi.fn>;
+  captureThumbnails: ReturnType<typeof vi.fn>;
   emitPopoverAction: (event: PopoverActionEvent) => void;
   emitOpenInspector: (payload: OpenInspectorPayload) => void;
+  emitSpaceLayoutMode: (mode: SpaceLayoutMode) => void;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -165,6 +170,7 @@ const noopUnsub = () => () => {};
 export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiControls {
   const popoverActionListeners = new Set<(event: PopoverActionEvent) => void>();
   const openInspectorListeners = new Set<(payload: OpenInspectorPayload) => void>();
+  const spaceLayoutModeListeners = new Set<(mode: SpaceLayoutMode) => void>();
 
   const openPopover = vi.fn(async () => {});
   const updatePopover = vi.fn(async () => {});
@@ -176,6 +182,9 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
   const showTooltip = vi.fn(async () => {});
   const hideTooltip = vi.fn(async () => {});
   const setShieldDockAnchor = vi.fn(async () => {});
+  const setSpaceLayoutMode = vi.fn(async (mode: SpaceLayoutMode) => ({ mode }));
+  const setSplitViewport = vi.fn(async () => {});
+  const captureThumbnails = vi.fn(async () => []);
 
   const base = {
     platform: 'darwin',
@@ -311,6 +320,13 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     pluginRun: vi.fn(async (id, command) => ({ pluginId: id, command, result: null })),
     onPluginSignal: vi.fn(noopUnsub),
     setViewport: vi.fn(async () => {}),
+    setSpaceLayoutMode,
+    onSpaceLayoutMode: vi.fn((cb: (mode: SpaceLayoutMode) => void) => {
+      spaceLayoutModeListeners.add(cb);
+      return () => spaceLayoutModeListeners.delete(cb);
+    }),
+    setSplitViewport,
+    captureThumbnails,
     setViewVisible: vi.fn(async () => {}),
     setShieldDockAnchor,
     onOpenInspector: vi.fn((cb: (payload: OpenInspectorPayload) => void) => {
@@ -340,11 +356,17 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     showTooltip,
     hideTooltip,
     setShieldDockAnchor,
+    setSpaceLayoutMode,
+    setSplitViewport,
+    captureThumbnails,
     emitPopoverAction: (event) => {
       for (const listener of popoverActionListeners) listener(event);
     },
     emitOpenInspector: (payload) => {
       for (const listener of openInspectorListeners) listener(payload);
+    },
+    emitSpaceLayoutMode: (mode) => {
+      for (const listener of spaceLayoutModeListeners) listener(mode);
     },
   };
 }

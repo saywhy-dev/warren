@@ -42,7 +42,7 @@ export interface ShieldAnimationInput {
 }
 
 const VALID_STEP_TONES = new Set<ShieldStepTone>(['info', 'success', 'warning', 'danger']);
-const URL_RE = /https?:\/\/[^\s"'<>)]+/gi;
+const URL_RE = /(?:https?|socks[45]h?):\/\/[^\s"'<>)]+/gi;
 const SENSITIVE_FILL_CALL_RE =
   /(fill\s*\(\s*["'][^"']*(?:password|passwd|pwd|secret|token|api[_-]?key|cookie|密码|口令|验证码|密钥|令牌)[^"']*["']\s*,\s*)(?:"[^"]*"|'[^']*'|[^)]+)/gi;
 const SENSITIVE_KV_RE =
@@ -638,9 +638,35 @@ export function buildShieldHtml(): string {
       const STALE_MS = 300000;
       const INTRO_FULLSCREEN_SEC = 1.65;
       const MAX_STEPS = ${MAX_SHIELD_STEPS};
+      const URL_RE = /(?:https?|socks[45]h?):\\/\\/[^\\s"'<>)]+/gi;
+      const SENSITIVE_URL_KEY_RE = /password|passwd|secret|token|api[_-]?key|cookie|session|authorization|^(?:set-cookie|proxy-authorization|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token)$/i;
       const SENSITIVE_FILL_RE = /(fill\\s*\\(\\s*["'][^"']*(?:password|passwd|pwd|secret|token|api[_-]?key|cookie|密码|口令|验证码|密钥|令牌)[^"']*["']\\s*,\\s*)(?:"[^"]*"|'[^']*'|[^)]+)/gi;
       const SENSITIVE_KV_RE = /(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|auth[_-]?token|cookie|set-cookie|session[_-]?id|authorization|credential|密码|口令|验证码|密钥|令牌)(\\s*(?:[:=：]|=>)\\s*)(?:bearer\\s+[^\\s,;)&]+|"[^"]*"|'[^']*'|[^\\s,;)&]+)/gi;
       const BEARER_RE = /\\bbearer\\s+[a-z0-9._~+/=-]{4,}/gi;
+
+      const redactInlineUrl = (rawUrl) => {
+        try {
+          const url = new URL(rawUrl);
+          let hit = false;
+          if (url.password) {
+            url.password = '[REDACTED]';
+            hit = true;
+          } else if (url.username) {
+            url.username = '[REDACTED]';
+            hit = true;
+          }
+          for (const [key] of [...url.searchParams]) {
+            if (SENSITIVE_URL_KEY_RE.test(key.trim())) {
+              url.searchParams.set(key, '[REDACTED]');
+              hit = true;
+            }
+          }
+          return hit ? url.toString() : rawUrl;
+        } catch (err) {
+          void err;
+          return rawUrl;
+        }
+      };
 
       const sanitizeText = (raw, maxLen) => {
         if (typeof raw !== 'string') return '';
@@ -651,6 +677,7 @@ export function buildShieldHtml(): string {
         }
         let text = stripped.replace(/\\s+/g, ' ').trim();
         if (!text) return '';
+        text = text.replace(URL_RE, redactInlineUrl);
         text = text.replace(SENSITIVE_FILL_RE, '$1"[REDACTED]"');
         text = text.replace(SENSITIVE_KV_RE, '$1$2[REDACTED]');
         text = text.replace(BEARER_RE, 'Bearer [REDACTED]');

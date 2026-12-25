@@ -21,6 +21,8 @@ import type {
   PopoverUpdateOptions,
   ShieldDockAnchor,
   SpaceId,
+  SpaceLayoutMode,
+  SplitViewportRects,
   TabRef,
   ViewportPresetId,
   ViewportRect,
@@ -230,6 +232,14 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('layout:viewport', (viewport: ViewportRect) => {
     deps.getManager().setViewport(viewport);
   });
+  handle('layout:spaceMode', (mode: SpaceLayoutMode) => {
+    const safeMode: SpaceLayoutMode = mode === 'split' ? 'split' : 'single';
+    return deps.getManager().setSpaceLayoutMode(safeMode);
+  });
+  handle('layout:splitViewport', (rects: SplitViewportRects) => {
+    deps.getManager().setSplitViewport(rects);
+  });
+  handle('env:captureThumbnails', (envIds?: string[]) => deps.getManager().captureThumbnails(envIds));
   handle('layout:viewVisible', (visible: boolean) => {
     deps.getManager().setViewVisible(visible);
   });

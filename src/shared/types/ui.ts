@@ -26,6 +26,8 @@ export type BrowserShortcut =
   | 'print'
   | 'savePage'
   | 'quickAutofill'
+  | 'toggleSplit'
+  | 'fleetWall'
   | { selectTab: number };
 
 export interface NativeMenuItem {
@@ -193,4 +195,22 @@ export type ShieldDockAnchor = 'bottom-center' | 'top-right-compact';
 export interface OpenInspectorPayload {
   envId: string;
   tab: 'events' | 'snapshot' | 'console' | 'network' | 'rules' | 'storage';
+}
+
+/** 舞台空间布局模式：单面视图或人机双面同屏（我的空间 + Agent 空间）。 */
+export type SpaceLayoutMode = 'single' | 'split';
+
+/** 双面同屏时左右两个原生槽位的实测矩形。 */
+export interface SplitViewportRects {
+  primary: ViewportRect;
+  secondary: ViewportRect;
+}
+
+/** 实时巡检墙按需缩略图抓拍结果。 */
+export interface EnvironmentThumbnailItem {
+  envId: string;
+  space: SpaceId;
+  dataUrl?: string;
+  capturedAt: number;
+  error?: string;
 }
