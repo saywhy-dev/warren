@@ -1,48 +1,90 @@
 # docs 阅读顺序
 
-本目录的文档，**不要按文件名读**。按目的挑：
+本目录按四类归口索引，**不要按文件名顺序通读**。找当前权威规则看第 ① 类，查 60→90+ 重构方案看第 ② 类，追溯专项设计看第 ③ 类，查早期施工流水账看第 ④ 类。
 
-## 接手 / 想知道「现在到哪了」
+---
 
-1. **`HANDOFF.md`** —— 会话交接：决策、当前状态、踩过的坑、接手起点。**先读这份。**
-2. **`WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md`** —— **60 → 90+ 可信协作与交付系统重构总计划**（2026-12-25，**待实施总纲**）：完整覆盖全项目深度评审 25 项发现（10 P1 + 15 P2）与架构交界问题，定义观察目标 `PageKey` 契约、代际容量账本与单一保护函数、结构化 `CommandReceipt`、离线预打包官方插件与零外部 Node 依赖 CLI 分发、W0–W5 施工波次及 G1–G6 / X1–X5 定量判分标准。
-3. **`CODE-ARCHITECTURE-QUALITY-PLAN-2026-11-27.md`** —— **全仓库零 Shim 代码质量与架构质量改造记录**（Wave 0–4 已落地验收）：P0 安全边界与竞争态止血、全仓死代码/SHIM 清理、3 个 SCC 解环与单源契约、大模块垂直拆分、`tsc -p tsconfig.check.json` / `npm run check` 与配套文档对齐。
-4. **`WARREN-2.0-ARCHITECTURE-PLAN.md`** —— **Warren 2.0 全面重构架构总蓝图**（2026-11-26，已落地）：叠层根治、停靠式 DevTools、核心解耦与插件 2.0、UI/设置中心重构、Agent CLI v2。
-5. **`SHELL-LAYOUT-INTERACTION-PLAN-2026-11-26.md`** / **`SHELL-VISUAL-INTERACTION-REFINEMENT-PLAN-2026-11-26.md`** —— **外壳布局、微立体视觉与 AI 操作蒙层改造计划**（2026-11-26，已落地验收）。
-6. **`PLUGIN-ECOSYSTEM-2.0-PLAN.md`** —— **插件生态 2.0：业务插件深度重构与插件 Skill 自动注入计划**（2026-11-26，已落地验收）。
-7. `REMAINING-PLAN-2026-10-16.md` —— 剩余工作施工计划 + 逐项实测记录（批次 A–G，都已落地）。
-8. `FULL-REGRESSION-2026-10-15.md` —— 全量回归指南；当前日常 UI 回归已迁入无头 `tests/ui/`（Vitest + happy-dom），全量真机回归按 `scripts/regress/run-all.sh --allow-full` 显式触发。
+## ① 当前权威规范
 
-## 要改东西
+| 文档 | 职责 |
+| --- | --- |
+| [`HANDOFF.md`](HANDOFF.md) | **接手第一入口**：产品定位（L1→L4）、七大单一事实源架构、不可推翻的安全与设计边界、W0–W5 能力状态与高频踩坑速查 |
+| [`PRD.md`](PRD.md) | 产品需求、核心对象模型与 CLI 契约（§8 已按实现校准） |
+| [`ui-design-language.md`](ui-design-language.md) | 设计语言权威：标准圆弧圆角、7 层原生视窗槽位、双模皮肤与 12 色键派生契约 |
+| [`PLUGIN-CAPABILITY-DESIGN.md`](PLUGIN-CAPABILITY-DESIGN.md) | 插件能力边界、受控 Cookie 通道（§9 `storage.cookie.port`）与前后端契约 |
+| [`DEPENDENCY-POLICY.md`](DEPENDENCY-POLICY.md) | 依赖治理与定期升级规范（禁用 `latest`、Electron 月度周期、`@types/node` 锁定） |
+| [`RELEASE.md`](RELEASE.md) | 构建、Developer ID 签名、公证、随包 CLI 分发与更新发布流程 |
 
-| 你要动 | 先读 |
-|---|---|
-| 页面操作 / 元素定位 / 等待 / 动作 | `BROWSER-CAPABILITY-PLAN.md`、`BROWSER-CAPABILITY-DEEP-DIVE.md`、`BROWSER-CAPABILITY-PORT-PLAN.md` |
-| 标签 / 标签条 | `TAB-MODULE-PLAN.md` |
-| 网络拦截 / HAR / mock | `NET-INTERCEPT-PLAN.md` |
-| 插件（打包 / 安装 / 权限 / 面 / 运行时 / 存储） | `PLUGIN-PACKAGE-MIGRATION-PLAN-2026-10-20.md`、`PLUGIN-CAPABILITY-DESIGN.md`、`PLUGIN-MODERNIZATION-PLAN.md` |
-| 界面 / 组件 / 皮肤 | `SHELL-LAYOUT-INTERACTION-PLAN-2026-11-26.md`、`ui-design-language.md`、`UI-KIT-MIGRATION.md`、`DESKTOP-SHELL-MIGRATION.md` |
-| 打包 / 签名 / 公证 / 更新 | `RELEASE.md` |
-| 依赖管理与定期升级规范 | `DEPENDENCY-POLICY.md`（禁用 `latest`、Electron 月度周期、`@types/node` 锁定） |
-| 代理（Whistle 插件） | `WHISTLE-PLUGIN-PLAN.md`（当前实现）、`WHISTLE-PROXY-FEASIBILITY.md`（早期调研） |
-| **代码质量、模块边界与零 Shim 改造** | `CODE-ARCHITECTURE-QUALITY-PLAN-2026-11-27.md`（Waves 0–4 执行记录） |
-| **内核 / 右边要不要换成真 Chrome / 套壳方案** | `CHROME-SHELL-PLAN.md`（`THE` 内核换型实测数据） |
-| **不换内核时怎么更接近真实浏览器** | `ELECTRON-REALISM-PLAN.md` |
-| **Agent CLI & Browser Ops v3** | `AGENT-CLI-AND-BROWSER-OPS-DEEP-RESEARCH.md`、`CLI-AND-BROWSER-OPS-V3-PLAN.md` |
-| **Agent CLI v4（AI-Native 上下文与输出工程）** | `WARREN-V4-AI-NATIVE-CLI-CONTEXT-PLAN.md`（Wave 1–5 实施蓝图） |
-| **公开基准测试与能力评估体系** | `BENCHMARK-EVALUATION.md`（业界 4 级基准地图、问题改造计划、可复现评测脚本与基线成绩） |
+---
 
-## 历史 / 只作参考
+## ② 60 → 90+ 可信协作重构主计划
 
-- `PRD.md` —— 要做什么（§8 的 CLI 已按实现校准过）。
-- `CODEBASE-ASSESSMENT-2026-10-17.md` —— 早期代码梳理 + 能力评价。
-- `TECH-STACK-RESEARCH.md` —— 技术选型与被拒方案及理由。
-- `CODE-AUDIT-2026-10-14.md`、`OPTIMIZATION-PLAN-2026-10-17.md`、`CODE-QUALITY-REMEDIATION-PLAN-2026-10-19.md` —— 历次全仓审查与改进记录。
-- `ELECTRON-BROWSER-SHELL-RESEARCH.md` —— 早期桌面壳调研。
+| 文档 | 职责 |
+| --- | --- |
+| [`WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md`](WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md) | **当前重构总纲**：25 项发现全量映射（F01–F25）、七大单一事实源目标架构、W0–W5 施工顺序及 G1–G6 / X1–X5 定量判分标准 |
+| [`examples/quickstart-manifest.json`](examples/quickstart-manifest.json) | 与中英文 README、`skills/warren/SKILL.md` 及内置起始页同源的 Quickstart 自动/显式租约命令清单 |
 
-## 规矩
+---
 
-- **代码地图、运行时路径、踩过的坑**：都在 `HANDOFF.md`，不在别处另起一份。
-- **改了 RPC / CLI / 数据模型 / 硬约束 / 运行方式** → 必须同步 `HANDOFF.md` 的「当前状态」
-  （见 `AGENTS.md` 的「项目变更记录」）。
-- 文档里出现的命令**必须真的存在**：`warren help` / `bin/commands.mjs` 与 `warren methods` 是权威。
+## ③ 历史专项方案与演进设计
+
+### 阶段性重构与架构蓝图
+
+- [`CODE-ARCHITECTURE-QUALITY-PLAN-2026-11-27.md`](CODE-ARCHITECTURE-QUALITY-PLAN-2026-11-27.md) — 全仓零 Shim 代码质量与架构改造记录（Wave 0–4 已落地）
+- [`WARREN-2.0-ARCHITECTURE-PLAN.md`](WARREN-2.0-ARCHITECTURE-PLAN.md) — Warren 2.0 重构架构蓝图（叠层根治、停靠式 DevTools、插件 2.0、CLI v2）
+- [`SHELL-LAYOUT-INTERACTION-PLAN-2026-11-26.md`](SHELL-LAYOUT-INTERACTION-PLAN-2026-11-26.md) — 两层壳布局、交互重整与 AI 操作蒙层改造计划
+- [`SHELL-VISUAL-INTERACTION-REFINEMENT-PLAN-2026-11-26.md`](SHELL-VISUAL-INTERACTION-REFINEMENT-PLAN-2026-11-26.md) — 外壳微立体质感、身份微彩与交互减负计划
+- [`PLUGIN-ECOSYSTEM-2.0-PLAN.md`](PLUGIN-ECOSYSTEM-2.0-PLAN.md) — 双业务插件全栈重构与插件 Skill 自动注入计划
+- [`PRODUCT-ARCHITECTURE-2026-10-17.md`](PRODUCT-ARCHITECTURE-2026-10-17.md) — 早期产品架构总览
+- [`SPACE-BACKGROUND-PLAN-2026-10-20.md`](SPACE-BACKGROUND-PLAN-2026-10-20.md) — Space 双空间、静默后台与全局地址历史方案
+- [`REMAINING-PLAN-2026-10-16.md`](REMAINING-PLAN-2026-10-16.md) — 批次 A–G 剩余工作施工计划与实测记录
+- [`EXECUTION-PLAN-2026-10-17.md`](EXECUTION-PLAN-2026-10-17.md) — 2026-10-17 专项执行计划（含解包扩展实验）
+
+### 浏览器操控、内核与网络
+
+- [`BROWSER-CAPABILITY-PLAN.md`](BROWSER-CAPABILITY-PLAN.md) · [`BROWSER-CAPABILITY-DEEP-DIVE.md`](BROWSER-CAPABILITY-DEEP-DIVE.md) · [`BROWSER-CAPABILITY-PORT-PLAN.md`](BROWSER-CAPABILITY-PORT-PLAN.md) · [`BROWSER-CAPABILITY-RESEARCH.md`](BROWSER-CAPABILITY-RESEARCH.md) — 页面操作、元素定位、动作可用性与隔离世界调研/设计
+- [`TAB-MODULE-PLAN.md`](TAB-MODULE-PLAN.md) — 标签模块与持久化设计
+- [`NET-INTERCEPT-PLAN.md`](NET-INTERCEPT-PLAN.md) — 内置环境级网络拦截、HAR 录放与临时放行
+- [`WHISTLE-PLUGIN-PLAN.md`](WHISTLE-PLUGIN-PLAN.md)（当前实现）· [`WHISTLE-PROXY-FEASIBILITY.md`](WHISTLE-PROXY-FEASIBILITY.md)（早期调研） — Whistle 多实例代理插件与 `trustedCa` 单环境验签
+- [`CHROME-SHELL-PLAN.md`](CHROME-SHELL-PLAN.md) · [`ELECTRON-REALISM-PLAN.md`](ELECTRON-REALISM-PLAN.md) — 内核选型实测与不换内核的真实度加固
+
+### CLI、Agent 能力与基准评估
+
+- [`AGENT-CLI-AND-BROWSER-OPS-DEEP-RESEARCH.md`](AGENT-CLI-AND-BROWSER-OPS-DEEP-RESEARCH.md) · [`CLI-AND-BROWSER-OPS-V3-PLAN.md`](CLI-AND-BROWSER-OPS-V3-PLAN.md) — Agent CLI & Browser Ops v3 调研与实施计划
+- [`WARREN-V4-AI-NATIVE-CLI-CONTEXT-PLAN.md`](WARREN-V4-AI-NATIVE-CLI-CONTEXT-PLAN.md) — Agent CLI v4 AI-Native 上下文与输出工程蓝图
+- [`CLI-REVIEW-2026-10-17.md`](CLI-REVIEW-2026-10-17.md) — 早期 CLI 审阅记录
+- [`BENCHMARK-EVALUATION.md`](BENCHMARK-EVALUATION.md) — 业界 4 级公开基准地图、评测脚本与基线成绩
+- [`APPROVAL-EMBED-MEMORY-PLAN.md`](APPROVAL-EMBED-MEMORY-PLAN.md) — 审批策略、内嵌代理面板、记忆插件与统一数据根方案
+
+### 插件体系演进
+
+- [`PLUGIN-PACKAGE-MIGRATION-PLAN-2026-10-20.md`](PLUGIN-PACKAGE-MIGRATION-PLAN-2026-10-20.md) — 独立 npm 包（`apiVersion: "4"`）迁移方案
+- [`PLUGIN-FRONTEND-API-PLAN.md`](PLUGIN-FRONTEND-API-PLAN.md) — 调用级上下文、只读 `app.host` 与 `envBadge` 设计
+- [`PLUGIN-MODERNIZATION-PLAN.md`](PLUGIN-MODERNIZATION-PLAN.md) · [`PLUGIN-ARCH-REVIEW.md`](PLUGIN-ARCH-REVIEW.md) — 插件现代化方案与架构审阅
+- [`WARREN-OPTIMIZATION-WHISTLE-PRESETS-PLAN-2026-10-19.md`](WARREN-OPTIMIZATION-WHISTLE-PRESETS-PLAN-2026-10-19.md) — Whistle 预设模板、规则安全与诊断证据包方案
+
+### 桌面壳与设计迁移
+
+- [`UI-KIT-MIGRATION.md`](UI-KIT-MIGRATION.md) · [`DESKTOP-SHELL-MIGRATION.md`](DESKTOP-SHELL-MIGRATION.md) · [`SHELL-PLUGIN-PLAN-2026-10-17.md`](SHELL-PLUGIN-PLAN-2026-10-17.md) — 组件库、桌面壳与路由化改造
+- [`DESIGN-REF-GROWTH-OPS.md`](DESIGN-REF-GROWTH-OPS.md) · [`ELECTRON-BROWSER-SHELL-RESEARCH.md`](ELECTRON-BROWSER-SHELL-RESEARCH.md) · [`TECH-STACK-RESEARCH.md`](TECH-STACK-RESEARCH.md) — 早期设计参考、桌面壳调研与技术选型（含被拒方案）
+
+### 历次审查与回归记录
+
+- [`CODE-AUDIT-2026-10-14.md`](CODE-AUDIT-2026-10-14.md) · [`CODEBASE-ASSESSMENT-2026-10-17.md`](CODEBASE-ASSESSMENT-2026-10-17.md) · [`OPTIMIZATION-PLAN-2026-10-17.md`](OPTIMIZATION-PLAN-2026-10-17.md) · [`CODE-QUALITY-REMEDIATION-PLAN-2026-10-19.md`](CODE-QUALITY-REMEDIATION-PLAN-2026-10-19.md) — 历次全仓审查与改进记录
+- [`FULL-REGRESSION-2026-10-15.md`](FULL-REGRESSION-2026-10-15.md) — 全量真机回归指南（日常回归已迁入无头 `tests/ui/`，真机全量须显式传 `scripts/regress/run-all.sh --allow-full`）
+
+---
+
+## ④ 历史流水归档
+
+| 文档 | 内容 |
+| --- | --- |
+| [`archive/HANDOFF-HISTORY-2026-Q4.md`](archive/HANDOFF-HISTORY-2026-Q4.md) | 原 `HANDOFF.md` 完整历史决策与 2026-Q4 波次施工流水账（1,523 行无损归档，仅供追溯） |
+
+---
+
+## 维护规矩
+
+- **代码地图、权威边界与踩坑速查**统一维护在 [`HANDOFF.md`](HANDOFF.md)，不另起第二份。
+- **改了 RPC / CLI / 数据模型 / 硬约束 / 运行方式** → 同步更新 [`HANDOFF.md`](HANDOFF.md) 并跑 `node ./scripts/check-doc-contracts.mjs`。
+- 文档内出现的 CLI 命令必须真实存在，权威来源为 `warren help` / `bin/commands.mjs` 与 `warren methods`。

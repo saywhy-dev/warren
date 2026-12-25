@@ -1,25 +1,35 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
 /**
- * 发布链路。
+ * 发布链路与签名公证硬门。
  *
- * **签名 / 公证只在有凭据时启用**：环境变量没给就当没这回事，本地 `npm run make` 照样出产物
- * （未签名，自己机器上跑没问题）。给了就签 + 公证：
+ * 1. **官方离线插件随包分发**：`./build/official-plugins` 随包落入 `Contents/Resources/official-plugins`。
+ * 2. **正式版签名公证硬门**：当 `WARREN_RELEASE_CHANNEL === 'stable'`、`GITHUB_REF` 为 `refs/tags/v*`，
+ *    或显式设置 `WARREN_REQUIRE_SIGNING === '1'` 时，若缺少任一 Apple 签名公证环境变量，直接抛错拒绝未签名出包！
+ * 3. **本地/主干预览构建**：未设置正式发布标记且无凭据时仍可出未签名预览包（由 CI 追加 `-preview` 标识）。
  *
- * ```bash
- * APPLE_ID=you@example.com \
- * APPLE_APP_SPECIFIC_PASSWORD=xxxx-xxxx-xxxx-xxxx \
- * APPLE_TEAM_ID=XXXXXXXXXX \
- * npm run make
- * ```
- *
- * 凭据**只从环境变量读**，不落进仓库、也不落进配置（`APPLE_ID_PASSWORD` 走的是 App 专用密码，
- * 不是账号密码）。
+ * 凭据**只从环境变量读**，不落进仓库、也不落进配置（`APPLE_APP_SPECIFIC_PASSWORD` 为 App 专用密码）。
  */
-const shouldSign = Boolean(
+const hasAppleCreds = Boolean(
   process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID,
 );
+const isStableChannel =
+  process.env.WARREN_RELEASE_CHANNEL === 'stable' ||
+  (typeof process.env.GITHUB_REF === 'string' && process.env.GITHUB_REF.startsWith('refs/tags/v'));
+const requireSigning = process.env.WARREN_REQUIRE_SIGNING === '1' || isStableChannel;
+
+if (requireSigning && !hasAppleCreds) {
+  const missing = ['APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID'].filter((key) => !process.env[key]);
+  throw new Error(
+    `正式发布签名硬门拒绝未签名出包：缺少必需环境变量 ${missing.join(', ')}。` +
+      '本地开发或预览构建请勿设置 WARREN_REQUIRE_SIGNING=1 或 WARREN_RELEASE_CHANNEL=stable。',
+  );
+}
+
+const shouldSign = hasAppleCreds;
 
 module.exports = {
   packagerConfig: {
@@ -30,12 +40,15 @@ module.exports = {
     appCopyright: 'Copyright © 2026 saywhy.dev',
     // macOS 认 icon.icns，Windows/Linux 认 icon.png（assets/ 下两份都在）
     icon: './assets/icon',
-    // 自带 Skill、桌面图标与 CLI 入口跟着 app 走：主进程与外部 Agent 从 Resources 读取
-    extraResource: ['./skills', './assets', './bin'],
+    // 自带 Skill、桌面图标、零 Node 依赖 CLI 入口与官方离线插件制品跟着 app 走
+    extraResource: ['./skills', './assets', './bin', './build/official-plugins'],
     // 公证要用 hardened runtime + entitlements；不签名时不传，免得本地跑不起来
     ...(shouldSign
       ? {
-          osxSign: {},
+          osxSign: {
+            hardenedRuntime: true,
+            ...(process.env.APPLE_SIGNING_IDENTITY ? { identity: process.env.APPLE_SIGNING_IDENTITY } : {}),
+          },
           osxNotarize: {
             appleId: process.env.APPLE_ID,
             appleIdPassword: process.env.APPLE_APP_SPECIFIC_PASSWORD,
@@ -45,6 +58,47 @@ module.exports = {
       : {}),
   },
   rebuildConfig: {},
+  hooks: {
+    prePackage: async () => {
+      const officialPluginsDir = path.resolve(process.cwd(), 'build', 'official-plugins');
+      const catalogPath = path.join(officialPluginsDir, 'official-catalog.json');
+      const baseMsg =
+        'Missing bundled official plugins under build/official-plugins/. Run "npm run pack:official-plugins" (or "npm run bootstrap:all") before packaging.';
+      if (!fs.existsSync(catalogPath)) {
+        throw new Error(baseMsg);
+      }
+      let catalog;
+      try {
+        catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`${baseMsg} Invalid official-catalog.json: ${detail}`);
+      }
+      if (!catalog || !Array.isArray(catalog.plugins) || catalog.plugins.length === 0) {
+        throw new Error(`${baseMsg} official-catalog.json has no plugin entries.`);
+      }
+      for (const entry of catalog.plugins) {
+        const fileName = typeof entry?.archiveFileName === 'string' ? entry.archiveFileName.trim() : '';
+        if (
+          !fileName ||
+          fileName.includes('/') ||
+          fileName.includes('\\') ||
+          fileName.includes('..') ||
+          !fileName.endsWith('.tgz')
+        ) {
+          throw new Error(`${baseMsg} Invalid archiveFileName: ${JSON.stringify(entry?.archiveFileName)}`);
+        }
+        const archivePath = path.join(officialPluginsDir, fileName);
+        if (!fs.existsSync(archivePath)) {
+          throw new Error(`${baseMsg} Missing archive: ${fileName}`);
+        }
+        const stat = fs.statSync(archivePath);
+        if (!stat.isFile() || stat.size <= 0) {
+          throw new Error(`${baseMsg} Empty or invalid archive: ${fileName}`);
+        }
+      }
+    },
+  },
   makers: [
     // zip：不依赖额外系统工具，拿来发给自己 / 内测最省事
     { name: '@electron-forge/maker-zip', platforms: ['darwin', 'linux', 'win32'] },
@@ -68,9 +122,8 @@ module.exports = {
     },
     new FusesPlugin({
       version: FuseVersion.V1,
-      // 必须保持开启：内置 Whistle 用 `process.execPath + ELECTRON_RUN_AS_NODE=1` 跑 whistle.js
-      // （plugins/whistle/lib/w2-client.mjs）。关掉后 Helper 拒绝执行，所有 Whistle 实例都起不来（v0.2.1 实测）。
-      // 代价：Warren 二进制可被当成 node 使用；换成随包独立 Node 之后再关。
+      // 必须保持开启：内置 Whistle 与独立 `warren` CLI 启动器均通过
+      // `process.execPath + ELECTRON_RUN_AS_NODE=1` 运行，无需用户安装 Node.js。
       [FuseV1Options.RunAsNode]: true,
       [FuseV1Options.EnableCookieEncryption]: true,
       [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,

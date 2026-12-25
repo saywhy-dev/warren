@@ -6,6 +6,7 @@ import { resetPluginStoreForTests } from '@/state/plugin-store';
 import { resetTelemetryStoreForTests } from '@/state/telemetry-store';
 import type {
   AppSettings,
+  CliLauncherStatus,
   ConsoleEntry,
   CreateEnvironmentInput,
   EnvApi,
@@ -17,6 +18,7 @@ import type {
   MemorySnapshot,
   NavigationState,
   NetworkEntry,
+  OfficialPluginCatalogItem,
   OpenInspectorPayload,
   PageKey,
   PopoverActionEvent,
@@ -184,6 +186,41 @@ const EMPTY_PLUGIN = (id = 'com.warren.mock'): InstalledPlugin => ({
   digest: '0'.repeat(64),
   source: `path:/tmp/plugins/${id}`,
   resolved: `/tmp/plugins/${id}`,
+});
+
+const EMPTY_OFFICIAL_PLUGIN = (id = 'com.warren.mock'): OfficialPluginCatalogItem => ({
+  id,
+  name: id,
+  taskTitle: id,
+  taskSummary: '',
+  version: '0.1.0',
+  apiVersion: '4',
+  packageName: id,
+  archiveFileName: `${id}-0.1.0.tgz`,
+  sha256: '0'.repeat(64),
+  bytes: 0,
+  runtime: 'sandbox',
+  permissions: [],
+  dataDirRelative: `core/plugin-data/${id}`,
+  whenToUse: '',
+  whenNotToUse: '',
+  securityNotes: [],
+  uninstallRegularImpact: '',
+  uninstallPurgeImpact: '',
+});
+
+const DEFAULT_CLI_LAUNCHER_STATUS = (targetPath = '/Users/test/.local/bin/warren'): CliLauncherStatus => ({
+  launcherPath: targetPath,
+  installed: false,
+  managedByWarren: false,
+  conflictExistingFile: false,
+  brokenTarget: false,
+  targetAppExecPath: '',
+  targetCliScriptPath: '',
+  currentAppExecPath: '/Applications/Warren.app/Contents/MacOS/Warren',
+  currentCliScriptPath: '/Applications/Warren.app/Contents/Resources/bin/warren.mjs',
+  inPath: false,
+  pathSnippet: 'export PATH="$HOME/.local/bin:$PATH"',
 });
 
 const noopUnsub = () => () => {};
@@ -525,10 +562,34 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     appUpdateStatus: vi.fn(async () => ({ currentVersion: '0.0.0', available: false })),
     appCheckUpdate: vi.fn(async () => ({ currentVersion: '0.0.0', available: false })),
     appDownloadUpdate: vi.fn(async () => ({ currentVersion: '0.0.0', available: false })),
+    appCancelUpdate: vi.fn(async () => ({ currentVersion: '0.0.0', available: false, cancelled: true })),
+    cliLauncherStatus: vi.fn(async (targetPath?: string) => DEFAULT_CLI_LAUNCHER_STATUS(targetPath)),
+    installCliLauncher: vi.fn(async (options?: { targetPath?: string; forceOverwriteWarren?: boolean }) => ({
+      ok: true,
+      launcherPath: options?.targetPath ?? '/Users/test/.local/bin/warren',
+      message: '已安装',
+      status: DEFAULT_CLI_LAUNCHER_STATUS(options?.targetPath),
+    })),
+    uninstallCliLauncher: vi.fn(async (targetPath?: string) => ({
+      ok: true,
+      launcherPath: targetPath ?? '/Users/test/.local/bin/warren',
+      message: '已卸载',
+      status: DEFAULT_CLI_LAUNCHER_STATUS(targetPath),
+    })),
     agentSkills: vi.fn(async () => []),
     agentInstallSkill: vi.fn(async () => ({ path: '/tmp/SKILL.md' })),
     agentRefreshSkills: vi.fn(async () => []),
     plugins: vi.fn(async () => []),
+    officialPlugins: vi.fn(async () => []),
+    previewOfficialPlugin: vi.fn(async (id: string) => ({
+      item: EMPTY_OFFICIAL_PLUGIN(id),
+      archiveExists: false,
+      sha256Verified: false,
+      apiCompatible: true,
+      hostApiVersion: '4',
+      alreadyInstalled: false,
+    })),
+    installOfficialPlugin: vi.fn(async (id: string) => EMPTY_PLUGIN(id)),
     pluginEnable: vi.fn(async (id) => ({ ...EMPTY_PLUGIN(id), enabled: true, status: 'running' as const })),
     pluginDisable: vi.fn(async () => {}),
     pluginUninstall: vi.fn(async () => {}),

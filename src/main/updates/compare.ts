@@ -1,5 +1,5 @@
 /**
- * 更新比较的纯函数。不 import electron，也不发请求，所以 node --test 能直接加载。
+ * 更新比较与版本校验的纯函数。不 import electron，也不发请求，所以 node --test 能直接加载。
  */
 
 export const UPDATE_INTERVALS_MS = {
@@ -10,11 +10,34 @@ export const UPDATE_INTERVALS_MS = {
 } as const;
 
 export type UpdateInterval = keyof typeof UPDATE_INTERVALS_MS;
+export type ReleaseChannel = 'stable' | 'preview';
 
 export const UPDATE_INTERVALS = Object.keys(UPDATE_INTERVALS_MS) as UpdateInterval[];
 
+const DARWIN_ARM64_ZIP_RE = /^Warren-darwin-arm64-.+\.zip$/;
+const PREVIEW_MARKER_RE = /-preview(?:\.|-|$)|-(?:alpha|beta|rc)(?:\.|-|\d|$)/i;
+const STRICT_SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/;
+
 export function isUpdateInterval(value: unknown): value is UpdateInterval {
   return typeof value === 'string' && (UPDATE_INTERVALS as readonly string[]).includes(value);
+}
+
+/** 校验版本号是否为合法的 x.y.z 语义化版本号（允许可选 v 前缀与预发布/构建后缀）。 */
+export function isValidReleaseVersion(value: string): boolean {
+  return STRICT_SEMVER_RE.test(value.trim());
+}
+
+/** 判断标签或文件名是否属于预览/预发布构建。 */
+export function isPreviewReleaseName(value: string): boolean {
+  return PREVIEW_MARKER_RE.test(value.trim());
+}
+
+/** 校验更新包文件名是否为合法的 darwin-arm64 归档；stable 渠道拒绝 -preview 资产。 */
+export function verifyDarwinArm64AssetName(name: string, channel: ReleaseChannel = 'stable'): boolean {
+  const trimmed = name.trim();
+  if (!DARWIN_ARM64_ZIP_RE.test(trimmed)) return false;
+  if (channel === 'stable' && isPreviewReleaseName(trimmed)) return false;
+  return true;
 }
 
 /** 只比 x.y.z。带前缀 v、后缀构建号的都先截掉；解不出来就当没有更新。 */
@@ -31,7 +54,7 @@ export function isNewerVersion(current: string, latest: string): boolean {
 }
 
 function parseVersion(value: string): [number, number, number] | undefined {
-  const match = /(\d+)\.(\d+)\.(\d+)/.exec(value.trim());
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/.exec(value.trim());
   if (!match) return undefined;
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
@@ -56,15 +79,25 @@ export interface AppRelease {
   sha256?: string;
 }
 
-/** 从 GitHub latest release 里挑 darwin-arm64 的 zip。草稿、预发布、没有 zip 都当没有可用更新。 */
-export function pickDarwinArm64Release(release: GitHubRelease, checksums?: string): AppRelease | undefined {
-  if (release.draft || release.prerelease) return undefined;
+/**
+ * 从 GitHub latest release 里挑 darwin-arm64 的 zip。
+ * 草稿、预发布、文件名含 -preview（稳定版渠道）、非法语义化版本或缺少 zip 均视为无可用更新。
+ */
+export function pickDarwinArm64Release(
+  release: GitHubRelease,
+  checksums?: string,
+  options?: { channel?: ReleaseChannel },
+): AppRelease | undefined {
+  const channel: ReleaseChannel = options?.channel ?? 'stable';
+  if (release.draft) return undefined;
+  if (channel === 'stable' && release.prerelease) return undefined;
   const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
   const version = parseVersion(tag);
   if (!tag || !version) return undefined;
+  if (channel === 'stable' && isPreviewReleaseName(tag)) return undefined;
   const asset = (release.assets ?? []).find(
     (item) =>
-      typeof item.name === 'string' && /^Warren-darwin-arm64-.+\.zip$/.test(item.name) && item.browser_download_url,
+      typeof item.name === 'string' && verifyDarwinArm64AssetName(item.name, channel) && item.browser_download_url,
   );
   if (!asset?.name || !asset.browser_download_url) return undefined;
   return {

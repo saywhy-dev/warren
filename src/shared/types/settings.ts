@@ -148,11 +148,38 @@ export interface AppReleaseInfo {
 /** 应用更新检查的当前结果。下载只落到 WARREN_HOME/updates，不替换正在运行的应用。 */
 export interface AppUpdateStatus {
   currentVersion: string;
+  channel?: 'stable' | 'preview';
   checkedAt?: string;
   latest?: AppReleaseInfo;
   available: boolean;
-  downloaded?: { path: string; bytes: number };
+  downloading?: boolean;
+  progressBytes?: number;
+  totalBytes?: number;
+  cancelled?: boolean;
+  downloaded?: { path: string; bytes: number; verifiedTeamId?: string };
   error?: string;
+}
+
+export interface CliLauncherStatus {
+  readonly launcherPath: string;
+  readonly installed: boolean;
+  readonly managedByWarren: boolean;
+  readonly conflictExistingFile: boolean;
+  readonly brokenTarget: boolean;
+  readonly targetAppExecPath: string;
+  readonly targetCliScriptPath: string;
+  readonly currentAppExecPath: string;
+  readonly currentCliScriptPath: string;
+  readonly inPath: boolean;
+  readonly pathSnippet: string;
+}
+
+export interface CliInstallResult {
+  readonly ok: boolean;
+  readonly launcherPath: string;
+  readonly conflict?: boolean;
+  readonly message: string;
+  readonly status: CliLauncherStatus;
 }
 
 /** 自带 Skill 在一个 agent 目录里的状态。跨 IPC 边界，所以放这里。 */

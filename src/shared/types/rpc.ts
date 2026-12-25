@@ -27,15 +27,20 @@ import type {
 import type { PageKey, PreviewRequest, SnapshotRequestOptions, VersionedSnapshotResult } from './target.ts';
 import type {
   InstalledPlugin,
+  OfficialPluginCatalogItem,
+  OfficialPluginPreview,
   PluginLogEntry,
   PluginRpcResponse,
   PluginSignal,
   PluginSkillDocument,
+  PluginUninstallResult,
 } from './plugin.ts';
 import type {
   AgentSkillStatus,
   AppSettings,
   AppUpdateStatus,
+  CliInstallResult,
+  CliLauncherStatus,
   SettingsEnvOverride,
   SystemDiagnosticsReport,
 } from './settings.ts';
@@ -292,6 +297,10 @@ export interface EnvApi {
   appUpdateStatus(): Promise<AppUpdateStatus>;
   appCheckUpdate(): Promise<AppUpdateStatus>;
   appDownloadUpdate(): Promise<AppUpdateStatus>;
+  appCancelUpdate(): Promise<AppUpdateStatus>;
+  cliLauncherStatus(targetPath?: string): Promise<CliLauncherStatus>;
+  installCliLauncher(options?: { targetPath?: string; forceOverwriteWarren?: boolean }): Promise<CliInstallResult>;
+  uninstallCliLauncher(targetPath?: string): Promise<CliInstallResult>;
   /** 自带 Skill 在各个 agent 目录里的安装状态（见 src/main/agent-integration.ts）。 */
   agentSkills(): Promise<AgentSkillStatus[]>;
   /** 把自带 Skill（含已启用插件 Skill）装进指定的 agent 目录。返回落盘路径。 */
@@ -299,9 +308,12 @@ export interface EnvApi {
   /** 刷新所有已安装但过期的 Agent Skill 目录。 */
   agentRefreshSkills(): Promise<Array<{ id: string; path: string; sha256: string }>>;
   plugins(): Promise<InstalledPlugin[]>;
+  officialPlugins(): Promise<OfficialPluginCatalogItem[]>;
+  previewOfficialPlugin(id: string): Promise<OfficialPluginPreview>;
+  installOfficialPlugin(id: string): Promise<InstalledPlugin>;
   pluginEnable(id: string): Promise<InstalledPlugin>;
   pluginDisable(id: string): Promise<void>;
-  pluginUninstall(id: string, options?: PluginUninstallOptions): Promise<void>;
+  pluginUninstall(id: string, options?: PluginUninstallOptions): Promise<PluginUninstallResult | void>;
   pluginGrant(id: string, permissions: string[]): Promise<InstalledPlugin>;
   pluginInstall(source?: string): Promise<{ cancelled: boolean; plugin?: InstalledPlugin }>;
   pluginReload(id: string): Promise<InstalledPlugin>;

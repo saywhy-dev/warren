@@ -1,63 +1,131 @@
-# 发布链路
+# Warren 发布、签名公证与更新维护指南
 
-> 目标：**本机不带任何凭据也能出产物**；有 Apple 凭据时才签名 + 公证。
-> 配置在 `forge.config.cjs`，凭据**只从环境变量读**（不落仓库、不落配置）。
+> **首期正式承诺平台**：macOS Apple Silicon（`darwin-arm64`）。  
+> **单一事实源**：构建配置在 [`forge.config.cjs`](../forge.config.cjs)，流水线在 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)，应用更新器在 [`src/main/updates/app-update.ts`](../src/main/updates/app-update.ts)，独立 CLI 启动器在 [`src/main/cli-launcher.ts`](../src/main/cli-launcher.ts)。
 
 ---
 
-## 1. 出产物（不需要凭据）
+## 1. 发布渠道与产物隔离
+
+Warren 严格隔离「预览构建」与「正式签名公证版」两条渠道，绝不把未签名预览包混入稳定版更新源：
+
+| 渠道 | 触发条件 | 环境变量 | 签名公证要求 | 产物体现 |
+| --- | --- | --- | --- | --- |
+| **preview（预览构建）** | 本地开发、PR、推送 `main`、`workflow_dispatch` | `WARREN_RELEASE_CHANNEL=preview`、`WARREN_REQUIRE_SIGNING=0` | 允许未签名（仅自测/内部预览） | 文件名强制带 `-preview`（如 `Warren-darwin-arm64-0.3.5-preview.zip`），不会进入正式 Release 与稳定版自动更新 |
+| **stable（正式发布）** | 推送 `refs/tags/v*` 或显式传 `WARREN_REQUIRE_SIGNING=1` | `WARREN_RELEASE_CHANNEL=stable`、`WARREN_REQUIRE_SIGNING=1` | **强制 Developer ID 签名 + Hardened Runtime + Apple 公证 + DMG 装订** | 缺失任一凭据或证书身份直接中止构建与发版 |
+
+> **安全红线**：`forge.config.cjs` 检测到正式发布标记但缺少 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` 任一变量时，会直接抛出异常拒绝未签名出包；`release` job 亦拦截任何 `*-preview*` 文件并复核 `SHA256SUMS.txt`。
+
+---
+
+## 2. CI 流水线（GitHub Actions）
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 含三个串联阶段：
+
+1. **`static-gates`（`ubuntu-latest`）**：
+   - `node ./scripts/bootstrap-all.mjs`
+   - `npm run check:account-manager`
+   - `node ./scripts/pack-official-plugins.mjs` + `--check`（保证随包官方双插件 `.tgz` 可确定性复现）
+   - `npm run check:docs`、`npm run lint`、`npm run format:check`、`npm run typecheck`、`npm test`
+   - `npx vite build --config vite.renderer.config.mjs`
+2. **`package-macos`（`macos-latest`，非 PR 触发）**：
+   - 若为 `refs/tags/v*`，前置硬门检查 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` 均非空；若配置了 `APPLE_CERTIFICATE_P12_BASE64` / `APPLE_CERTIFICATE_PASSWORD`，则导入临时钥匙串 `${RUNNER_TEMP}/warren-signing.keychain-db`；随后断言 `security find-identity -v -p codesigning` 存在 `Developer ID Application` 身份。
+   - 执行依赖引导、官方离线插件打包校验与 `npm run make`。
+   - 若为 `refs/tags/v*`，打包后依次硬验：
+     - `codesign --verify --deep --strict --verbose=2 out/Warren-darwin-arm64/Warren.app`
+     - `flags=0x10000(runtime)`（Hardened Runtime）
+     - `TeamIdentifier=${APPLE_TEAM_ID}`
+     - `xcrun stapler validate out/make/dmg/*/*.dmg`
+     - `spctl -a -t exec -vv out/Warren-darwin-arm64/Warren.app`
+   - 收集 `.dmg` / `.zip`（非 `stable` 自动追加 `-preview` 后缀），生成 `SHA256SUMS.txt` 并上传制品 `warren-macos-arm64`（保留 30 天）。
+   - `if: always()` 步骤强制销毁临时钥匙串与 `.p12` 解码文件。
+3. **`release`（`ubuntu-latest`，仅 `refs/tags/v*`）**：
+   - 下载 `warren-macos-arm64`，拒绝任何 `*-preview*` 文件并校验 `sha256sum -c SHA256SUMS.txt`，然后创建或更新对应 GitHub Release 资产。
+
+### 必需 GitHub Secrets（正式发版）
+
+- `APPLE_ID`：Apple 开发者账号邮箱
+- `APPLE_APP_SPECIFIC_PASSWORD`：appleid.apple.com 生成的 App 专用密码（非登录密码）
+- `APPLE_TEAM_ID`：10 位 Apple Team ID
+- `APPLE_CERTIFICATE_P12_BASE64`（CI 签名证书）：Base64 编码的 Developer ID Application `.p12`
+- `APPLE_CERTIFICATE_PASSWORD`：`.p12` 导出密码
+
+### 本地预览构建
 
 ```bash
-npm run make
-# → out/make/zip/darwin/arm64/Warren-darwin-arm64-0.1.0.zip   （121 MB，实测）
-# → out/make/dmg/arm64/Warren-0.1.0-arm64.dmg                （121 MB，实测）
+# 切勿在 npm start 运行期间同时执行（都会写入 .vite/）
+node ./scripts/bootstrap-all.mjs
+node ./scripts/pack-official-plugins.mjs
+WARREN_RELEASE_CHANNEL=preview npm run make
 ```
 
-**实测（2026-10-16）**：两个产物都出得来，签名是 **adhoc（未签名）**——
-`codesign -dv out/Warren-darwin-arm64/Warren.app` 显示 `Signature=adhoc`。
-自己机器上跑没问题；**发给别人会被 Gatekeeper 拦**（见下一节）。
+打包时 `appBundleId` 固定为 `dev.saywhy.warren`；`extraResource` 会携带 `./skills`、`./assets`、`./bin` 与 `./build/official-plugins`。
 
-打包时 `appBundleId` 必须显式给（现在是 `dev.saywhy.warren`）：不给就是 Electron 的默认值
-`com.github.Electron`（实测），公证会因为这个 id 认不出应用是谁的。
+---
 
-`npm run make` 会先跑一遍 Vite 构建（主进程 + preload + 渲染层）。**别在 `npm start` 还开着的时候跑**——
-两边的 Vite 都往 `.vite/` 写，实测会以 `Can't resolve …` 这种看着像代码错的报错失败。
+## 3. 官方离线插件随包打包
 
-## 2. 签名 + 公证（需要 Apple 开发者账号）
+- 打包前由 `node ./scripts/pack-official-plugins.mjs` 构建 `com.warren.accounts`（单文件 bundle）与 `com.warren.whistle`（含生产 `node_modules`），连同只读清单 `official-catalog.json` 输出至 `build/official-plugins/`（已加入 `.gitignore`）。
+- `forge.config.cjs` 通过 `extraResource` 将其打入 `Contents/Resources/official-plugins/`。
+- 用户在无 Node、无 npm、完全断网环境下打开桌面端即可预览影响并离线安装，安装阶段仍严格校验 SHA-256 与权限授权，绝不绕过确认。
 
-```bash
-APPLE_ID=you@example.com \
-APPLE_APP_SPECIFIC_PASSWORD=xxxx-xxxx-xxxx-xxxx \
-APPLE_TEAM_ID=XXXXXXXXXX \
-npm run make
+---
+
+## 4. 独立 `warren` CLI 启动器与跨版本 RPC 握手
+
+`bin/` 下全部 `.mjs` 仅依赖 Node 标准库（零第三方 `node_modules` 依赖）。结合 `FuseV1Options.RunAsNode: true` 与随包 `Contents/Resources/bin/warren.mjs`，桌面端可一键在 `~/.local/bin/warren` 安装受控启动器：
+
+```sh
+#!/bin/sh
+# managed-by: warren-cli-launcher
+set -eu
+WARREN_APP_EXEC='/Applications/Warren.app/Contents/MacOS/Warren'
+WARREN_CLI_ENTRY='/Applications/Warren.app/Contents/Resources/bin/warren.mjs'
+ELECTRON_RUN_AS_NODE=1 exec "$WARREN_APP_EXEC" "$WARREN_CLI_ENTRY" "$@"
 ```
 
-三个变量齐了才启用（`shouldSign`）：`osxSign`（hardened runtime + entitlements）+
-`osxNotarize`。缺一个都当没凭据处理——**不会**半签半公证地出个四不像的产物。
+- **无需系统安装 Node.js / npm**，也无需克隆仓库。
+- **防误覆盖 / 防误删**：若 `~/.local/bin/warren` 已存在不含 `# managed-by: warren-cli-launcher` 标记的同名文件或软链，安装与卸载均拒绝操作并返回冲突状态。
+- **PATH 配置与修复**：若 `~/.local/bin` 不在 `PATH` 中，引导复制 `export PATH="$HOME/.local/bin:$PATH"`；若 `.app` 被移动位置导致 `brokenTarget: true`，在设置「Agent 接入」点击「修复命令行链接」即可原子重写。
+- **RPC 协议握手**：`src/shared/rpc-protocol.ts` 与 `bin/rpc-client.mjs` 定义 `RPC_PROTOCOL_VERSION = 2` 与 `MIN_COMPATIBLE_RPC_PROTOCOL = 1`。客户端在单请求信封附带 `protocolVersion`，零额外往返；通过 `warren --version` 或 `warren env status` 可查看 CLI 与核心版本兼容状态；主协议不兼容时直接拒绝破坏性写操作并输出升级/修复指引。
 
-凭据从哪来：
-- `APPLE_ID`：开发者账号邮箱
-- `APPLE_APP_SPECIFIC_PASSWORD`：appleid.apple.com → 登录与安全 → App 专用密码（**不是账号密码**）
-- `APPLE_TEAM_ID`：developer.apple.com 的 Membership 页
+---
 
-公证过的产物要验证：`spctl -a -vvv -t install out/make/zip/darwin/arm64/*.zip` 应当报 `accepted`。
+## 5. 流式限内存应用更新器
 
-## 3. 自动更新：**先不做**（配方留在这里）
+[`src/main/updates/app-update.ts`](../src/main/updates/app-update.ts) 只读 GitHub Release，将安装包下载至 `WARREN_HOME/updates`，**绝不在运行期间原地覆盖 `/Applications/Warren.app`**。
 
-没做，理由：更新要有一个**发布源**才有意义，而现在还没有 CI / Release；没发布源就没法做端到端验证，
-只能塞一段「看起来对但没人验过」的代码——这个仓库不接受那种东西。
+- **流式零整包内存缓冲**：`response.body` 分块直接写入唯一临时文件 `<zip>.part-<uuid>`（带背压 `drain` 等待），同步喂给 `crypto.createHash('sha256')` 与字节计数器，彻底消除整包 `readFile` 内存尖峰。
+- **渠道隔离**：`stable` 渠道自动过滤 `draft`、`prerelease` 与文件名/标签带 `-preview`（及 `alpha`/`beta`/`rc`）的构建。
+- **并发单飞、超时与取消**：
+  - `check()`：单飞去重 + `15s` 总超时。
+  - `download()`：同版本单飞去重 + `30s` 无数据空闲超时 + `10min` 总超时，绑定统一 `AbortController`，支持 `cancelDownload()` 立即中止并标记 `cancelled: true`。
+- **完整校验与清理**：流结束后依次校验 `Content-Length` 字节数、SHA-256 摘要、`darwin-arm64` 文件名、更高语义化版本，以及（配置 `WARREN_EXPECTED_TEAM_ID` 或自定义校验器时）`codesign --verify --deep --strict` 与 `TeamIdentifier` 复核；全部通过后才 `rename` 原子转正。任一失败或取消都在 `finally` 清理 `.part-*`（若清理失败则在错误信息中明示残留路径）。
 
-要做的时候（估计 2 小时 + 一次真实发布）：
+---
 
-1. `npm i electron-updater`，在 `package.json` 里加 `build.publish = { provider: 'github', owner: 'saywhy-dev', repo: 'warren' }`；
-2. 主进程 `app.whenReady()` 里，**只在 `app.isPackaged` 时** `autoUpdater.checkForUpdatesAndNotify()`；
-3. 更新源要走 GitHub Releases：`npm run make` 之后把 zip/yml 传到 Release（`electron-builder` 家族的文件格式；
-   Forge 的 zip maker 产物形状和它不完全一致，这一条要单独验）；
-4. 验证方式：发一个 `0.1.1` 的 Release，装 `0.1.0` 启动，确认它提示并装上了——**没做这一步就等于没做**。
+## 6. 正式版晋升核对清单（G6 验收）
 
-## 4. 还没做的（发布相关）
+在将候选构建晋升为面向用户的正式 Release 前，必须完成以下同 SHA-256 闭环核验：
 
-- **Windows / Linux 产物**：makers 里配了 zip 的 `win32`/`linux`，但没在对应平台上跑过（Forge 的跨平台打包
-  要各自的宿主）。要做就在对应平台跑一次 `npm run make`。
-- **CI**：没有 workflow；每次发布是手工 `npm run make`。
-- **更新签名**：`electron-updater` 在 macOS 上要求产物是签名的（第 2 节），两者要一起做。
+1. **不可变候选制品**：记录候选 commit SHA、`package-lock.json` 与 `plugins/whistle/package-lock.json` 摘要、官方双插件 `.tgz` SHA-256、`.dmg` / `.zip` 的 `SHA256SUMS.txt`。
+2. **静态与签名校验**：确认 `static-gates` 全绿，且 `codesign --verify --deep --strict`、Hardened Runtime、`TeamIdentifier`、`xcrun stapler validate`、`spctl -a -t exec -vv` 全部通过。
+3. **全新无 Node / 无源码 macOS 账户验收（G6）**：
+   - 安装 `.dmg` → Gatekeeper 零拦截正常启动；
+   - 应用内一键安装 `warren` CLI → 新终端验证 `warren --version` 与真实本地任务；
+   - 断网状态预览并安装随包官方双插件（Whistle 与账号管理），验证常规卸载保留数据、彻底卸载清除数据；
+   - 使用高版本签名 `.zip` 演练流式下载与校验，确认旧环境、分组、固定态与插件数据完好保留。
+4. **同摘要晋升**：直接发布已验签的同一份 `.dmg` / `.zip` / `SHA256SUMS.txt`，严禁验后重新打包。
+
+---
+
+## 7. 应急回滚与排障
+
+- **紧急撤回不良版本**：在 GitHub Releases 将问题版本标记为 `prerelease`（或设为 `draft`），`stable` 渠道检查会立即跳过该版本；若需要回退引导，将上一已验签合格版本重新标为 Latest Release，并在发布说明置顶说明影响范围与数据兼容性。
+- **用户端回退**：退出 Warren → 从上一合格版本 `.dmg` 重新拖入 `/Applications/Warren.app` 覆盖 → 重新启动；若 `.app` 路径改变，在设置「Agent 接入」点击「修复命令行链接」。
+- **常见排障**：
+  - `WARREN_REQUIRE_SIGNING=1` 报缺环境变量：确认是在正式 tag 流水线中运行且 Secrets 名称拼写正确；本地自测改用 `WARREN_RELEASE_CHANNEL=preview`。
+  - `codesign` 通过但 `spctl` 拒绝：检查公证票据是否成功装订（`xcrun stapler validate`）以及签名身份是否为 `Developer ID Application` 而非 `Apple Development`。
+  - 终端提示 `warren: command not found`：检查 `~/.local/bin` 是否已加入 shell `PATH`（执行 `export PATH="$HOME/.local/bin:$PATH"` 并写入 `~/.zshrc`）。
+  - RPC 报 `PROTOCOL_MISMATCH`：执行 `warren env status` 核对 `rpcProtocolVersion` 与 `serverProtocolVersion`，按提示升级桌面端或在设置「Agent 接入」修复命令行链接。
+  - 更新下载失败提示残留 `.part-*`：按报错路径手工清理 `WARREN_HOME/updates/*.part-*` 后确认磁盘空间再重试。

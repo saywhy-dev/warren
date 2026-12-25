@@ -7,6 +7,7 @@
 export const SUBS = {
   env: [
     'list',
+    'status',
     'create',
     'start',
     'stop',
@@ -122,6 +123,8 @@ export const BOOLEAN_FLAGS = new Set([
   'capabilities',
   'help',
   'h',
+  'version',
+  'v',
   'expand',
   'background',
   'offline',
@@ -174,6 +177,7 @@ export const usageOf = (group, tail = '') => `用法: warren ${group} [${SUBS[gr
 const GROUP_DETAIL_LINES = {
   env: [
     'warren env list',
+    'warren env status                                 # 查看 CLI 与桌面核心版本及 RPC 协议兼容性',
     'warren env create <name> [--group=<分组ID>] [--proxy=URL] [--start-url=URL] [--headed=false]',
     'warren env start|stop|hibernate|wake|remove|select <name>',
     'warren env hibernate <name> [--discard-unsaved]   # 休眠释放浏览器进程，保留登录存储与标签网址；唤醒时页面会重新加载，未提交内容可能丢失（含未保存编辑时默认拒绝，传 --discard-unsaved 确认放弃）',
@@ -307,6 +311,7 @@ export function buildHelpText() {
     sections.push(TOP_LEVEL_LINES[cmd] ?? `  warren ${cmd}`);
   }
   sections.push('  warren --skill [--full|--base-only|--plugin=<id>]');
+  sections.push('  warren --version');
   return sections.join('\n') + '\n';
 }
 
@@ -347,6 +352,10 @@ export function parseCliFlags(args) {
       pushFlag('help', true);
       continue;
     }
+    if (arg === '-v') {
+      pushFlag('version', true);
+      continue;
+    }
     if (arg === '-d' || arg.startsWith('-d=')) {
       const val = arg === '-d' ? args[++i] : arg.slice(3);
       pushFlag('depth', val ?? true);
@@ -383,6 +392,8 @@ const GLOBAL_FLAGS = new Set([
   'json',
   'help',
   'h',
+  'version',
+  'v',
   'lease',
   'label',
   'wait',
@@ -529,6 +540,11 @@ export function validateCliInvocation(argv) {
       if (!SKILL_FLAGS.has(key)) return { ok: false, reason: `未知选项: --${key}` };
     }
     return { ok: true, group: '--skill' };
+  }
+  if (flags.version || flags.v) {
+    const unknown = findUnknownFlag(flags, new Set(['version', 'v', 'json']));
+    if (unknown) return { ok: false, reason: unknown };
+    return { ok: true, group: '--version' };
   }
   if (flags.help || flags.h || rest.length === 0) {
     const unknown = findUnknownFlag(flags, flags.help || flags.h ? SKILL_FLAGS : undefined);

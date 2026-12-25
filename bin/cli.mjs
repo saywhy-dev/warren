@@ -1,6 +1,8 @@
 /**
  * Warren CLI 调度器：可独立导入测试的纯函数入口，不直接调用 `process.exit`。
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { detectCallerLabel } from './caller.mjs';
 import { buildHelpText, parseCliFlags } from './commands.mjs';
 import { runBatchCommand, runBrowserCommand } from './commands/browser.mjs';
@@ -24,7 +26,55 @@ import {
   runSystemCommand,
 } from './commands/system.mjs';
 import { runTabCommand } from './commands/tab.mjs';
-import { createRpcClient } from './rpc-client.mjs';
+import { createRpcClient, MIN_COMPATIBLE_RPC_PROTOCOL, RPC_PROTOCOL_VERSION } from './rpc-client.mjs';
+
+export function readCliVersion() {
+  const candidates = [
+    path.join(import.meta.dirname, '..', 'package.json'),
+    ...(process.resourcesPath ? [path.join(process.resourcesPath, 'app.asar', 'package.json')] : []),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const pkg = JSON.parse(readFileSync(candidate, 'utf8'));
+      if (typeof pkg?.version === 'string' && pkg.version.trim()) return pkg.version.trim();
+    } catch {
+      // 继续尝试下一个候选路径
+    }
+  }
+  return 'unknown';
+}
+
+async function runVersionFlag({ asJson, rpc }) {
+  const cliVersion = readCliVersion();
+  const base = {
+    cliVersion,
+    rpcProtocolVersion: rpc.protocolVersion ?? RPC_PROTOCOL_VERSION,
+    minCompatibleRpcProtocol: rpc.minCompatibleRpcProtocol ?? MIN_COMPATIBLE_RPC_PROTOCOL,
+  };
+  let info = base;
+  if (typeof rpc.handshake === 'function') {
+    const hs = await rpc.handshake();
+    info = {
+      ...base,
+      ...(hs.appVersion ? { appVersion: hs.appVersion } : {}),
+      ...(hs.serverProtocolVersion !== undefined ? { serverProtocolVersion: hs.serverProtocolVersion } : {}),
+      ...(hs.connected ? { compatible: hs.compatible } : {}),
+      ...(hs.reason ? { reason: hs.reason } : {}),
+      ...(hs.remedy && hs.compatible === false ? { remedy: hs.remedy } : {}),
+    };
+  }
+  if (asJson) {
+    process.stdout.write(JSON.stringify(info, null, 2) + '\n');
+  } else {
+    const appPart = info.appVersion ? `, app=${info.appVersion}` : '';
+    const serverPart = info.serverProtocolVersion !== undefined ? `, serverProtocol=${info.serverProtocolVersion}` : '';
+    const compatPart = info.compatible === false ? ' [不兼容]' : '';
+    process.stdout.write(
+      `warren CLI ${info.cliVersion} (rpcProtocol=${info.rpcProtocolVersion}, minServer=${info.minCompatibleRpcProtocol}${appPart}${serverPart})${compatPart}\n`,
+    );
+  }
+  return 0;
+}
 
 async function defaultReadStdin() {
   if (process.stdin.isTTY) return '';
@@ -92,11 +142,16 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
     call: wrappedCall,
     withLease: rpc.withLease,
     acquire: rpc.acquire,
+    handshake: rpc.handshake,
+    cliVersion: readCliVersion(),
+    protocolVersion: rpc.protocolVersion ?? RPC_PROTOCOL_VERSION,
+    minCompatibleRpcProtocol: rpc.minCompatibleRpcProtocol ?? MIN_COMPATIBLE_RPC_PROTOCOL,
     startLeaseRenewer: rpc.startLeaseRenewer,
     defaultTimeoutMs: rpc.defaultTimeoutMs,
     readStdin,
   };
 
+  if (flags.version || flags.v || args[0] === 'version') return runVersionFlag({ asJson, rpc });
   if (flags.skill) return runSkillFlag(ctx);
   const group = args[0];
   if (!group || group === 'help' || group === '-h' || group === '--help') {

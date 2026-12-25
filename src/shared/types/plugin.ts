@@ -188,3 +188,43 @@ export interface PluginBusEvent {
   at: string;
   payload: Record<string, unknown>;
 }
+
+export interface OfficialPluginCatalogItem {
+  readonly id: string;
+  readonly name: string;
+  readonly taskTitle: string;
+  readonly taskSummary: string;
+  readonly version: string;
+  readonly apiVersion: string;
+  readonly packageName: string;
+  readonly archiveFileName: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly runtime: PluginRuntime;
+  readonly permissions: string[];
+  readonly dataDirRelative: string;
+  readonly whenToUse: string;
+  readonly whenNotToUse: string;
+  readonly securityNotes: string[];
+  readonly plaintextWarning?: string;
+  readonly vaultAlternativeNote?: string;
+  readonly uninstallRegularImpact: string;
+  readonly uninstallPurgeImpact: string;
+}
+
+export interface OfficialPluginPreview {
+  readonly item: OfficialPluginCatalogItem;
+  readonly archiveExists: boolean;
+  readonly sha256Verified: boolean;
+  readonly apiCompatible: boolean;
+  readonly hostApiVersion: string;
+  readonly alreadyInstalled: boolean;
+  readonly installedVersion?: string;
+}
+
+export interface PluginUninstallResult {
+  readonly removedCode: boolean;
+  readonly purgedData: boolean;
+  readonly restoredProxyEnvIds?: string[];
+  readonly residualPaths?: string[];
+}

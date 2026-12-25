@@ -32,7 +32,7 @@ import { PluginHost } from './plugins/host';
 import { RpcServer } from './rpc';
 import { Store } from './store';
 import { AppUpdate } from './updates/app-update.ts';
-import { UPDATE_INTERVALS_MS } from './updates/compare.ts';
+import { isPreviewReleaseName, UPDATE_INTERVALS_MS, type ReleaseChannel } from './updates/compare.ts';
 import { WindowLayerManager } from './ui/layer-manager.ts';
 import { OverlayHost } from './ui/overlay-host.ts';
 import { PopoverHost } from './ui/popover-host.ts';
@@ -676,11 +676,16 @@ app.whenReady().then(async () => {
   // Overlay / Popover 改为首次触发按需懒创建，避免冷启动常驻 3 个空闲渲染进程占用 ~450MB 内存，
   // 且打开后在空闲 3 分钟由 MemoryMonitor 自动回收。
 
+  const appVersion = app.getVersion();
+  const releaseChannel: ReleaseChannel =
+    process.env.WARREN_RELEASE_CHANNEL === 'preview' || isPreviewReleaseName(appVersion) ? 'preview' : 'stable';
+
   rpc = new RpcServer(manager, store, {
     plugins,
     memoryMonitor,
     skillSourceDir: skillSourceDir(),
     homeDir: os.homedir(),
+    appVersion,
   });
   await rpc.listen();
 
@@ -688,8 +693,11 @@ app.whenReady().then(async () => {
   scheduleSkillSync();
 
   appUpdate = new AppUpdate({
-    currentVersion: app.getVersion(),
+    currentVersion: appVersion,
     updatesDir: path.join(paths.home, 'updates'),
+    channel: releaseChannel,
+    isPackaged: app.isPackaged,
+    expectedTeamId: process.env.WARREN_EXPECTED_TEAM_ID || process.env.APPLE_TEAM_ID,
   });
   rescheduleUpdateTimer();
   if (app.isPackaged && (store.appSettings().updateInterval ?? '24h') !== 'off') {

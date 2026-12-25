@@ -5,7 +5,26 @@
  * 写/输入/弹窗门控与处理器收敛为单一事实源 `RPC_REGISTRY`，彻底消除契约漂移与 `as never` 绕过。
  * 本模块仅使用 type-only Electron 引用，可由 `node --test` 直接加载测试。
  */
-import type { SpaceId, TabRef } from '../../shared/types.ts';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import {
+  evaluateRpcCompatibility,
+  isMutatingRpcMethod,
+  MIN_COMPATIBLE_RPC_PROTOCOL,
+  RPC_PROTOCOL_VERSION,
+  type RpcCompatibilityResult,
+} from '../../shared/rpc-protocol.ts';
+import type {
+  LeaseDenialReason,
+  RpcErrorDetails,
+  RpcRequest,
+  RpcResponse,
+  SpaceId,
+  TabRef,
+} from '../../shared/types.ts';
+import { resolveErrorDetails } from '../browser/ops/remedy.ts';
 import { browserRpcEndpoints } from './browser.ts';
 import { envRpcEndpoints } from './env.ts';
 import { netRpcEndpoints } from './net.ts';
@@ -15,6 +34,115 @@ import { systemRpcEndpoints } from './system.ts';
 import { RpcError, type DispatchDeps, type RpcContext, type RpcEndpointDef, type RpcMethodMeta } from './types.ts';
 
 export { RpcError, type DispatchDeps, type RpcEndpointDef, type RpcGate, type RpcMethodMeta } from './types.ts';
+
+export interface DispatchOptions {
+  /** 客户端显式声明的 RPC 协议版本号；缺省时按兼容旧版 CLI 放行。 */
+  protocolVersion?: unknown;
+  /** 可覆盖服务端声明的最低兼容客户端协议版本（默认 MIN_COMPATIBLE_RPC_PROTOCOL）。 */
+  minCompatibleClientProtocol?: number;
+}
+
+export type VersionedRpcResponse = RpcResponse & {
+  protocolVersion: number;
+  minCompatibleClientProtocol: number;
+  protocolWarning?: string;
+};
+
+type DispatchDepsWithVersion = DispatchDeps & { appVersion?: string };
+
+const SAFE_DIAGNOSTIC_READ_METHODS = new Set(['system.handshake', 'env.status', 'rpc.methods', 'ping']);
+
+let cachedFallbackVersion: string | undefined;
+
+function readFallbackAppVersion(): string {
+  if (cachedFallbackVersion) return cachedFallbackVersion;
+  try {
+    const pkgPath = path.resolve(import.meta.dirname, '..', '..', '..', 'package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+    if (typeof pkg.version === 'string' && pkg.version.trim()) {
+      cachedFallbackVersion = pkg.version.trim();
+      return cachedFallbackVersion;
+    }
+  } catch {
+    // 回退到默认占位版本号
+  }
+  return '0.0.0';
+}
+
+async function readBundledSkillsVersion(skillSourceDir: string | undefined): Promise<string> {
+  if (!skillSourceDir) return 'unknown';
+  try {
+    const content = await readFile(path.join(skillSourceDir, 'warren', 'SKILL.md'), 'utf8');
+    return createHash('sha256').update(content, 'utf8').digest('hex');
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function readInstalledPluginsSummary(
+  plugins: DispatchDeps['plugins'],
+): Promise<Array<{ id: string; name: string; version: string; enabled: boolean; status: string }>> {
+  if (!plugins || typeof plugins.list !== 'function') return [];
+  try {
+    const items = await plugins.list();
+    return items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      version: item.version,
+      enabled: item.enabled,
+      status: item.status,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/** 评估入站 RPC 请求协议版本兼容性（服务端视角同时拦截过旧客户端与高于服务端的客户端）。 */
+export function evaluateIncomingRpcProtocol(
+  rawClientProtocol: unknown,
+  minCompatibleClientProtocol: number = MIN_COMPATIBLE_RPC_PROTOCOL,
+): RpcCompatibilityResult {
+  const clientProtocol = typeof rawClientProtocol === 'number' ? rawClientProtocol : Number.NaN;
+  const base = evaluateRpcCompatibility({
+    clientProtocol,
+    serverProtocol: RPC_PROTOCOL_VERSION,
+    minCompatibleServerProtocol: MIN_COMPATIBLE_RPC_PROTOCOL,
+    minCompatibleClientProtocol,
+  });
+  if (!base.compatible) return base;
+  if (clientProtocol > RPC_PROTOCOL_VERSION) {
+    return {
+      compatible: false,
+      clientProtocol,
+      serverProtocol: RPC_PROTOCOL_VERSION,
+      reason: 'server-too-old',
+      message: `warren CLI 协议版本 v${clientProtocol} 高于运行中的 Warren 核心协议版本 v${RPC_PROTOCOL_VERSION}。`,
+      remedy: '请升级并重启 Warren 桌面端应用，或在设置「Agent 接入」中重新安装匹配的命令行工具。',
+    };
+  }
+  return base;
+}
+
+function buildProtocolMismatchError(
+  compat: RpcCompatibilityResult,
+  method: string,
+  minCompatibleClientProtocol: number = MIN_COMPATIBLE_RPC_PROTOCOL,
+): RpcError & {
+  reason?: RpcCompatibilityResult['reason'];
+} {
+  const err = new RpcError('PROTOCOL_MISMATCH', `${compat.message ?? 'RPC 协议版本不兼容'}（已拒绝执行 ${method}）`, {
+    hint: compat.remedy ?? '请升级并重启 Warren 桌面端应用，或在设置「Agent 接入」中修复命令行工具。',
+    remedy: 'warren env status',
+    data: {
+      clientProtocol: Number.isFinite(compat.clientProtocol) ? compat.clientProtocol : null,
+      serverProtocol: RPC_PROTOCOL_VERSION,
+      minCompatibleClientProtocol,
+      ...(compat.reason ? { reason: compat.reason } : {}),
+    },
+  }) as RpcError & { reason?: RpcCompatibilityResult['reason'] };
+  if (compat.reason) err.reason = compat.reason;
+  return err;
+}
 
 const baseEndpoints: Record<string, RpcEndpointDef> = {
   ...systemRpcEndpoints,
@@ -27,6 +155,39 @@ const baseEndpoints: Record<string, RpcEndpointDef> = {
 
 export const RPC_REGISTRY: Readonly<Record<string, RpcEndpointDef>> = {
   ...baseEndpoints,
+  'system.handshake': {
+    kind: 'read',
+    summary: '执行 CLI 与桌面端核心的 RPC 协议版本与能力握手',
+    params: ['clientProtocolVersion?'],
+    gate: 'none',
+    handler: async (ctx) => {
+      const ext = ctx.deps as DispatchDepsWithVersion;
+      const appVersion = ext.appVersion ?? readFallbackAppVersion();
+      const [bundledSkillsVersion, installedPlugins] = await Promise.all([
+        readBundledSkillsVersion(ext.skillSourceDir),
+        readInstalledPluginsSummary(ext.plugins),
+      ]);
+      const clientRaw = ctx.params.clientProtocolVersion;
+      const clientCompat = clientRaw !== undefined ? evaluateIncomingRpcProtocol(clientRaw) : undefined;
+      return {
+        appVersion,
+        rpcProtocolVersion: RPC_PROTOCOL_VERSION,
+        serverProtocolVersion: RPC_PROTOCOL_VERSION,
+        minCompatibleProtocol: MIN_COMPATIBLE_RPC_PROTOCOL,
+        minCompatibleClientProtocol: MIN_COMPATIBLE_RPC_PROTOCOL,
+        bundledSkillsVersion,
+        installedPlugins,
+        ...(clientCompat
+          ? {
+              compatible: clientCompat.compatible,
+              ...(clientCompat.reason ? { reason: clientCompat.reason } : {}),
+              ...(clientCompat.message ? { message: clientCompat.message } : {}),
+              ...(clientCompat.remedy ? { remedy: clientCompat.remedy } : {}),
+            }
+          : {}),
+      };
+    },
+  },
   'rpc.methods': {
     kind: 'read',
     summary: '列出所有可用 RPC 方法与参数',
@@ -124,9 +285,26 @@ export async function dispatchRpc(
   deps: DispatchDeps,
   method: string,
   params: Record<string, unknown>,
+  options?: DispatchOptions,
 ): Promise<unknown> {
   const endpoint = RPC_REGISTRY[method];
   if (!endpoint) throw new RpcError('METHOD_NOT_FOUND', `unknown method: ${method}`);
+
+  // 协议版本门控必须在 wake / beginCommand / assertWritable / handler 之前拦截写操作
+  if (
+    options &&
+    Object.prototype.hasOwnProperty.call(options, 'protocolVersion') &&
+    options.protocolVersion !== undefined
+  ) {
+    const compat = evaluateIncomingRpcProtocol(options.protocolVersion, options.minCompatibleClientProtocol);
+    if (!compat.compatible) {
+      const isMutating =
+        endpoint.kind === 'change' || (!SAFE_DIAGNOSTIC_READ_METHODS.has(method) && isMutatingRpcMethod(method));
+      if (isMutating) {
+        throw buildProtocolMismatchError(compat, method, options.minCompatibleClientProtocol);
+      }
+    }
+  }
 
   const targetEnvId = typeof params.id === 'string' && params.id ? params.id : undefined;
   const shouldTrackCommand = Boolean(targetEnvId && isEnvScopedCommand(method));
@@ -164,5 +342,69 @@ export async function dispatchRpc(
     if (shouldTrackCommand && targetEnvId && typeof trackMgr.endCommand === 'function') {
       trackMgr.endCommand(targetEnvId);
     }
+  }
+}
+
+/** 处理单行 Unix Socket JSON-RPC 请求并返回带服务端协议版本字段的响应（供 RpcServer 与无头测试共用）。 */
+export async function handleRpcRequestLine(
+  deps: DispatchDeps,
+  token: string,
+  line: string,
+  options?: { minCompatibleClientProtocol?: number },
+): Promise<VersionedRpcResponse> {
+  const versionMeta = {
+    protocolVersion: RPC_PROTOCOL_VERSION,
+    minCompatibleClientProtocol: options?.minCompatibleClientProtocol ?? MIN_COMPATIBLE_RPC_PROTOCOL,
+  };
+  let request: RpcRequest & { token?: string; protocolVersion?: unknown };
+  try {
+    request = JSON.parse(line);
+  } catch {
+    return { id: 'unknown', ok: false, ...versionMeta, error: { code: 'BAD_REQUEST', message: 'invalid JSON' } };
+  }
+  const hasProtocolVersion =
+    request !== null &&
+    typeof request === 'object' &&
+    Object.prototype.hasOwnProperty.call(request, 'protocolVersion') &&
+    request.protocolVersion !== undefined;
+  const clientProtocolForCheck = hasProtocolVersion ? request.protocolVersion : 1;
+  const protocolCompat = evaluateIncomingRpcProtocol(clientProtocolForCheck, versionMeta.minCompatibleClientProtocol);
+  try {
+    if (request.token !== token) throw new RpcError('UNAUTHORIZED', 'invalid token');
+    const result = await dispatchRpc(deps, request.method, request.params ?? {}, {
+      protocolVersion: clientProtocolForCheck,
+      minCompatibleClientProtocol: versionMeta.minCompatibleClientProtocol,
+    });
+    return {
+      id: request.id,
+      ok: true,
+      ...versionMeta,
+      ...(protocolCompat && !protocolCompat.compatible
+        ? { protocolWarning: `${protocolCompat.message ?? 'RPC 协议版本不兼容'} ${protocolCompat.remedy ?? ''}`.trim() }
+        : {}),
+      result,
+    };
+  } catch (error) {
+    const err = error as Error & {
+      code?: string;
+      reason?: LeaseDenialReason;
+      expiredAt?: number;
+      details?: RpcErrorDetails;
+    };
+    const envId = typeof request.params?.id === 'string' ? request.params.id : undefined;
+    const details = resolveErrorDetails(err, { envId, code: err.code ?? 'INTERNAL', reason: err.reason });
+    return {
+      id: request.id,
+      ok: false,
+      ...versionMeta,
+      error: {
+        code: err.code ?? 'INTERNAL',
+        message: err.message,
+        retryable: err.code === 'ENV_BUSY',
+        ...(err.reason ? { reason: err.reason } : {}),
+        ...(err.expiredAt === undefined ? {} : { expiredAt: err.expiredAt }),
+        ...(details ? { details } : {}),
+      },
+    };
   }
 }

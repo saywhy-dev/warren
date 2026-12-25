@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MAX_AGENTS_BYTES, validateDocContracts } from '../scripts/check-doc-contracts.mjs';
+import { MAX_AGENTS_BYTES, MAX_HANDOFF_LINES, validateDocContracts } from '../scripts/check-doc-contracts.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -33,12 +33,142 @@ function createMinimalValidFixture(): string {
   );
   writeFixtureFile(
     rootDir,
+    'src/shared/permissions.ts',
+    [
+      'export const PERMISSIONS = [',
+      "  'environment.read',",
+      "  'browser.dom.read',",
+      "  'browser.screenshot',",
+      "  'browser.navigate',",
+      "  'vault.fill',",
+      '] as const;',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
     'bin/commands.mjs',
     [
       'export const SUBS = {',
-      "  env: ['list', 'start'],",
+      "  env: ['list', 'create', 'start', 'finish'],",
+      "  browser: ['open', 'snapshot'],",
       '};',
       "export const TOP_LEVEL = ['help', 'methods', 'call'];",
+      "const GLOBAL_FLAGS = new Set(['json', 'help', 'h', 'version', 'v', 'lease', 'space']);",
+      "const SKILL_FLAGS = new Set(['skill', 'full', 'base-only', 'plugin', 'json', 'help', 'h']);",
+      'const GROUP_FLAGS = {',
+      "  env: new Set(['start-url', 'group']),",
+      "  browser: new Set(['read', 'interactive']),",
+      '  call: new Set([]),',
+      '};',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'src/main/rpc/env.ts',
+    [
+      'export const envRpcEndpoints = {',
+      "  'env.list': {",
+      "    kind: 'read',",
+      "    summary: 'list',",
+      '  },',
+      "  'env.create': {",
+      "    kind: 'change',",
+      "    summary: 'create',",
+      '  },',
+      '};',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'src/main/rpc/browser.ts',
+    [
+      'export const browserRpcEndpoints = {',
+      "  'browser.snapshot': {",
+      "    kind: 'read',",
+      "    summary: 'snapshot',",
+      '  },',
+      '};',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'src/main/rpc/system.ts',
+    [
+      'export const systemRpcEndpoints = {',
+      '  ping: {',
+      "    kind: 'read',",
+      "    summary: 'ping',",
+      '  },',
+      "  'system.handshake': {",
+      "    kind: 'read',",
+      "    summary: 'handshake',",
+      '  },',
+      '};',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'src/renderer/features/settings/settings-registry.ts',
+    [
+      'export const BUILTIN_SECTION_TITLES = {',
+      "  general: '通用与外观',",
+      '};',
+      'export const SETTINGS_CONTROL_REGISTRY = [',
+      '  {',
+      "    id: 'general.theme',",
+      "    section: 'general',",
+      "    title: '外观模式',",
+      "    description: 'desc',",
+      '    aliases: [],',
+      '  },',
+      '  {',
+      "    id: 'general.env-overrides',",
+      "    section: 'general',",
+      "    title: '环境变量',",
+      "    description: 'desc',",
+      '    aliases: [],',
+      '    optional: true,',
+      '  },',
+      '];',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'src/renderer/features/settings/general-panel.tsx',
+    [
+      "const THEME_META = getSettingMeta('general.theme');",
+      "const ENV_OVERRIDES_META = getSettingMeta('general.env-overrides');",
+      'export function GeneralPanel() {',
+      '  return <div data-setting-id={THEME_META.id}><span data-setting-id={ENV_OVERRIDES_META.id} /></div>;',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    '.github/workflows/ci.yml',
+    [
+      'jobs:',
+      '  package-macos:',
+      '    steps:',
+      '      - name: Check signing secrets',
+      "        if: startsWith(github.ref, 'refs/tags/v')",
+      '        run: |',
+      '          for var in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do',
+      '            [ -n "${!var:-}" ] || exit 1',
+      '          done',
+      '      - name: Verify signature',
+      "        if: startsWith(github.ref, 'refs/tags/v')",
+      '        run: |',
+      '          codesign --verify --deep --strict out/Warren.app',
+      '          xcrun stapler validate out/Warren.dmg',
+      '          spctl -a -t exec -vv out/Warren.app',
       '',
     ].join('\n'),
   );
@@ -53,7 +183,60 @@ function createMinimalValidFixture(): string {
       '',
     ].join('\n'),
   );
-  writeFixtureFile(rootDir, 'docs/README.md', '# Docs\n\n使用 `warren help` 与 `ui-design-language.md`。\n');
+  writeFixtureFile(rootDir, 'docs/README.md', '# Docs\n\n使用 `warren help` 与 [设计规范](ui-design-language.md)。\n');
+  writeFixtureFile(
+    rootDir,
+    'docs/HANDOFF.md',
+    [
+      '# HANDOFF',
+      '',
+      '- **7 层原生视窗槽位**：`below → page → pageSecondary → devtools → shield → splitter → overlay`',
+      '- **4 套内置双模皮肤（8 组色板）× 12 色键**（`canvas`、`frame`、`sidebar`、`surface`、`text`、`textMuted`、`border`、`accent`、`accentForeground`、`success`、`warning`、`danger`）',
+      '',
+      '参见 [历史](archive/HANDOFF-HISTORY-2026-Q4.md)。',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(rootDir, 'docs/archive/HANDOFF-HISTORY-2026-Q4.md', '# Archive\n\nhistory entry\n');
+  writeFixtureFile(rootDir, 'docs/RELEASE.md', '# Release\n\n运行 `warren --version` 与 [交接](HANDOFF.md)。\n');
+  writeFixtureFile(
+    rootDir,
+    'docs/WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md',
+    '# Plan\n\n参见 [HANDOFF](HANDOFF.md)。\n',
+  );
+  writeFixtureFile(
+    rootDir,
+    'README.zh-CN.md',
+    [
+      '# Warren',
+      '参见 [交接](docs/HANDOFF.md)。',
+      '权限：`browser.dom.read`、`browser.navigate`、`host.browser.read`。',
+      '```bash',
+      'warren env create quickstart --start-url=warren://newtab',
+      'warren browser open quickstart warren://newtab --read',
+      'warren call env.create',
+      '```',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'README.md',
+    [
+      '# Warren',
+      'See [Handoff](docs/HANDOFF.md).',
+      'Use `browser.snapshot` and `system.handshake`.',
+      '```bash',
+      'warren env list --json',
+      '```',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'skills/warren/SKILL.md',
+    ['# Skill', '```bash', 'warren --skill --full', '```', ''].join('\n'),
+  );
   writeFixtureFile(
     rootDir,
     'AGENTS.md',
@@ -85,8 +268,16 @@ test('当前仓库文档契约校验全绿', () => {
     result.stats.agentsBytes <= MAX_AGENTS_BYTES,
     `AGENTS.md 实际 ${result.stats.agentsBytes} bytes，应 <= ${MAX_AGENTS_BYTES}`,
   );
+  assert.ok(
+    result.stats.handoffLines <= MAX_HANDOFF_LINES,
+    `docs/HANDOFF.md 实际 ${result.stats.handoffLines} 行，应 <= ${MAX_HANDOFF_LINES}`,
+  );
   assert.equal(result.stats.layerSlotCount, 7);
   assert.equal(result.stats.skinColorKeyCount, 12);
+  assert.ok(result.stats.checkedCliFlags >= 10);
+  assert.ok(result.stats.rpcMethodCount >= 50);
+  assert.ok(result.stats.settingsControlCount >= 30);
+  assert.ok(result.stats.checkedLinks >= 20);
 });
 
 test('负控 1：AGENTS.md 超过 20,000 字节必报错', () => {
@@ -102,18 +293,19 @@ test('负控 1：AGENTS.md 超过 20,000 字节必报错', () => {
   });
 });
 
-test('负控 2：AGENTS.md 混入旧 "5 层原生视窗栈" 或强制 "superellipse(1.5)" 必报错', () => {
+test('负控 2：AGENTS.md 混入旧 "5 层原生视窗栈" 或 "superellipse(1.5)" / 未否定 superellipse 必报文件与行号', () => {
   withFixture((rootDir) => {
     const base = readFileSync(path.join(rootDir, 'AGENTS.md'), 'utf8');
     writeFixtureFile(
       rootDir,
       'AGENTS.md',
-      `${base}\n- ui/：5 层原生视窗栈\n- chrome 必须带 corner-shape: superellipse(1.5)\n`,
+      `${base}- ui/：5 层原生视窗栈\n- chrome 必须带 corner-shape: superellipse(1.5)\n- 卡片圆角用 superellipse\n`,
     );
     const result = validateDocContracts({ rootDir });
     assert.equal(result.ok, false);
-    assert.ok(result.errors.some((err) => err.includes('5 层原生视窗')));
-    assert.ok(result.errors.some((err) => err.includes('superellipse(1.5)')));
+    assert.ok(result.errors.some((err) => /5 层原生视窗/.test(err) && /AGENTS\.md:6/.test(err)));
+    assert.ok(result.errors.some((err) => /superellipse\(1\.5\)/.test(err) && /AGENTS\.md:7/.test(err)));
+    assert.ok(result.errors.some((err) => /AGENTS\.md:8/.test(err) && /superellipse/.test(err)));
   });
 });
 
@@ -173,6 +365,141 @@ test('负控 5：SKIN_COLOR_KEYS 数量不变（仍为 12）但改了一个键�
     assert.ok(
       result.errors.some((err) => err.includes('SKIN_COLOR_KEYS') && err.includes('error') && err.includes('danger')),
       `预期包含键名集合不一致报错（含 error 与 danger），实际: ${result.errors.join('; ')}`,
+    );
+  });
+});
+
+test('负控 6：docs/HANDOFF.md 超过 250 行或历史归档缺失/为空必报错', () => {
+  withFixture((rootDir) => {
+    writeFixtureFile(rootDir, 'docs/HANDOFF.md', Array.from({ length: 251 }, (_, i) => `line ${i + 1}`).join('\n'));
+    writeFixtureFile(rootDir, 'docs/archive/HANDOFF-HISTORY-2026-Q4.md', '   \n');
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('docs/HANDOFF.md:251') && err.includes('250')));
+    assert.ok(result.errors.some((err) => err.includes('HANDOFF-HISTORY-2026-Q4.md')));
+  });
+});
+
+test('负控 7：README.zh-CN.md 塞入不存在的 --nonexistent-flag 必报精确文件与行号', () => {
+  withFixture((rootDir) => {
+    const readme = readFileSync(path.join(rootDir, 'README.zh-CN.md'), 'utf8');
+    writeFixtureFile(
+      rootDir,
+      'README.zh-CN.md',
+      `${readme}\n\`\`\`bash\nwarren env create demo --nonexistent-flag\n\`\`\`\n`,
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.errors.some((err) => err.includes('README.zh-CN.md:11') && err.includes('--nonexistent-flag')),
+      `预期命中 README.zh-CN.md:11 --nonexistent-flag，实际: ${result.errors.join('; ')}`,
+    );
+  });
+});
+
+test('负控 8：核心文档引用幽灵 RPC 方法名必报文件与行号（同时豁免 host.* 与权限名）', () => {
+  withFixture((rootDir) => {
+    const readme = readFileSync(path.join(rootDir, 'README.md'), 'utf8');
+    writeFixtureFile(
+      rootDir,
+      'README.md',
+      `${readme}\n调用 \`warren call env.ghostMethod\` 与 \`browser.fakeOp\`（跳过 \`host.browser.fake\`）。\n`,
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('README.md:8') && err.includes('env.ghostMethod')));
+    assert.ok(result.errors.some((err) => err.includes('README.md:8') && err.includes('browser.fakeOp')));
+    assert.ok(!result.errors.some((err) => err.includes('host.browser.fake')));
+  });
+});
+
+test('负控 9：死链 [broken](docs/NO_SUCH_FILE.md) 与回潮过期词汇必报文件与行号', () => {
+  withFixture((rootDir) => {
+    const readme = readFileSync(path.join(rootDir, 'README.zh-CN.md'), 'utf8');
+    writeFixtureFile(
+      rootDir,
+      'README.zh-CN.md',
+      `${readme}\n死链 [broken](docs/NO_SUCH_FILE.md)\n错误：原子批处理\n错误：强制非空域名白名单\n错误：每个环境最多 300 条\n`,
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('README.zh-CN.md:10') && err.includes('docs/NO_SUCH_FILE.md')));
+    assert.ok(result.errors.some((err) => err.includes('README.zh-CN.md:11') && err.includes('原子批处理')));
+    assert.ok(result.errors.some((err) => err.includes('README.zh-CN.md:12') && err.includes('强制非空域名白名单')));
+    assert.ok(result.errors.some((err) => err.includes('README.zh-CN.md:13') && err.includes('300')));
+  });
+});
+
+test('负控 10：SETTINGS_CONTROL_REGISTRY 重复 id 与未挂载非可选控件必报行号', () => {
+  withFixture((rootDir) => {
+    writeFixtureFile(
+      rootDir,
+      'src/renderer/features/settings/settings-registry.ts',
+      [
+        'export const BUILTIN_SECTION_TITLES = {',
+        "  general: '通用与外观',",
+        '};',
+        'export const SETTINGS_CONTROL_REGISTRY = [',
+        '  {',
+        "    id: 'general.theme',",
+        "    section: 'general',",
+        '  },',
+        '  {',
+        "    id: 'general.theme',",
+        "    section: 'general',",
+        '  },',
+        '  {',
+        "    id: 'general.orphan',",
+        "    section: 'missing-section',",
+        '  },',
+        '];',
+        '',
+      ].join('\n'),
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('settings-registry.ts:10') && err.includes('重复')));
+    assert.ok(result.errors.some((err) => err.includes('settings-registry.ts:14') && err.includes('missing-section')));
+    assert.ok(result.errors.some((err) => err.includes('settings-registry.ts:14') && err.includes('general.orphan')));
+  });
+});
+
+test('负控 11：ci.yml 缺少 v* 正式版签名公证硬断言必报错', () => {
+  withFixture((rootDir) => {
+    writeFixtureFile(
+      rootDir,
+      '.github/workflows/ci.yml',
+      ['jobs:', '  package-macos:', '    steps:', '      - name: Build only', '        run: npm run make', ''].join(
+        '\n',
+      ),
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('ci.yml') && err.includes('APPLE_ID')));
+    assert.ok(result.errors.some((err) => err.includes('ci.yml') && err.includes('APPLE_TEAM_ID')));
+    assert.ok(result.errors.some((err) => err.includes('codesign --verify --deep --strict')));
+    assert.ok(result.errors.some((err) => err.includes('stapler validate')));
+    assert.ok(result.errors.some((err) => err.includes('spctl')));
+  });
+});
+
+test('负控 12：docs/HANDOFF.md 篡改层槽名或皮肤色键必报文件与行号', () => {
+  withFixture((rootDir) => {
+    const handoff = readFileSync(path.join(rootDir, 'docs/HANDOFF.md'), 'utf8');
+    writeFixtureFile(
+      rootDir,
+      'docs/HANDOFF.md',
+      handoff.replace('pageSecondary', 'pageGhost').replace('`danger`', '`critical`'),
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.errors.some((err) => err.includes('docs/HANDOFF.md:3') && err.includes('LAYER_SLOTS')),
+      `预期命中 HANDOFF.md 层槽名不一致，实际: ${result.errors.join('; ')}`,
+    );
+    assert.ok(
+      result.errors.some((err) => err.includes('docs/HANDOFF.md:4') && err.includes('SKIN_COLOR_KEYS')),
+      `预期命中 HANDOFF.md 皮肤色键不一致，实际: ${result.errors.join('; ')}`,
     );
   });
 });

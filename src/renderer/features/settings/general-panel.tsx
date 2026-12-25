@@ -70,6 +70,13 @@ const ENV_OVERRIDE_LABEL: Record<SettingsEnvOverride['setting'], string> = {
 const COLOR_DEBOUNCE_MS = 300;
 let cachedDataDir = '';
 
+function formatBytes(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function MiniSkinCanvas({ palette }: { palette: SkinColorPalette }) {
   return (
     <span className="flex flex-1 gap-1 p-1.5" style={{ backgroundColor: palette.frame }}>
@@ -157,6 +164,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   const [update, setUpdate] = useState<AppUpdateStatus>();
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [cancellingUpdate, setCancellingUpdate] = useState(false);
 
   const lastOriginRef = useRef<{ x: number; y: number } | undefined>(undefined);
   const lastCommittedSettingsRef = useRef<AppSettings>(settings);
@@ -164,6 +172,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   const failedColorOverridesRef = useRef<SkinColorOverrides | null>(null);
   const commitTimerRef = useRef<number | null>(null);
   const colorSaveSeqRef = useRef(0);
+  const downloadSeqRef = useRef(0);
   const previewCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -338,16 +347,37 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   };
 
   const downloadUpdate = async () => {
+    const seq = ++downloadSeqRef.current;
     setDownloading(true);
+    setUpdate((prev) => (prev ? { ...prev, downloading: true, cancelled: false, error: undefined } : prev));
     try {
       const next = await window.envApi.appDownloadUpdate();
+      if (seq !== downloadSeqRef.current) return;
       setUpdate(next);
       if (next.downloaded) toast.success('安装包已下载并校验', { description: next.downloaded.path });
+      else if (next.cancelled) toast.success('已取消下载');
       else if (next.error) toast.error('下载更新失败', { description: next.error });
     } catch (error) {
+      if (seq !== downloadSeqRef.current) return;
       toast.error('下载更新失败', { description: formatUiError(error) });
     } finally {
+      if (seq === downloadSeqRef.current) setDownloading(false);
+    }
+  };
+
+  const cancelUpdate = async () => {
+    if (cancellingUpdate) return;
+    downloadSeqRef.current += 1;
+    setCancellingUpdate(true);
+    try {
+      const next = await window.envApi.appCancelUpdate();
+      setUpdate(next);
       setDownloading(false);
+      toast.success('已取消下载');
+    } catch (error) {
+      toast.error('取消下载失败', { description: formatUiError(error) });
+    } finally {
+      setCancellingUpdate(false);
     }
   };
 
@@ -828,37 +858,87 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
                 </Select>
               </ItemActions>
             </Item>
-            <Item data-setting-id={UPDATE_VERSION_META.id} tabIndex={-1} className={settingTargetClass}>
-              <ItemContent>
-                <ItemTitle>
-                  <span className="sr-only">{UPDATE_VERSION_META.title}</span>
-                  <span>Warren {update?.currentVersion ?? '—'}</span>
-                </ItemTitle>
-                <ItemDescription>
-                  {update?.error
-                    ? update.error
-                    : update?.available
-                      ? `可更新到 ${update.latest?.version}`
-                      : update?.checkedAt
-                        ? '已是最新'
-                        : '尚未检查更新'}
-                </ItemDescription>
-                {update?.downloaded && (
-                  <ItemDescription className="truncate font-mono">已下载 {update.downloaded.path}</ItemDescription>
-                )}
-              </ItemContent>
-              <ItemActions>
-                {update?.available && (
-                  <Button
-                    size="sm"
-                    disabled={downloading || !update.latest?.sha256}
-                    onClick={() => void downloadUpdate()}
-                  >
-                    {downloading ? '下载中…' : update.downloaded ? '重新下载' : '下载'}
-                  </Button>
-                )}
-              </ItemActions>
-            </Item>
+            {(() => {
+              const isDownloading = downloading || Boolean(update?.downloading);
+              const progressBytes = update?.progressBytes ?? 0;
+              const totalBytes = update?.totalBytes;
+              const hasTotal = typeof totalBytes === 'number' && Number.isFinite(totalBytes) && totalBytes > 0;
+              const percent = hasTotal ? Math.min(100, Math.round((progressBytes / totalBytes) * 100)) : undefined;
+              return (
+                <Item data-setting-id={UPDATE_VERSION_META.id} tabIndex={-1} className={settingTargetClass}>
+                  <ItemContent>
+                    <ItemTitle>
+                      <span className="sr-only">{UPDATE_VERSION_META.title}</span>
+                      <span>Warren {update?.currentVersion ?? '—'}</span>
+                      {update?.channel === 'preview' && (
+                        <Badge variant="warning" data-slot="app-update-channel-badge">
+                          预览构建
+                        </Badge>
+                      )}
+                    </ItemTitle>
+                    <ItemDescription>
+                      {update?.error
+                        ? update.error
+                        : isDownloading
+                          ? '正在下载更新包…'
+                          : update?.available
+                            ? `可更新到 ${update.latest?.version}`
+                            : update?.checkedAt
+                              ? '已是最新'
+                              : '尚未检查更新'}
+                    </ItemDescription>
+                    {!isDownloading && update?.cancelled && (
+                      <ItemDescription data-slot="app-update-cancelled">
+                        已取消下载（临时文件已清理，可随时重新下载）
+                      </ItemDescription>
+                    )}
+                    {isDownloading && (
+                      <div data-slot="app-update-progress" className="mt-1.5 flex w-full max-w-sm flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
+                          <span>
+                            {hasTotal
+                              ? `${formatBytes(progressBytes)} / ${formatBytes(totalBytes)}`
+                              : `已下载 ${formatBytes(progressBytes)}`}
+                          </span>
+                          {percent !== undefined && <span>{percent}%</span>}
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-control">
+                          <div
+                            className={cn(
+                              'h-full rounded-full bg-accent-seed transition-all duration-150 motion-reduce:transition-none',
+                              !hasTotal && 'w-1/3 animate-pulse',
+                            )}
+                            style={hasTotal ? { width: `${percent}%` } : undefined}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {update?.downloaded && (
+                      <ItemDescription className="truncate font-mono">已下载 {update.downloaded.path}</ItemDescription>
+                    )}
+                  </ItemContent>
+                  <ItemActions>
+                    {isDownloading ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-slot="app-update-cancel"
+                        disabled={cancellingUpdate}
+                        onClick={() => void cancelUpdate()}
+                      >
+                        {cancellingUpdate ? '取消中…' : '取消下载'}
+                      </Button>
+                    ) : (
+                      update?.available && (
+                        <Button size="sm" disabled={!update.latest?.sha256} onClick={() => void downloadUpdate()}>
+                          {update.downloaded ? '重新下载' : '下载'}
+                        </Button>
+                      )
+                    )}
+                  </ItemActions>
+                </Item>
+              );
+            })()}
           </ItemGroup>
         </SettingsSection>
       </div>

@@ -1,6 +1,7 @@
 /**
  * 插件包安装、更新、卸载、目录摘要与权限/设置配置。
  */
+import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import {
   validatePluginPackage,
   type PluginPackage,
 } from './package.ts';
+import { readOfficialArchiveSpec } from './official-catalog.ts';
 import { tierOf, type Permission } from '../../shared/permissions.ts';
 import { pluginAutoApproves } from '../domain/approval.ts';
 import type { PluginState } from './registry.ts';
@@ -25,6 +27,7 @@ import type {
   PluginSettingDescriptor,
   PluginSkillDocument,
   PluginStatus,
+  PluginUninstallResult,
 } from '../../shared/types.ts';
 
 /** 插件目录里的运行时数据：算摘要、卸载清理时按这个区分「代码」和「数据」 */
@@ -82,6 +85,8 @@ export interface InstallerDeps {
   store: Store;
   db: DatabaseSync;
   appVersion: string;
+  officialCatalogDir?: string;
+  restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
   getState: () => PluginState;
   saveState: () => Promise<void>;
   statusOf: (id: string) => { status: PluginStatus; detail?: string };
@@ -263,13 +268,24 @@ export class PluginInstaller {
     return this.decorate(pkg, this.dirFor(id));
   }
 
-  /** 安装一个 path / npm / git 包。默认 disabled，必须显式 enable。 */
-  async install(source: string, options: { displaySource?: string } = {}): Promise<InstalledPlugin> {
-    return this.#installFromSource(source, { keepEnabled: false, displaySource: options.displaySource });
+  /** 安装一个 official / path / npm / git 包。默认 disabled，必须显式 enable。 */
+  async install(
+    source: string,
+    options: { displaySource?: string; expectedSha256?: string; offline?: boolean } = {},
+  ): Promise<InstalledPlugin> {
+    return this.#installFromSource(source, {
+      keepEnabled: false,
+      displaySource: options.displaySource,
+      expectedSha256: options.expectedSha256,
+      offline: options.offline,
+    });
   }
 
   /** 按安装时记录的来源重新解析、安装；启用中的插件失败会回滚到旧版本。 */
-  async update(id: string, options: { stagedSource?: string } = {}): Promise<InstalledPlugin> {
+  async update(
+    id: string,
+    options: { stagedSource?: string; expectedSha256?: string; offline?: boolean } = {},
+  ): Promise<InstalledPlugin> {
     const install = this.#deps.getState().installs[id];
     if (!install?.source) {
       pluginError('PLUGIN_SOURCE_MISSING', `插件 ${id} 没有可更新的安装源`);
@@ -279,6 +295,8 @@ export class PluginInstaller {
       keepEnabled: true,
       expectedId: id,
       displaySource: options.stagedSource ? install.source : undefined,
+      expectedSha256: options.expectedSha256,
+      offline: options.offline,
     });
   }
 
@@ -311,9 +329,37 @@ export class PluginInstaller {
 
   async #installFromSource(
     source: string,
-    options: { keepEnabled: boolean; expectedId?: string; displaySource?: string },
+    options: {
+      keepEnabled: boolean;
+      expectedId?: string;
+      displaySource?: string;
+      expectedSha256?: string;
+      offline?: boolean;
+    },
   ): Promise<InstalledPlugin> {
-    const prepared = await preparePluginSource(source, path.join(this.#deps.root, '.staging'));
+    const trimmedSource = source.trim();
+    let prepareOptions: {
+      expectedSha256?: string;
+      offline?: boolean;
+      archivePath?: string;
+      officialCatalogDir?: string;
+    } = {
+      expectedSha256: options.expectedSha256,
+      offline: options.offline,
+      officialCatalogDir: this.#deps.officialCatalogDir,
+    };
+    if (trimmedSource.startsWith('official:')) {
+      const officialId = trimmedSource.slice(9).trim();
+      const spec = await readOfficialArchiveSpec(officialId, this.#deps.officialCatalogDir);
+      prepareOptions = {
+        archivePath: spec.archivePath,
+        expectedSha256: options.expectedSha256 ?? spec.sha256,
+        offline: true,
+        officialCatalogDir: spec.catalogDir,
+      };
+    }
+
+    const prepared = await preparePluginSource(trimmedSource, path.join(this.#deps.root, '.staging'), prepareOptions);
     try {
       const pkg = prepared.package;
       if (options.expectedId && pkg.id !== options.expectedId) {
@@ -333,8 +379,14 @@ export class PluginInstaller {
       const backupRoot = path.join(this.#deps.root, '.backup');
       const backup = path.join(backupRoot, `${id}-${Date.now()}`);
       const existed = Boolean(await stat(target).catch(() => null));
-      const previousRuntime = existed ? (await this.readPackage(id).catch(() => null))?.runtime : undefined;
+      const previousPackage = existed ? await this.readPackage(id).catch(() => null) : null;
+      const previousRuntime = previousPackage?.runtime;
       const runtimeEscalated = previousRuntime === 'sandbox' && pkg.runtime === 'host';
+      const previousDeclared = new Set(previousPackage?.permissions ?? []);
+      const addedConfirmPermissions = needsUserConfirmation(pkg.permissions).filter(
+        (permission) => !previousDeclared.has(permission) && !previousGranted.includes(permission),
+      );
+      const permissionEscalated = existed && addedConfirmPermissions.length > 0;
 
       await this.#deps.disable(id, existed ? 'update' : 'disable').catch(() => undefined);
       await mkdir(backupRoot, { recursive: true });
@@ -347,8 +399,8 @@ export class PluginInstaller {
         state.granted[id] = pkg.permissions.filter(
           (permission) => tierOf(permission) === 'granted' || previousGranted.includes(permission),
         );
-        // 安全边界：更新时若从 sandbox 提权为 host（全权进程），强制降级为停用状态，等待人工确认后手动启用
-        const keepEnabled = options.keepEnabled && previousEnabled && !runtimeEscalated;
+        // 安全边界：更新时若从 sandbox 提权为 host，或新增此前未获授予的 confirm 层权限，强制停用等待人工重新授权
+        const keepEnabled = options.keepEnabled && previousEnabled && !runtimeEscalated && !permissionEscalated;
         state.enabled = state.enabled.filter((entry) => entry !== id);
         if (keepEnabled) state.enabled.push(id);
         const recordedSource = options.displaySource || prepared.source;
@@ -394,6 +446,15 @@ export class PluginInstaller {
             createdAt: new Date().toISOString(),
           });
         }
+        if (permissionEscalated) {
+          this.#deps.store.record({
+            id: crypto.randomUUID(),
+            type: 'plugin.permissions.escalated',
+            actor: 'system',
+            message: `[${id}] 更新后新增待确认权限 (${addedConfirmPermissions.join(', ')})，已自动停用，请重新授权后启用`,
+            createdAt: new Date().toISOString(),
+          });
+        }
         if (runtimeEscalated) {
           this.#deps.store.record({
             id: crypto.randomUUID(),
@@ -425,11 +486,52 @@ export class PluginInstaller {
     }
   }
 
-  async uninstall(id: string, options: { purgeData?: boolean } = {}): Promise<void> {
+  async #collectResidualPaths(dir: string, limit = 50): Promise<string[]> {
+    if (!existsSync(dir)) return [];
+    const found: string[] = [];
+    const walk = async (current: string): Promise<void> => {
+      if (found.length >= limit) return;
+      try {
+        const entries = await readdir(current, { withFileTypes: true });
+        if (entries.length === 0) {
+          found.push(current);
+          return;
+        }
+        for (const entry of entries) {
+          if (found.length >= limit) break;
+          const full = path.join(current, entry.name);
+          if (entry.isDirectory()) {
+            await walk(full);
+          } else {
+            found.push(full);
+          }
+        }
+      } catch {
+        found.push(current);
+      }
+    };
+    await walk(dir);
+    return found.length > 0 ? found : [dir];
+  }
+
+  async uninstall(id: string, options: { purgeData?: boolean } = {}): Promise<PluginUninstallResult> {
     const purgeData = options.purgeData === true;
     await this.#deps.disable(id).catch((error) => {
       console.warn(`[plugins:uninstall] disable ${id} 失败，继续卸载:`, error instanceof Error ? error.message : error);
     });
+
+    // 在删除 plugin_values 之前先执行代理恢复钩子（例如 com.warren.whistle 需读取已登记端口列表）
+    let restoredProxyEnvIds: string[] = [];
+    if (this.#deps.restoreProxiesForPlugin) {
+      try {
+        restoredProxyEnvIds = await this.#deps.restoreProxiesForPlugin(id);
+      } catch (error) {
+        console.warn(
+          `[plugins:uninstall] 恢复插件 ${id} 接管的代理失败:`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
 
     // 安全底线：无论 purgeData 真假，卸载必须撤销 secret 密钥与已授予权限
     try {
@@ -452,16 +554,43 @@ export class PluginInstaller {
 
     const pluginDir = this.dirFor(id);
     const dataDir = path.join(path.dirname(this.#deps.root), 'plugin-data', id);
+    const residualPaths: string[] = [];
 
     // 默认保留数据：删包目录前先抢救未迁移的旧版 data.db* 到独立 plugin-data 目录
     if (!purgeData) {
       await this.#migrateLegacyRuntimeFiles(pluginDir, dataDir);
     }
 
-    await rm(pluginDir, { recursive: true, force: true });
+    try {
+      await rm(pluginDir, { recursive: true, force: true });
+    } catch (error) {
+      console.warn(
+        `[plugins:uninstall] 删除插件代码目录失败 (${pluginDir}):`,
+        error instanceof Error ? error.message : error,
+      );
+      residualPaths.push(...(await this.#collectResidualPaths(pluginDir)));
+    }
+    const removedCode = !existsSync(pluginDir);
+    if (!removedCode && !residualPaths.some((p) => p === pluginDir || p.startsWith(pluginDir + path.sep))) {
+      residualPaths.push(...(await this.#collectResidualPaths(pluginDir)));
+    }
 
+    let purgedData = false;
     if (purgeData) {
-      await rm(dataDir, { recursive: true, force: true });
+      try {
+        await rm(dataDir, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(
+          `[plugins:uninstall] 删除插件数据目录失败 (${dataDir}):`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+      if (existsSync(dataDir)) {
+        residualPaths.push(...(await this.#collectResidualPaths(dataDir)));
+        purgedData = false;
+      } else {
+        purgedData = true;
+      }
       try {
         this.#deps.db.prepare('DELETE FROM plugin_values WHERE plugin_id = ?').run(id);
         this.#deps.db.prepare('DELETE FROM plugin_logs WHERE plugin_id = ?').run(id);
@@ -486,6 +615,14 @@ export class PluginInstaller {
       message: `plugin ${id} uninstalled${purgeData ? ' (purged data)' : ''}`,
       createdAt: new Date().toISOString(),
     });
+
+    const uniqueResiduals = [...new Set(residualPaths)];
+    return {
+      removedCode,
+      purgedData,
+      ...(restoredProxyEnvIds.length > 0 ? { restoredProxyEnvIds } : {}),
+      ...(uniqueResiduals.length > 0 ? { residualPaths: uniqueResiduals } : {}),
+    };
   }
 
   /** 用户批准 confirm 级权限 */

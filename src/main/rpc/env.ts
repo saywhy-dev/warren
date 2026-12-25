@@ -1,6 +1,7 @@
 /**
  * 环境、扩展、标签与分组域 RPC 端点。
  */
+import { MIN_COMPATIBLE_RPC_PROTOCOL, RPC_PROTOCOL_VERSION } from '../../shared/rpc-protocol.ts';
 import {
   validateEnvironmentName,
   validateNavigationUrl,
@@ -14,7 +15,7 @@ import { actionLoopDetector } from '../browser/ops/loop-detector.ts';
 import type { EnvironmentPatch } from '../domain/environment.ts';
 import { runDoctor } from '../doctor.ts';
 import { execStateStore } from '../env/exec-state.ts';
-import type { RpcContext, RpcDomainTable } from './types.ts';
+import type { DispatchDeps, RpcContext, RpcDomainTable } from './types.ts';
 import { RpcError } from './types.ts';
 
 function groupIdParam(ctx: RpcContext): string | undefined {
@@ -28,6 +29,32 @@ export const envRpcEndpoints: RpcDomainTable = {
     params: [],
     gate: 'read',
     handler: ({ deps }) => deps.manager.list(),
+  },
+  'env.status': {
+    kind: 'read',
+    summary: '查看运行中核心状态、环境计数与 RPC 协议版本',
+    params: [],
+    gate: 'read',
+    handler: ({ deps }) => {
+      const envs = deps.manager.list();
+      const running = envs.filter((env) => env.status === 'running').length;
+      const dormant = envs.filter((env) => env.status === 'dormant').length;
+      const appVersion = (deps as DispatchDeps & { appVersion?: string }).appVersion;
+      return {
+        ok: true,
+        pid: process.pid,
+        ...(appVersion ? { appVersion } : {}),
+        rpcProtocolVersion: RPC_PROTOCOL_VERSION,
+        serverProtocolVersion: RPC_PROTOCOL_VERSION,
+        minCompatibleProtocol: MIN_COMPATIBLE_RPC_PROTOCOL,
+        minCompatibleClientProtocol: MIN_COMPATIBLE_RPC_PROTOCOL,
+        environments: {
+          total: envs.length,
+          running,
+          dormant,
+        },
+      };
+    },
   },
   'env.get': {
     kind: 'read',

@@ -1,16 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
 import { formatUiError } from '@/lib/labels';
 import { cn, copyText } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
-import type { AgentSkillStatus } from '@shared/types';
+import type { AgentSkillStatus, CliLauncherStatus } from '@shared/types';
 
 const SKILLS_META = getSettingMeta('agent.skills');
+const CLI_LAUNCHER_META = getSettingMeta('agent.cli-launcher');
 const CLI_META = getSettingMeta('agent.cli-snippets');
 
 const QUICK_CLI_SNIPPETS = [
@@ -29,6 +30,26 @@ export function AgentPanel() {
   const [installing, setInstalling] = useState<string>();
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [tick, setTick] = useState(0);
+  const [launcherStatus, setLauncherStatus] = useState<CliLauncherStatus | null>(null);
+  const [launcherError, setLauncherError] = useState<string | null>(null);
+  const [launcherLoading, setLauncherLoading] = useState(false);
+  const [launcherBusy, setLauncherBusy] = useState<'install' | 'repair' | 'uninstall' | null>(null);
+
+  const refreshLauncherStatus = useCallback(async () => {
+    const readStatus = window.envApi.cliLauncherStatus;
+    if (typeof readStatus !== 'function') return;
+    setLauncherLoading(true);
+    try {
+      const next = await readStatus();
+      setLauncherStatus(next);
+      setLauncherError(null);
+    } catch (error) {
+      const msg = formatUiError(error, '读取命令行启动器状态失败');
+      setLauncherError(msg);
+    } finally {
+      setLauncherLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +70,75 @@ export function AgentPanel() {
       cancelled = true;
     };
   }, [tick]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const readStatus = window.envApi.cliLauncherStatus;
+    if (typeof readStatus !== 'function') return undefined;
+    void readStatus()
+      .then((next) => {
+        if (!cancelled) {
+          setLauncherStatus(next);
+          setLauncherError(null);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) setLauncherError(formatUiError(error, '读取命令行启动器状态失败'));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const installLauncher = async (mode: 'install' | 'repair') => {
+    if (launcherBusy !== null) return;
+    setLauncherBusy(mode);
+    try {
+      const result = await window.envApi.installCliLauncher(
+        mode === 'repair' ? { forceOverwriteWarren: true } : undefined,
+      );
+      if (result?.status) setLauncherStatus(result.status);
+      if (result?.ok) {
+        toast.success(result.message || (mode === 'repair' ? '命令行链接已修复' : '已安装 warren 命令'));
+      } else {
+        toast.error(result?.message || (mode === 'repair' ? '修复命令行链接失败' : '安装命令行工具失败'));
+      }
+    } catch (error) {
+      toast.error(mode === 'repair' ? '修复命令行链接失败' : '安装命令行工具失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setLauncherBusy(null);
+    }
+  };
+
+  const uninstallLauncher = async () => {
+    if (launcherBusy !== null) return;
+    setLauncherBusy('uninstall');
+    try {
+      const result = await window.envApi.uninstallCliLauncher(launcherStatus?.launcherPath);
+      if (result?.status) setLauncherStatus(result.status);
+      if (result?.ok) {
+        toast.success(result.message || '已卸载 warren 命令行启动器');
+      } else {
+        toast.error(result?.message || '卸载命令行启动器失败');
+      }
+    } catch (error) {
+      toast.error('卸载命令行启动器失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setLauncherBusy(null);
+    }
+  };
+
+  const copyPathSnippet = async () => {
+    const snippet = launcherStatus?.pathSnippet;
+    if (!snippet) return;
+    const copied = await copyText(snippet);
+    if (copied) toast.success('已复制 PATH 配置');
+    else toast.error('复制失败，请检查剪贴板权限');
+  };
 
   const install = async (targetId: string) => {
     setInstalling(targetId);
@@ -157,6 +247,150 @@ export function AgentPanel() {
             </div>
           ))}
         </div>
+      </div>
+
+      <div
+        data-setting-id={CLI_LAUNCHER_META.id}
+        tabIndex={-1}
+        className={cn(cardSurfaceClass, settingTargetClass, 'flex flex-col gap-3')}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium">{CLI_LAUNCHER_META.title}</span>
+              {launcherStatus?.conflictExistingFile ? (
+                <Badge variant="destructive" data-slot="cli-launcher-status-badge">
+                  存在同名冲突
+                </Badge>
+              ) : launcherStatus?.brokenTarget ? (
+                <Badge variant="warning" data-slot="cli-launcher-status-badge">
+                  应用移位需修复
+                </Badge>
+              ) : launcherStatus?.installed && launcherStatus?.managedByWarren ? (
+                <Badge variant="success" data-slot="cli-launcher-status-badge">
+                  已安装且正常
+                </Badge>
+              ) : launcherStatus ? (
+                <Badge variant="outline" data-slot="cli-launcher-status-badge">
+                  未安装
+                </Badge>
+              ) : null}
+            </div>
+            <span className="text-xs text-muted-foreground">{CLI_LAUNCHER_META.description}</span>
+          </div>
+          <IconButton
+            title="重新检测命令行启动器"
+            aria-label="重新检测命令行启动器"
+            disabled={launcherLoading || launcherBusy !== null}
+            onClick={() => void refreshLauncherStatus()}
+          >
+            <Icon name="Refresh" />
+          </IconButton>
+        </div>
+
+        {launcherError && (
+          <Alert variant="destructive">
+            <AlertTitle>读取命令行启动器状态失败</AlertTitle>
+            <AlertDescription>{launcherError}</AlertDescription>
+          </Alert>
+        )}
+
+        <div className="flex flex-col gap-1 rounded-[var(--radius-md)] border border-border px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-muted-foreground">目标路径</span>
+            <code data-slot="cli-launcher-path" className="font-mono text-foreground">
+              {launcherStatus?.launcherPath ?? '~/.local/bin/warren'}
+            </code>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            零外部 Node 依赖：通过 <code className="font-mono">ELECTRON_RUN_AS_NODE=1</code> 调用随包已签名的 Warren
+            可执行文件，无需系统预装 Node.js 或 npm。
+          </p>
+        </div>
+
+        {launcherStatus?.conflictExistingFile && (
+          <Alert variant="destructive" data-slot="cli-launcher-conflict">
+            <Icon name="AlertTriangle" />
+            <AlertTitle>检测到非 Warren 同名文件冲突</AlertTitle>
+            <AlertDescription>
+              目标路径 <code className="font-mono">{launcherStatus.launcherPath}</code>{' '}
+              已存在其他程序创建的文件，出于安全不会静默覆盖。请先手动移走或重命名该文件后再安装。
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {launcherStatus?.brokenTarget && !launcherStatus.conflictExistingFile && (
+          <Alert variant="warning" data-slot="cli-launcher-broken">
+            <Icon name="AlertTriangle" />
+            <AlertTitle>应用位置已变更，链接需修复</AlertTitle>
+            <AlertDescription>
+              当前启动器指向的应用路径（
+              <code className="font-mono">{launcherStatus.targetAppExecPath || '未知'}</code>
+              ）已不可用，请点击「修复命令行链接」更新为当前应用位置。
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {launcherStatus && !launcherStatus.inPath && (
+          <Alert variant="warning" data-slot="cli-launcher-path-hint">
+            <Icon name="Info" />
+            <AlertTitle>启动器目录尚未加入终端 PATH</AlertTitle>
+            <AlertDescription className="w-full gap-2">
+              <span>请将以下配置添加到你的 Shell 配置文件（如 ~/.zshrc 或 ~/.bashrc）后重开终端：</span>
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-grouped px-2.5 py-1.5">
+                <code className="font-mono text-[11px] text-foreground">{launcherStatus.pathSnippet}</code>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-slot="cli-launcher-copy-path"
+                  onClick={() => void copyPathSnippet()}
+                >
+                  <Icon name="Copy" className="size-3.5" />
+                  复制 PATH 配置
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {launcherStatus && (
+          <div className="flex flex-wrap items-center gap-2">
+            {!launcherStatus.installed && !launcherStatus.conflictExistingFile && (
+              <Button
+                size="sm"
+                data-slot="cli-launcher-install"
+                disabled={launcherBusy !== null}
+                onClick={() => void installLauncher('install')}
+              >
+                <Icon name="Command" className="size-3.5" />
+                {launcherBusy === 'install' ? '安装中…' : '一键安装 warren 命令'}
+              </Button>
+            )}
+            {launcherStatus.brokenTarget && !launcherStatus.conflictExistingFile && (
+              <Button
+                size="sm"
+                data-slot="cli-launcher-repair"
+                disabled={launcherBusy !== null}
+                onClick={() => void installLauncher('repair')}
+              >
+                <Icon name="Wrench" className="size-3.5" />
+                {launcherBusy === 'repair' ? '修复中…' : '修复命令行链接'}
+              </Button>
+            )}
+            {launcherStatus.installed && launcherStatus.managedByWarren && (
+              <Button
+                size="sm"
+                variant="outline"
+                data-slot="cli-launcher-uninstall"
+                disabled={launcherBusy !== null}
+                onClick={() => void uninstallLauncher()}
+              >
+                <Icon name="Trash" className="size-3.5" />
+                {launcherBusy === 'uninstall' ? '卸载中…' : '卸载命令行启动器'}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       <div

@@ -370,6 +370,14 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
     aliases: ['skill', 'claude', 'codex', 'cursor', 'opencode', '同步', '安装', '注入', 'agent'],
   },
   {
+    id: 'agent.cli-launcher',
+    section: 'agent',
+    title: '安装命令行工具 warren',
+    description:
+      '在 ~/.local/bin/warren 安装零外部 Node 依赖的独立启动器（通过 ELECTRON_RUN_AS_NODE=1 调用随包可执行文件）。',
+    aliases: ['cli', 'PATH', '终端', '命令行', '启动器', 'node', 'ELECTRON_RUN_AS_NODE', 'warren', '修复', '安装命令'],
+  },
+  {
     id: 'agent.cli-snippets',
     section: 'agent',
     title: 'CLI 连接与排查命令',

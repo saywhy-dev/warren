@@ -4,6 +4,8 @@
  * 外部调用方（`main.ts`、`rpc-dispatch.ts`、测试）只依赖本门面。
  */
 import { mkdir } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EnvironmentManager } from '../environments';
 import type { Store } from '../store';
@@ -11,6 +13,7 @@ import { PluginEventBus } from './event-bus.ts';
 import { PluginInstaller } from './installer.ts';
 import { PluginInvoker, type RunResult } from './invoker.ts';
 import { PluginLifecycle } from './lifecycle.ts';
+import { loadOfficialCatalog, previewOfficialPlugin } from './official-catalog.ts';
 import type { Permission } from '../../shared/permissions.ts';
 import { loadPluginState, savePluginState, type PluginState } from './registry.ts';
 import { probePluginSource, type ProbeCommand } from '../updates/probe.ts';
@@ -18,6 +21,8 @@ import type { PluginUpdateCandidate } from '../updates/compare.ts';
 import type { PluginSkillEntry } from '../skills/composer.ts';
 import type {
   InstalledPlugin,
+  OfficialPluginCatalogItem,
+  OfficialPluginPreview,
   PluginDisposeReason,
   PluginLogEntry,
   PluginRpcCaller,
@@ -25,6 +30,7 @@ import type {
   PluginSettingDescriptor,
   PluginSkillDocument,
   PluginStatus,
+  PluginUninstallResult,
 } from '../../shared/types.ts';
 
 export type { InstalledPlugin, RunResult };
@@ -32,6 +38,9 @@ export type { InstalledPlugin, RunResult };
 export class PluginHost {
   #root: string;
   #db: DatabaseSync;
+  #manager: EnvironmentManager;
+  #officialCatalogDir?: string;
+  #restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
   #state: PluginState = { enabled: [], granted: {}, installs: {} };
   #eventBus: PluginEventBus;
   #lifecycle: PluginLifecycle;
@@ -47,6 +56,8 @@ export class PluginHost {
     /** 共享连接（`warren.db`）：注册表 / kv / 设置 / 日志都在这一个库上 */
     db: DatabaseSync;
     appVersion?: string;
+    officialCatalogDir?: string;
+    restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
     onSignal?: (pluginId: string, channel: string, payload: unknown) => void;
     /** 插件集合或状态变了：渲染层要重取清单（CLI 改的也要通知到界面） */
     onChange?: () => void;
@@ -55,6 +66,9 @@ export class PluginHost {
   }) {
     this.#root = options.root;
     this.#db = options.db;
+    this.#manager = options.manager;
+    this.#officialCatalogDir = options.officialCatalogDir;
+    this.#restoreProxiesForPlugin = options.restoreProxiesForPlugin;
     const onSignal = options.onSignal ?? (() => {});
     const onChange = options.onChange ?? (() => {});
     const getState = () => this.#state;
@@ -73,6 +87,8 @@ export class PluginHost {
       store: options.store,
       db: options.db,
       appVersion: options.appVersion ?? '0.1.0',
+      officialCatalogDir: options.officialCatalogDir,
+      restoreProxiesForPlugin: (id) => this.#restoreProxiesForPluginOrDefault(id),
       getState,
       saveState,
       statusOf: (id) => this.#lifecycle.statusOf(id),
@@ -179,17 +195,143 @@ export class PluginHost {
     this.#updates = next;
   }
 
-  /** 安装一个 path / npm / git 包。默认 disabled，必须显式 enable。 */
-  async install(source: string, options?: { displaySource?: string }): Promise<InstalledPlugin> {
+  #isManagedWhistleCa(
+    env: { storagePath?: string },
+    trustedCa: string | null | undefined,
+    whistleRootDir?: string,
+  ): boolean {
+    if (!trustedCa) return false;
+    const resolvedCa = path.resolve(trustedCa);
+    const base = path.basename(resolvedCa);
+    if (env.storagePath) {
+      const envRoot = path.resolve(env.storagePath);
+      if (resolvedCa === path.join(envRoot, 'trusted-ca.pem') || resolvedCa.startsWith(`${envRoot}${path.sep}`)) {
+        return true;
+      }
+    }
+    const managedDirs: string[] = [];
+    if (whistleRootDir) managedDirs.push(path.resolve(whistleRootDir));
+    const warrenHome = process.env.WARREN_HOME
+      ? path.resolve(process.env.WARREN_HOME)
+      : path.join(os.homedir(), '.warren');
+    managedDirs.push(path.join(warrenHome, 'whistle'));
+    for (const dir of managedDirs) {
+      if (resolvedCa.startsWith(`${dir}${path.sep}`)) return true;
+    }
+    return base === 'trusted-ca.pem' || base === 'rootCA.crt';
+  }
+
+  async #restoreProxiesForPluginOrDefault(id: string): Promise<string[]> {
+    if (this.#restoreProxiesForPlugin) {
+      return this.#restoreProxiesForPlugin(id);
+    }
+    if (id !== 'com.warren.whistle') return [];
+    const manager = this.#manager as {
+      list?: () => Array<{ id: string; proxy?: string | null; trustedCa?: string | null; storagePath?: string }>;
+      update?: (envId: string, patch: { proxy?: string | null; trustedCa?: string | null }) => Promise<unknown>;
+    };
+    if (typeof manager.list !== 'function' || typeof manager.update !== 'function') return [];
+
+    let rawInstances: string | undefined;
+    let whistleRootDir: string | undefined;
+    try {
+      const row = this.#db
+        .prepare("SELECT value FROM plugin_values WHERE plugin_id = ? AND scope = 'kv' AND key = 'instances'")
+        .get(id) as { value?: string } | undefined;
+      rawInstances = row?.value;
+      const pathRow = this.#db
+        .prepare("SELECT value FROM plugin_values WHERE plugin_id = ? AND scope = 'settings' AND key = 'whistlePath'")
+        .get(id) as { value?: string } | undefined;
+      if (pathRow?.value) {
+        const parsedPath = JSON.parse(pathRow.value) as unknown;
+        if (typeof parsedPath === 'string' && parsedPath.trim()) whistleRootDir = parsedPath.trim();
+      }
+    } catch {
+      if (!rawInstances) return [];
+    }
+    if (!rawInstances) return [];
+
+    let ports: Set<number>;
+    try {
+      const parsed = JSON.parse(rawInstances);
+      ports = new Set(
+        Array.isArray(parsed)
+          ? parsed
+              .filter((item): item is { port: number } =>
+                Boolean(item && typeof item.port === 'number' && item.port > 0),
+              )
+              .map((item) => item.port)
+          : [],
+      );
+    } catch {
+      return [];
+    }
+    if (ports.size === 0) return [];
+
+    const restored: string[] = [];
+    for (const env of manager.list()) {
+      if (!env.proxy) continue;
+      let matchedPort = false;
+      try {
+        const parsed = new URL(env.proxy);
+        const port = Number(parsed.port);
+        if ((parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') && ports.has(port)) {
+          matchedPort = true;
+        }
+      } catch {
+        continue;
+      }
+      if (!matchedPort) continue;
+      const clearCa = this.#isManagedWhistleCa(env, env.trustedCa, whistleRootDir);
+      try {
+        await manager.update(env.id, clearCa ? { proxy: null, trustedCa: null } : { proxy: null });
+        restored.push(env.id);
+      } catch (error) {
+        console.warn(
+          `[plugins:uninstall] 恢复环境 ${env.id} 代理失败:`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+    return restored;
+  }
+
+  /** 读取随包官方离线插件目录（纯只读）。 */
+  async officialCatalog(): Promise<OfficialPluginCatalogItem[]> {
+    return loadOfficialCatalog(this.#officialCatalogDir);
+  }
+
+  /** 零副作用预览随包官方插件元数据、SHA-256 与 API 兼容性。 */
+  async previewOfficial(id: string): Promise<OfficialPluginPreview> {
+    const installedVersion = this.#state.installs[id]?.version;
+    return previewOfficialPlugin(id, {
+      catalogDir: this.#officialCatalogDir,
+      installedVersion,
+    });
+  }
+
+  /** 通过标准安装器离线安装随包官方插件（默认 disabled，须显式授权启用）。 */
+  async installOfficial(id: string): Promise<InstalledPlugin> {
+    return this.#installer.install(`official:${id}`);
+  }
+
+  /** 安装一个 official / path / npm / git 包。默认 disabled，必须显式 enable。 */
+  async install(
+    source: string,
+    options?: { displaySource?: string; expectedSha256?: string; offline?: boolean },
+  ): Promise<InstalledPlugin> {
     return this.#installer.install(source, options);
   }
 
   /** 按安装时记录的来源重新解析、安装；启用中的插件失败会回滚到旧版本。 */
-  async update(id: string, options?: { stagedSource?: string }): Promise<InstalledPlugin> {
+  async update(
+    id: string,
+    options?: { stagedSource?: string; expectedSha256?: string; offline?: boolean },
+  ): Promise<InstalledPlugin> {
     return this.#installer.update(id, options);
   }
 
-  async uninstall(id: string, options?: { purgeData?: boolean }): Promise<void> {
+  async uninstall(id: string, options?: { purgeData?: boolean }): Promise<PluginUninstallResult> {
     return this.#installer.uninstall(id, options);
   }
 

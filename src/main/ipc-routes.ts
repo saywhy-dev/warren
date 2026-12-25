@@ -36,6 +36,7 @@ import type {
   WorkspaceSnapshot,
 } from '../shared/types.ts';
 import { installSkill, refreshSkills, skillStatus } from './agent-integration.ts';
+import { inspectCliLauncher, installCliLauncher, uninstallCliLauncher } from './cli-launcher.ts';
 import { activeSettingsEnvOverrides, sanitizeAppSettingsPatch } from './domain/approval.ts';
 import {
   captureStartupEnvSnapshot,
@@ -278,15 +279,22 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('env:cleanup-onboarding-demo', (id?: string) => deps.getManager().cleanupOnboardingDemo(id));
   handle('env:approve-control', (id: string) => deps.getManager().approveAgentControl(id));
   handle('env:reject-control', (id: string) => deps.getManager().rejectAgentControl(id));
-  handleShell('agent:connectionDiagnostics', async (envId?: string) => {
-    const cliEntryPath = app.isPackaged
+  const cliEntryPath = () =>
+    app.isPackaged
       ? path.join(process.resourcesPath, 'bin', 'warren.mjs')
       : path.resolve(deps.skillSourceDir(), '..', 'bin', 'warren.mjs');
+  const cliLauncherOptions = (targetPath?: string) => ({
+    ...(typeof targetPath === 'string' && targetPath.trim() ? { launcherPath: targetPath.trim() } : {}),
+    appExecPath: process.execPath,
+    cliScriptPath: cliEntryPath(),
+  });
+
+  handleShell('agent:connectionDiagnostics', async (envId?: string) => {
     const skills = await skillStatus(os.homedir(), deps.skillSourceDir(), await deps.getPlugins().skillEntries()).catch(
       () => [],
     );
     return collectAgentConnectionDiagnostics({
-      cliEntryPath,
+      cliEntryPath: cliEntryPath(),
       socketPath: SOCKET_PATH,
       appVersion: app.getVersion(),
       skillsInstalledCount: skills.filter((item) => item.installed).length,
@@ -509,6 +517,13 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   };
 
   handleShell('plugin:list', () => deps.getPlugins().list());
+  handleShell('plugin:officialCatalog', () => deps.getPlugins().officialCatalog());
+  handle('plugin:previewOfficial', (id: string) => deps.getPlugins().previewOfficial(id));
+  handle('plugin:installOfficial', async (id: string) => {
+    const plugin = await deps.getPlugins().installOfficial(id);
+    deps.broadcastPluginChanged('install');
+    return plugin;
+  });
   handle('plugin:checkUpdates', async () => {
     await deps.getPlugins().checkUpdates();
     deps.broadcastPluginChanged('plugins');
@@ -528,6 +543,25 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
       deps.getAppUpdate?.()?.download() ??
       Promise.resolve({ currentVersion: '0.0.0', available: false, error: '更新检查还没初始化' }),
   );
+  handle(
+    'app:cancelUpdate',
+    () =>
+      deps.getAppUpdate?.()?.cancelDownload() ?? {
+        currentVersion: '0.0.0',
+        available: false,
+        error: '更新检查还没初始化',
+      },
+  );
+  handle('cli:launcherStatus', (targetPath?: string) => inspectCliLauncher(cliLauncherOptions(targetPath)));
+  handle('cli:installLauncher', (options?: { targetPath?: string; forceOverwriteWarren?: boolean }) =>
+    installCliLauncher({
+      ...cliLauncherOptions(options?.targetPath),
+      ...(typeof options?.forceOverwriteWarren === 'boolean'
+        ? { forceOverwriteWarren: options.forceOverwriteWarren }
+        : {}),
+    }),
+  );
+  handle('cli:uninstallLauncher', (targetPath?: string) => uninstallCliLauncher(cliLauncherOptions(targetPath)));
   handle('plugin:enable', (id: string) => pluginsChanged(() => deps.getPlugins().enable(id)));
   handle('plugin:disable', (id: string) => pluginsChanged(() => deps.getPlugins().disable(id)));
   handle('plugin:uninstall', (id: string, options?: PluginUninstallOptions) =>

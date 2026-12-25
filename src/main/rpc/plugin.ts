@@ -62,10 +62,10 @@ export const pluginRpcEndpoints: RpcDomainTable = {
     params: ['id', 'purgeData?'],
     gate: 'none',
     handler: async (ctx) => {
-      await ctx.deps.plugins.uninstall(ctx.str('id'), {
+      const result = await ctx.deps.plugins.uninstall(ctx.str('id'), {
         purgeData: ctx.params.purgeData === true,
       });
-      return { ok: true };
+      return { ok: true, ...result };
     },
   },
   'plugin.grant': {

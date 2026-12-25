@@ -1,8 +1,11 @@
 # 静态门与 macOS 构建分发：
-# - static-gates：每次 push / PR 在 Ubuntu 上无头执行（lint / format:check / typecheck / 全部无头单测+UI 测试 / 渲染层构建）。
+# - static-gates：每次 push / PR 在 Ubuntu 上无头执行（依赖引导、官方离线插件打包与账号插件 bundle 校验、
+#   文档契约、lint / format:check / typecheck / 全部无头单测+UI 测试 / 渲染层构建）。
 # - package-macos：push 到 main、推送 v* tag 或手动触发时在 macos-latest 构建并校验 `.dmg` / `.zip` 产物；
-#   默认产出 ad-hoc 未签名安装包（配置 Apple 签名环境变量 Secrets 时自动启用签名与公证）。
-# - release：仅推送 `refs/tags/v*` 时自动创建/更新 GitHub Release 并附带 `.dmg`、`.zip` 与 `SHA256SUMS.txt`。
+#   - 非 v* tag：产出于文件名带 `-preview` 标识的预览构建（绝不混入稳定版更新源）；
+#   - `refs/tags/v*` 正式 Release：前置硬门强制校验 Apple 签名公证凭据与 Developer ID Application 证书，
+#     打包后硬验 codesign / Hardened Runtime / TeamIdentifier / stapler / spctl，并在 `always()` 中销毁临时钥匙串。
+# - release：仅推送 `refs/tags/v*` 时校验 `SHA256SUMS.txt` 且无 `-preview` 产物后创建/更新 GitHub Release。
 #
 # 全量真机 GUI 回归已从 CI 断舍离（日常 UI 与交互回归已在 static-gates 的无头 Vitest 中稳定覆盖）；
 # 本机如需真机全量回归可按需执行 `bash scripts/regress/run-all.sh --allow-full`。
@@ -28,6 +31,9 @@ jobs:
           node-version: '24'
           cache: npm
       - run: node ./scripts/bootstrap-all.mjs
+      - run: npm run check:account-manager
+      - run: node ./scripts/pack-official-plugins.mjs
+      - run: node ./scripts/pack-official-plugins.mjs --check
       - run: npm run check:docs
       - run: npm run lint
       - run: npm run format:check
@@ -44,16 +50,76 @@ jobs:
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      WARREN_RELEASE_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'preview' }}
+      WARREN_REQUIRE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+      SIGNING_KEYCHAIN: ${{ runner.temp }}/warren-signing.keychain-db
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: npm
+
+      - name: Enforce signing & notarization prerequisites for release tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          for var in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::正式版 Release 硬门中止：缺少必需 Secret ${var}，严禁降级产出未签名正式包。"
+              exit 1
+            fi
+          done
+          if [ -n "${APPLE_CERTIFICATE_P12_BASE64:-}" ] && [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+            keychain_pass="$(openssl rand -hex 24)"
+            cert_path="${RUNNER_TEMP}/warren-dev-id.p12"
+            printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$cert_path"
+            security create-keychain -p "$keychain_pass" "$SIGNING_KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$SIGNING_KEYCHAIN"
+            security unlock-keychain -p "$keychain_pass" "$SIGNING_KEYCHAIN"
+            security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$SIGNING_KEYCHAIN"
+            rm -f "$cert_path"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$SIGNING_KEYCHAIN"
+            security list-keychains -d user -s "$SIGNING_KEYCHAIN" login.keychain-db
+          fi
+          identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+          if ! printf '%s\n' "$identities" | grep -q "Developer ID Application"; then
+            echo "::error::正式版 Release 硬门中止：当前钥匙串中未找到 Developer ID Application 签名身份。"
+            exit 1
+          fi
+
       - run: node ./scripts/bootstrap-all.mjs
+      - run: npm run check:account-manager
+      - run: node ./scripts/pack-official-plugins.mjs
+      - run: node ./scripts/pack-official-plugins.mjs --check
 
       - name: Build macOS packages (.dmg & .zip)
         run: npm run make
+
+      - name: Verify Developer ID signature, Hardened Runtime, notarization ticket & Gatekeeper
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=(out/Warren-darwin-arm64/Warren.app)
+          dmgs=(out/make/dmg/*/*.dmg)
+          if [ ${#apps[@]} -eq 0 ] || [ ${#dmgs[@]} -eq 0 ]; then
+            echo "::error::未找到待验签的 Warren.app 或 .dmg 产物。"
+            exit 1
+          fi
+          app="${apps[0]}"
+          dmg="${dmgs[0]}"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          sign_info="$(codesign -dv --verbose=2 "$app" 2>&1)"
+          printf '%s\n' "$sign_info"
+          printf '%s\n' "$sign_info" | grep -F "flags=0x10000(runtime)"
+          printf '%s\n' "$sign_info" | grep -F "TeamIdentifier=${APPLE_TEAM_ID}"
+          xcrun stapler validate "$dmg"
+          spctl -a -t exec -vv "$app"
 
       - name: Collect & checksum installers
         shell: bash
@@ -69,7 +135,20 @@ jobs:
             find out -maxdepth 4 2>/dev/null || true
             exit 1
           fi
-          cp "${dmgs[@]}" "${zips[@]}" dist-macos/
+          for src in "${dmgs[@]}" "${zips[@]}"; do
+            base="$(basename "$src")"
+            if [ "${WARREN_RELEASE_CHANNEL}" != "stable" ]; then
+              ext=".${base##*.}"
+              stem="${base%$ext}"
+              case "$stem" in
+                *-preview) target="$base" ;;
+                *) target="${stem}-preview${ext}" ;;
+              esac
+            else
+              target="$base"
+            fi
+            cp "$src" "dist-macos/${target}"
+          done
           (cd dist-macos && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt)
           ls -lh dist-macos
           cat dist-macos/SHA256SUMS.txt
@@ -80,6 +159,15 @@ jobs:
           path: dist-macos
           if-no-files-found: error
           retention-days: 30
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "${SIGNING_KEYCHAIN}" ]; then
+            security delete-keychain "${SIGNING_KEYCHAIN}" || true
+          fi
+          rm -f "${RUNNER_TEMP}/warren-dev-id.p12" || true
 
   release:
     needs: package-macos
@@ -93,6 +181,15 @@ jobs:
         with:
           name: warren-macos-arm64
           path: dist-macos
+      - name: Guard against preview artifacts & verify SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          if find dist-macos -maxdepth 1 -name '*-preview*' | grep -q .; then
+            echo "::error::正式版 Release 严禁上传 -preview 预览产物。"
+            exit 1
+          fi
+          (cd dist-macos && sha256sum -c SHA256SUMS.txt)
       - name: Publish GitHub Release assets
         env:
           GH_TOKEN: ${{ github.token }}

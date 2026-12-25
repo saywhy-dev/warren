@@ -1,17 +1,42 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
+import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { disclosureChevronClassName } from '@/lib/disclosure-motion';
 import { formatUiError } from '@/lib/labels';
-import { isImeEvent } from '@/lib/utils';
-import type { InstalledPlugin } from '@shared/types';
-import { PluginCard } from './plugin-card';
+import { cn, isImeEvent } from '@/lib/utils';
+import { cardSurfaceClass } from '@/theme/surface';
+import { PERMISSION_TIERS } from '@shared/permissions';
+import type { InstalledPlugin, OfficialPluginCatalogItem, OfficialPluginPreview } from '@shared/types';
+import { PERMISSION_LABELS, PluginCard, type PluginUninstallResidualNotice } from './plugin-card';
 
 type FilterMode = 'all' | 'running' | 'pending' | 'error' | 'host';
 
-/** 设置里的「插件管理」页：支持状态过滤、子进程边界提示与日志检索。 */
+function formatArchiveSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function permissionSummaryLabel(permission: string): string {
+  return PERMISSION_LABELS[permission] ?? permission;
+}
+
+/** 设置里的「插件管理」页：官方任务导向离线目录 + 零副作用预览 + 高级源折叠 + 已装管理。 */
 export function PluginsPanel({
   onChanged,
   plugins,
@@ -21,10 +46,81 @@ export function PluginsPanel({
   plugins: InstalledPlugin[];
   pluginErrors: Array<{ pluginId: string; message: string }>;
 }) {
+  const [officialItems, setOfficialItems] = useState<OfficialPluginCatalogItem[]>([]);
+  const [officialError, setOfficialError] = useState<string | null>(null);
+  const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<OfficialPluginPreview | null>(null);
+  const [installingOfficial, setInstallingOfficial] = useState(false);
+  const [uninstallResiduals, setUninstallResiduals] = useState<PluginUninstallResidualNotice[]>([]);
+
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [source, setSource] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
   const [query, setQuery] = useState('');
   const [installing, setInstalling] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const readOfficial = window.envApi.officialPlugins;
+    if (typeof readOfficial !== 'function') return undefined;
+    void readOfficial()
+      .then((items) => {
+        if (!cancelled) {
+          setOfficialItems(Array.isArray(items) ? items : []);
+          setOfficialError(null);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setOfficialError(formatUiError(error, '读取官方推荐工具目录失败'));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const installedById = useMemo(() => new Map(plugins.map((plugin) => [plugin.id, plugin])), [plugins]);
+
+  const openOfficialPreview = async (item: OfficialPluginCatalogItem) => {
+    if (previewLoadingId !== null || installingOfficial) return;
+    setPreviewLoadingId(item.id);
+    try {
+      const next = await window.envApi.previewOfficialPlugin(item.id);
+      setPreview(next);
+    } catch (error) {
+      toast.error('读取离线安装包信息失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setPreviewLoadingId(null);
+    }
+  };
+
+  const closePreview = () => {
+    if (installingOfficial) return;
+    setPreview(null);
+  };
+
+  const confirmOfficialInstall = async () => {
+    if (!preview || installingOfficial) return;
+    if (!preview.archiveExists || !preview.sha256Verified || !preview.apiCompatible || preview.alreadyInstalled) {
+      return;
+    }
+    setInstallingOfficial(true);
+    try {
+      await window.envApi.installOfficialPlugin(preview.item.id);
+      toast.success('已离线安装（默认停用，请核对权限后启用）');
+      setPreview(null);
+      onChanged();
+    } catch (error) {
+      toast.error('离线安装失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setInstallingOfficial(false);
+    }
+  };
 
   const installFromSource = async (installSource?: string) => {
     if (installing) return;
@@ -80,6 +176,10 @@ export function PluginsPanel({
     { id: 'host', label: 'Node 宿主', count: counts.host },
   ];
 
+  const canConfirmInstall = Boolean(
+    preview && preview.archiveExists && preview.sha256Verified && preview.apiCompatible && !preview.alreadyInstalled,
+  );
+
   return (
     <div className="flex flex-col gap-4">
       <p className="text-xs leading-relaxed text-muted-foreground">
@@ -94,28 +194,173 @@ export function PluginsPanel({
         </Alert>
       ))}
 
-      <div className="flex items-center gap-2">
-        <Input
-          value={source}
-          disabled={installing}
-          placeholder="输入 path: / npm: / git: 插件源…"
-          onChange={(event) => setSource(event.target.value)}
-          onKeyDown={(event) => {
-            if (isImeEvent(event) || event.key !== 'Enter' || !source.trim() || installing) return;
-            void installFromSource(source.trim());
-          }}
-        />
-        <Button
-          variant="outline"
-          disabled={installing || !source.trim()}
-          onClick={() => void installFromSource(source.trim())}
-        >
-          <Icon name="Package" /> {installing ? '安装中…' : '从源安装'}
-        </Button>
-        <Button variant="ghost" disabled={installing} onClick={() => void installFromSource()}>
-          选目录…
-        </Button>
-      </div>
+      {uninstallResiduals.map((notice) => (
+        <Alert key={notice.pluginId} variant="warning" data-slot="plugin-uninstall-residuals">
+          <Icon name="AlertTriangle" />
+          <AlertTitle>「{notice.pluginName}」卸载后存在残留文件（句柄占用未能删除）</AlertTitle>
+          <AlertDescription className="w-full gap-2">
+            <ul className="list-disc space-y-0.5 pl-4 font-mono text-[11px]">
+              {notice.paths.map((residual) => (
+                <li key={residual} className="break-all">
+                  {residual}
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                data-slot="plugin-uninstall-open-data-dir"
+                onClick={() =>
+                  void window.envApi
+                    .openDataDir()
+                    .catch((error) => toast.error('打开数据目录失败', { description: formatUiError(error) }))
+                }
+              >
+                <Icon name="FolderOpen" className="size-3.5" />
+                打开数据目录手动清理
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  setUninstallResiduals((prev) => prev.filter((item) => item.pluginId !== notice.pluginId))
+                }
+              >
+                知道了
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      ))}
+
+      {(officialItems.length > 0 || officialError) && (
+        <section data-slot="official-plugins-section" className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-0.5">
+            <h3 className="text-sm font-medium text-foreground">官方推荐工具（随包离线可装）</h3>
+            <p className="text-xs text-muted-foreground">
+              无需外部 npm 或联网；点击「查看影响并安装」先做零副作用校验，安装后默认停用，需核对权限后再启用。
+            </p>
+          </div>
+
+          {officialError && (
+            <Alert variant="warning">
+              <Icon name="AlertTriangle" />
+              <AlertTitle>无法加载官方推荐工具目录</AlertTitle>
+              <AlertDescription>{officialError}</AlertDescription>
+            </Alert>
+          )}
+
+          {officialItems.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {officialItems.map((item) => {
+                const installed = installedById.get(item.id);
+                const isHost = item.runtime === 'host';
+                const isAccounts = item.id === 'com.warren.accounts';
+                return (
+                  <div
+                    key={item.id}
+                    data-slot="official-plugin-card"
+                    data-plugin-id={item.id}
+                    className={cn(cardSurfaceClass, 'flex flex-col justify-between gap-3')}
+                  >
+                    <div className="flex flex-col gap-2.5">
+                      <div className="flex items-start gap-3">
+                        <PluginBrandGlyph pluginId={item.id} variant="chip" size={32} className="mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium text-foreground">{item.taskTitle}</span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs text-muted-foreground">
+                              {item.name} · v{item.version}
+                            </span>
+                            <Badge variant={isHost ? 'warning' : 'outline'}>
+                              {isHost ? 'runtime: "host" · 独立本地 Node 进程' : 'runtime: "sandbox" · 受限 VM 进程'}
+                            </Badge>
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="text-xs leading-relaxed text-muted-foreground">{item.taskSummary}</p>
+
+                      {isHost && (
+                        <Alert variant="warning">
+                          <Icon name="AlertTriangle" />
+                          <AlertTitle>独立 Node 进程与本地代理影响</AlertTitle>
+                          <AlertDescription>
+                            <p>
+                              以 <code className="font-mono">runtime: &quot;host&quot;</code> 全权 Node
+                              进程运行（非安全沙箱）。绑定环境后流量会经过本地代理端口，并写入与信任本地 CA 根证书（
+                              <code className="font-mono">trusted-ca.pem</code>）。
+                            </p>
+                          </AlertDescription>
+                        </Alert>
+                      )}
+
+                      {(item.plaintextWarning || isAccounts) && (
+                        <Alert variant="warning" data-slot="official-plugin-plaintext-warning">
+                          <Icon name="Shield" />
+                          <AlertTitle>明文存储警示（仅限可丢弃测试 / 开发账号）</AlertTitle>
+                          <AlertDescription>
+                            <p>
+                              {item.plaintextWarning ??
+                                '账号、密码、TOTP 与备注以明文保存在 core/plugin-data/com.warren.accounts/data.db（不接系统加密 Vault），仅限可丢弃测试/开发账号使用。'}
+                            </p>
+                            <p>
+                              {item.vaultAlternativeNote ??
+                                '高敏生产凭据请改用系统加密 Vault（由 safeStorage / macOS Keychain 加密，无 reveal 明文通道）。'}
+                            </p>
+                          </AlertDescription>
+                        </Alert>
+                      )}
+
+                      <div className="flex flex-col gap-1 text-[11px] leading-relaxed text-muted-foreground">
+                        <p>
+                          <span className="font-medium text-foreground">适用场景：</span>
+                          {item.whenToUse}
+                        </p>
+                        <p>
+                          <span className="font-medium text-foreground">不适用场景：</span>
+                          {item.whenNotToUse}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        {item.permissions.map((permission) => (
+                          <Badge key={permission} variant="secondary" title={permission}>
+                            {permissionSummaryLabel(permission)}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        离线归档 · {formatArchiveSize(item.bytes)}
+                      </span>
+                      {installed ? (
+                        <Badge variant="success" data-slot="official-plugin-installed-badge">
+                          已安装 v{installed.version}
+                        </Badge>
+                      ) : (
+                        <Button
+                          size="sm"
+                          data-slot="official-plugin-preview-button"
+                          disabled={previewLoadingId !== null || installingOfficial}
+                          onClick={() => void openOfficialPreview(item)}
+                        >
+                          {previewLoadingId === item.id ? '校验中…' : '查看影响并安装'}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
@@ -153,8 +398,222 @@ export function PluginsPanel({
       )}
 
       {filtered.map((plugin) => (
-        <PluginCard key={plugin.id} plugin={plugin} onChanged={onChanged} />
+        <PluginCard
+          key={plugin.id}
+          plugin={plugin}
+          onChanged={onChanged}
+          onUninstallResidual={(notice) =>
+            setUninstallResiduals((prev) => [...prev.filter((item) => item.pluginId !== notice.pluginId), notice])
+          }
+        />
       ))}
+
+      <Collapsible
+        open={advancedOpen}
+        onOpenChange={setAdvancedOpen}
+        className="rounded-[var(--radius-lg)] border border-border bg-grouped"
+      >
+        <div className="flex items-center justify-between px-3 py-2">
+          <CollapsibleTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="sm"
+                data-slot="advanced-plugin-source-toggle"
+                className="justify-start gap-2 px-1.5 text-xs font-medium text-foreground"
+              />
+            }
+          >
+            <Icon name="ChevronRight" className={disclosureChevronClassName(advancedOpen)} />
+            <span>开发者与高级安装：从本地目录 / npm / Git 安装</span>
+          </CollapsibleTrigger>
+        </div>
+        <CollapsibleContent keepMounted>
+          <div className="flex flex-col gap-2 border-t border-border px-3 py-3">
+            <div className="flex items-center gap-2">
+              <Input
+                value={source}
+                disabled={installing}
+                placeholder="输入 path: / npm: / git: 插件源…"
+                onChange={(event) => setSource(event.target.value)}
+                onKeyDown={(event) => {
+                  if (isImeEvent(event) || event.key !== 'Enter' || !source.trim() || installing) return;
+                  void installFromSource(source.trim());
+                }}
+              />
+              <Button
+                variant="outline"
+                disabled={installing || !source.trim()}
+                onClick={() => void installFromSource(source.trim())}
+              >
+                <Icon name="Package" /> {installing ? '安装中…' : '从源安装'}
+              </Button>
+              <Button variant="ghost" disabled={installing} onClick={() => void installFromSource()}>
+                选目录…
+              </Button>
+            </div>
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+
+      <Dialog
+        open={preview !== null}
+        onOpenChange={(open) => {
+          if (!open) closePreview();
+        }}
+      >
+        <DialogContent
+          data-slot="official-plugin-preview-dialog"
+          className="flex max-h-[84vh] flex-col gap-3 overflow-hidden sm:max-w-2xl"
+        >
+          {preview && (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  安装前影响预览 · {preview.item.name}（v{preview.item.version}）
+                </DialogTitle>
+                <DialogDescription>
+                  当前仅为零副作用离线预览：不会执行插件代码、不会写入授权表、也不会启动子进程。
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-xs">
+                <div className="grid grid-cols-1 gap-2 rounded-[var(--radius-md)] border border-border bg-muted/20 p-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-muted-foreground">离线包 SHA-256 校验</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={preview.archiveExists && preview.sha256Verified ? 'success' : 'destructive'}>
+                        {!preview.archiveExists ? '归档缺失' : preview.sha256Verified ? '已通过校验' : '校验失败'}
+                      </Badge>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {formatArchiveSize(preview.item.bytes)}
+                      </span>
+                    </div>
+                    <code className="truncate font-mono text-[10px] text-muted-foreground" title={preview.item.sha256}>
+                      {preview.item.sha256}
+                    </code>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-muted-foreground">apiVersion 兼容性</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={preview.apiCompatible ? 'success' : 'destructive'}>
+                        {preview.apiCompatible ? '兼容' : '不兼容'}
+                      </Badge>
+                      <span className="font-mono text-[11px] text-foreground">
+                        插件 v{preview.item.apiVersion} / 宿主 v{preview.hostApiVersion}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-muted-foreground">运行边界（runtime）</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={preview.item.runtime === 'host' ? 'warning' : 'outline'}>
+                        {preview.item.runtime === 'host'
+                          ? 'runtime: "host" · 独立全权 Node 进程'
+                          : 'runtime: "sandbox" · 受限 VM 进程'}
+                      </Badge>
+                    </div>
+                    <span className="text-[11px] text-muted-foreground">
+                      {preview.item.runtime === 'host'
+                        ? '非安全沙箱，拥有完整 Node 权限（读写文件、起子进程）。'
+                        : '运行在 node:vm 中（挡误用与越权，不挡恶意代码）。'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-muted-foreground">数据存储目录</span>
+                    <code className="break-all font-mono text-[11px] text-foreground">
+                      {preview.item.dataDirRelative}
+                    </code>
+                  </div>
+                </div>
+
+                {preview.item.securityNotes.length > 0 && (
+                  <div className="flex flex-col gap-1.5 rounded-[var(--radius-md)] border border-border p-3">
+                    <span className="font-medium text-foreground">安全与运行影响说明</span>
+                    <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+                      {preview.item.securityNotes.map((note, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          {note}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {(preview.item.plaintextWarning || preview.item.id === 'com.warren.accounts') && (
+                  <Alert variant="warning">
+                    <Icon name="Shield" />
+                    <AlertTitle>明文存储例外与未绑域名说明</AlertTitle>
+                    <AlertDescription>
+                      <p>
+                        {preview.item.plaintextWarning ??
+                          '账号、密码、TOTP 与备注以明文保存在独立目录 core/plugin-data/com.warren.accounts/data.db（不接系统加密 Vault）。仅限可丢弃测试或开发账号。'}
+                      </p>
+                      <p>
+                        {preview.item.vaultAlternativeNote ??
+                          '高敏生产凭据请改用系统加密 Vault（safeStorage / macOS Keychain 加密，无 reveal 通道）。'}
+                      </p>
+                      <p>
+                        未绑域名含义：未配置域名时按 Agent-first 策略打标{' '}
+                        <code className="font-mono">unrestricted</code>
+                        （「未设域名限制」），仍允许填充；已配置域名则严格校验；输入非法域名直接拒绝保存，不会退化为无限制。
+                      </p>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                <div className="flex flex-col gap-1.5 rounded-[var(--radius-md)] border border-border p-3">
+                  <span className="font-medium text-foreground">所需权限清单（安装后默认停用，启用前需逐项确认）</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {preview.item.permissions.map((permission) => {
+                      const tier = PERMISSION_TIERS[permission] ?? 'denied';
+                      const suffix = tier === 'confirm' ? ' · 需确认' : tier === 'denied' ? ' · 已禁止' : '';
+                      return (
+                        <Badge
+                          key={permission}
+                          variant={tier === 'denied' ? 'destructive' : tier === 'confirm' ? 'warning' : 'secondary'}
+                          title={permission}
+                        >
+                          {permissionSummaryLabel(permission)}
+                          {suffix}
+                        </Badge>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 rounded-[var(--radius-md)] border border-border p-3">
+                  <span className="font-medium text-foreground">卸载后数据去留规则</span>
+                  <p className="leading-relaxed text-muted-foreground">
+                    <span className="font-medium text-foreground">常规卸载（默认）：</span>
+                    {preview.item.uninstallRegularImpact}
+                  </p>
+                  <p className="leading-relaxed text-muted-foreground">
+                    <span className="font-medium text-foreground">彻底卸载并销毁数据：</span>
+                    {preview.item.uninstallPurgeImpact}
+                  </p>
+                </div>
+              </div>
+
+              <DialogFooter>
+                <Button variant="outline" disabled={installingOfficial} onClick={closePreview}>
+                  取消
+                </Button>
+                <Button
+                  data-slot="official-plugin-confirm-install"
+                  disabled={!canConfirmInstall || installingOfficial}
+                  onClick={() => void confirmOfficialInstall()}
+                >
+                  {installingOfficial ? '离线安装中…' : '确认离线安装'}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

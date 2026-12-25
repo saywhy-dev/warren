@@ -4,9 +4,9 @@
 
 # Warren
 
-**面向 AI Agent 的本地隔离浏览器工作台——每个环境独立身份、独立代理出口与双空间协同。**
+**面向 AI Agent 的本地可信双空间浏览器工作台——按 L1 首次交办 → L2 多任务盯盘 → L3 排障恢复 → L4 生态扩展设计。**
 
-一个 Electron 桌面端与原生 CLI 工作台：每个 **Environment** 拥有隔离的 Chromium 存储、独立代理与 CA 信任边界，以及受单写者租约（Lease）保护的 **Person / Agent** 双空间。
+一个 Electron 桌面端与原生 CLI 工作台：每个 **Environment** 拥有隔离的 Chromium 存储、独立代理与 CA 信任边界，以及受单写者租约（Lease）保护的 **Person / Agent** 双空间，让你放心把浏览器任务交给 AI，一眼看清操作目标并随时接管。
 
 [English](./README.md) · **简体中文** · [快速开始](#快速开始) · [界面实机预览](#界面实机预览) · [CLI 与 Agent 工作流](#cli-与-agent-工作流) · [系统架构](#系统架构) · [插件体系](#插件体系v4) · [文档导航](./docs/README.md)
 
@@ -37,14 +37,14 @@
 
 > **名字的由来**：*warren* 指兔子的地下洞穴网络——一整片相互连通的地道，**但每个洞口都有独立的出入口**。在 Warren 中，每一个 Environment 都拥有自己独立的浏览器身份与网络出口，同时共处于同一个工作台系统内。
 
-现有的浏览器自动化往往走向两个极端：要么是黑盒跑完、出错时无从观察与接管的无头脚本；要么是围绕「浏览器指纹伪装」构建的反检测管理器。Warren 选择了另一种结构——**环境与代理隔离、显式寻址、人机同屏协同**：
+现有的浏览器自动化往往走向两个极端：要么是黑盒跑完、出错时无从观察与接管的无头脚本；要么是围绕「浏览器指纹伪装」构建的反检测管理器。Warren 围绕四个能力层次收敛——**先把人机协同与恢复做可信，再谈生态扩展**：
 
-| 核心能力 | 解决什么问题 |
+| 能力层次 | 解决什么问题 |
 |---|---|
-| **环境级完全隔离** | 每个 **Environment** 拥有独立分区的 Electron `Session`（Cookie、`localStorage`、缓存）、独立 HTTP / SOCKS / Whistle 代理出口，以及环境级 X.509 `trustedCa` 验签——不魔改内核，也不做指纹伪装。 |
-| **同会话双空间（Person / Agent）** | 同一环境内共享登录态与代理出口，但分离为 **Person Space**（永远由人控制、免 lease）与 **Agent Space**（受单写者租约约束）两套独立标签工作区，人与 Agent 并行操作互不碰撞；交还控制权时保持当前视角，不强制跳回。 |
-| **常驻托管态 + Ardia WebGL2 物理光场护盾** | 读操作免 lease，写操作显式指定 `<env>` 并进入常驻托管操作态（命令间隙自动释放写锁并平滑切入舒缓 `thinking` 态，彻底消除蒙层闪烁，直到调用 `warren env finish <env>` 或人工干预退出）。全局单实例原生 `WebContentsView` 护盾采用**慢流速 Ardia `PowerUp + Halo` WebGL2 物理光场**（Oklab 6 色光谱、3D Simplex 噪声宽柔半影、空心四边几何体裁剪零中心开销），搭配 macOS 液态玻璃 HUD、渐变 AI 光标、目标锁定框与一键「接管 / 结束」。 |
-| **CLI + 自动合成 Skill** | 专为 Coding Agent 打造（`warren` CLI + 自动同步至 `~/.agents`、`~/.claude`、`~/.codex` 的 `SKILL.md`），提供紧凑可读的无障碍树 `@N` 快照、带 Delta Receipt 的 `batch` 批处理与受限 `node:vm` 脚本运行时。 |
+| **L1 首次交办** | 默认离线双空间演示与内置 `warren://newtab` 起始页，无需先配代理、包源或手动 `--lease` 续期，一键体验「交办 → 观察 → 接管 → 结束」。 |
+| **L2 多任务盯盘** | 同会话分离 **Person Space**（永远由人控制、免 lease）与 **Agent Space**（单写者租约）；巡检墙按紧急度分组，图/文/进入/接管同源绑定目标 `PageKey`，无 Agent 页绝不拿 Person 页顶替。 |
+| **L3 排障与恢复** | 快照带代际来源防串页；非原子 `batch` 输出已完成/失败/未执行/未知区间与恢复指引；四级遥测总预算与脏页休眠保护避免误判和丢草稿。 |
+| **L4 生态与高级治理** | 设置中心内置随包离线双官方插件任务卡（Whistle 网络代理 / Account Manager 测试账号），自定义 `path: / npm: / git:` 与 12 色皮肤微调折叠在高级入口。 |
 
 ---
 
@@ -70,7 +70,7 @@
   <tr>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/07-devtools-bottom-workbench.png">
-        <img src="./docs/screenshots/07-devtools-bottom-workbench.png" alt="5 层原生视图栈与可拖拽底部 DevTools + 网络检查器" width="100%" />
+        <img src="./docs/screenshots/07-devtools-bottom-workbench.png" alt="7 层原生视窗槽位与可拖拽底部 DevTools + 网络检查器" width="100%" />
       </a>
       <br />
       <strong>可拖拽停靠式 DevTools &amp; 三区并行工作台</strong>
@@ -201,50 +201,26 @@
 
 ## 快速开始
 
-### 1. 安装 macOS 客户端（未签名包必读）
+### 1. 安装 macOS 正式版客户端（零外部 Node 依赖）
 
-前往 [GitHub Releases](https://github.com/saywhy-dev/warren/releases) 或最新一次通过的 [`CI` 工作流运行记录](https://github.com/saywhy-dev/warren/actions/workflows/ci.yml) 页面底部的 `warren-macos-arm64` 构建产物（Artifacts），下载 `Warren-<version>-arm64.dmg` 或 `Warren-darwin-arm64-<version>.zip`（Apple Silicon / macOS）。
+前往 [GitHub Releases](https://github.com/saywhy-dev/warren/releases) 下载 `Warren-<version>-arm64.dmg` 或 `Warren-darwin-arm64-<version>.zip`（macOS Apple Silicon `darwin-arm64`）。
 
-> [!IMPORTANT]
-> **未签名包在 macOS 上会触发 Gatekeeper 拦截，必须先执行去隔离命令**
->
-> 当前安装包仅使用 **ad-hoc 签名**，尚未进行 Apple Developer ID 签名与公证（Notarization）。从浏览器下载后系统会附带 `com.apple.quarantine` 隔离属性，直接双击打开会报错 **“Warren”已损坏，无法打开** 或 **无法验证开发者**。安装后请在终端执行一次以下命令即可正常启动：
+- **正式 Release 签名公证**：正式版安装包由 CI 执行 Apple Developer ID 签名、Hardened Runtime 与公证（Notarization）硬门禁校验（缺凭据直接中止发布，绝不静默降级为未签名正式包），并附带 `SHA256SUMS.txt` 可供校验完整性；双击拖入 `/Applications` 后即可正常启动，无需手工绕过 macOS Gatekeeper 安全拦截。
+- **一键安装随包 `warren` CLI（无需预装 Node.js / npm 或克隆仓库）**：打开 Warren → **设置 → Agent 接入**，点击一键安装随包命令行工具。启动器（默认落于 `~/.local/bin/warren`）内部通过 `ELECTRON_RUN_AS_NODE=1` 直接驱动随包签名 `Warren.app` 运行 `Contents/Resources/bin/warren.mjs`，并在应用更新后支持协议版本握手与一键修复链接。
+- 若你从本地源码自行编译或下载了明确标注 `-preview` 的开发预览包，请见本节末尾的「开发者本地源码编译 / 未签名预览构建」说明。
 
-**方式 A：从 `.dmg` 安装**
-
-1. 打开 `Warren-0.3.4-arm64.dmg`，将 `Warren.app` 拖入 `/Applications`（若系统提示警告，先关闭弹窗，不要移到废纸篓）。
-2. 在终端运行：
-
-```bash
-xattr -cr /Applications/Warren.app
-open -a Warren
-```
-
-**方式 B：从 `.zip` 命令行安装**
-
-建议使用 `ditto` 直接解压进 `/Applications`（完整保留 Electron 包内符号链接与权限），清除隔离属性后启动：
-
-```bash
-ditto -xk Warren-darwin-arm64-0.3.4.zip /Applications
-xattr -cr /Applications/Warren.app
-open -a Warren
-```
-
-- 若系统安全策略仍拦截，可执行显式清除隔离属性命令：`sudo xattr -rd com.apple.quarantine /Applications/Warren.app`（也可用 `shasum -a 256 -c SHA256SUMS.txt` 校验安装包完整性）。
-- 安装 `.dmg` / `.zip` 提供桌面端 `Warren.app`（启动后自动提供 `~/.warren/runtime/envd.sock`）。若还需在终端全局使用 `warren` CLI，按下方第 2 步从仓库执行 `npm link`。
-
-### 2. 从源码运行与安装全局 CLI
+### 2. 从源码运行（贡献者开发态）
 
 运行环境：**macOS**（Apple Silicon）+ **Node.js `24+`** 与 `npm`。
 
 ```bash
 git clone https://github.com/saywhy-dev/warren.git
 cd warren
-npm install
+npm run bootstrap:all     # 一键干净安装根目录与官方插件依赖并构建单文件产物
 npm start                 # 启动 Electron Core + 本地 Unix Socket RPC (~/.warren/runtime/envd.sock)
 ```
 
-在另一个终端中（可选执行一次 `npm link` 将 `warren` 安装到全局 `PATH`）：
+在另一个终端中（开发态可选执行一次 `npm link` 将 `warren` 链接至全局 `PATH`）：
 
 ```bash
 npm link                  # 可选：链接全局 warren -> bin/warren.mjs
@@ -295,18 +271,19 @@ warren env release quickstart --lease="$LEASE_ID"
 ```
 
 <details>
-<summary><strong>从源码本地打包 macOS 安装包（<code>Warren.app</code> / <code>.dmg</code> / <code>.zip</code>）</strong></summary>
+<summary><strong>开发者本地源码编译 / 未签名预览构建（<code>Warren.app</code> / <code>.dmg</code> / <code>.zip</code>）</strong></summary>
 
 打包前请确保已停止 `npm start`，避免两套 Vite 进程同时写入 `.vite/` 目录（详见 [docs/RELEASE.md](./docs/RELEASE.md)）：
 
 ```bash
+npm run bootstrap:all     # 安装依赖、构建账号插件单文件 bundle 并生成随包离线官方插件 .tgz
 npm run make
 # 产物输出在 out/make/ 目录：
-#   out/make/dmg/arm64/Warren-0.1.0-arm64.dmg
-#   out/make/zip/darwin/arm64/Warren-darwin-arm64-0.1.0.zip
+#   out/make/dmg/arm64/Warren-<version>-arm64.dmg
+#   out/make/zip/darwin/arm64/Warren-darwin-arm64-<version>.zip
 ```
 
-如需启用 Apple 签名与公证（凭据仅从环境变量读取，不落仓库；未配置时打出的是未签名包，分发给他人时需提醒对方在安装后执行上文 `xattr -cr /Applications/Warren.app`）：
+如需在本机打带 Apple 签名与公证的候选包（凭据仅从环境变量读取，不落仓库）：
 
 ```bash
 APPLE_ID=you@example.com \
@@ -314,6 +291,8 @@ APPLE_APP_SPECIFIC_PASSWORD=xxxx-xxxx-xxxx-xxxx \
 APPLE_TEAM_ID=XXXXXXXXXX \
 npm run make
 ```
+
+> 仅限开发者**本地自编译或未签名 `-preview` 预览包**（绝不适用于正式签名公证 Release）：若因未配置 Developer ID 凭据而打出 ad-hoc 签名包且经浏览器转发触发隔离属性，开发者可在自己的测试机上对该预览包执行一次 `xattr -cr /Applications/Warren.app` 后启动。
 
 </details>
 
@@ -386,7 +365,7 @@ flowchart TB
     Plugins["PluginHost (v4)<br/>sandbox (node:vm) · host (ESM)"]
   end
 
-  Core --> Layers["WindowLayerManager<br/>5 层固定 Z-Order 视图栈<br/>below → page → devtools → shield → overlay"]
+  Core --> Layers["WindowLayerManager<br/>7 层固定原生视窗槽位<br/>below → page → pageSecondary → devtools → shield → splitter → overlay"]
 ```
 
 ### 关键架构设计
@@ -395,9 +374,9 @@ flowchart TB
   - **Row 1 顶栏（`40px`）**：侧栏折叠（`⌘B`）、当前环境徽标、`我的 | Agent` Space 切换器、标签条、单一控制权胶囊（交还控制权时保持原视角不变）、`⌘K` 命令面板入口与全局设置。
   - **Row 2 地址栏（`40px`）**：导航控制、URL 拆层高亮与一键复制、Omnibox 历史联想、插件 `statusBadge` / `popover` 槽位、缩放、居中点阵画布与等比缩放模拟视口（`390×844` / `1280×800` / `1440×900`）、常驻下载列表按钮、DevTools 与工作台检查器开关。
   - 进入全屏设置或插件 `railPage` 时保留底层侧栏与网页保活，切回零重建。
-- **5 层固定原生视窗栈（[`layer-order.ts`](src/main/ui/layer-order.ts)）**：严格按照 `below → page → devtools → shield → overlay` 顺序管理子视图并统一 `8px` 圆角，确保 `OverlayHost`（`⌘K` 与弹窗）、`PopoverHost`（地址栏联想、下载面板与插件浮窗）、三层 WebGL `InputShield` 以及支持拖拽调整分栏比例的停靠式原生 `DevToolsHost`（`right` / `bottom` / `detach`）互不遮挡。
-- **低检测面 CDP 与持久化遥测**：禁止长驻 `Runtime.enable` / `Network.enable`；Console 与 Network 日志全部走 Electron 原生 `console-message` 与 `webRequest` 事件并写入 WAL SQLite（`warren.db`，停机/休眠期间保留、仅 `env remove` 时清理）；CSS/XPath 解析一律跑在 `Page.createIsolatedWorld` 隔离世界内。
-- **右侧随行工作台 & 6+N 设置中心**：按需展开的 `360px` 检查器抽屉包含 6 个内置面板（`events`、`snapshot`、`console`、`network`、`rules`、`storage`）与插件 `inspectorTab`；可搜索设置中心包含 6 个内置分节（`general`、`browser`、`agent`、`vault`、`plugins`、`diagnostics`）与插件 `settingsSection`，配合 4-seed 深/浅（`#181b21`）主题体系。
+- **7 层固定原生视窗槽位（[`layer-order.ts`](src/main/ui/layer-order.ts)）**：严格按照 `below → page → pageSecondary → devtools → shield → splitter → overlay` 顺序管理子视图并统一标准圆弧圆角（独立原生 `tooltip` 子窗口不占层槽），确保 `OverlayHost`（`⌘K` 与弹窗）、`PopoverHost`（地址栏联想、下载面板与插件浮窗）、三层 WebGL `InputShield`、分栏拖拽条 `splitter` 以及停靠式原生 `DevToolsHost`（`right` / `bottom` / `detach`）互不遮挡。
+- **低检测面 CDP 与四级遥测总预算**：禁止长驻 `Runtime.enable` / `Network.enable`；Console 与 Network 日志全部走 Electron 原生 `console-message` 与 `webRequest` 事件并写入 WAL SQLite（`warren.db`，停机/休眠期间保留、仅 `env remove` 或按环境显式清理时删除）。严格执行**四级配额契约**：单次查询默认 `300` 条、单活跃标签每类 `300` 条、**单环境跨历史标签持久总预算 `6,000` 条 / 逻辑文本负载 `16 MiB` / `7 天`**（任一触顶即淘汰最旧记录，单字段 `<= 8 KiB` 截断）；支持在检查器一键清空当前环境诊断日志而不删除环境本身（SQLite 空闲页空间与 WAL 物理文件由 checkpoint / 定期增量 `PRAGMA incremental_vacuum` 回收）。CSS/XPath 解析一律跑在 `Page.createIsolatedWorld` 隔离世界内。
+- **右侧随行工作台 & 6+N 设置中心**：按需展开的 `360px` 检查器抽屉包含 6 个内置面板（`events`、`snapshot`、`console`、`network`、`rules`、`storage`）与插件 `inspectorTab`；可搜索设置中心支持控件级直达高亮，配合 **4 套内置双模皮肤（共 8 组色板）× 12 色键**（`src/shared/skin.ts`）。
 
 ---
 
@@ -411,7 +390,8 @@ flowchart TB
 ├── core/
 │   ├── warren.db          # 唯一 SQLite WAL 数据库（环境、分组、历史、遥测、笔记、Flow、Vault）
 │   ├── sessions/<env>/    # 每个 Environment 的独立持久化 Session 目录
-│   └── plugins/<id>/      # 已安装插件包 + 各自隔离的 data.db
+│   ├── plugins/<id>/      # 已安装插件包代码（只读供 warren-plugin:// 供给）
+│   └── plugin-data/<id>/  # 各插件独立隔离的 data.db（默认卸载保留，彻底卸载可清除）
 ├── runtime/
 │   ├── envd.sock          # 本地 Unix Socket RPC 端点
 │   └── runtime.json       # 随机 0600 鉴权 token
@@ -442,7 +422,14 @@ Warren 插件是独立 npm 包，清单声明在 `package.json#warren`（仅支�
 | `confirm` (`8`) | `environment.write`, `browser.navigate`, `browser.input`, `vault.fill`, `network.observe`, `network.fetch`, `storage.cookie.port`, `events.subscribe` | 须人工显式批准（`warren plugin grant` 或界面授权） |
 | `denied` (`5`) | `browser.evaluate`, `storage.cookie.read`, `storage.cookie.write`, `process.spawn`, `filesystem.read` | **永久禁用**，即使在清单中声明也不会生效 |
 
-### 官方与示例插件
+### 官方离线任务卡与示例插件
+
+打开设置 → **插件管理**，无需输入任何包源命令或连接外网 / 外部 `npm`，即可直接浏览两张随包离线（`.tgz`）官方任务卡，**先预览影响与权限再一键离线安装**（预览零副作用，安装后默认停用须人工显式授权启用）：
+
+- **调试网络流量（Whistle，`runtime: "host"`）**：独立本地进程，HTTPS 抓包、受控规则与故障注入。
+- **管理测试账号（Account Manager，`runtime: "sandbox"`，明文测试专用）**：测试/可丢弃开发账号填充与 2FA，安装预览与界面顶栏持续显示明文警示与加密 Vault 对比引导。
+
+面向插件开发者的自定义 `path: / npm: / git:` 安装与「选择本地开发目录」入口完整保留在插件管理页下方的**开发者高级折叠区**中。
 
 | 插件 | ID | 运行时 | 说明 |
 |---|---|---|---|
@@ -474,7 +461,7 @@ warren/
 ├── packages/plugin-sdk/   @warren/plugin-sdk 类型声明与契约
 ├── plugins/               官方与示例插件 (whistle, account-manager, example-*)
 ├── skills/warren/         Warren 内置主 Skill 模板
-├── tests/                 Node 单元测试 (71 文件) + Vitest/happy-dom 无头 UI 测试 (tests/ui/)
+├── tests/                 Node 单元测试 (tests/*.test.ts) + Vitest/happy-dom 无头 UI 测试 (tests/ui/)
 ├── scripts/               本地 fixture 服务、变更筛选测试脚本与回归套件
 └── docs/                  架构演进计划、产品 PRD、UI 设计规范与项目交接
 ```
@@ -482,9 +469,11 @@ warren/
 ### 日常开发与 CI 门禁
 
 ```bash
+npm run bootstrap:all             # 一键干净安装根目录与官方插件依赖并构建单文件产物
+npm run verify:clean              # 干净环境全量安装并执行完整无头校验门禁
 npm run check:changed             # 日常推荐：oxlint + prettier + tsc + 基于 git diff 的无头单测与 UI 测试
 npm run test:ui                   # 仅跑无头 React UI 测试套件（Vitest + happy-dom）
-npm run check                     # 全量无头门禁：lint、format、typecheck、全量 node:test & vitest、Vite 构建
+npm run check                     # 全量无头门禁：插件依赖/文档/打包一致性、lint、format、typecheck、全量单测 & UI 测试、Vite 构建
 npx tsc -p tsconfig.check.json    # 覆盖 src/、tests/ 与 @warren/plugin-sdk 的全量类型检查
 ```
 
@@ -493,6 +482,7 @@ npx tsc -p tsconfig.check.json    # 覆盖 src/、tests/ 与 @warren/plugin-sdk 
 | 主题 | 文档 |
 |---|---|
 | 文档阅读顺序 | [`docs/README.md`](./docs/README.md) |
+| 60→90+ 可信协作重构主计划 | [`docs/WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md`](./docs/WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md) |
 | 架构决策与当前状态 | [`docs/HANDOFF.md`](./docs/HANDOFF.md) |
 | 产品 PRD 与 CLI 契约 | [`docs/PRD.md`](./docs/PRD.md) |
 | 技术选型与否决方案说明 | [`docs/TECH-STACK-RESEARCH.md`](./docs/TECH-STACK-RESEARCH.md) |

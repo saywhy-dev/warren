@@ -180,16 +180,34 @@ const plugin = {
       return;
     }
     const host = ctx?.host ?? activeHost;
-    if (host && managedStorages.size > 0) {
-      const storages = [...managedStorages];
+    if (host) {
+      const storageSet = new Set(managedStorages);
       managedStorages.clear();
       try {
-        const w2 = await resolveW2(host);
-        const env = await whistleEnv(host);
-        // 预算对齐宿主 DISPOSE_GRACE_MAX_MS（1500ms），避免强杀前未完成收尾
-        await Promise.allSettled(storages.map((storage) => runW2(w2, ['stop', '-S', storage], env, 1200)));
+        const registered = await readInstances(host);
+        if (registered.length > 0) {
+          const checks = await Promise.all(
+            registered.map(async (inst) => {
+              const status = await statusOf(inst.port, { timeoutMs: 400 }).catch(() => null);
+              return status && status.storage === inst.storage ? inst.storage : null;
+            }),
+          );
+          for (const storage of checks) {
+            if (storage) storageSet.add(storage);
+          }
+        }
       } catch {
-        // 退出清理尽力而为，不阻塞进程退出
+        // 读取持久化实例失败时仍尽力停止本会话登记的实例
+      }
+      if (storageSet.size > 0) {
+        try {
+          const w2 = await resolveW2(host);
+          const env = await whistleEnv(host);
+          // 预算对齐宿主 DISPOSE_GRACE_MAX_MS（1500ms），避免强杀前未完成收尾
+          await Promise.allSettled([...storageSet].map((storage) => runW2(w2, ['stop', '-S', storage], env, 1000)));
+        } catch {
+          // 退出清理尽力而为，不阻塞进程退出
+        }
       }
     }
     activeHost = null;

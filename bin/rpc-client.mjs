@@ -9,6 +9,178 @@ import { warrenPaths } from './paths.mjs';
 
 const DEFAULT_CALL_TIMEOUT_MS = Number(process.env.WARREN_TIMEOUT_MS ?? 60_000);
 
+export const RPC_PROTOCOL_VERSION = 2;
+export const MIN_COMPATIBLE_RPC_PROTOCOL = 1;
+
+const READ_ONLY_RPC_METHODS = new Set([
+  'browser.a11y',
+  'browser.console',
+  'browser.detectLoginFields',
+  'browser.diff',
+  'browser.downloadStatus',
+  'browser.events',
+  'browser.frame.list',
+  'browser.get',
+  'browser.highlight',
+  'browser.info',
+  'browser.is',
+  'browser.network',
+  'browser.react',
+  'browser.read',
+  'browser.readBatch',
+  'browser.screenshot',
+  'browser.snapshot',
+  'browser.vitals',
+  'browser.waitFor',
+  'browser.waitForEvent',
+  'browser.waitForFunction',
+  'browser.waitForLoadState',
+  'browser.waitForSelector',
+  'browser.waitForTimeout',
+  'browser.waitForURL',
+  'browser.webmcp.list',
+  'debug.layout',
+  'debug.point',
+  'env.doctor',
+  'env.egress',
+  'env.get',
+  'env.list',
+  'env.status',
+  'env.telemetryStats',
+  'events.list',
+  'events.since',
+  'exec.state.get',
+  'extension.list',
+  'flow.list',
+  'flow.run',
+  'flow.show',
+  'flow.steps',
+  'group.list',
+  'net.body',
+  'net.hits',
+  'net.rules',
+  'notes.get',
+  'notes.list',
+  'ping',
+  'plugin.list',
+  'plugin.logs',
+  'plugin.readSkill',
+  'rpc.methods',
+  'settings.get',
+  'skills.compose',
+  'skills.plugin',
+  'skills.status',
+  'system.handshake',
+  'system.memory',
+  'tab.list',
+]);
+
+function isPositiveInteger(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+/** 与 src/shared/rpc-protocol.ts 保持一致（由 tests/w5-updater-cli-release.test.ts 锁定）。 */
+export function isMutatingRpcMethod(method) {
+  return !READ_ONLY_RPC_METHODS.has(String(method ?? '').trim());
+}
+
+/**
+ * 与 src/shared/rpc-protocol.ts 保持一致（由 tests/w5-updater-cli-release.test.ts 锁定）。
+ * @param {{ clientProtocol: number, serverProtocol?: number | null, minCompatibleServerProtocol?: number | null, minCompatibleClientProtocol?: number | null }} input
+ */
+export function evaluateRpcCompatibility({
+  clientProtocol,
+  serverProtocol,
+  minCompatibleServerProtocol = MIN_COMPATIBLE_RPC_PROTOCOL,
+  minCompatibleClientProtocol,
+}) {
+  if (!isPositiveInteger(clientProtocol)) {
+    return {
+      compatible: false,
+      clientProtocol,
+      reason: 'invalid-protocol',
+      message: `非法的 CLI 协议版本号：${String(clientProtocol)}`,
+      remedy: '请在 Warren 桌面端设置「Agent 接入」中重新安装或修复命令行工具。',
+    };
+  }
+  if (serverProtocol === undefined || serverProtocol === null) {
+    const minServer = isPositiveInteger(minCompatibleServerProtocol)
+      ? minCompatibleServerProtocol
+      : MIN_COMPATIBLE_RPC_PROTOCOL;
+    if (minServer > 1) {
+      return {
+        compatible: false,
+        clientProtocol,
+        reason: 'server-too-old',
+        message: `运行中的 Warren 核心未提供协议版本号，不满足最低要求 v${minServer}。`,
+        remedy: '请升级并重启 Warren 桌面端应用。',
+      };
+    }
+    return { compatible: true, clientProtocol };
+  }
+  if (!isPositiveInteger(serverProtocol)) {
+    return {
+      compatible: false,
+      clientProtocol,
+      reason: 'invalid-protocol',
+      message: `非法的服务端 RPC 协议版本号：${String(serverProtocol)}`,
+      remedy: '请重启 Warren 桌面端应用并确认 CLI 与应用版本匹配。',
+    };
+  }
+  const minServer = isPositiveInteger(minCompatibleServerProtocol)
+    ? minCompatibleServerProtocol
+    : MIN_COMPATIBLE_RPC_PROTOCOL;
+  if (serverProtocol < minServer) {
+    return {
+      compatible: false,
+      clientProtocol,
+      serverProtocol,
+      reason: 'server-too-old',
+      message: `Warren 核心协议版本 v${serverProtocol} 过旧（当前 CLI 最低兼容 v${minServer}）。`,
+      remedy: '请升级并重启 Warren 桌面端应用后再执行写入操作。',
+    };
+  }
+  if (isPositiveInteger(minCompatibleClientProtocol)) {
+    if (clientProtocol < minCompatibleClientProtocol) {
+      return {
+        compatible: false,
+        clientProtocol,
+        serverProtocol,
+        reason: 'client-too-old',
+        message: `warren CLI 协议版本 v${clientProtocol} 过旧（当前核心最低兼容 v${minCompatibleClientProtocol}）。`,
+        remedy: '请在 Warren 桌面端设置「Agent 接入」中点击「修复命令行链接」或更新 CLI。',
+      };
+    }
+    return { compatible: true, clientProtocol, serverProtocol };
+  }
+  if (serverProtocol > clientProtocol) {
+    return {
+      compatible: false,
+      clientProtocol,
+      serverProtocol,
+      reason: 'client-too-old',
+      message: `warren CLI 协议版本 v${clientProtocol} 低于运行中的核心协议版本 v${serverProtocol}。`,
+      remedy: '请在 Warren 桌面端设置「Agent 接入」中点击「修复命令行链接」或更新 CLI。',
+    };
+  }
+  return { compatible: true, clientProtocol, serverProtocol };
+}
+
+function buildProtocolMismatchError(compat, method) {
+  return Object.assign(new Error(`${compat.message ?? 'RPC 协议版本不兼容'}（已拒绝执行 ${method}）`), {
+    code: 'PROTOCOL_MISMATCH',
+    reason: compat.reason,
+    details: {
+      hint: compat.remedy ?? '请升级 Warren 桌面端应用或在设置「Agent 接入」中修复命令行工具。',
+      remedy: 'warren env status',
+      data: {
+        clientProtocol: compat.clientProtocol,
+        serverProtocol: compat.serverProtocol,
+      },
+    },
+  });
+}
+
 function enrichLeaseError(error, environmentId, { mode }) {
   if (!error || typeof error !== 'object') return error;
   const code = error.code;
@@ -69,6 +241,17 @@ function enrichLeaseError(error, environmentId, { mode }) {
     return error;
   }
 
+  if (code === 'PROTOCOL_MISMATCH') {
+    error.details = {
+      ...existing,
+      hint:
+        existing.hint ??
+        '当前 warren CLI 与运行中的桌面端 RPC 协议不兼容，请在桌面端设置「Agent 接入」中修复命令行链接或升级桌面端。',
+      remedy: existing.remedy ?? 'warren env status',
+    };
+    return error;
+  }
+
   if (code === 'APPROVAL_TIMEOUT' || code === 'APPROVAL_DENIED') {
     error.details = {
       ...existing,
@@ -87,6 +270,8 @@ export function createRpcClient({
   runtimeFile = path.join(warrenPaths().runtime, 'runtime.json'),
   callerLabel = 'warren',
   defaultTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+  clientProtocol = RPC_PROTOCOL_VERSION,
+  minCompatibleServerProtocol = MIN_COMPATIBLE_RPC_PROTOCOL,
 } = {}) {
   let runtime;
   let seq = 0;
@@ -110,6 +295,18 @@ export function createRpcClient({
         reject(error);
         return;
       }
+      if (isMutatingRpcMethod(method)) {
+        const preflight = evaluateRpcCompatibility({
+          clientProtocol,
+          serverProtocol: info.rpcProtocolVersion,
+          minCompatibleServerProtocol,
+          minCompatibleClientProtocol: info.minCompatibleClientProtocol,
+        });
+        if (!preflight.compatible) {
+          reject(buildProtocolMismatchError(preflight, method));
+          return;
+        }
+      }
       const socket = net.connect(info.socketPath);
       let buffer = '';
       let settled = false;
@@ -125,7 +322,9 @@ export function createRpcClient({
         socket.destroy();
         finish(reject, Object.assign(new Error(`RPC 超时 ${timeoutMs}ms: ${method}`), { code: 'TIMEOUT' }));
       }, timeoutMs);
-      socket.on('connect', () => socket.write(JSON.stringify({ id, token: info.token, method, params }) + '\n'));
+      socket.on('connect', () =>
+        socket.write(JSON.stringify({ id, token: info.token, protocolVersion: clientProtocol, method, params }) + '\n'),
+      );
       socket.on('data', (chunk) => {
         if (settled) return;
         buffer += chunk.toString('utf8');
@@ -140,17 +339,34 @@ export function createRpcClient({
           return;
         }
         socket.end();
-        if (message.ok) finish(resolve, message.result);
-        else
-          finish(
-            reject,
-            Object.assign(new Error(message.error.message), {
-              code: message.error.code,
-              reason: message.error.reason,
-              expiredAt: message.error.expiredAt,
-              details: message.error.details,
-            }),
-          );
+        const responseServerProtocol = message.protocolVersion ?? message.result?.serverProtocolVersion;
+        const minClient =
+          message.minCompatibleClientProtocol ??
+          message.result?.minCompatibleClientProtocol ??
+          info.minCompatibleClientProtocol;
+        if (message.ok) {
+          if (method !== 'system.handshake' && isMutatingRpcMethod(method)) {
+            const postCheck = evaluateRpcCompatibility({
+              clientProtocol,
+              serverProtocol: responseServerProtocol,
+              minCompatibleServerProtocol,
+              minCompatibleClientProtocol: minClient,
+            });
+            if (!postCheck.compatible) {
+              finish(reject, buildProtocolMismatchError(postCheck, method));
+              return;
+            }
+          }
+          finish(resolve, message.result);
+        } else {
+          const err = Object.assign(new Error(message.error.message), {
+            code: message.error.code,
+            reason: message.error.reason,
+            expiredAt: message.error.expiredAt,
+            details: message.error.details,
+          });
+          finish(reject, err.code === 'PROTOCOL_MISMATCH' ? enrichLeaseError(err, '', { mode: 'explicit' }) : err);
+        }
       });
       socket.on('error', (error) => finish(reject, error));
       socket.on('close', () => {
@@ -159,6 +375,67 @@ export function createRpcClient({
         }
       });
     });
+  }
+
+  async function handshake() {
+    let info;
+    try {
+      info = runtimeInfo();
+    } catch {
+      return {
+        connected: false,
+        compatible: true,
+        rpcProtocolVersion: clientProtocol,
+        minCompatibleRpcProtocol: minCompatibleServerProtocol,
+      };
+    }
+    try {
+      const result = await call('system.handshake', {
+        clientProtocolVersion: clientProtocol,
+      });
+      const serverProtocol = result?.serverProtocolVersion ?? result?.rpcProtocolVersion ?? info.rpcProtocolVersion;
+      const minClient = result?.minCompatibleClientProtocol ?? info.minCompatibleClientProtocol;
+      const compat = evaluateRpcCompatibility({
+        clientProtocol,
+        serverProtocol,
+        minCompatibleServerProtocol,
+        minCompatibleClientProtocol: minClient,
+      });
+      return {
+        connected: true,
+        handshakeSupported: true,
+        ...(result?.appVersion ? { appVersion: result.appVersion } : {}),
+        rpcProtocolVersion: clientProtocol,
+        minCompatibleRpcProtocol: minCompatibleServerProtocol,
+        ...(serverProtocol !== undefined ? { serverProtocolVersion: serverProtocol } : {}),
+        ...(minClient !== undefined ? { minCompatibleClientProtocol: minClient } : {}),
+        compatible: compat.compatible,
+        ...(compat.reason ? { reason: compat.reason } : {}),
+        ...(compat.message ? { message: compat.message } : {}),
+        ...(compat.remedy ? { remedy: compat.remedy } : {}),
+      };
+    } catch (error) {
+      const serverProtocol = info.rpcProtocolVersion;
+      const minClient = info.minCompatibleClientProtocol;
+      const compat = evaluateRpcCompatibility({
+        clientProtocol,
+        serverProtocol,
+        minCompatibleServerProtocol,
+        minCompatibleClientProtocol: minClient,
+      });
+      return {
+        connected: error?.code !== 'CORE_NOT_RUNNING' && error?.code !== 'CONNECTION_CLOSED',
+        handshakeSupported: false,
+        rpcProtocolVersion: clientProtocol,
+        minCompatibleRpcProtocol: minCompatibleServerProtocol,
+        ...(serverProtocol !== undefined ? { serverProtocolVersion: serverProtocol } : {}),
+        ...(minClient !== undefined ? { minCompatibleClientProtocol: minClient } : {}),
+        compatible: compat.compatible,
+        ...(compat.reason ? { reason: compat.reason } : {}),
+        ...(compat.message ? { message: compat.message } : {}),
+        ...(compat.remedy ? { remedy: compat.remedy } : {}),
+      };
+    }
   }
 
   function startLeaseRenewer(environmentId, leaseId, expiresAt) {
@@ -251,5 +528,14 @@ export function createRpcClient({
     }
   }
 
-  return { call, startLeaseRenewer, withLease, acquire, defaultTimeoutMs };
+  return {
+    call,
+    handshake,
+    startLeaseRenewer,
+    withLease,
+    acquire,
+    defaultTimeoutMs,
+    protocolVersion: clientProtocol,
+    minCompatibleRpcProtocol: minCompatibleServerProtocol,
+  };
 }

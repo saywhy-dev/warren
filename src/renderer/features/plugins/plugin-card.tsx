@@ -29,7 +29,7 @@ const PLUGIN_OPTION_LABELS: Record<string, string> = {
 };
 
 /** 插件权限中文可读标签（分层以 `@shared/permissions` 为唯一真相，不另抄分层表）。 */
-const PERMISSION_LABELS: Record<string, string> = {
+export const PERMISSION_LABELS: Record<string, string> = {
   'environment.read': '读取环境信息',
   'environment.write': '修改环境与代理',
   'browser.dom.read': '读取页面结构',
@@ -188,13 +188,28 @@ function SettingField({
   );
 }
 
-export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onChanged: () => void }) {
+export interface PluginUninstallResidualNotice {
+  pluginId: string;
+  pluginName: string;
+  paths: string[];
+}
+
+export function PluginCard({
+  plugin,
+  onChanged,
+  onUninstallResidual,
+}: {
+  plugin: InstalledPlugin;
+  onChanged: () => void;
+  onUninstallResidual?: (notice: PluginUninstallResidualNotice) => void;
+}) {
   const [logs, setLogs] = useState<PluginLogEntry[] | undefined>();
   const [logFilter, setLogFilter] = useState('');
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [skillDoc, setSkillDoc] = useState<PluginSkillDocument | null>(null);
   const [skillOpen, setSkillOpen] = useState(false);
   const [loadingSkill, setLoadingSkill] = useState(false);
+  const [residualPaths, setResidualPaths] = useState<string[]>([]);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
 
   const act = async (key: string, action: () => Promise<unknown>, failure: string) => {
@@ -245,17 +260,20 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
 
   const uninstallPlugin = async () => {
     if (pendingAction !== null) return;
+    const dataDir = `core/plugin-data/${plugin.id}`;
     const values = await window.envApi.openOverlay<OverlayFormValues>({
       kind: 'form',
       title: `卸载插件「${plugin.name.slice(0, 80)}」`,
-      description: '将停用并移除插件包文件，同时撤销密钥与权限授权。默认保留插件数据目录，如需彻底清除请勾选下方选项。',
+      description:
+        `常规卸载（默认）：停止运行、撤销全部授权与关联密钥、恢复被 Whistle 接管的环境代理、移除合成 Skill，并保留 ${dataDir} 独立用户数据以便重装恢复。` +
+        '如需彻底销毁数据，请勾选下方选项（不可恢复）。',
       submitLabel: '卸载',
       destructive: true,
       fields: [
         {
           type: 'checkbox',
           key: 'purgeData',
-          label: '同时永久删除插件数据与本地库（含账号库，不可恢复）',
+          label: `同时彻底删除插件独立用户数据（${dataDir}，含账号库，不可恢复）`,
           initial: false,
         },
       ],
@@ -265,11 +283,45 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
     await act(
       'uninstall',
       async () => {
-        await window.envApi.pluginUninstall(plugin.id, { purgeData });
-        toast.success(purgeData ? `已卸载插件「${plugin.name}」并永久清除插件数据` : `已卸载插件「${plugin.name}」`);
+        const result = await window.envApi.pluginUninstall(plugin.id, { purgeData });
+        const restoredProxyEnvIds =
+          result && typeof result === 'object' && Array.isArray(result.restoredProxyEnvIds)
+            ? result.restoredProxyEnvIds
+            : [];
+        const residuals =
+          result && typeof result === 'object' && Array.isArray(result.residualPaths) ? result.residualPaths : [];
+        const restoredNote =
+          restoredProxyEnvIds.length > 0
+            ? `已自动恢复 ${restoredProxyEnvIds.length} 个环境的代理设置（${restoredProxyEnvIds.join('、')}）`
+            : undefined;
+        if (residuals.length > 0) {
+          if (onUninstallResidual) {
+            onUninstallResidual({ pluginId: plugin.id, pluginName: plugin.name, paths: residuals });
+          } else {
+            setResidualPaths(residuals);
+          }
+          toast.warning(`已卸载插件「${plugin.name}」，但部分数据文件未能删除`, {
+            description: restoredNote
+              ? `${restoredNote}；${residuals.length} 个路径被占用，请前往数据目录手动清理`
+              : `${residuals.length} 个路径被占用，请前往数据目录手动清理`,
+          });
+          return;
+        }
+        toast.success(
+          purgeData ? `已卸载插件「${plugin.name}」并彻底清除插件数据` : `已卸载插件「${plugin.name}」`,
+          restoredNote ? { description: restoredNote } : undefined,
+        );
       },
       '卸载插件失败',
     );
+  };
+
+  const openPluginDataDir = async () => {
+    try {
+      await window.envApi.openDataDir();
+    } catch (error) {
+      toast.error('打开数据目录失败', { description: formatUiError(error) });
+    }
   };
 
   const surfaces = Array.from(new Set(plugin.contributes.surfaces.map((surface) => surface.title)));
@@ -473,6 +525,33 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
           </pre>
         </DialogContent>
       </Dialog>
+
+      {residualPaths.length > 0 && (
+        <Alert variant="warning" data-slot="plugin-uninstall-residuals">
+          <Icon name="AlertTriangle" />
+          <AlertTitle>部分插件数据文件被占用，未能删除</AlertTitle>
+          <AlertDescription className="w-full gap-2">
+            <ul className="list-disc space-y-0.5 pl-4 font-mono text-[11px]">
+              {residualPaths.map((residual) => (
+                <li key={residual} className="break-all">
+                  {residual}
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                data-slot="plugin-uninstall-open-data-dir"
+                onClick={() => void openPluginDataDir()}
+              >
+                <Icon name="FolderOpen" className="size-3.5" />
+                打开数据目录手动清理
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {plugin.needsConfirmation.length > 0 && (
         <Alert>

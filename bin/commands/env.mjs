@@ -17,13 +17,49 @@ import {
   print,
 } from '../formatters.mjs';
 
-export async function runEnvCommand({ args, flags, asJson, call, acquire }) {
+export async function runEnvCommand({
+  args,
+  flags,
+  asJson,
+  call,
+  acquire,
+  handshake,
+  cliVersion = 'unknown',
+  protocolVersion,
+  minCompatibleRpcProtocol,
+}) {
   const sub = args[1];
   const id = args[2];
   switch (sub) {
     case 'list':
       print(await call('env.list'), asJson, formatEnvLine);
       return 0;
+    case 'status': {
+      const hs =
+        typeof handshake === 'function'
+          ? await handshake()
+          : {
+              connected: false,
+              compatible: true,
+              rpcProtocolVersion: protocolVersion ?? 2,
+              minCompatibleRpcProtocol: minCompatibleRpcProtocol ?? 1,
+            };
+      const payload = { cliVersion, ...hs };
+      if (asJson) {
+        print(payload, true);
+      } else {
+        const lines = [
+          `warren CLI ${cliVersion} · rpcProtocol=${payload.rpcProtocolVersion} (minServer=${payload.minCompatibleRpcProtocol})`,
+          payload.connected
+            ? `桌面核心: 已连接${payload.appVersion ? ` (${payload.appVersion})` : ''}${payload.serverProtocolVersion !== undefined ? ` · serverProtocol=${payload.serverProtocolVersion}` : ''} · 兼容=${payload.compatible ? '是' : '否'}`
+            : '桌面核心: 未连接（先启动 Warren 桌面端）',
+        ];
+        if (!payload.compatible && payload.message) lines.push(`  异常: ${payload.message}`);
+        if (!payload.compatible && payload.remedy) lines.push(`  建议: ${payload.remedy}`);
+        print(lines.join('\n'), false);
+      }
+      return 0;
+    }
     case 'create':
       print(
         await call('env.create', {
