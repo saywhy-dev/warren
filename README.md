@@ -161,7 +161,7 @@ When an agent drives `Agent Space`, Warren's native `shield` layer (`InputShield
       <br />
       <strong>Global Account Manager Workspace (<code>com.warren.accounts</code>)</strong>
       <br />
-      <sub>Full-page keep-alive plugin view with tag filters, 2FA TOTP filter, domain matching rules, and explicit Vault migration callout.</sub>
+      <sub>Full-page keep-alive plugin view with tag filters, 2FA TOTP filter, domain matching rules, and explicit plaintext test-only warning.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/14-global-whistle-page.png">
@@ -312,8 +312,8 @@ npm run make
 | `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | Sequential exclusive batch (non-atomic; failures do not roll back—re-read with `snapshot`/`read` before resuming remaining steps) with step summary & Delta Receipts; `node:vm` scripts |
 | `net` | `rules`, `rule add\|enable\|disable\|remove`, `hits`, `body`, `passthrough`, `record`, `replay` | Built-in per-environment mocks, blocks, redirects, HAR record/replay |
 | `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | Per-domain agent notes (auto-injected into snapshots) & read-only GET flows |
-| `vault` / `extension` | `vault list\|add\|remove\|fill` · `extension list\|add\|remove` · `shot diff` | SafeStorage secret autofill (stdin-only add), unpacked extensions, pixel diff |
-| `plugin` / `skills` | `plugin list\|create\|install\|update\|enable\|disable\|grant\|run\|rpc\|logs\|config` · `skills status\|install\|refresh\|plugin` | v4 plugin lifecycle, dynamic skill synthesis, agent harness sync |
+| `extension` / `shot` | `extension list\|add\|remove` · `shot diff` | Unpacked extension loading and pixel-level screenshot diff |
+| `plugin` / `skills` | `plugin list\|create\|dev\|install\|update\|enable\|disable\|grant\|revoke\|run\|rpc\|logs\|config` · `skills status\|install\|refresh\|plugin` | v4 plugin lifecycle, zero-delete-risk dev hot reload, dynamic skill synthesis, agent harness sync |
 | `rpc` / meta | `methods`, `call`, `events`, `evidence capture`, `help`, `warren --skill` | Live introspection across all registered RPC endpoints |
 
 <details>
@@ -361,7 +361,7 @@ flowchart TB
     direction LR
     Env["EnvironmentManager<br/>Lifecycle · Session · Lease"]
     CDP["Isolated-World CDP<br/>Actionability · AXTree · OOPIF"]
-    Store["SQLite (WAL) + Vault<br/>~/.warren/core/warren.db"]
+    Store["SQLite (WAL) + SecretCipher<br/>~/.warren/core/warren.db"]
     Plugins["PluginHost (v4)<br/>sandbox (node:vm) · host (ESM)"]
   end
 
@@ -388,7 +388,7 @@ Everything Warren persists lives under a single configurable data root (`WARREN_
 ~/.warren/
 ├── app/                   # Electron shell Chromium userData
 ├── core/
-│   ├── warren.db          # Unified SQLite WAL DB (envs, groups, history, telemetry, notes, flows, vault)
+│   ├── warren.db          # Unified SQLite WAL DB (envs, groups, history, telemetry, notes, flows, plugin_values)
 │   ├── sessions/<env>/    # Partitioned browser storage per Environment
 │   ├── plugins/<id>/      # Installed plugin code bundles (read-only via warren-plugin://)
 │   └── plugin-data/<id>/  # Isolated per-plugin data.db (preserved on default uninstall)
@@ -398,7 +398,7 @@ Everything Warren persists lives under a single configurable data root (`WARREN_
 └── whistle/               # Shared Whistle root CA & per-instance state (WHISTLE_PATH)
 ```
 
-- **Encrypted Vault without Reveal**: Credentials are encrypted via Electron `safeStorage` and intended for high-sensitivity production secrets. `warren vault add <provider> --label=<name>` reads secrets **strictly from `stdin`** (never `argv`). External callers can only invoke `vault.list` (`ref` + masked `usernameHint`) and domain-checked `vault.fill`—prototype keys (e.g., `"toString"`) are rejected, and there is no plaintext `reveal` API.
+- **Encrypted Plugin Secrets without Plaintext Leak**: Plugin settings declared as `type: 'secret'` are encrypted via `SecretCipher` (Electron `safeStorage`) with `secure_delete` + `VACUUM` erasure. `warren plugin config <id> set <key> --stdin` reads secrets **strictly from `stdin`** (never `argv`), desktop UI enters them via an isolated `OverlayHost` layer, and controlled autofill into page inputs is gated by the `vault.fill` permission (no plaintext `reveal` channel for agents).
 - **Per-Environment CA & Proxy Auth**: Setting `EnvironmentConfig.trustedCa` verifies leaf certificates with `X509Certificate.verify` inside that environment's `Session` only; proxy auth in `app.on('login')` denies immediately if no matching credential exists.
 - **Human-Only Approval Policy**: `controlPolicy` and per-environment `approval` rules can only be mutated via the desktop IPC channel—never via CLI/RPC.
 
@@ -427,14 +427,14 @@ Single source of truth in [`src/shared/permissions.ts`](src/shared/permissions.t
 Open **Settings → Plugins** to browse two bundled offline (`.tgz`) official task cards directly—no package specifiers, network access, or external `npm` required. Preview permissions and impact first (zero side effects), then install in one click (plugins start disabled until explicitly granted and enabled):
 
 - **Debug Network Traffic (Whistle, `runtime: "host"`)**: Separate local Node process for HTTPS capture, controlled rules, and fault injection.
-- **Manage Test Accounts (Account Manager, `runtime: "sandbox"`, plaintext test-only)**: Test/disposable dev account autofill and 2FA, with persistent plaintext risk warnings and direct links to the encrypted Vault.
+- **Manage Test Accounts (Account Manager, `runtime: "sandbox"`, plaintext test-only)**: Test/disposable dev account autofill and 2FA, with persistent plaintext risk warnings and notes distinguishing encrypted `type: 'secret'` storage.
 
 Custom `path: / npm: / git:` sources and local directory install remain available in the collapsed **Developer & Advanced Install** section at the bottom of the Plugins panel.
 
 | Plugin | ID | Runtime | Highlights |
 |---|---|---|---|
 | **Whistle Proxy** | `com.warren.whistle` | `host` | Isolated `whistle@2.10.15` instances per environment (`46` commands, `7` UI surfaces): HTTPS traffic capture, `quickMock` / `injectFault` / `mapLocal` intent groups, redacted replay diff, cURL export, and preflight doctor. |
-| **Account Manager** | `com.warren.accounts` | `sandbox` | Zero-selector login autofill + RFC 6238 TOTP (`16` commands, `5` UI surfaces). **Explicit product exception**: intended strictly for test/disposable dev accounts, stored in plaintext inside isolated `plugin-data/com.warren.accounts/data.db` with persistent UI warnings (use OS `safeStorage`-encrypted Vault without `reveal` for production secrets). Domain binding is Agent-first (unconfigured allowed and flagged `unrestricted`, configured non-empty strictly enforced by the host, invalid domain input rejected). Callers with `caller !== 'ui'` cannot target Person Space and never receive plaintext passwords, TOTP seeds, or plaintext usernames. |
+| **Account Manager** | `com.warren.accounts` | `sandbox` | Zero-selector login autofill + RFC 6238 TOTP (`16` commands, `5` UI surfaces). **Explicit product exception**: intended strictly for test/disposable dev accounts, stored in plaintext inside isolated `plugin-data/com.warren.accounts/data.db` with persistent UI warnings (plugin secrets use `type: 'secret'` + `SecretCipher` / `safeStorage` via `--stdin` or `OverlayHost`). Domain binding is Agent-first (unconfigured allowed and flagged `unrestricted`, configured non-empty strictly enforced by the host, invalid domain input rejected). Callers with `caller !== 'ui'` cannot target Person Space and never receive plaintext passwords, TOTP seeds, or plaintext usernames. |
 | **Notes** | `com.example.notes` | `sandbox` | Per-environment & global agent memory/todo store (`9` commands, `5` UI surfaces). |
 | **Login / Cookies / Host** | `com.example.{login,cookies,hosty}` | `sandbox` / `host` | Minimal reference plugins demonstrating `vault.fill`, metadata-only `storage.cookie.port`, and host Node runtime. |
 
@@ -455,7 +455,7 @@ warren/
 ├── bin/                   Agent CLI entrypoint (warren.mjs) & domain commands/*.mjs
 ├── src/
 │   ├── shared/            Cross-process contracts (permissions.ts, plugin-host-api.ts, types/*.ts)
-│   ├── main/              Electron Core: env/, ui/ (7-layer slots), browser/, net/, plugins/, rpc/, store/, vault/
+│   ├── main/              Electron Core: env/, ui/ (7-layer slots), browser/, net/, plugins/, rpc/, store/
 │   ├── preload/           Type-safe contextBridge IPC preload
 │   └── renderer/          React 19 + Vite 8 + Tailwind v4 + base-ui desktop shell
 ├── packages/plugin-sdk/   @warren/plugin-sdk TypeScript package contract

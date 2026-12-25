@@ -148,6 +148,10 @@ const api: EnvApi = {
   pluginDisable: (id) => ipcRenderer.invoke('plugin:disable', id),
   pluginUninstall: (id, options) => ipcRenderer.invoke('plugin:uninstall', id, options),
   pluginGrant: (id, permissions) => ipcRenderer.invoke('plugin:grant', id, permissions),
+  pluginRevoke: (id, permissions) => ipcRenderer.invoke('plugin:revoke', id, permissions),
+  pluginDevLink: (dir) =>
+    dir ? ipcRenderer.invoke('plugin:devLink', dir) : ipcRenderer.invoke('plugin:devLinkFromDialog'),
+  pluginDevUnlink: (id) => ipcRenderer.invoke('plugin:devUnlink', id),
   pluginInstall: (source) =>
     source ? ipcRenderer.invoke('plugin:installSource', source) : ipcRenderer.invoke('plugin:installFromDialog'),
   pluginReload: (id) => ipcRenderer.invoke('plugin:reload', id),

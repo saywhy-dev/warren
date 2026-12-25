@@ -26,6 +26,7 @@ export interface ApprovalFingerprint {
   enabled: boolean;
   policy: PluginPolicy;
   preparedDigest?: string;
+  devLinkPath?: string;
 }
 
 export interface ApprovalEvalInput {
@@ -48,6 +49,8 @@ export interface ApprovalEvalInput {
   settingLabel?: string;
   settingValuePreview?: string;
   devLinkPath?: string;
+  /** 仅原生 `dialog.showOpenDialog` 且未挂载非官方前端时可跳过二次 `devLink` 审批卡。 */
+  skipNativeDialogApproval?: boolean;
   canonicalArgs?: unknown;
   signal?: AbortSignal;
   deadlineAt?: number;
@@ -75,7 +78,8 @@ export interface ApprovalGateDeps {
 
 const CODE_EXEC_WARNING = '此插件的代码将以你的系统账户身份运行（sandbox 仅防误用，不防恶意代码）';
 const APP_REALM_WARNING = '其界面代码运行在 Warren 主界面上下文中，可调用界面能力';
-const DEV_LINK_WARNING = '批准后该目录未来的任何文件修改都将以你的系统账户身份自动热加载执行';
+const DEV_LINK_WARNING =
+  '警告：关联开发目录是持久代码执行通道！批准后，该本地目录未来的任何代码修改都将被自动热加载并以你的系统账户身份运行';
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_HIDDEN_TIMEOUT_MS = 15_000;
@@ -103,12 +107,16 @@ export function isSameFingerprint(a: ApprovalFingerprint, b: ApprovalFingerprint
   if (a.enabled !== b.enabled) return false;
   if (a.policy !== b.policy) return false;
   if ((a.preparedDigest ?? '') !== (b.preparedDigest ?? '')) return false;
+  if ((a.devLinkPath ?? '') !== (b.devLinkPath ?? '')) return false;
   const sortStr = (list: string[]) => [...new Set(list)].sort().join('\0');
   return sortStr(a.granted) === sortStr(b.granted) && sortStr(a.revoked) === sortStr(b.revoked);
 }
 
 /** 判定本次操作是否需要人工审批（`agent-rpc` 可执行代码路径无条件必审，无视 `auto`）。 */
 export function requiresPluginApproval(input: ApprovalEvalInput): { required: boolean; mandatory: boolean } {
+  if (input.actionKind === 'devLink' && !input.skipNativeDialogApproval) {
+    return { required: true, mandatory: true };
+  }
   if (input.adminCaller === 'trusted-ui') {
     return { required: input.actionKind === 'ui-governance', mandatory: input.actionKind === 'ui-governance' };
   }

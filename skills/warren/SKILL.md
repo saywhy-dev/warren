@@ -79,7 +79,7 @@ VM 里的全局就这几个：`page`、`console`、`setTimeout`、`clearTimeout`
 warren browser detect-login <env>
 ```
 
-- 「账号管理」插件（`com.warren.accounts`）仅用于测试 / 可丢弃开发账号（明文存于独立 `plugin-data/com.warren.accounts/data.db`）；生产高敏凭据应使用系统 `safeStorage` 加密且无 `reveal` 的 Vault。`storage.cookie.read` / `write` 永久禁用（仅受控 `storage.cookie.port` 允许元数据搬运）。
+- 「账号管理」插件（`com.warren.accounts`）仅用于测试 / 可丢弃开发账号（明文存于独立 `plugin-data/com.warren.accounts/data.db`）；通用插件秘密应声明为 `type: 'secret'`，通过 `SecretCipher`（系统 `safeStorage`）加密落盘并经 `--stdin` 或 `OverlayHost` 独立录入，受控页面填充由 `vault.fill` 权限门控（无 `reveal` 通道）。`storage.cookie.read` / `write` 永久禁用（仅受控 `storage.cookie.port` 允许元数据搬运）。
 - 按下方已启用插件索引按需读取 `com.warren.accounts` Skill 后使用 `autoFill` / `fill` 受控填充；**`caller !== 'ui'` 禁操作 Person Space 且永不返回明文密码、TOTP 种子或明文用户名**；域名绑定为 Agent-first（未配置时允许填充并标未设域名限制，已配置非空域名时宿主严格校验目标域名且名单外报 `PATH_DENIED`，非法域名输入拒绝保存）。
 
 ## 会改变行为分支的错误码
@@ -105,6 +105,9 @@ warren browser detect-login <env>
 
 ```bash
 warren plugin list
+warren plugin create <id> --template=ui-sandbox
+warren plugin dev <dir>
+warren plugin revoke <id> <perm...>
 warren plugin run <id> <command> --env=<env> --input='{"k":1}'
 warren plugin rpc <id> <method> --input='{"k":1}'
 warren skills plugin <id>

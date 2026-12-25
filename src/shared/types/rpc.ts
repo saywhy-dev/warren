@@ -29,6 +29,7 @@ import type {
   InstalledPlugin,
   OfficialPluginCatalogItem,
   OfficialPluginPreview,
+  PluginDevUnlinkResult,
   PluginLogEntry,
   PluginRpcResponse,
   PluginShortcutPayload,
@@ -326,6 +327,9 @@ export interface EnvApi {
   pluginDisable(id: string): Promise<void>;
   pluginUninstall(id: string, options?: PluginUninstallOptions): Promise<PluginUninstallResult | void>;
   pluginGrant(id: string, permissions: string[]): Promise<InstalledPlugin>;
+  pluginRevoke(id: string, permissions: string[]): Promise<InstalledPlugin>;
+  pluginDevLink(dir?: string): Promise<InstalledPlugin | { cancelled: boolean; plugin?: InstalledPlugin }>;
+  pluginDevUnlink(id: string): Promise<PluginDevUnlinkResult>;
   pluginInstall(source?: string): Promise<{ cancelled: boolean; plugin?: InstalledPlugin }>;
   pluginReload(id: string): Promise<InstalledPlugin>;
   pluginCheckUpdates(): Promise<InstalledPlugin[]>;

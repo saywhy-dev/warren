@@ -55,6 +55,10 @@ export interface MemoryPluginAttribution {
   runtime: PluginRuntime;
   status: PluginStatus;
   pid?: number;
+  /** 归因到该插件的额外存活子进程 / `PPID=1` 外部守护进程 PID（已去重）。 */
+  extraPids?: number[];
+  /** 最近一次崩溃记录（供 UI 与内存归因面板展示）。 */
+  crashed?: { count: number; lastAt: number; reason: 'timeout' | 'exit'; message: string };
   memoryKb: number;
   cpuPercent: number;
 }

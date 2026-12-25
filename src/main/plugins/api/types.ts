@@ -10,6 +10,8 @@ import type { PluginStorage } from '../storage.ts';
 
 export interface HostApiDeps {
   pluginId: string;
+  /** 当前插件运行期类型（用于 `process.reportExternalPids` 等仅限 `host` 的能力门控）。 */
+  runtime?: 'sandbox' | 'host';
   /**
    * 当前这次调用绑定的环境。由核心的调用级上下文提供（AsyncLocalStorage），
    * 不是插件级共享状态——否则同一插件的并发调用会互相覆盖环境。
@@ -29,6 +31,8 @@ export interface HostApiDeps {
   withLease: <T>(envId: string, fn: (leaseId: string) => Promise<T>) => Promise<T>;
   subscribeEvents?: (filter: unknown) => { subscriptionId: string } | Promise<{ subscriptionId: string }>;
   unsubscribeEvents?: (subscriptionId: string) => void | Promise<void>;
+  /** PC2：仅 `runtime: 'host'` 上报外部守护进程 PID（经 UID 与存活核验）。 */
+  reportExternalPids?: (pids: unknown) => Promise<{ accepted: number[]; rejected: unknown[] }>;
   /** PB2：受控网络守卫选项（含纯代码级 `allowLoopbackPortsForTests`）。 */
   netGuard?: NetGuardOptions;
   /** PB2：可注入代理会话请求通道（单测可替换；默认委托 `manager.pluginFetchInProxySession`）。 */

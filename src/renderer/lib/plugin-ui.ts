@@ -125,6 +125,172 @@ for (const key of Object.keys(toast) as Array<keyof typeof toast>) {
 }
 const frozenToast = Object.freeze(pluginToastFn);
 
+export interface SimpleMenuItem {
+  id: string;
+  label: React.ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  destructive?: boolean;
+  icon?: React.ReactNode;
+}
+
+export interface SimpleMenuGroup {
+  label?: React.ReactNode;
+  items: SimpleMenuItem[];
+}
+
+export interface SimpleMenuProps {
+  trigger: React.ReactElement;
+  label?: React.ReactNode;
+  items?: SimpleMenuItem[];
+  groups?: SimpleMenuGroup[];
+  align?: 'start' | 'center' | 'end';
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  contentClassName?: string;
+}
+
+/**
+ * 声明式菜单薄封装：内部严格遵循 `@base-ui/react` 契约（`<Group>` 包 `<Label>`、`<Item onClick>`、`<Trigger render>`），
+ * 防止第三方插件误踩 `MenuGroupContext is missing` 白屏或 `onSelect` 无响应陷阱。
+ */
+function SimpleMenu({
+  trigger,
+  label,
+  items,
+  groups,
+  align = 'start',
+  side = 'bottom',
+  contentClassName,
+}: SimpleMenuProps) {
+  const normalizedGroups: SimpleMenuGroup[] = groups?.length ? groups : items?.length ? [{ label, items }] : [];
+  return React.createElement(
+    DropdownMenu,
+    null,
+    React.createElement(DropdownMenuTrigger, { render: trigger }),
+    React.createElement(
+      DropdownMenuContent,
+      { align, side, className: contentClassName },
+      normalizedGroups.map((group, groupIndex) =>
+        React.createElement(
+          React.Fragment,
+          { key: groupIndex },
+          groupIndex > 0 ? React.createElement(DropdownMenuSeparator) : null,
+          React.createElement(
+            DropdownMenuGroup,
+            null,
+            group.label ? React.createElement(DropdownMenuLabel, null, group.label) : null,
+            group.items.map((item) =>
+              React.createElement(
+                DropdownMenuItem,
+                {
+                  key: item.id,
+                  disabled: item.disabled,
+                  variant: item.destructive ? 'destructive' : 'default',
+                  onClick: item.onClick,
+                },
+                item.icon ?? null,
+                item.label,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+export interface SimpleSelectOption {
+  value: string;
+  label: React.ReactNode;
+  disabled?: boolean;
+}
+
+export interface SimpleSelectGroup {
+  label?: React.ReactNode;
+  options: SimpleSelectOption[];
+}
+
+export interface SimpleSelectProps {
+  value?: string;
+  defaultValue?: string;
+  onValueChange?: (value: string) => void;
+  placeholder?: string;
+  label?: React.ReactNode;
+  options?: SimpleSelectOption[];
+  groups?: SimpleSelectGroup[];
+  disabled?: boolean;
+  id?: string;
+  'aria-label'?: string;
+  className?: string;
+  contentClassName?: string;
+}
+
+/** 声明式选择器薄封装：内建 `<SelectGroup><SelectLabel>`，避免第三方插件漏包引发上下文错误。 */
+function SimpleSelect({
+  value,
+  defaultValue,
+  onValueChange,
+  placeholder,
+  label,
+  options,
+  groups,
+  disabled,
+  id,
+  'aria-label': ariaLabel,
+  className,
+  contentClassName,
+}: SimpleSelectProps) {
+  const normalizedGroups: SimpleSelectGroup[] = groups?.length ? groups : options?.length ? [{ label, options }] : [];
+  const labelMap = new Map<string, React.ReactNode>();
+  for (const group of normalizedGroups) {
+    for (const opt of group.options) {
+      labelMap.set(opt.value, opt.label);
+    }
+  }
+  return React.createElement(
+    Select,
+    {
+      value,
+      defaultValue,
+      disabled,
+      onValueChange: (next) => {
+        if (next !== null && next !== undefined) onValueChange?.(String(next));
+      },
+    },
+    React.createElement(
+      SelectTrigger,
+      { id, 'aria-label': ariaLabel, className },
+      React.createElement(SelectValue, {
+        placeholder,
+        // oxlint-disable-next-line react/no-children-prop -- .ts 文件无 JSX，需向 @base-ui/react SelectValue 传入函数式 children
+        children: (current: unknown) => {
+          if (current === null || current === undefined || current === '') return placeholder ?? null;
+          return labelMap.get(String(current)) ?? String(current);
+        },
+      }),
+    ),
+    React.createElement(
+      SelectContent,
+      { className: contentClassName },
+      normalizedGroups.map((group, groupIndex) =>
+        React.createElement(
+          React.Fragment,
+          { key: groupIndex },
+          groupIndex > 0 ? React.createElement(SelectSeparator) : null,
+          React.createElement(
+            SelectGroup,
+            null,
+            group.label ? React.createElement(SelectLabel, null, group.label) : null,
+            group.options.map((opt) =>
+              React.createElement(SelectItem, { key: opt.value, value: opt.value, disabled: opt.disabled }, opt.label),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 export const PLUGIN_UI = Object.freeze({
   // 工具
   cn,
@@ -215,6 +381,9 @@ export const PLUGIN_UI = Object.freeze({
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  // 声明式防白屏薄封装（内建 Group + Label + onClick）
+  SimpleMenu,
+  SimpleSelect,
   // 提示
   Tooltip,
   TooltipProvider,

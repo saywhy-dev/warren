@@ -35,6 +35,8 @@ export interface PluginPackage {
   host?: string;
   /** 插件前端 ESM */
   app?: string;
+  /** 可选前端样式表（最多 4 个包内相对 `.css` 路径） */
+  styles?: string[];
   icon?: string;
   /** 可选插件 Skill 声明（包内 SKILL.md 及参考文档） */
   skill?: PluginSkillDecl;
@@ -63,6 +65,7 @@ const SURFACE_KINDS: readonly PluginSurfaceKind[] = [
 ];
 const SETTING_TYPES = ['string', 'number', 'boolean', 'select', 'secret'];
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9.-]*$/;
 const PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 /** 命令名就是插件导出的函数名，允许 camelCase */
 const COMMAND_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
@@ -184,6 +187,10 @@ function normalizeSettings(raw: unknown, errors: string[]): PluginSettingDescrip
       errors.push(`设置 ${key} 的 default 类型非法`);
       continue;
     }
+    if (value.reloadOnChange !== undefined && typeof value.reloadOnChange !== 'boolean') {
+      errors.push(`设置 ${key} 的 reloadOnChange 必须是布尔值`);
+      continue;
+    }
     settings.push({
       key,
       type: type as PluginSettingDescriptor['type'],
@@ -191,6 +198,7 @@ function normalizeSettings(raw: unknown, errors: string[]): PluginSettingDescrip
       description: typeof value.description === 'string' ? value.description : undefined,
       default: fallback as string | number | boolean | undefined,
       options,
+      ...(value.reloadOnChange === true ? { reloadOnChange: true } : {}),
     });
   }
   return settings;
@@ -324,6 +332,44 @@ function normalizeSkill(raw: unknown, errors: string[]): PluginSkillDecl | undef
   };
 }
 
+const MAX_PLUGIN_STYLES = 4;
+
+function normalizeStyles(raw: unknown, errors: string[]): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    errors.push('warren.styles 必须是相对 .css 路径数组');
+    return undefined;
+  }
+  if (raw.length > MAX_PLUGIN_STYLES) {
+    errors.push(`warren.styles 最多允许 ${MAX_PLUGIN_STYLES} 个样式文件`);
+    return undefined;
+  }
+  const styles: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      errors.push(`warren.styles 项必须是字符串: ${JSON.stringify(item)}`);
+      continue;
+    }
+    const trimmed = item.trim();
+    if (!isSafeRelativePath(trimmed)) {
+      errors.push(`warren.styles 必须是包内安全相对路径: ${JSON.stringify(item)}`);
+      continue;
+    }
+    const normalized = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+    const segments = normalized.split('/').filter(Boolean);
+    if (segments.some((seg) => seg.toLowerCase() === 'node_modules')) {
+      errors.push(`warren.styles 禁止指向 node_modules: ${JSON.stringify(item)}`);
+      continue;
+    }
+    if (!/\.css$/i.test(normalized)) {
+      errors.push(`warren.styles 仅允许 .css 文件: ${JSON.stringify(item)}`);
+      continue;
+    }
+    if (!styles.includes(normalized)) styles.push(normalized);
+  }
+  return styles.length ? styles : undefined;
+}
+
 /** 校验一个完整 package.json。 */
 export function validatePluginPackage(raw: unknown): PackageValidation {
   const errors: string[] = [];
@@ -345,7 +391,7 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
 
   const str = (key: string): string => (typeof warren[key] === 'string' ? (warren[key] as string) : '');
   const id = str('id');
-  if (!/^[a-z0-9][a-z0-9.-]*$/.test(id)) errors.push(`warren.id 非法: ${JSON.stringify(id)}`);
+  if (!PLUGIN_ID_RE.test(id) || id.includes('..')) errors.push(`warren.id 非法: ${JSON.stringify(id)}`);
 
   const apiVersion = str('apiVersion');
   if (apiVersion !== PLUGIN_API_VERSION) {
@@ -372,6 +418,8 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
 
   const app = str('app');
   if (app && !isSafeRelativePath(app)) errors.push(`warren.app 必须是包内相对路径: ${JSON.stringify(app)}`);
+
+  const styles = normalizeStyles(warren.styles, errors);
 
   const icon = str('icon');
   if (icon && !isSafeRelativePath(icon)) errors.push(`warren.icon 必须是包内相对路径: ${JSON.stringify(icon)}`);
@@ -446,6 +494,7 @@ export function validatePluginPackage(raw: unknown): PackageValidation {
       server: runtime === 'sandbox' ? server : undefined,
       host: runtime === 'host' ? host : undefined,
       app: app || undefined,
+      ...(styles ? { styles } : {}),
       icon: icon || undefined,
       skill,
       engines,

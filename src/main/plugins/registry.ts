@@ -15,11 +15,15 @@ export interface PluginInstallRecord {
   resolved: string;
   /** 仅随包 `official:` 源通过 SHA-256 校验安装时记录，用于防伪造官方 ID 绕过二次确认。 */
   officialSha256?: string;
+  /** 本地开发直链目录（PC3：`warren plugin dev`，严禁混入 `managedDirFor` 删除路径）。 */
+  devLinkPath?: string;
 }
 
 export interface PluginState {
   enabled: string[];
   granted: Record<string, Permission[]>;
+  /** 显式撤销的 confirm 层权限（压过 `pluginPolicy='auto'`）。 */
+  revoked?: Record<string, Permission[]>;
   installs: Record<string, PluginInstallRecord>;
   /** 按插件控制是否自动注入 Skill（默认 true，显式 false 时不向 Agent 暴露）。 */
   skillExposed?: Record<string, boolean>;
@@ -59,6 +63,11 @@ export async function loadPluginState(db: DatabaseSync): Promise<PluginState> {
     if (row.enabled === 1 || row.enabled === true) state.enabled.push(id);
     const granted = parseList(row.granted) as Permission[];
     if (granted.length) state.granted[id] = granted;
+    const revoked = parseList(row.revoked) as Permission[];
+    if (revoked.length) {
+      state.revoked ??= {};
+      state.revoked[id] = revoked;
+    }
     state.installs[id] = {
       installedAt: String(row.installed_at ?? ''),
       digest: String(row.digest ?? ''),
@@ -69,6 +78,7 @@ export async function loadPluginState(db: DatabaseSync): Promise<PluginState> {
       ...(typeof row.official_sha256 === 'string' && row.official_sha256
         ? { officialSha256: row.official_sha256 }
         : {}),
+      ...(typeof row.dev_link_path === 'string' && row.dev_link_path ? { devLinkPath: row.dev_link_path } : {}),
     };
     const exposed = row.skill_exposed === undefined || row.skill_exposed === null ? true : Boolean(row.skill_exposed);
     if (!exposed) {
@@ -86,8 +96,8 @@ export function savePluginState(db: DatabaseSync, state: PluginState): void {
     db.exec('DELETE FROM plugins');
     const insert = db.prepare(
       `INSERT OR REPLACE INTO plugins
-         (id, enabled, granted, digest, version, package_name, source, resolved, official_sha256, skill_exposed, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, enabled, granted, revoked, digest, version, package_name, source, resolved, official_sha256, dev_link_path, skill_exposed, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const [id, install] of Object.entries(state.installs)) {
       const exposed = state.skillExposed?.[id] === false ? 0 : 1;
@@ -95,12 +105,14 @@ export function savePluginState(db: DatabaseSync, state: PluginState): void {
         id,
         state.enabled.includes(id) ? 1 : 0,
         JSON.stringify(state.granted[id] ?? []),
+        JSON.stringify(state.revoked?.[id] ?? []),
         install.digest ?? '',
         install.version ?? '',
         install.packageName ?? '',
         install.source ?? '',
         install.resolved ?? '',
         install.officialSha256 ?? '',
+        install.devLinkPath ?? null,
         exposed,
         install.installedAt ?? now,
         now,

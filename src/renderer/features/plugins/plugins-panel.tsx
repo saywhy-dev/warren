@@ -20,7 +20,7 @@ import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import { PERMISSION_TIERS } from '@shared/permissions';
-import type { InstalledPlugin, OfficialPluginCatalogItem, OfficialPluginPreview } from '@shared/types';
+import type { InstalledPlugin, OfficialPluginCatalogItem, OfficialPluginPreview, PluginPolicy } from '@shared/types';
 import { PERMISSION_LABELS, PluginCard, type PluginUninstallResidualNotice } from './plugin-card';
 import { hostEnvApi } from '@/lib/host-bridge';
 
@@ -59,6 +59,27 @@ export function PluginsPanel({
   const [filter, setFilter] = useState<FilterMode>('all');
   const [query, setQuery] = useState('');
   const [installing, setInstalling] = useState(false);
+  const [pluginPolicy, setPluginPolicy] = useState<PluginPolicy>('ask');
+  const [policyLoaded, setPolicyLoaded] = useState(() => typeof hostEnvApi.settings !== 'function');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof hostEnvApi.settings !== 'function') return undefined;
+    void hostEnvApi
+      .settings()
+      .then((next) => {
+        if (!cancelled) {
+          if (next?.pluginPolicy) setPluginPolicy(next.pluginPolicy);
+          setPolicyLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPolicyLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [plugins]);
 
   useEffect(() => {
     let cancelled = false;
@@ -120,6 +141,27 @@ export function PluginsPanel({
       });
     } finally {
       setInstallingOfficial(false);
+    }
+  };
+
+  const linkDevDirectory = async () => {
+    if (installing) return;
+    setInstalling(true);
+    try {
+      const result = await hostEnvApi.pluginDevLink();
+      if (result && 'cancelled' in result) {
+        if (result.cancelled) return;
+        if (result.plugin) toast.success(`已关联开发目录「${result.plugin.name}」`);
+      } else if (result) {
+        toast.success(`已关联开发目录「${result.name}」`);
+      }
+      onChanged();
+    } catch (error) {
+      toast.error('关联开发目录失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setInstalling(false);
     }
   };
 
@@ -402,6 +444,8 @@ export function PluginsPanel({
         <PluginCard
           key={plugin.id}
           plugin={plugin}
+          pluginPolicy={pluginPolicy}
+          pluginPolicyLoading={!policyLoaded}
           onChanged={onChanged}
           onUninstallResidual={(notice) =>
             setUninstallResiduals((prev) => [...prev.filter((item) => item.pluginId !== notice.pluginId), notice])
@@ -451,6 +495,14 @@ export function PluginsPanel({
               </Button>
               <Button variant="ghost" disabled={installing} onClick={() => void installFromSource()}>
                 选目录…
+              </Button>
+              <Button
+                variant="outline"
+                disabled={installing}
+                data-slot="plugin-dev-link-button"
+                onClick={() => void linkDevDirectory()}
+              >
+                关联开发目录
               </Button>
             </div>
           </div>

@@ -177,16 +177,18 @@ export function AddressBarRightControls({
             >
               {badge?.component ? (
                 <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
-                  <badge.component
-                    pluginId={badge.pluginId}
-                    environmentId={envId}
-                    space={spaceId}
-                    url={url}
-                    tabId={tabId}
-                    documentVersion={documentVersion}
-                    pageKey={pageKey}
-                    layoutMode={layoutMode}
-                  />
+                  <span data-plugin-scope={badge.pluginId} className="contents">
+                    <badge.component
+                      pluginId={badge.pluginId}
+                      environmentId={envId}
+                      space={spaceId}
+                      url={url}
+                      tabId={tabId}
+                      documentVersion={documentVersion}
+                      pageKey={pageKey}
+                      layoutMode={layoutMode}
+                    />
+                  </span>
                 </PluginBoundary>
               ) : (
                 <PluginBrandGlyph pluginId={pop.pluginId} icon={pop.icon} />
@@ -217,16 +219,18 @@ export function AddressBarRightControls({
             >
               {badge.component ? (
                 <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
-                  <badge.component
-                    pluginId={badge.pluginId}
-                    environmentId={envId}
-                    space={spaceId}
-                    url={url}
-                    tabId={tabId}
-                    documentVersion={documentVersion}
-                    pageKey={pageKey}
-                    layoutMode={layoutMode}
-                  />
+                  <span data-plugin-scope={badge.pluginId} className="contents">
+                    <badge.component
+                      pluginId={badge.pluginId}
+                      environmentId={envId}
+                      space={spaceId}
+                      url={url}
+                      tabId={tabId}
+                      documentVersion={documentVersion}
+                      pageKey={pageKey}
+                      layoutMode={layoutMode}
+                    />
+                  </span>
                 </PluginBoundary>
               ) : (
                 <PluginBrandGlyph pluginId={badge.pluginId} icon={badge.icon} />

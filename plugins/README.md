@@ -44,6 +44,10 @@ warren-plugin-example/
 warren plugin install path:plugins/account-manager
 warren plugin install npm:warren-plugin-account-manager@^0.1.0
 warren plugin install git:https://github.com/you/warren-plugin-account-manager.git#v0.1.0
+warren plugin create com.acme.demo --template=ui-sandbox
+warren plugin dev /path/to/warren-plugin-demo
+warren plugin dev --unlink com.acme.demo
+warren plugin revoke com.warren.accounts browser.navigate
 warren plugin update com.warren.accounts
 warren plugin uninstall com.warren.accounts                # 默认保留插件数据（自动撤销授权与 secret 密钥）
 warren plugin uninstall com.warren.accounts --purge-data   # 彻底清空 plugin-data、plugin_values 与日志
@@ -117,7 +121,8 @@ const values = await app.shell.openForm({
 if (values) await doCreate(String(values.name));
 ```
 - `app.host`（只读宿主信息，无需声明额外权限，受 `shared/plugin-host-api.ts` 白名单约束）：`environment.list()`、`environment.get(id)`、`environment.activeContext()`、`browser.info(envId, { space? })`。
-- `app.ui`：必须复用宿主组件库（见 [`src/renderer/lib/plugin-ui.ts`](../src/renderer/lib/plugin-ui.ts)），禁止写死 hex、裸 `rounded-lg`、`h-8` 或自造 chrome；语义色走 `text-[var(--warning)]` 这类 CSS 变量语法。
+- `app.ui`：必须复用宿主组件库（见 [`src/renderer/lib/plugin-ui.ts`](../src/renderer/lib/plugin-ui.ts)），禁止写死 hex、裸 `rounded-lg`、`h-8` 或自造 chrome；语义色走 `text-[var(--warning)]` 这类 CSS 变量语法。推荐使用内建 `<Group><Label>` 与 `onClick` 的 `SimpleMenu` / `SimpleSelect` 薄封装避开 `@base-ui/react` 白屏陷阱。
+- `warren.styles`（可选，最多 4 个包内相对 `.css` 路径）：经 `warren-plugin://<id>/_v/<rev>/<css>` 注入主窗与按需打开的 `Popover`（CSP 已放行 `style-src 'self' 'unsafe-inline' warren-plugin:; font-src 'self' data: warren-plugin:`），挂载面根节点统一包裹 `data-plugin-scope="<id>"`。
 
 ### base-ui 的坑
 
@@ -153,7 +158,7 @@ if (values) await doCreate(String(values.name));
 - **受控出站网络（`network.fetch`）**：`host.net.fetch(url, init?)`（传 `init.environmentId` 时额外要求 `environment.read`）。直连与仅配置 `trustedCa`（无 `proxy`）的环境一律走主进程 `undici` v7 `Agent`（连接级 DNS IP Pinning + 解压流 `2 MiB` 熔断 + 禁访代理管理域名 `*.whistlejs.com` / `*.wproxy.org` / `rootca.pro` 与非公网/保留 IPv6 地址）；**注意**：直连 `undici` 不读系统代理，也不读系统钥匙串中的自定义企业根证书，如需信任自定义 CA 请配置环境 `trustedCa` 或启动时设置 `NODE_EXTRA_CA_CERTS`。配置了 `proxy` 的环境走隔离 `Session` 受控 `net.request`（零 Cookie 双向泄露、回环代理强校验 `proxyOwnerPlugin`）。
 - **销毁钩子**：服务端导出 `dispose(ctx)`（含 `ctx.reason`；运行时兼容旧名 `deactivate`）。
 - **事件总线与消息**：`host.events.{emit, subscribe, unsubscribe}`（只读脱敏事件流：`nav.committed`、`lease.changed`、`tab.created`、`tab.activated`、`space.switched`、`env.status`、`env.removed`、`net.hit`）、`host.signal.publish`、`host.ui.notify`、`host.log.{debug, info, warn, error}`。
-- **存储与设置**：`host.storage.kv.{get, set, delete, list}`、`host.storage.sql.{exec, run, query, migrate}`、`host.settings.get()`。
+- **存储、设置热推送与外部进程归因**：`host.storage.kv.{get, set, delete, list}`、`host.storage.sql.{exec, run, query, migrate}`、`host.settings.{get, onChange}`（设置项默认 `reloadOnChange: false`，修改时零重启推送 `{ t: 'settings-changed', values }` 并触发 `onChange`；标 `reloadOnChange: true` 时重启 worker）、`host.process.reportExternalPids`（仅 `runtime: 'host'` 可上报最多 32 个经 UID 与存活核验的外部守护进程 PID，供 `MemoryMonitor` 结合 `ps -ax` 准确归因 `PPID=1` 内存）。
 
 ## 数据与隔离边界
 

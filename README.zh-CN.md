@@ -161,7 +161,7 @@
       <br />
       <strong>全局账号管理页（<code>com.warren.accounts</code>）</strong>
       <br />
-      <sub>全局保活全屏插件页：支持标签筛选、含 2FA 筛选、域名匹配策略编辑以及显式的 Vault 加密迁移引导。</sub>
+      <sub>全局保活全屏插件页：支持标签筛选、含 2FA 筛选、域名匹配策略编辑以及显式的明文测试专用警示。</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/14-global-whistle-page.png">
@@ -312,8 +312,8 @@ npm run make
 | `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | 顺序互斥批处理（非原子，失败不回滚；附逐步状态摘要与 Delta Receipt，重试前先 `snapshot`/`read` 核对当前页）；受限 `node:vm` 编排脚本 |
 | `net` | `rules`, `rule add\|enable\|disable\|remove`, `hits`, `body`, `passthrough`, `record`, `replay` | 内置环境级 Mock、拦截、重定向与 HAR 录制重放 |
 | `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | 自动注入快照的域名记忆，以及只读参数化 GET 接口复用流 |
-| `vault` / `extension` | `vault list\|add\|remove\|fill` · `extension list\|add\|remove` · `shot diff` | `safeStorage` 凭据直填（仅 stdin 录入）、解包扩展加载与截图差分 |
-| `plugin` / `skills` | `plugin list\|create\|install\|update\|enable\|disable\|grant\|run\|rpc\|logs\|config` · `skills status\|install\|refresh\|plugin` | v4 插件包管理、命令/RPC 调用与本地 Agent Skill 同步 |
+| `extension` / `shot` | `extension list\|add\|remove` · `shot diff` | 解包扩展加载与截图像素级差分 |
+| `plugin` / `skills` | `plugin list\|create\|dev\|install\|update\|enable\|disable\|grant\|revoke\|run\|rpc\|logs\|config` · `skills status\|install\|refresh\|plugin` | v4 插件包管理、零删库热联调、命令/RPC 调用与本地 Agent Skill 同步 |
 | `rpc` / 元命令 | `methods`, `call`, `events`, `evidence capture`, `help`, `warren --skill` | 查询全部在线 RPC 方法目录、实时事件流与动态说明书 |
 
 <details>
@@ -361,7 +361,7 @@ flowchart TB
     direction LR
     Env["EnvironmentManager<br/>生命周期 · Session · Lease"]
     CDP["隔离世界 CDP<br/>可操作性 · AXTree · OOPIF"]
-    Store["SQLite (WAL) + Vault<br/>~/.warren/core/warren.db"]
+    Store["SQLite (WAL) + SecretCipher<br/>~/.warren/core/warren.db"]
     Plugins["PluginHost (v4)<br/>sandbox (node:vm) · host (ESM)"]
   end
 
@@ -388,7 +388,7 @@ flowchart TB
 ~/.warren/
 ├── app/                   # 桌面端壳层 Chromium userData
 ├── core/
-│   ├── warren.db          # 唯一 SQLite WAL 数据库（环境、分组、历史、遥测、笔记、Flow、Vault）
+│   ├── warren.db          # 唯一 SQLite WAL 数据库（环境、分组、历史、遥测、笔记、Flow、plugin_values）
 │   ├── sessions/<env>/    # 每个 Environment 的独立持久化 Session 目录
 │   ├── plugins/<id>/      # 已安装插件包代码（只读供 warren-plugin:// 供给）
 │   └── plugin-data/<id>/  # 各插件独立隔离的 data.db（默认卸载保留，彻底卸载可清除）
@@ -398,7 +398,7 @@ flowchart TB
 └── whistle/               # Whistle 共用根证书与实例注册表（WHISTLE_PATH）
 ```
 
-- **Vault 无明文外泄通道**：使用 Electron `safeStorage` 加密存储，适用于高敏生产凭据。`warren vault add <provider> --label=<name>` **仅从 `stdin` 读取秘密**；对外只提供 `vault.list`（仅返 `ref` 与打码 `usernameHint`）和受域名白名单约束的 `vault.fill`，同时拦截 `"toString"` 等原型字段读取，无 `reveal` 通道。
+- **插件秘密加密与无明文外泄通道**：通用插件声明为 `type: 'secret'` 的设置项经 `SecretCipher`（Electron `safeStorage`）加密落盘并配合 `secure_delete` + `VACUUM` 物理擦除。`warren plugin config <id> set <key> --stdin` **仅从 `stdin` 读取秘密**（拒绝明文 `argv`），桌面端经独立 `OverlayHost` 录入，受控页面填充由 `vault.fill` 权限门控（agent 通道无 `reveal` 明文接口）。
 - **环境级 CA 验签与代理认证**：`EnvironmentConfig.trustedCa` 仅在对应环境的 `Session` 内通过 `X509Certificate.verify` 精确放行该 CA 签发的叶子证书；`app.on('login')` 找不到对应 host 的 `provider=proxy` 凭据时直接拒绝认证。
 - **人类专属审批策略**：控制权策略（`controlPolicy`）与环境级 `approval` 规则**只能通过桌面端 UI IPC 修改**，不向 CLI/RPC 开放写入口。
 
@@ -427,14 +427,14 @@ Warren 插件是独立 npm 包，清单声明在 `package.json#warren`（仅支�
 打开设置 → **插件管理**，无需输入任何包源命令或连接外网 / 外部 `npm`，即可直接浏览两张随包离线（`.tgz`）官方任务卡，**先预览影响与权限再一键离线安装**（预览零副作用，安装后默认停用须人工显式授权启用）：
 
 - **调试网络流量（Whistle，`runtime: "host"`）**：独立本地进程，HTTPS 抓包、受控规则与故障注入。
-- **管理测试账号（Account Manager，`runtime: "sandbox"`，明文测试专用）**：测试/可丢弃开发账号填充与 2FA，安装预览与界面顶栏持续显示明文警示与加密 Vault 对比引导。
+- **管理测试账号（Account Manager，`runtime: "sandbox"`，明文测试专用）**：测试/可丢弃开发账号填充与 2FA，安装预览与界面顶栏持续显示明文警示与 `type: 'secret'` 加密配置对比说明。
 
 面向插件开发者的自定义 `path: / npm: / git:` 安装与「选择本地开发目录」入口完整保留在插件管理页下方的**开发者高级折叠区**中。
 
 | 插件 | ID | 运行时 | 说明 |
 |---|---|---|---|
 | **Whistle 代理** | `com.warren.whistle` | `host` | 为每个环境托管独立 `whistle@2.10.15` 实例（`46` 条命令、`7` 处协同界面）：HTTPS 抓包、受控 `quickMock` / `injectFault` / `mapLocal` 意图组、脱敏重放 Diff、cURL 导出与规则诊断。 |
-| **账号管理** | `com.warren.accounts` | `sandbox` | 站点智能匹配、零手写选择器自动登录填充与 RFC 6238 动态 TOTP（`16` 条命令、`5` 处界面）。**明确产品例外**：仅用于测试 / 可丢弃开发账号，按设计在独立 `plugin-data/com.warren.accounts/data.db` 明文存储并持续展示警示（生产高敏凭据请改用系统 `safeStorage` 加密且无 `reveal` 的 Vault）；域名绑定采用 Agent-first（未配置时允许填充并标未设域名限制，已配置非空域名时宿主严格校验目标域名，非法域名输入拒绝保存）；`caller !== 'ui'` 禁操作 Person Space 且永不返回明文密码、TOTP 种子或明文用户名。 |
+| **账号管理** | `com.warren.accounts` | `sandbox` | 站点智能匹配、零手写选择器自动登录填充与 RFC 6238 动态 TOTP（`16` 条命令、`5` 处界面）。**明确产品例外**：仅用于测试 / 可丢弃开发账号，按设计在独立 `plugin-data/com.warren.accounts/data.db` 明文存储并持续展示警示（通用插件秘密使用 `type: 'secret'` + `SecretCipher` / `safeStorage`，经 `--stdin` 或 `OverlayHost` 录入）；域名绑定采用 Agent-first（未配置时允许填充并标未设域名限制，已配置非空域名时宿主严格校验目标域名，非法域名输入拒绝保存）；`caller !== 'ui'` 禁操作 Person Space 且永不返回明文密码、TOTP 种子或明文用户名。 |
 | **记忆** | `com.example.notes` | `sandbox` | 按环境或全局沉淀任务待办与上下文摘要（`9` 条命令、`5` 处界面）。 |
 | **示例插件组** | `com.example.{login,cookies,hosty}` | `sandbox` / `host` | 演示 `vault.fill`、只搬运不返回 Cookie 值的 `storage.cookie.port` 受控通道以及 `host` 运行时用法。 |
 
@@ -455,7 +455,7 @@ warren/
 ├── bin/                   Agent CLI 入口 (warren.mjs) 与分域子命令 (commands/*.mjs)
 ├── src/
 │   ├── shared/            跨进程单一契约 (permissions.ts, plugin-host-api.ts, types/*.ts)
-│   ├── main/              Electron 主进程 (env/, ui/, browser/, net/, plugins/, rpc/, store/, vault/)
+│   ├── main/              Electron 主进程 (env/, ui/, browser/, net/, plugins/, rpc/, store/)
 │   ├── preload/           contextBridge 类型安全 IPC 桥
 │   └── renderer/          React 19 + Vite 8 + Tailwind v4 + base-ui 桌面界面
 ├── packages/plugin-sdk/   @warren/plugin-sdk 类型声明与契约

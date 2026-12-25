@@ -30,6 +30,7 @@ export interface PluginRuntimeAdapter {
   command(name: string, ctx: unknown, options?: PluginCallOptions): Promise<unknown>;
   rpc(method: string, input: unknown, ctx: unknown, options?: PluginCallOptions): Promise<unknown>;
   notifyEvent?(subscriptionId: string, event: unknown): void;
+  pushSettings?(values: Record<string, string | number | boolean | undefined>): void;
   dispose(reason?: PluginDisposeReason): Promise<void>;
 }
 
@@ -193,6 +194,9 @@ ${spec.preamble ?? ''}
 let entry = null;
 const pending = new Map();
 const eventListeners = new Map();
+const settingsListeners = new Set();
+let cachedSettings = null;
+let settingsVersion = 0;
 const activeAbortControllers = new Map();
 let seq = 0;
 const callContext = new AsyncLocalStorage();
@@ -236,6 +240,34 @@ function makeHost(prefix) {
     apply(_target, _this, args) {
       ${spec.specialHostCallExpr ?? ''}
       if (prefix === 'events.subscribe') return subscribeEvents(args[0], args[1]);
+      if (prefix === 'settings.onChange') {
+        const listener = args[0];
+        if (typeof listener !== 'function') {
+          const error = new Error('settings.onChange 需要回调函数');
+          error.code = 'PLUGIN_BAD_REQUEST';
+          throw error;
+        }
+        settingsListeners.add(listener);
+        return function unsubscribe() {
+          settingsListeners.delete(listener);
+        };
+      }
+      if (prefix === 'settings.get') {
+        if (cachedSettings !== null) {
+          return Promise.resolve({ ...cachedSettings });
+        }
+        const reqVersion = settingsVersion;
+        return callHost('settings.get', []).then((values) => {
+          if (reqVersion !== settingsVersion && cachedSettings !== null) {
+            return { ...cachedSettings };
+          }
+          if (values && typeof values === 'object') {
+            cachedSettings = { ...values };
+            return { ...cachedSettings };
+          }
+          return values;
+        });
+      }
       return callHost(prefix, args.map(${normArg}));
     },
   });
@@ -272,6 +304,20 @@ onMessage(async (message) => {
         )
         .catch((error) => {
           send({ t: 'log', level: 'error', message: '事件处理器失败: ' + String(error?.message || error) });
+        });
+    }
+    return;
+  }
+
+  if (message.t === 'settings-changed') {
+    settingsVersion += 1;
+    const nextValues = message.values && typeof message.values === 'object' ? { ...message.values } : {};
+    cachedSettings = nextValues;
+    for (const listener of [...settingsListeners]) {
+      callContext
+        .run({ id: 'settings-changed' }, () => Promise.resolve().then(() => listener({ ...nextValues })))
+        .catch((error) => {
+          send({ t: 'log', level: 'error', message: 'settings.onChange 处理器失败: ' + String(error?.message || error) });
         });
     }
     return;
@@ -841,6 +887,12 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
     const child = this.#child;
     if (!child || this.#exited || !this.#started || this.#disposing) return;
     child.postMessage({ t: 'event', subscriptionId, event });
+  }
+
+  pushSettings(values: Record<string, string | number | boolean | undefined>): void {
+    const child = this.#child;
+    if (!child || this.#exited || !this.#started || this.#disposing) return;
+    child.postMessage({ t: 'settings-changed', values });
   }
 
   async dispose(reason: PluginDisposeReason = 'shutdown'): Promise<void> {

@@ -698,8 +698,42 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('plugin:reload', (id: string) => pluginsChanged(() => deps.getPlugins().reload(id)));
   handle('plugin:grant', async (id: string, permissions: Permission[]) => {
     await requireUnofficialGovernanceConfirm(`授予插件 ${id} 权限`);
-    return deps.getPlugins().grant(id, permissions, { adminCaller: 'trusted-ui' });
+    return pluginsChanged(() => deps.getPlugins().grant(id, permissions, { adminCaller: 'trusted-ui' }));
   });
+  handle('plugin:revoke', async (id: string, permissions: Permission[]) => {
+    await requireUnofficialGovernanceConfirm(`撤销插件 ${id} 权限`);
+    return pluginsChanged(() => deps.getPlugins().revoke(id, permissions, { adminCaller: 'trusted-ui' }));
+  });
+  handle('plugin:devLink', async (dir: string) => {
+    return pluginsChanged(() =>
+      deps.getPlugins().devLink(dir, {
+        adminCaller: 'trusted-ui',
+        fromNativeDialog: false,
+        webContentsId: deps.getWindow()?.webContents.id,
+      }),
+    );
+  });
+  handle('plugin:devLinkFromDialog', async () => {
+    await requireUnofficialGovernanceConfirm('关联本地插件开发目录');
+    const win = deps.getWindow();
+    if (!win) return { cancelled: true };
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择插件开发目录（含 package.json）',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return { cancelled: true };
+    const plugin = await pluginsChanged(() =>
+      deps.getPlugins().devLink(result.filePaths[0]!, {
+        adminCaller: 'trusted-ui',
+        fromNativeDialog: true,
+        webContentsId: win.webContents.id,
+      }),
+    );
+    return { cancelled: false, plugin };
+  });
+  handle('plugin:devUnlink', (id: string) =>
+    pluginsChanged(() => deps.getPlugins().devUnlink(id, { adminCaller: 'trusted-ui' })),
+  );
   handle('plugin:logs', (id: string, limit?: number) => deps.getPlugins().logs(id, limit));
   handle('plugin:configSet', async (id: string, key: string, value: string) => {
     await requireUnofficialGovernanceConfirm(`修改插件 ${id} 配置 ${key}`);

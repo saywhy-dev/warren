@@ -266,7 +266,17 @@ export function MemoryAttributionTabs({ snapshot, pinnedSet, busyAction, onToggl
                   <Badge variant="outline" className="text-[10px]">
                     {plugin.runtime}
                   </Badge>
-                  {plugin.pid && <span className="font-mono text-[11px] text-muted-foreground">PID {plugin.pid}</span>}
+                  {plugin.crashed && (
+                    <Badge variant="destructive" className="text-[10px]" title={plugin.crashed.message}>
+                      已崩溃 ×{plugin.crashed.count}
+                    </Badge>
+                  )}
+                  {plugin.pid && (
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      PID {plugin.pid}
+                      {plugin.extraPids?.length ? ` +${plugin.extraPids.length} 守护` : ''}
+                    </span>
+                  )}
                   <span className="ml-auto font-mono font-medium tabular-nums">{formatMemoryKb(plugin.memoryKb)}</span>
                   <span className="w-12 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
                     {plugin.cpuPercent.toFixed(1)}%

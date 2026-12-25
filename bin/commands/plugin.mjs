@@ -34,45 +34,420 @@ function normalizeInstallSource(rawSource) {
   return trimmed;
 }
 
-function scaffoldPlugin(id, name) {
-  const packageName = `warren-plugin-${String(id).split('.').at(-1)}`;
+const ESBUILD_VERSION_RANGE = '^0.28.2';
+const VALID_TEMPLATES = new Set(['command', 'ui-sandbox', 'host-service']);
+
+function scaffoldPluginFiles(id, name, template) {
+  const shortName = String(id).split('.').at(-1) || 'plugin';
+  const packageName = `warren-plugin-${shortName}`;
+  const files = new Map();
+
+  const skillMd = `---
+description: ${JSON.stringify(`${name}（${id}）Warren 插件能力说明`)}
+triggers: ${JSON.stringify([shortName, name])}
+---
+
+# ${name}
+
+提供命令 \`hello\` 与可扩展 RPC 接口。
+
+\`\`\`bash
+warren plugin run ${id} hello
+\`\`\`
+`;
+
+  if (template === 'command') {
+    const pkg = {
+      name: packageName,
+      version: '0.1.0',
+      description: `${name} 插件`,
+      scripts: {
+        build:
+          'esbuild src/server.ts --bundle --platform=neutral --format=cjs --main-fields=module,main --outfile=server.js',
+        watch:
+          'esbuild src/server.ts --bundle --platform=neutral --format=cjs --main-fields=module,main --outfile=server.js --watch',
+        test: 'node --test test/plugin.test.mjs',
+      },
+      devDependencies: {
+        esbuild: ESBUILD_VERSION_RANGE,
+      },
+      warren: {
+        id,
+        name,
+        apiVersion: '4',
+        runtime: 'sandbox',
+        server: 'server.js',
+        skill: { entry: 'SKILL.md', summary: `${name} 命令插件`, triggers: [shortName] },
+        engines: { warren: '>=0.3.5' },
+        permissions: ['environment.read'],
+        contributes: {
+          commands: [{ name: 'hello', summary: '示例命令：回显当前环境' }],
+        },
+      },
+    };
+    files.set('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+    files.set(
+      'src/server.ts',
+      `interface HelloContext {
+  environmentId?: string;
+  input?: unknown;
+  host: {
+    log: { info(message: string): Promise<void> };
+    environment: { list(): Promise<Array<{ id: string }>> };
+  };
+}
+
+export async function activate(ctx: HelloContext) {
+  await ctx.host.log.info(${JSON.stringify(`${id} activated`)});
+}
+
+export async function hello(ctx: HelloContext) {
+  const environments = await ctx.host.environment.list();
+  return {
+    pluginId: ${JSON.stringify(id)},
+    environmentId: ctx.environmentId ?? null,
+    input: ctx.input ?? null,
+    environments: environments.length,
+  };
+}
+
+export async function dispose() {
+  // 清理资源
+}
+`,
+    );
+    files.set('SKILL.md', skillMd);
+    files.set(
+      'test/plugin.test.mjs',
+      `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+test('hello command returns environment count', async () => {
+  const mod = require('../server.js');
+  const res = await mod.hello({
+    environmentId: 'env-demo',
+    input: { ping: true },
+    host: {
+      log: { info: async () => {} },
+      environment: { list: async () => [{ id: 'env-demo' }] },
+    },
+  });
+  assert.equal(res.environments, 1);
+  assert.equal(res.pluginId, ${JSON.stringify(id)});
+});
+`,
+    );
+    return files;
+  }
+
+  if (template === 'host-service') {
+    const pkg = {
+      name: packageName,
+      version: '0.1.0',
+      description: `${name} 宿主服务插件`,
+      type: 'module',
+      scripts: {
+        build: 'esbuild src/host.ts --bundle --platform=node --format=esm --outfile=host.mjs',
+        watch: 'esbuild src/host.ts --bundle --platform=node --format=esm --outfile=host.mjs --watch',
+        test: 'node --test test/plugin.test.mjs',
+      },
+      devDependencies: {
+        esbuild: ESBUILD_VERSION_RANGE,
+      },
+      warren: {
+        id,
+        name,
+        apiVersion: '4',
+        runtime: 'host',
+        host: 'host.mjs',
+        skill: { entry: 'SKILL.md', summary: `${name} Node 宿主服务插件`, triggers: [shortName] },
+        engines: { warren: '>=0.3.5' },
+        permissions: ['environment.read', 'storage.write', 'rpc.serve'],
+        contributes: {
+          commands: [{ name: 'hello', summary: '示例命令：返回宿主服务状态' }],
+          rpc: ['status'],
+        },
+      },
+    };
+    files.set('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+    files.set(
+      'src/host.ts',
+      `interface HostContext {
+  environmentId?: string;
+  input?: unknown;
+  host: {
+    log: { info(message: string): Promise<void> };
+    environment: { list(): Promise<Array<{ id: string }>> };
+    process?: { reportExternalPids(pids: number[]): Promise<{ accepted: number[]; rejected: number[] }> };
+  };
+}
+
+const plugin = {
+  async activate(ctx: HostContext) {
+    await ctx.host.log.info(${JSON.stringify(`${id} host service activated`)});
+  },
+  async hello(ctx: HostContext) {
+    const environments = await ctx.host.environment.list();
+    return {
+      pluginId: ${JSON.stringify(id)},
+      pid: process.pid,
+      environments: environments.length,
+    };
+  },
+  async dispose() {
+    // 停止后台守护进程并清空 reportExternalPids
+  },
+  rpc: {
+    async status(_input: unknown, ctx: HostContext) {
+      return plugin.hello(ctx);
+    },
+  },
+};
+
+export default plugin;
+`,
+    );
+    files.set('SKILL.md', skillMd);
+    files.set(
+      'test/plugin.test.mjs',
+      `import test from 'node:test';
+import assert from 'node:assert/strict';
+import plugin from '../host.mjs';
+
+test('host-service status rpc works', async () => {
+  const res = await plugin.rpc.status(null, {
+    host: {
+      log: { info: async () => {} },
+      environment: { list: async () => [{ id: 'env-1' }] },
+    },
+  });
+  assert.equal(res.pluginId, ${JSON.stringify(id)});
+  assert.equal(res.environments, 1);
+});
+`,
+    );
+    return files;
+  }
+
+  // 默认模板：ui-sandbox（esbuild CJS 后端 + ESM TSX 前端 + Scoped CSS）
   const pkg = {
     name: packageName,
     version: '0.1.0',
-    description: `${name} 插件`,
+    description: `${name} UI 扩展插件`,
+    files: ['server.js', 'app.js', 'ui/', 'SKILL.md'],
+    scripts: {
+      build:
+        'esbuild src/server.ts --bundle --platform=neutral --format=cjs --main-fields=module,main --outfile=server.js && esbuild src/app.tsx --bundle --platform=browser --format=esm --jsx=transform --jsx-factory=app.h --jsx-fragment=app.Fragment --outfile=app.js',
+      watch:
+        'esbuild src/server.ts --bundle --platform=neutral --format=cjs --main-fields=module,main --outfile=server.js --watch & esbuild src/app.tsx --bundle --platform=browser --format=esm --jsx=transform --jsx-factory=app.h --jsx-fragment=app.Fragment --outfile=app.js --watch & wait',
+      test: 'node --test test/plugin.test.mjs',
+    },
+    devDependencies: {
+      esbuild: ESBUILD_VERSION_RANGE,
+    },
     warren: {
       id,
       name,
       apiVersion: '4',
       runtime: 'sandbox',
       server: 'server.js',
-      engines: { warren: '>=0.1.0' },
-      permissions: ['environment.read'],
+      app: 'app.js',
+      styles: ['ui/style.css'],
+      skill: { entry: 'SKILL.md', summary: `${name} 界面与命令扩展插件`, triggers: [shortName] },
+      engines: { warren: '>=0.3.5' },
+      permissions: ['environment.read', 'storage.write', 'ui.mount', 'rpc.serve'],
       contributes: {
-        commands: [{ name: 'hello', summary: '示例命令：回显当前环境' }],
+        commands: [{ name: 'hello', summary: '示例命令：回显环境数量与 greeting 设置' }],
+        settings: [
+          {
+            key: 'greeting',
+            type: 'string',
+            label: '问候语',
+            default: '你好，Warren',
+            description: '默认开启无感热推送，修改后不重启子进程',
+          },
+        ],
+        surfaces: [
+          {
+            kind: 'railPage',
+            id: 'main',
+            title: name,
+            icon: 'Plug',
+            path: shortName,
+          },
+        ],
+        rpc: ['status'],
       },
     },
   };
-  const server = `/**
- * ${name} 插件。
- *
- * \`ctx.host\` 上是 host API（受 package.json#warren.permissions 门控），
- * \`ctx.input\` 是 CLI 传进来的 --input，\`ctx.environmentId\` 是当前环境。
- * 完整能力面看 warren 的 docs/PLUGIN-CAPABILITY-DESIGN.md。
- */
-module.exports = {
-  async activate(ctx) {
-    await ctx.host.log.info('${id} activated');
-  },
+  files.set('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+  files.set(
+    'src/server.ts',
+    `interface PluginContext {
+  environmentId?: string;
+  input?: unknown;
+  host: {
+    log: { info(message: string): Promise<void> };
+    environment: { list(): Promise<Array<{ id: string }>> };
+    settings: { get(): Promise<Record<string, string | number | boolean | undefined>> };
+  };
+}
 
-  async hello(ctx) {
-    const environments = await ctx.host.environment.list();
-    await ctx.host.log.info(\`看到 \${environments.length} 个环境\`);
-    return { environmentId: ctx.environmentId ?? null, input: ctx.input ?? null, environments: environments.length };
+export async function activate(ctx: PluginContext) {
+  await ctx.host.log.info(${JSON.stringify(`${id} activated`)});
+}
+
+export async function hello(ctx: PluginContext) {
+  const [environments, settings] = await Promise.all([ctx.host.environment.list(), ctx.host.settings.get()]);
+  return {
+    pluginId: ${JSON.stringify(id)},
+    greeting: String(settings.greeting ?? '你好，Warren'),
+    environments: environments.length,
+    environmentId: ctx.environmentId ?? null,
+  };
+}
+
+export const rpc = {
+  async status(_input: unknown, ctx: PluginContext) {
+    return hello(ctx);
   },
 };
-`;
-  return { packageJson: JSON.stringify(pkg, null, 2) + '\n', server };
+
+export async function dispose() {
+  // 清理资源
+}
+`,
+  );
+  files.set(
+    'src/app.tsx',
+    `interface PluginApp {
+  pluginId: string;
+  React: {
+    useEffect(fn: () => void | (() => void), deps?: unknown[]): void;
+    useState<T>(init: T): [T, (next: T) => void];
+  };
+  h: (...args: unknown[]) => unknown;
+  Fragment?: unknown;
+  ui: {
+    Button: unknown;
+    Badge: unknown;
+    SimpleMenu: unknown;
+    cardSurfaceClass: string;
+  };
+  rpc: { call<T = unknown>(method: string, input?: unknown): Promise<T> };
+  surfaces: {
+    railPage(surface: { id: string; title: string; icon?: string; component: unknown }): void;
+  };
+}
+
+export default function register(app: PluginApp) {
+  const { React, ui, rpc } = app;
+  const { Button, Badge } = ui;
+
+  function MainPanel() {
+    const [status, setStatus] = React.useState<{ greeting: string; environments: number } | null>(null);
+    const refresh = () => {
+      void rpc
+        .call<{ greeting: string; environments: number }>('status')
+        .then((res) => setStatus(res))
+        .catch(() => undefined);
+    };
+    React.useEffect(() => {
+      refresh();
+    }, []);
+
+    return (
+      <>
+        <div className="plugin-card-shell">
+          <div className="plugin-header-row">
+            <h2 className="plugin-title">{${JSON.stringify(name)}}</h2>
+            <Badge variant="outline">{${JSON.stringify(id)}}</Badge>
+          </div>
+          <p className="plugin-greeting">{status ? \`\${status.greeting} · 环境数 \${status.environments}\` : '加载中…'}</p>
+          <div className="plugin-actions">
+            <Button onClick={refresh}>刷新状态</Button>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  app.surfaces.railPage({
+    id: 'main',
+    title: ${JSON.stringify(name)},
+    icon: 'Plug',
+    component: MainPanel,
+  });
+}
+`,
+  );
+  files.set(
+    'ui/style.css',
+    `[data-plugin-scope="${id}"] .plugin-card-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  margin: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--foreground);
+}
+
+[data-plugin-scope="${id}"] .plugin-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+[data-plugin-scope="${id}"] .plugin-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+[data-plugin-scope="${id}"] .plugin-greeting {
+  margin: 0;
+  font-size: 13px;
+  color: var(--accent-text);
+}
+
+[data-plugin-scope="${id}"] .plugin-actions {
+  display: flex;
+  gap: 8px;
+}
+`,
+  );
+  files.set('SKILL.md', skillMd);
+  files.set(
+    'test/plugin.test.mjs',
+    `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+test('ui-sandbox hello returns greeting', async () => {
+  const mod = require('../server.js');
+  const res = await mod.hello({
+    host: {
+      log: { info: async () => {} },
+      environment: { list: async () => [{ id: 'env-1' }] },
+      settings: { get: async () => ({ greeting: 'hi' }) },
+    },
+  });
+  assert.equal(res.greeting, 'hi');
+  assert.equal(res.environments, 1);
+});
+`,
+  );
+  return files;
 }
 
 function formatSchemaHelpLines(schema) {
@@ -228,8 +603,11 @@ export async function runPluginCommand({ args, flags, asJson, call, readStdin })
     }
     case 'create': {
       const id = args[2];
-      if (!id || !/^[a-z0-9][a-z0-9.-]*$/.test(id)) {
-        console.error('用法: warren plugin create <id> [--dir=路径] [--name=显示名]');
+      const template = typeof flags.template === 'string' ? flags.template : 'ui-sandbox';
+      if (!id || !/^[a-z0-9][a-z0-9.-]*$/.test(id) || !VALID_TEMPLATES.has(template)) {
+        console.error(
+          '用法: warren plugin create <id> [--template=command|ui-sandbox|host-service] [--dir=路径] [--name=显示名]',
+        );
         console.error('  id 只能用小写字母、数字、点、连字符，例如 com.acme.notes');
         return 1;
       }
@@ -239,14 +617,37 @@ export async function runPluginCommand({ args, flags, asJson, call, readStdin })
         console.error(`目录已存在，不覆盖: ${dir}`);
         return 1;
       }
-      const files = scaffoldPlugin(id, name);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, 'package.json'), files.packageJson);
-      writeFileSync(path.join(dir, 'server.js'), files.server);
-      console.log(`已生成插件骨架: ${dir}`);
+      const files = scaffoldPluginFiles(id, name, template);
+      for (const [relPath, content] of files) {
+        const target = path.join(dir, relPath);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, content, 'utf8');
+      }
+      console.log(`已生成插件骨架 (${template}): ${dir}`);
       console.log(`  package.json    id=${id} name=${name}`);
-      console.log('  server.js       一个 hello 命令，改它');
-      console.log(`下一步: warren plugin install path:${dir} && warren plugin enable ${id}`);
+      console.log(`下一步: cd ${dir} && npm install && npm run build && warren plugin dev ${dir}`);
+      return 0;
+    }
+    case 'dev': {
+      if (flags.unlink || args[2] === 'unlink') {
+        const targetId =
+          typeof flags.unlink === 'string' && flags.unlink.trim()
+            ? flags.unlink.trim()
+            : args[2] === 'unlink'
+              ? args[3]
+              : args[2];
+        if (!targetId) {
+          console.error('用法: warren plugin dev --unlink <id>');
+          return 1;
+        }
+        print(await call('plugin.devUnlink', { id: targetId }), asJson);
+        return 0;
+      }
+      if (!args[2]) {
+        console.error('用法: warren plugin dev <dir | --unlink <id>>');
+        return 1;
+      }
+      print(await call('plugin.devLink', { path: path.resolve(args[2]) }), asJson);
       return 0;
     }
     case 'enable':
@@ -262,6 +663,13 @@ export async function runPluginCommand({ args, flags, asJson, call, readStdin })
     }
     case 'grant':
       print(await call('plugin.grant', { id: args[2], permissions: args.slice(3) }), asJson);
+      return 0;
+    case 'revoke':
+      if (!args[2] || args.length < 4) {
+        console.error('用法: warren plugin revoke <id> <perm...>');
+        return 1;
+      }
+      print(await call('plugin.revoke', { id: args[2], permissions: args.slice(3) }), asJson);
       return 0;
     case 'reload':
       print(await call('plugin.reload', { id: args[2] }), asJson);

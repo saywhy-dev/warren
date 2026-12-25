@@ -13,6 +13,7 @@ import { browserCapabilities } from './browser.ts';
 import { environmentCapabilities } from './environment.ts';
 import { eventsCapabilities } from './events.ts';
 import { netCapabilities } from './net.ts';
+import { processCapabilities } from './process.ts';
 import { storageCapabilities } from './storage.ts';
 
 function text(value: unknown): string {
@@ -26,6 +27,7 @@ export function createCapabilitySpecs(): Record<string, CapabilitySpec> {
     ...browserCapabilities,
     ...storageCapabilities,
     ...netCapabilities,
+    ...processCapabilities,
   };
 }
 

@@ -19,6 +19,7 @@ import type {
   InstalledPlugin,
   OverlayFormValues,
   PluginLogEntry,
+  PluginPolicy,
   PluginSettingValue,
   PluginSkillDocument,
 } from '@shared/types';
@@ -56,7 +57,7 @@ function formatOptionLabel(option: string): string {
   return PLUGIN_OPTION_LABELS[option] ?? option;
 }
 
-function tierBadge(permission: string, needsConfirm = true) {
+function tierBadge(permission: string, needsConfirm = true, isRevoked = false) {
   const tier = PERMISSION_TIERS[permission] ?? 'denied';
   const label = PERMISSION_LABELS[permission] ?? permission;
   if (tier === 'granted') {
@@ -67,6 +68,13 @@ function tierBadge(permission: string, needsConfirm = true) {
     );
   }
   if (tier === 'confirm') {
+    if (isRevoked) {
+      return (
+        <Badge variant="outline" title={permission}>
+          {label} · 已撤销
+        </Badge>
+      );
+    }
     if (!needsConfirm) {
       return (
         <Badge variant="secondary" title={permission}>
@@ -253,10 +261,14 @@ export interface PluginUninstallResidualNotice {
 
 export function PluginCard({
   plugin,
+  pluginPolicy = 'ask',
+  pluginPolicyLoading = false,
   onChanged,
   onUninstallResidual,
 }: {
   plugin: InstalledPlugin;
+  pluginPolicy?: PluginPolicy;
+  pluginPolicyLoading?: boolean;
   onChanged: () => void;
   onUninstallResidual?: (notice: PluginUninstallResidualNotice) => void;
 }) {
@@ -322,7 +334,9 @@ export function PluginCard({
       kind: 'form',
       title: `卸载插件「${plugin.name.slice(0, 80)}」`,
       description:
-        `常规卸载（默认）：停止运行、撤销全部授权与关联密钥、恢复被 Whistle 接管的环境代理、移除合成 Skill，并保留 ${dataDir} 独立用户数据以便重装恢复。` +
+        (plugin.devLinkPath
+          ? `当前为本地开发关联插件（${plugin.devLinkPath}）：卸载仅解除关联与清理受管状态，绝不会删除或修改你的本地源码目录。`
+          : `常规卸载（默认）：停止运行、撤销全部授权与关联密钥、恢复被 Whistle 接管的环境代理、移除合成 Skill，并保留 ${dataDir} 独立用户数据以便重装恢复。`) +
         '如需彻底销毁数据，请勾选下方选项（不可恢复）。',
       submitLabel: '卸载',
       destructive: true,
@@ -393,6 +407,13 @@ export function PluginCard({
   const skillStatusLabel = skillInjected ? '已注入' : plugin.skillExposed ? '启用后注入' : '未注入';
   const skillStatusVariant = skillInjected ? 'success' : plugin.skillExposed ? 'warning' : 'outline';
   const actionBusy = pendingAction !== null;
+  const confirmPermissions = plugin.permissions.filter((p) => (PERMISSION_TIERS[p] ?? 'denied') === 'confirm');
+  const revokedList = plugin.revoked ?? [];
+  const isConfirmEnabled = (permission: string): boolean => {
+    if (revokedList.includes(permission)) return false;
+    if (plugin.granted.includes(permission)) return true;
+    return pluginPolicy === 'auto';
+  };
 
   return (
     <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')} data-plugin={plugin.id}>
@@ -409,6 +430,16 @@ export function PluginCard({
                 {plugin.runtime === 'host' ? 'Node 宿主进程' : '受限 VM 进程'}
               </Badge>
               <Badge variant={statusVariant(plugin.status)}>{STATUS_LABEL[plugin.status]}</Badge>
+              {plugin.devLinkPath && (
+                <Badge variant="warning" data-slot="plugin-dev-badge" title={plugin.devLinkPath}>
+                  开发热联调
+                </Badge>
+              )}
+              {plugin.crashed && (
+                <Badge variant="destructive" data-slot="plugin-crashed-badge" title={plugin.crashed.message}>
+                  已崩溃 ×{plugin.crashed.count}
+                </Badge>
+              )}
               {plugin.skill && (
                 <Badge
                   variant="outline"
@@ -421,6 +452,14 @@ export function PluginCard({
             {plugin.description && <p className="mt-1 text-xs text-muted-foreground">{plugin.description}</p>}
             {plugin.statusDetail && (
               <p className="mt-1 text-[length:var(--font-size-micro)] text-destructive">{plugin.statusDetail}</p>
+            )}
+            {plugin.devLinkPath && (
+              <p
+                className="mt-1 truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
+                title={plugin.devLinkPath}
+              >
+                开发目录：{plugin.devLinkPath}
+              </p>
             )}
             {surfaces.length > 0 && (
               <p className="mt-1 text-[length:var(--font-size-micro)] text-muted-foreground">
@@ -481,6 +520,30 @@ export function PluginCard({
           >
             <Icon name="Code" />
           </IconButton>
+          {plugin.devLinkPath && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={actionBusy}
+              data-slot="plugin-dev-unlink"
+              onClick={() =>
+                void act(
+                  'dev-unlink',
+                  async () => {
+                    const res = await hostEnvApi.pluginDevUnlink(plugin.id);
+                    toast.success(
+                      res.restoredManaged
+                        ? `已解除「${plugin.name}」开发关联并恢复托管版本`
+                        : `已解除「${plugin.name}」开发关联（源码目录未改动）`,
+                    );
+                  },
+                  '解除开发关联失败',
+                )
+              }
+            >
+              {pendingAction === 'dev-unlink' ? '解除中…' : '解除开发关联'}
+            </Button>
+          )}
           <IconButton
             title="卸载插件"
             aria-label={`卸载插件 ${plugin.name}`}
@@ -494,9 +557,57 @@ export function PluginCard({
 
       <div className="flex flex-wrap items-center gap-1">
         {plugin.permissions.map((permission) => (
-          <span key={permission}>{tierBadge(permission, plugin.needsConfirmation.includes(permission))}</span>
+          <span key={permission}>
+            {tierBadge(permission, plugin.needsConfirmation.includes(permission), revokedList.includes(permission))}
+          </span>
         ))}
       </div>
+
+      {confirmPermissions.length > 0 && (
+        <div
+          data-slot="plugin-confirm-permissions"
+          className="flex flex-col gap-1.5 rounded-[var(--radius-md)] border border-border/70 px-2.5 py-2 text-xs"
+        >
+          <span className="text-[11px] font-medium text-muted-foreground">
+            敏感权限逐项开关{!pluginPolicyLoading && pluginPolicy === 'auto' ? '（关闭可压过全局自动批准策略）' : ''}
+          </span>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {confirmPermissions.map((permission) => {
+              const checked = isConfirmEnabled(permission);
+              const label = PERMISSION_LABELS[permission] ?? permission;
+              const isRevoked = revokedList.includes(permission);
+              return (
+                <label
+                  key={permission}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-muted/20 px-2 py-1 select-none"
+                >
+                  <span className="min-w-0 truncate" title={permission}>
+                    <span className="text-foreground">{label}</span>
+                    {isRevoked && <span className="ml-1 text-[10px] text-destructive">已撤销</span>}
+                  </span>
+                  <Switch
+                    aria-label={`切换 ${plugin.name} 权限 ${label}`}
+                    data-slot="plugin-permission-switch"
+                    data-permission={permission}
+                    checked={checked}
+                    disabled={actionBusy || pluginPolicyLoading}
+                    onCheckedChange={(nextChecked) =>
+                      void act(
+                        `perm:${permission}`,
+                        () =>
+                          nextChecked
+                            ? hostEnvApi.pluginGrant(plugin.id, [permission])
+                            : hostEnvApi.pluginRevoke(plugin.id, [permission]),
+                        nextChecked ? '开启权限失败' : '撤销权限失败',
+                      )
+                    }
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {plugin.skill && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border/70 px-2.5 py-1.5 text-xs">

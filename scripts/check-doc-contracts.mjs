@@ -1115,6 +1115,65 @@ function readmeMentionsHostMethod(readmeText, key) {
   return false;
 }
 
+function parsePluginUiRuntimeKeys(pluginUiSource) {
+  const marker = 'export const PLUGIN_UI = Object.freeze({';
+  const start = pluginUiSource.indexOf(marker);
+  if (start < 0) return null;
+  const end = pluginUiSource.indexOf('} as const);', start + marker.length);
+  if (end < 0) return null;
+  const body = pluginUiSource.slice(start + marker.length, end);
+  const keys = new Set();
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//') || line.startsWith('/*') || line.startsWith('*')) continue;
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*(?::|,|$)/.exec(line);
+    if (match) keys.add(match[1]);
+  }
+  return keys;
+}
+
+function parseInterfaceTopLevelKeys(source, interfaceName) {
+  const marker = `export interface ${interfaceName} {`;
+  const start = source.indexOf(marker);
+  if (start < 0) return null;
+  let depth = 0;
+  let bodyStart = -1;
+  let bodyEnd = -1;
+  for (let i = start + marker.length - 1; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '{') {
+      if (depth === 0) bodyStart = i + 1;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        bodyEnd = i;
+        break;
+      }
+    }
+  }
+  if (bodyStart < 0 || bodyEnd < 0) return null;
+  const body = source.slice(bodyStart, bodyEnd);
+  const keys = new Set();
+  let braceDepth = 0;
+  let parenDepth = 0;
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//') || line.startsWith('/*') || line.startsWith('*')) continue;
+    if (braceDepth === 0 && parenDepth === 0 && !line.startsWith('[')) {
+      const match = /^([A-Za-z_][A-Za-z0-9_]*)\??\s*[:(]/.exec(line);
+      if (match) keys.add(match[1]);
+    }
+    for (const ch of line) {
+      if (ch === '{') braceDepth += 1;
+      else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+      else if (ch === '(') parenDepth += 1;
+      else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    }
+  }
+  return keys;
+}
+
 function checkPluginSdkAndDependencyContracts(rootDir, errors) {
   const capKeys = parseCapabilityKeysFromSource(rootDir, errors);
   const hostReadKeys = parsePluginHostReadMethodsFromSource(rootDir);
@@ -1176,6 +1235,31 @@ function checkPluginSdkAndDependencyContracts(rootDir, errors) {
     }
   }
 
+  // ①b PLUGIN_UI 运行时导出键集合 ↔ packages/plugin-sdk/index.d.ts PluginUi 接口键集合一致性守门
+  const pluginUiPath = path.join(rootDir, 'src', 'renderer', 'lib', 'plugin-ui.ts');
+  let checkedPluginUiKeys = 0;
+  if (existsSync(pluginUiPath) && existsSync(sdkPath)) {
+    const pluginUiKeys = parsePluginUiRuntimeKeys(readFileSync(pluginUiPath, 'utf8'));
+    const sdkUiKeys = parseInterfaceTopLevelKeys(readFileSync(sdkPath, 'utf8'), 'PluginUi');
+    if (!pluginUiKeys || pluginUiKeys.size === 0) {
+      errors.push('未能从 src/renderer/lib/plugin-ui.ts 解析出 PLUGIN_UI 导出键集合');
+    } else if (!sdkUiKeys || sdkUiKeys.size === 0) {
+      errors.push('未能从 packages/plugin-sdk/index.d.ts 解析出 PluginUi 接口键集合');
+    } else {
+      checkedPluginUiKeys = pluginUiKeys.size;
+      for (const key of pluginUiKeys) {
+        if (!sdkUiKeys.has(key)) {
+          errors.push(`packages/plugin-sdk/index.d.ts PluginUi 缺少 PLUGIN_UI 已导出项: ${key}`);
+        }
+      }
+      for (const key of sdkUiKeys) {
+        if (!pluginUiKeys.has(key)) {
+          errors.push(`packages/plugin-sdk/index.d.ts PluginUi 声明了 PLUGIN_UI 未导出项: ${key}`);
+        }
+      }
+    }
+  }
+
   // ② 静态扫描 bin/**/*.{mjs,js,cjs}：严禁任何第三方包依赖（仅准 node:* 与 bin/ 内相对路径）
   const binDir = path.join(rootDir, 'bin');
   const binFiles = collectFilesByExt(binDir, ['.mjs', '.js', '.cjs']);
@@ -1216,6 +1300,7 @@ function checkPluginSdkAndDependencyContracts(rootDir, errors) {
   return {
     checkedPluginCapabilities: checkedCaps,
     checkedPluginHostReads: checkedHostReads,
+    checkedPluginUiKeys,
     checkedBinFiles: binFiles.length,
   };
 }

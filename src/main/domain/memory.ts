@@ -59,6 +59,9 @@ export interface RawPluginProcessInfo {
   runtime: PluginRuntime;
   status: PluginStatus;
   pid?: number;
+  /** 归因到该插件的额外存活子进程 / `PPID=1` 外部守护进程 PID。 */
+  extraPids?: number[];
+  crashed?: { count: number; lastAt: number; reason: 'timeout' | 'exit'; message: string };
 }
 
 export interface RawShellProcessInfo {
@@ -149,6 +152,13 @@ export function aggregateMemorySnapshot(input: AggregateMemoryInput): MemorySnap
     pluginByServiceName.set(`warren-plugin-${plugin.id}`, plugin);
     if (plugin.pid && plugin.pid > 0) {
       pluginByPid.set(plugin.pid, plugin);
+    }
+    if (Array.isArray(plugin.extraPids)) {
+      for (const extraPid of plugin.extraPids) {
+        if (extraPid > 0 && !pluginByPid.has(extraPid)) {
+          pluginByPid.set(extraPid, plugin);
+        }
+      }
     }
   }
   // 兜底：若 utilityProcess 尚未回填 pid，可通过 serviceName 匹配归属
@@ -323,27 +333,45 @@ export function aggregateMemorySnapshot(input: AggregateMemoryInput): MemorySnap
     reclaimableMemoryKb += metricByPid.get(pid)?.workingSetSizeKb ?? 0;
   }
 
-  // 5. 聚合插件视图
+  // 5. 聚合插件视图（合并 worker 自身 + 后代/外部守护进程 PID，严格按 PID 去重）
   const plugins: MemoryPluginAttribution[] = input.plugins
     .map((plugin) => {
       let resolvedPid = plugin.pid && plugin.pid > 0 ? plugin.pid : undefined;
       if (!resolvedPid) {
         for (const [pid, owner] of pluginByPid.entries()) {
-          if (owner.id === plugin.id) {
+          if (owner.id === plugin.id && !(plugin.extraPids ?? []).includes(pid)) {
             resolvedPid = pid;
             break;
           }
         }
       }
-      const metric = resolvedPid ? metricByPid.get(resolvedPid) : undefined;
+      const uniquePids = new Set<number>();
+      if (resolvedPid) uniquePids.add(resolvedPid);
+      const extraPids: number[] = [];
+      for (const extraPid of plugin.extraPids ?? []) {
+        if (extraPid > 0 && !uniquePids.has(extraPid)) {
+          uniquePids.add(extraPid);
+          extraPids.push(extraPid);
+        }
+      }
+      let memoryKb = 0;
+      let cpuPercent = 0;
+      for (const pid of uniquePids) {
+        const metric = metricByPid.get(pid);
+        if (!metric) continue;
+        memoryKb += metric.workingSetSizeKb;
+        cpuPercent += metric.cpuPercent;
+      }
       return {
         id: plugin.id,
         name: plugin.name,
         runtime: plugin.runtime,
         status: plugin.status,
         ...(resolvedPid ? { pid: resolvedPid } : {}),
-        memoryKb: metric?.workingSetSizeKb ?? 0,
-        cpuPercent: metric?.cpuPercent ?? 0,
+        ...(extraPids.length > 0 ? { extraPids } : {}),
+        ...(plugin.crashed ? { crashed: plugin.crashed } : {}),
+        memoryKb,
+        cpuPercent: roundCpu(cpuPercent),
       };
     })
     .sort((a, b) => b.memoryKb - a.memoryKb || a.name.localeCompare(b.name));

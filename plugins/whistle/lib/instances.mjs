@@ -25,6 +25,7 @@ import {
   preflight,
   readRule,
   readRulesView,
+  reportWhistleExternalPids,
   resolveW2,
   runW2,
   statusOf,
@@ -159,6 +160,7 @@ export async function reconcileInstances(host, options = {}) {
   };
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  await reportWhistleExternalPids(host, list);
   return { probedPorts: entries.length, alivePorts, enabledPorts };
 }
 
@@ -269,7 +271,9 @@ export async function forkInstance(host, input) {
     targetPort: targetPort > 0 ? targetPort : null,
     createdAt: new Date().toISOString(),
   };
-  await writeInstances(host, [...instances, instance]);
+  const nextInstances = [...instances, instance];
+  await writeInstances(host, nextInstances);
+  await reportWhistleExternalPids(host, nextInstances, settings);
   await host.log.info(`实例 ${storage} 起在 ${port}（HTTPS 解密、多选规则已打开）`);
   await notifyChanged(host, 'fork', { storage, port });
   return {
@@ -312,6 +316,7 @@ export async function startInstance(host, input) {
   }
   await enableHttpsCapture(instance.port);
   await enableMultipleChoice(instance.port);
+  await reportWhistleExternalPids(host, await readInstances(host));
   await host.log.info(`实例 ${instance.storage} 已在原端口 ${instance.port} 重新拉起`);
   await notifyChanged(host, 'start', { storage: instance.storage, port: instance.port });
   return {
@@ -341,6 +346,7 @@ export async function stopInstance(host, input) {
       }`,
     );
   }
+  await reportWhistleExternalPids(host, await readInstances(host));
   await host.log.info(`实例 ${instance.storage} 已停`);
   await notifyChanged(host, 'stop', { storage: instance.storage });
   return listInstances(host);
@@ -350,10 +356,9 @@ export async function removeInstance(host, input) {
   const instance = await requireInstance(host, input && input.storage);
   if (await statusOf(instance.port)) await stopInstance(host, input);
   const instances = await readInstances(host);
-  await writeInstances(
-    host,
-    instances.filter((item) => item.storage !== instance.storage),
-  );
+  const nextInstances = instances.filter((item) => item.storage !== instance.storage);
+  await writeInstances(host, nextInstances);
+  await reportWhistleExternalPids(host, nextInstances);
   await notifyChanged(host, 'remove', { storage: instance.storage });
   // 只从登记表里摘掉：whistle 的规则文件还在磁盘上（想真删就自己去 WHISTLE_PATH 里删）
   return listInstances(host);

@@ -70,7 +70,9 @@ export function PluginSurfaceHost({
 }) {
   return (
     <PluginBoundary pluginId={pluginId} title={title}>
-      <Component {...props} />
+      <div data-plugin-scope={pluginId} className="contents">
+        <Component {...props} />
+      </div>
     </PluginBoundary>
   );
 }

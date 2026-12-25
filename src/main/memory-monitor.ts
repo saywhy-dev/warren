@@ -23,6 +23,7 @@ import {
 } from './domain/memory.ts';
 import type { EnvironmentManager } from './environments.ts';
 import type { PluginHost } from './plugins/host.ts';
+import { collectDescendantPids, readProcessTable, type PsProcessEntry } from './plugins/process-table.ts';
 import type { Store } from './store.ts';
 import type { OverlayHost } from './ui/overlay-host.ts';
 import type { PopoverHost } from './ui/popover-host.ts';
@@ -139,6 +140,8 @@ export interface MemoryMonitorDeps {
   getAppMetrics?: () => ProcessMetric[] | Promise<ProcessMetric[]>;
   /** 可选注入：替代宿主机内存采集（供无 Electron 单测使用）。 */
   readSystemMemoryKb?: () => Promise<SystemMemoryReading>;
+  /** 可选注入：替代 `/bin/ps -ax -o pid=,ppid=,uid=,rss=`（供单测验证 `PPID=1` 守护进程归因与去重）。 */
+  readProcessTable?: () => Promise<PsProcessEntry[]>;
 }
 
 export class MemoryMonitor {
@@ -251,13 +254,65 @@ export class MemoryMonitor {
           return [];
         })
       : [];
-    const plugins: RawPluginProcessInfo[] = pluginList.map((item) => ({
-      id: item.id,
-      name: item.name,
-      runtime: item.runtime,
-      status: item.status,
-      pid: pluginHost?.pidOf(item.id),
-    }));
+
+    const needsPsTable = pluginList.some((item) => {
+      const workerPid = pluginHost?.pidOf(item.id);
+      const extPids = pluginHost?.externalPidsOf?.(item.id) ?? [];
+      return Boolean(workerPid || extPids.length > 0);
+    });
+    const psTable = needsPsTable
+      ? await (this.#deps.readProcessTable ? this.#deps.readProcessTable() : readProcessTable()).catch((error) => {
+          console.warn('[memory-monitor] 读取进程表失败:', error instanceof Error ? error.message : error);
+          return [] as PsProcessEntry[];
+        })
+      : [];
+    const psByPid = new Map<number, PsProcessEntry>();
+    for (const row of psTable) psByPid.set(row.pid, row);
+    const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    const knownMetricPids = new Set(rawMetrics.map((m) => m.pid));
+    const excludedExternalPids = new Set<number>([process.pid]);
+    for (const shell of shellProcesses) {
+      if (Number.isInteger(shell.pid) && shell.pid > 0) excludedExternalPids.add(shell.pid);
+    }
+    for (const item of pluginList) {
+      const pid = pluginHost?.pidOf(item.id);
+      if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) excludedExternalPids.add(pid);
+    }
+
+    const plugins: RawPluginProcessInfo[] = pluginList.map((item) => {
+      const workerPid = pluginHost?.pidOf(item.id);
+      const reportedPids = pluginHost?.externalPidsOf?.(item.id) ?? [];
+      const descendants = workerPid ? collectDescendantPids(workerPid, psTable, currentUid) : [];
+      const extraPidSet = new Set<number>();
+      for (const pid of [...descendants, ...reportedPids]) {
+        if (!Number.isInteger(pid) || pid <= 1 || excludedExternalPids.has(pid)) continue;
+        const psRow = psByPid.get(pid);
+        if (!psRow) continue;
+        if (currentUid !== undefined && psRow.uid !== currentUid) continue;
+        extraPidSet.add(pid);
+        if (!knownMetricPids.has(pid)) {
+          knownMetricPids.add(pid);
+          rawMetrics.push({
+            pid,
+            type: 'External',
+            name: `${item.name} 守护进程`,
+            workingSetSizeKb: psRow.rssKb,
+            cpuPercent: 0,
+          });
+        }
+      }
+      const extraPids = [...extraPidSet];
+      const crashed = pluginHost?.crashOf?.(item.id) ?? item.crashed;
+      return {
+        id: item.id,
+        name: item.name,
+        runtime: item.runtime,
+        status: item.status,
+        pid: workerPid,
+        ...(extraPids.length > 0 ? { extraPids } : {}),
+        ...(crashed ? { crashed } : {}),
+      };
+    });
 
     const snap = aggregateMemorySnapshot({
       softLimitMb: this.#softLimitMb,

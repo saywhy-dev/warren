@@ -258,7 +258,8 @@
           "key": "w2Path",
           "type": "string",
           "label": "外部 w2 路径",
-          "description": "留空 = 使用插件内置的 Whistle；填了就用你指定的 fork"
+          "description": "留空 = 使用插件内置的 Whistle；填了就用你指定的 fork",
+          "reloadOnChange": true
         },
         {
           "key": "portBase",
@@ -278,7 +279,8 @@
           "type": "boolean",
           "label": "允许回退系统 w2",
           "default": false,
-          "description": "默认关闭；仅排障时允许在内置 Whistle 缺失且未填 w2Path 时回退系统 PATH 上的 w2"
+          "description": "默认关闭；仅排障时允许在内置 Whistle 缺失且未填 w2Path 时回退系统 PATH 上的 w2",
+          "reloadOnChange": true
         }
       ],
       "surfaces": [

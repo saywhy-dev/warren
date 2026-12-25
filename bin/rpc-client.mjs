@@ -323,7 +323,16 @@ export function createRpcClient({
         finish(reject, Object.assign(new Error(`RPC 超时 ${timeoutMs}ms: ${method}`), { code: 'TIMEOUT' }));
       }, timeoutMs);
       socket.on('connect', () =>
-        socket.write(JSON.stringify({ id, token: info.token, protocolVersion: clientProtocol, method, params }) + '\n'),
+        socket.write(
+          JSON.stringify({
+            id,
+            token: info.token,
+            protocolVersion: clientProtocol,
+            deadlineAt: Date.now() + timeoutMs,
+            method,
+            params,
+          }) + '\n',
+        ),
       );
       socket.on('data', (chunk) => {
         if (settled) return;

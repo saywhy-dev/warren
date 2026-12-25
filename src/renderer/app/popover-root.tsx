@@ -483,6 +483,7 @@ function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover']
       tabIndex={-1}
       data-slot="plugin-popover-host"
       data-plugin-id={pluginId}
+      data-plugin-scope={pluginId}
       data-surface-id={surfaceId}
       className={cn(
         elevatedMenuSurfaceClass,

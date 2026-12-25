@@ -12,7 +12,8 @@ import { createHandlers, dispatchHostCall } from './api/index.ts';
 import type { HostHandler } from './api/types.ts';
 import { currentCaller, currentEnvironmentId, currentLeaseId, runWithPluginContext } from './call-context.ts';
 import type { PluginEventBus } from './event-bus.ts';
-import { hashPluginDir, pluginError } from './installer.ts';
+import { assertPluginStylesExist, hashPluginDir, pluginError } from './installer.ts';
+import { filterOwnedExternalPids, readProcessTable, type PsProcessEntry } from './process-table.ts';
 import { tierOf, type Permission } from '../../shared/permissions.ts';
 import type { PluginPackage } from './package.ts';
 import type { PluginState } from './registry.ts';
@@ -87,6 +88,8 @@ export interface LifecycleDeps {
     envId: string,
     req: RawTransportRequest,
   ) => Promise<{ response: RawTransportResponse; cleanup?: () => Promise<void> }>;
+  /** 可选注入：替代 `/bin/ps` 采集（供无真实守护进程的单测使用）。 */
+  readProcessTable?: () => Promise<PsProcessEntry[]>;
   reconnectBaseMs?: number;
   maxReconnectAttempts?: number;
 }
@@ -97,6 +100,7 @@ export class PluginLifecycle {
   #sandboxBootstrapPath: string;
   #active = new Map<string, ActivePlugin>();
   #declaredPermissions = new Map<string, ReadonlySet<Permission>>();
+  #externalPids = new Map<string, Set<number>>();
   #status = new Map<string, { status: PluginStatus; detail?: string }>();
   #crashed = new Map<string, CrashRecord>();
   #crashHistory = new Map<string, { count: number; lastAt: number }>();
@@ -273,6 +277,62 @@ export class PluginLifecycle {
     this.#status.delete(id);
     this.#crashed.delete(id);
     this.#crashHistory.delete(id);
+    this.#externalPids.delete(id);
+  }
+
+  /** 返回当前插件已通过校验登记的外部存活守护进程 PID（PC2）。 */
+  externalPidsOf(id: string): number[] {
+    return [...(this.#externalPids.get(id) ?? [])];
+  }
+
+  /** 核验并更新 `runtime: 'host'` 插件上报的外部守护进程 PID（上限 32，UID 必须匹配且存活）。 */
+  async reportExternalPids(
+    id: string,
+    runtime: 'sandbox' | 'host',
+    rawPids: unknown,
+  ): Promise<{ accepted: number[]; rejected: unknown[] }> {
+    if (runtime !== 'host') {
+      pluginError('PLUGIN_RUNTIME_FORBIDDEN', '仅 runtime=host 插件允许上报外部进程 PID');
+    }
+    if (!Array.isArray(rawPids)) {
+      pluginError('PLUGIN_BAD_REQUEST', 'reportExternalPids 需要 PID 数字数组');
+    }
+    if (rawPids.length > 32) {
+      pluginError('PLUGIN_BAD_REQUEST', '单插件上报外部进程 PID 上限为 32 个');
+    }
+    if (rawPids.length === 0) {
+      this.#externalPids.delete(id);
+      return { accepted: [], rejected: [] };
+    }
+    const expectedEpoch = this.#currentEpoch(id);
+    const startActive = this.#active.get(id);
+    const table = await (this.#deps.readProcessTable ? this.#deps.readProcessTable() : readProcessTable());
+    if (
+      this.#disposed ||
+      !startActive ||
+      startActive.disposed ||
+      startActive.disposing ||
+      this.#active.get(id) !== startActive ||
+      this.#currentEpoch(id) !== expectedEpoch
+    ) {
+      return { accepted: [], rejected: [] };
+    }
+    const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    const { accepted, rejected } = filterOwnedExternalPids(rawPids as number[], table, currentUid, process.pid);
+    if (accepted.length > 0) this.#externalPids.set(id, new Set(accepted));
+    else this.#externalPids.delete(id);
+    return { accepted, rejected };
+  }
+
+  /** PC2：向活跃 worker 无感推送最新设置值（零重启）；若无活跃 worker 返回 false。 */
+  pushSettings(id: string, pkg: PluginPackage, settings: PluginSettings): boolean {
+    const active = this.#active.get(id);
+    if (!active || active.disposed || active.disposing) return false;
+    active.settings = settings;
+    settings.warmSecrets(pkg.contributes.settings);
+    const values = settings.get(pkg.contributes.settings);
+    active.adapter.pushSettings?.(values);
+    return true;
   }
 
   isCrashed(id: string): boolean {
@@ -454,6 +514,7 @@ export class PluginLifecycle {
   async deactivate(id: string, reason: PluginDisposeReason = 'disable'): Promise<void> {
     this.#clearReconnectTimer(id);
     this.#deps.eventBus.unsubscribePlugin(id);
+    this.#externalPids.delete(id);
     const active = this.#active.get(id);
     if (!active) return;
     this.#active.delete(id);
@@ -486,13 +547,17 @@ export class PluginLifecycle {
     };
     try {
       assertAlive();
-      const recorded = this.#deps.getState().installs[id]?.digest;
-      const actual = await hashPluginDir(dir);
-      assertAlive();
-      if (recorded && recorded !== actual) {
-        throw Object.assign(new Error('插件目录内容与安装时不一致（摘要不符），请重新安装'), {
-          code: 'PLUGIN_DIGEST_MISMATCH',
-        });
+      const install = this.#deps.getState().installs[id];
+      await assertPluginStylesExist(dir, pkg.styles);
+      if (!install?.devLinkPath) {
+        const recorded = install?.digest;
+        const actual = await hashPluginDir(dir);
+        assertAlive();
+        if (recorded && recorded !== actual) {
+          throw Object.assign(new Error('插件目录内容与安装时不一致（摘要不符），请重新安装'), {
+            code: 'PLUGIN_DIGEST_MISMATCH',
+          });
+        }
       }
 
       const dataDir = path.join(path.dirname(this.#deps.root), 'plugin-data', id);
@@ -507,6 +572,7 @@ export class PluginLifecycle {
 
       const handlers = createHandlers({
         pluginId: id,
+        runtime: pkg.runtime,
         currentEnvironmentId,
         currentCaller,
         require: (permission) => this.requirePermission(id, permission),
@@ -530,6 +596,7 @@ export class PluginLifecycle {
         unsubscribeEvents: (subscriptionId) => {
           this.#deps.eventBus.unsubscribe(id, subscriptionId);
         },
+        reportExternalPids: (rawPids) => this.reportExternalPids(id, pkg.runtime, rawPids),
         netGuard: this.#deps.netGuard,
         proxyFetch: this.#deps.proxyFetch,
       });
@@ -711,6 +778,7 @@ export class PluginLifecycle {
     instance.disposed = true;
     this.#active.delete(id);
     this.#deps.eventBus.unsubscribePlugin(id);
+    this.#externalPids.delete(id);
     instance.storage.close();
 
     const now = Date.now();
@@ -784,13 +852,15 @@ export class PluginLifecycle {
 
   /**
    * 这个能力此刻算不算已授予。
-   * 必须先校验插件 manifest 已声明该权限且不在 denied 层，防止 `pluginPolicy='auto'` 越权放行未声明权限。
+   * 严格判定顺序：`tier === 'denied'` 拒 → `revoked` 拒 → `granted` 放 → `pluginAutoApproves && tier === 'confirm'` 放。
    */
   hasPermission(id: string, permission: Permission): boolean {
     if (tierOf(permission) === 'denied') return false;
     const declared = this.#active.get(id)?.permissions ?? this.#declaredPermissions.get(id);
     if (declared && !declared.has(permission)) return false;
-    if ((this.#deps.getState().granted[id] ?? []).includes(permission)) return true;
+    const state = this.#deps.getState();
+    if ((state.revoked?.[id] ?? []).includes(permission)) return false;
+    if ((state.granted[id] ?? []).includes(permission)) return true;
     return pluginAutoApproves(this.#deps.store.appSettings()) && tierOf(permission) === 'confirm';
   }
 

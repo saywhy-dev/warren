@@ -1,15 +1,17 @@
 /**
  * 插件包安装、更新、卸载、目录摘要（含 `node_modules` 内容哈希缓存）与权限/设置配置。
  */
-import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, readdir, readlink, rename, rm, stat } from 'node:fs/promises';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { access, cp, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Store } from '../store';
 import {
   diffPermissions,
   needsUserConfirmation,
+  PLUGIN_ID_RE,
   satisfiesEngines,
   validatePluginPackage,
   type PluginPackage,
@@ -26,6 +28,7 @@ import { loadPluginSkillEntry, type PluginSkillEntry } from '../skills/composer.
 import type {
   InstalledPlugin,
   PluginAdminCaller,
+  PluginDevUnlinkResult,
   PluginDisposeReason,
   PluginSettingDescriptor,
   PluginSkillDocument,
@@ -42,6 +45,54 @@ export function isRuntimeFile(name: string): boolean {
 
 export function pluginError(code: string, message: string): never {
   throw Object.assign(new Error(message), { code });
+}
+
+/** 严格单段合法插件 ID 校验：严禁空串、`.` 开头（如 `.runtime` / `.staging`）、`/`、`\`、`..`。 */
+export function assertValidPluginId(id: string): string {
+  if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id) || id.includes('..')) {
+    pluginError('PLUGIN_ID_INVALID', `非法的插件 ID: ${JSON.stringify(id)}`);
+  }
+  return id;
+}
+
+/**
+ * 强守卫：确保磁盘写/删/移操作的目标目录严格位于受管根目录内部（防删库硬红线，PC3）。
+ */
+export function assertInsideManagedRoot(dir: string, managedRoot: string): string {
+  const resolvedRoot = path.resolve(managedRoot);
+  const resolvedDir = path.resolve(dir);
+  if (!resolvedDir.startsWith(resolvedRoot + path.sep)) {
+    pluginError('PLUGIN_PATH_ESCAPE', `拒绝操作受管目录之外的路径: ${resolvedDir}`);
+  }
+  return resolvedDir;
+}
+
+/** 校验 `warren.styles` 声明的每个 `.css` 文件在包目录内真实存在且不越界。 */
+export async function assertPluginStylesExist(dir: string, styles: string[] | undefined): Promise<void> {
+  if (!styles || styles.length === 0) return;
+  const realRoot = await realpath(dir).catch(() => path.resolve(dir));
+  for (const rel of styles) {
+    const candidate = path.resolve(dir, rel);
+    if (!candidate.startsWith(path.resolve(dir) + path.sep)) {
+      pluginError('PLUGIN_STYLE_INVALID', `warren.styles 路径越界: ${rel}`);
+    }
+    let st;
+    let realCandidate: string;
+    try {
+      [st, realCandidate] = await Promise.all([stat(candidate), realpath(candidate)]);
+    } catch {
+      pluginError('PLUGIN_STYLE_MISSING', `warren.styles 声明的样式文件不存在: ${rel}`);
+    }
+    if (!realCandidate.startsWith(realRoot + path.sep) || !st.isFile()) {
+      pluginError('PLUGIN_STYLE_INVALID', `warren.styles 必须指向包内普通 .css 文件: ${rel}`);
+    }
+  }
+}
+
+function isStrictSameOrInside(candidate: string, parent: string): boolean {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedParent = path.resolve(parent);
+  return resolvedCandidate === resolvedParent || resolvedCandidate.startsWith(resolvedParent + path.sep);
 }
 
 const HASH_READ_CONCURRENCY = 16;
@@ -182,6 +233,16 @@ export interface InstallerDeps {
   disable: (id: string, reason?: PluginDisposeReason, options?: { skipProxyRestore?: boolean }) => Promise<void>;
   activate: (pkg: PluginPackage) => Promise<void>;
   reload: (id: string) => Promise<InstalledPlugin>;
+  /** PC2：热推送设置给活跃 worker（返回 true 表示已推送免重启，false 表示无活跃 worker 需走 reload）。 */
+  pushSettings?: (id: string, pkg: PluginPackage, settings: PluginSettings) => boolean;
+  /** PC2：撤回 `events.subscribe` 时即时清空事件总线订阅。 */
+  unsubscribePluginEvents?: (id: string) => void;
+  /** PC2：查询最近一次崩溃记录供 UI 展示。 */
+  crashOf?: (id: string) => { count: number; lastAt: number; reason: 'timeout' | 'exit'; message: string } | undefined;
+  /** PC3：查询内存开发版本号 `dev-<seq>`。 */
+  devRevOf?: (id: string) => string | undefined;
+  /** PC3：清理开发版本号并解除文件监听。 */
+  unwatchDev?: (id: string) => Promise<void>;
   onChange: () => void;
 }
 
@@ -234,12 +295,26 @@ export class PluginInstaller {
     return entry;
   }
 
+  /** 受管安装目录（固定 `<coreDir>/plugins/<id>`）：一切 `rm / rename / backup` 仅准触碰这里！ */
+  managedDirFor(id: string): string {
+    assertValidPluginId(id);
+    return assertInsideManagedRoot(path.join(this.#deps.root, id), this.#deps.root);
+  }
+
+  /** 只读代码目录：若插件处于 `devLinkPath` 开发关联态则指向开发者本地目录，否则回退 `managedDirFor(id)`。 */
+  codeDirFor(id: string): string {
+    const devLinkPath = this.#deps.getState().installs[id]?.devLinkPath;
+    if (devLinkPath) return devLinkPath;
+    return this.managedDirFor(id);
+  }
+
+  /** 兼容只读调用方：始终返回 `codeDirFor(id)`；破坏性写操作严禁调用此方法。 */
   dirFor(id: string): string {
-    return path.join(this.#deps.root, id);
+    return this.codeDirFor(id);
   }
 
   async readPackage(id: string): Promise<PluginPackage> {
-    const file = path.join(this.dirFor(id), 'package.json');
+    const file = path.join(this.codeDirFor(id), 'package.json');
     let raw: unknown;
     try {
       raw = JSON.parse(await readFile(file, 'utf8'));
@@ -253,16 +328,15 @@ export class PluginInstaller {
     return validation.package;
   }
 
-  async settingsFor(id: string, pkg?: PluginPackage): Promise<PluginSettings> {
+  async settingsFor(id: string, _pkg?: PluginPackage): Promise<PluginSettings> {
     const settings = new PluginSettings({
-      dir: this.dirFor(id),
       pluginId: id,
       db: this.#deps.db,
       cipher: this.#deps.getCipher ? this.#deps.getCipher() : createUnavailableCipher(),
       secretCache: this.#deps.secretCache,
     });
     await settings.load();
-    if (pkg) await settings.seedDefaults(pkg.contributes.settings);
+    if (_pkg) await settings.seedDefaults(_pkg.contributes.settings);
     return settings;
   }
 
@@ -271,12 +345,19 @@ export class PluginInstaller {
     const install = state.installs[pkg.id];
     const installedAt = install?.installedAt ?? (await stat(dir)).mtime.toISOString();
     const digest = install?.digest ?? '';
-    const granted = state.granted[pkg.id] ?? [];
+    const granted = [...(state.granted[pkg.id] ?? [])];
+    const revoked = [...(state.revoked?.[pkg.id] ?? [])];
     const settings = await this.settingsFor(pkg.id, pkg);
     const status = this.#deps.statusOf(pkg.id);
     const enabled = state.enabled.includes(pkg.id);
     const skillExposed = state.skillExposed?.[pkg.id] !== false;
-    const skillEntry = await this.#loadSkillEntryCached(dir, pkg, { enabled, digest, skillExposed });
+    const devRev = this.#deps.devRevOf?.(pkg.id);
+    const crashed = this.#deps.crashOf?.(pkg.id);
+    const skillEntry = await this.#loadSkillEntryCached(dir, pkg, {
+      enabled,
+      digest: devRev || digest,
+      skillExposed,
+    });
     return {
       id: pkg.id,
       packageName: pkg.packageName,
@@ -288,13 +369,15 @@ export class PluginInstaller {
       runtime: pkg.runtime,
       host: pkg.host,
       app: pkg.app,
+      ...(pkg.styles?.length ? { styles: pkg.styles } : {}),
       icon: pkg.icon,
       permissions: pkg.permissions,
       granted,
-      // 策略 auto 时「没有待确认的」——界面上的「全部批准」按钮也就跟着消失
+      ...(revoked.length ? { revoked } : {}),
+      // 策略 auto 或用户显式撤销（revoked）的权限不显示在「待确认」列表
       needsConfirmation: pluginAutoApproves(this.#deps.store.appSettings())
         ? []
-        : needsUserConfirmation(pkg.permissions).filter((p) => !granted.includes(p)),
+        : needsUserConfirmation(pkg.permissions).filter((p) => !granted.includes(p) && !revoked.includes(p)),
       enabled,
       skillExposed,
       skill: {
@@ -316,6 +399,39 @@ export class PluginInstaller {
       digest,
       source: install?.source ?? '',
       resolved: install?.resolved ?? '',
+      ...(install?.devLinkPath ? { devLinkPath: install.devLinkPath } : {}),
+      ...(devRev ? { devRev } : {}),
+      ...(crashed ? { crashed } : {}),
+    };
+  }
+
+  #buildOfflineDevStub(id: string, devLinkPath: string, reason: string): InstalledPlugin {
+    const state = this.#deps.getState();
+    const install = state.installs[id];
+    const status = this.#deps.statusOf(id);
+    return {
+      id,
+      packageName: install?.packageName || id,
+      name: id,
+      version: install?.version || '0.0.0',
+      apiVersion: '4',
+      runtime: 'sandbox',
+      permissions: [],
+      granted: [...(state.granted[id] ?? [])],
+      ...(state.revoked?.[id]?.length ? { revoked: [...state.revoked[id]!] } : {}),
+      needsConfirmation: [],
+      enabled: state.enabled.includes(id),
+      skillExposed: state.skillExposed?.[id] !== false,
+      status: status.status === 'disabled' ? 'error' : status.status,
+      statusDetail: status.detail || reason,
+      contributes: { commands: [], settings: [], surfaces: [], rpc: [] },
+      settings: [],
+      dir: devLinkPath,
+      installedAt: install?.installedAt || '',
+      digest: install?.digest || '',
+      source: install?.source || `path:${devLinkPath}`,
+      resolved: install?.resolved || devLinkPath,
+      devLinkPath,
     };
   }
 
@@ -329,24 +445,36 @@ export class PluginInstaller {
           .sort((a, b) => a.localeCompare(b));
         this.#dirEntriesCache = entries;
       } catch {
-        return [];
+        entries = [];
       }
     }
+    const state = this.#deps.getState();
+    const devLinkedIds = Object.entries(state.installs)
+      .filter(([, rec]) => Boolean(rec.devLinkPath))
+      .map(([id]) => id);
+    const allIds = [...new Set([...entries, ...devLinkedIds])].sort((a, b) => a.localeCompare(b));
 
     const items = await Promise.all(
-      entries.map(async (id): Promise<InstalledPlugin | null> => {
+      allIds.map(async (id): Promise<InstalledPlugin | null> => {
+        const install = state.installs[id];
+        const expectedDir = this.codeDirFor(id);
         try {
           let cached = this.#packageCache.get(id);
-          if (!cached) {
-            const dir = this.dirFor(id);
+          if (!cached || cached.dir !== expectedDir || Boolean(install?.devLinkPath)) {
             const pkg = await this.readPackage(id);
-            const install = this.#deps.getState().installs[pkg.id];
-            const installedAt = install?.installedAt ?? (await stat(dir)).mtime.toISOString();
-            cached = { pkg, dir, installedAt };
-            this.#packageCache.set(id, cached);
+            const installedAt = install?.installedAt ?? (await stat(expectedDir)).mtime.toISOString();
+            cached = { pkg, dir: expectedDir, installedAt };
+            if (!install?.devLinkPath) this.#packageCache.set(id, cached);
           }
           return await this.decorate(cached.pkg, cached.dir);
-        } catch {
+        } catch (error) {
+          if (install?.devLinkPath) {
+            return this.#buildOfflineDevStub(
+              id,
+              install.devLinkPath,
+              `开发目录不可读或清单异常: ${(error as Error).message}`,
+            );
+          }
           // 目录存在但 pkg 坏了：跳过，不阻塞其它插件
           return null;
         }
@@ -357,7 +485,7 @@ export class PluginInstaller {
 
   async one(id: string): Promise<InstalledPlugin> {
     const pkg = await this.readPackage(id);
-    return this.decorate(pkg, this.dirFor(id));
+    return this.decorate(pkg, this.codeDirFor(id));
   }
 
   #enforceAgentPrepareRateLimit(connectionKey: string): void {
@@ -441,6 +569,7 @@ export class PluginInstaller {
         if (pkg.engines?.warren && !satisfiesEngines(pkg.engines.warren, this.#deps.appVersion)) {
           pluginError('PLUGIN_ENGINE_MISMATCH', `插件要求 warren ${pkg.engines.warren}，当前 ${this.#deps.appVersion}`);
         }
+        await assertPluginStylesExist(prepared.dir, pkg.styles);
         const preparedDigest = await hashPluginDir(prepared.dir);
         return {
           prepared,
@@ -459,17 +588,14 @@ export class PluginInstaller {
 
   /** 采集审批前状态快照指纹，供锁内 commit 逐字段防 TOCTOU 复验（H2）。 */
   async captureFingerprint(id: string, preparedDigest?: string): Promise<ApprovalFingerprint> {
-    const target = this.dirFor(id);
-    const existed = Boolean(await stat(target).catch(() => null));
     const state = this.#deps.getState();
+    const target = this.codeDirFor(id);
+    const existed = Boolean(await stat(target).catch(() => null));
     const previousPackage = existed ? await this.readPackage(id).catch(() => null) : null;
     const install = state.installs[id];
     const policy = this.#deps.store.appSettings().pluginPolicy ?? 'ask';
     const granted = [...(state.granted[id] ?? [])];
-    const grantedSet = new Set(granted);
-    const revoked = previousPackage
-      ? needsUserConfirmation(previousPackage.permissions).filter((permission) => !grantedSet.has(permission))
-      : [];
+    const revoked = [...(state.revoked?.[id] ?? [])];
     return {
       existed,
       installedDigest: install?.digest ?? '',
@@ -480,6 +606,7 @@ export class PluginInstaller {
       enabled: state.enabled.includes(id),
       policy,
       ...(preparedDigest ? { preparedDigest } : {}),
+      ...(install?.devLinkPath ? { devLinkPath: install.devLinkPath } : {}),
     };
   }
 
@@ -503,14 +630,15 @@ export class PluginInstaller {
     if (path.resolve(fromDir) === path.resolve(toDir)) return;
     const legacyDb = path.join(fromDir, 'data.db');
     const targetDb = path.join(toDir, 'data.db');
-    const hasLegacy = Boolean(await stat(legacyDb).catch(() => null));
-    if (!hasLegacy) return;
+    const legacySt = await lstat(legacyDb).catch(() => null);
+    if (!legacySt || legacySt.isSymbolicLink() || !legacySt.isFile()) return;
     const hasTarget = Boolean(await stat(targetDb).catch(() => null));
     if (hasTarget) return;
     await mkdir(toDir, { recursive: true });
     for (const name of RUNTIME_FILES) {
       const src = path.join(fromDir, name);
-      if (!(await stat(src).catch(() => null))) continue;
+      const srcSt = await lstat(src).catch(() => null);
+      if (!srcSt || srcSt.isSymbolicLink() || !srcSt.isFile()) continue;
       await cp(src, path.join(toDir, name), { force: false, errorOnExist: false, recursive: false });
     }
   }
@@ -540,10 +668,18 @@ export class PluginInstaller {
       }
     }
 
-    const target = this.dirFor(id);
+    const target = this.managedDirFor(id);
+    assertInsideManagedRoot(target, this.#deps.root);
     const state = this.#deps.getState();
     const previousInstall = state.installs[id];
+    if (previousInstall?.devLinkPath) {
+      pluginError(
+        'PLUGIN_DEV_LINK_ACTIVE',
+        `插件 ${id} 正在开发目录关联态（${previousInstall.devLinkPath}），请先解除关联后再安装或更新`,
+      );
+    }
     const previousGranted = [...(state.granted[id] ?? [])];
+    const previousRevoked = [...(state.revoked?.[id] ?? [])];
     const previousEnabled = state.enabled.includes(id);
     const added = diffPermissions(previousGranted, pkg.permissions).added;
     const backupRoot = path.join(this.#deps.root, '.backup');
@@ -575,6 +711,12 @@ export class PluginInstaller {
       state.granted[id] = pkg.permissions.filter(
         (permission) => tierOf(permission) === 'granted' || previousGranted.includes(permission),
       );
+      // PC2：更新时按新声明 confirm 权限集裁剪 revoked
+      const nextConfirm = new Set(needsUserConfirmation(pkg.permissions));
+      const prunedRevoked = previousRevoked.filter((permission) => nextConfirm.has(permission));
+      state.revoked ??= {};
+      if (prunedRevoked.length) state.revoked[id] = prunedRevoked;
+      else delete state.revoked[id];
       // 安全边界：更新时若从 sandbox 提权为 host、新增前端 app，或新增此前未获授予的 confirm 层权限，强制停用等待人工重新授权
       const keepEnabled =
         options.keepEnabled && previousEnabled && !runtimeEscalated && !appAdded && !permissionEscalated;
@@ -663,6 +805,9 @@ export class PluginInstaller {
       else delete state.installs[id];
       if (previousGranted.length) state.granted[id] = previousGranted;
       else delete state.granted[id];
+      state.revoked ??= {};
+      if (previousRevoked.length) state.revoked[id] = previousRevoked;
+      else delete state.revoked[id];
       state.enabled = state.enabled.filter((entry) => entry !== id);
       if (previousEnabled) state.enabled.push(id);
       await this.#deps.saveState();
@@ -718,6 +863,12 @@ export class PluginInstaller {
       pluginError('PLUGIN_PARAM_FORBIDDEN', 'agent-rpc 通道禁止传入 stagedSource 参数');
     }
     const install = this.#deps.getState().installs[id];
+    if (install?.devLinkPath) {
+      pluginError(
+        'PLUGIN_DEV_LINK_ACTIVE',
+        `插件 ${id} 正在开发目录关联态，禁止执行 plugin.update（请直接编辑源码或先 unlink）`,
+      );
+    }
     if (!install?.source) {
       pluginError('PLUGIN_SOURCE_MISSING', `插件 ${id} 没有可更新的安装源`);
     }
@@ -776,8 +927,14 @@ export class PluginInstaller {
     id: string,
     options: { purgeData?: boolean; adminCaller?: PluginAdminCaller } = {},
   ): Promise<PluginUninstallResult> {
+    assertValidPluginId(id);
     const purgeData = options.purgeData === true;
     const actor = options.adminCaller === 'agent-rpc' ? 'agent' : 'human';
+    const state = this.#deps.getState();
+    const devLinkPath = state.installs[id]?.devLinkPath;
+    if (devLinkPath) {
+      await this.#deps.unwatchDev?.(id);
+    }
     // 卸载路径跳过 disable 内置回退，由下方在 worker 退出后独占执行并收集 restoredProxyEnvIds
     await this.#deps.disable(id, 'disable', { skipProxyRestore: true }).catch((error) => {
       console.warn(`[plugins:uninstall] disable ${id} 失败，继续卸载:`, error instanceof Error ? error.message : error);
@@ -815,27 +972,33 @@ export class PluginInstaller {
       }
     }
 
-    const pluginDir = this.dirFor(id);
-    const dataDir = path.join(path.dirname(this.#deps.root), 'plugin-data', id);
+    // PC3 防删库硬红线：卸载仅准操作 managedDirFor(id)（绝对禁止接触 devLinkPath 开发者源码目录）
+    const managedDir = this.managedDirFor(id);
+    assertInsideManagedRoot(managedDir, this.#deps.root);
+    const dataRoot = path.join(path.dirname(this.#deps.root), 'plugin-data');
+    const dataDir = assertInsideManagedRoot(path.join(dataRoot, id), dataRoot);
     const residualPaths: string[] = [];
+    const managedExists = existsSync(managedDir);
 
-    // 默认保留数据：删包目录前先抢救未迁移的旧版 data.db* 到独立 plugin-data 目录
-    if (!purgeData) {
-      await this.#migrateLegacyRuntimeFiles(pluginDir, dataDir);
+    // 默认保留数据：删受管包目录前先抢救未迁移的旧版 data.db* 到独立 plugin-data 目录（绝不从 devLinkPath 搬移）
+    if (!purgeData && managedExists) {
+      await this.#migrateLegacyRuntimeFiles(managedDir, dataDir);
     }
 
-    try {
-      await rm(pluginDir, { recursive: true, force: true });
-    } catch (error) {
-      console.warn(
-        `[plugins:uninstall] 删除插件代码目录失败 (${pluginDir}):`,
-        error instanceof Error ? error.message : error,
-      );
-      residualPaths.push(...(await this.#collectResidualPaths(pluginDir)));
+    if (managedExists) {
+      try {
+        await rm(managedDir, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(
+          `[plugins:uninstall] 删除插件代码目录失败 (${managedDir}):`,
+          error instanceof Error ? error.message : error,
+        );
+        residualPaths.push(...(await this.#collectResidualPaths(managedDir)));
+      }
     }
-    const removedCode = !existsSync(pluginDir);
-    if (!removedCode && !residualPaths.some((p) => p === pluginDir || p.startsWith(pluginDir + path.sep))) {
-      residualPaths.push(...(await this.#collectResidualPaths(pluginDir)));
+    const removedCode = !existsSync(managedDir);
+    if (!removedCode && !residualPaths.some((p) => p === managedDir || p.startsWith(managedDir + path.sep))) {
+      residualPaths.push(...(await this.#collectResidualPaths(managedDir)));
     }
 
     let purgedData = false;
@@ -862,9 +1025,9 @@ export class PluginInstaller {
       }
     }
 
-    const state = this.#deps.getState();
     state.enabled = state.enabled.filter((entry) => entry !== id);
     delete state.granted[id];
+    if (state.revoked) delete state.revoked[id];
     delete state.installs[id];
     if (state.skillExposed) delete state.skillExposed[id];
     this.#deps.deleteStatus(id);
@@ -888,32 +1051,270 @@ export class PluginInstaller {
     };
   }
 
-  /** 用户批准 confirm 级权限 */
+  /** 用户批准 confirm 级权限（同步从 `revoked` 移除并加入 `granted`）。 */
   async grant(id: string, permissions: Permission[]): Promise<InstalledPlugin> {
     const pkg = await this.readPackage(id);
     const allowed = new Set(pkg.permissions.filter((p) => tierOf(p) !== 'denied'));
     const state = this.#deps.getState();
     const granted = new Set(state.granted[id] ?? []);
+    const revoked = new Set(state.revoked?.[id] ?? []);
     for (const permission of permissions) {
       if (!allowed.has(permission)) {
         pluginError('PLUGIN_PERMISSION_DENIED', `插件未声明或该权限被禁止: ${permission}`);
       }
+      revoked.delete(permission);
       granted.add(permission);
     }
     state.granted[id] = [...granted];
+    state.revoked ??= {};
+    if (revoked.size) state.revoked[id] = [...revoked];
+    else delete state.revoked[id];
     await this.#deps.saveState();
+    this.#deps.onChange();
+    return this.one(id);
+  }
+
+  /** PC2：显式撤销 confirm 级权限（写入 `revoked` 压过 `pluginPolicy='auto'`）。 */
+  async revoke(id: string, permissions: Permission[], actor: 'human' | 'agent' = 'human'): Promise<InstalledPlugin> {
+    const pkg = await this.readPackage(id);
+    const declared = new Set(pkg.permissions);
+    const state = this.#deps.getState();
+    const granted = new Set(state.granted[id] ?? []);
+    const revoked = new Set(state.revoked?.[id] ?? []);
+    const revokedNow: Permission[] = [];
+    for (const permission of permissions) {
+      if (!declared.has(permission)) {
+        pluginError('PLUGIN_PERMISSION_DENIED', `插件未声明权限: ${permission}`);
+      }
+      if (tierOf(permission) !== 'confirm') {
+        pluginError('PLUGIN_PERMISSION_REVOKE_FORBIDDEN', `仅允许撤销 confirm 层权限: ${permission}`);
+      }
+      granted.delete(permission);
+      revoked.add(permission);
+      revokedNow.push(permission);
+    }
+    state.granted[id] = [...granted];
+    state.revoked ??= {};
+    if (revoked.size) state.revoked[id] = [...revoked];
+    else delete state.revoked[id];
+    if (revokedNow.includes('events.subscribe')) {
+      this.#deps.unsubscribePluginEvents?.(id);
+    }
+    await this.#deps.saveState();
+    if (revokedNow.length) {
+      this.#deps.store.record({
+        id: crypto.randomUUID(),
+        type: 'plugin.permissions.revoked',
+        actor,
+        message: `[${id}] 已撤销权限: ${revokedNow.join(', ')}`,
+        createdAt: new Date().toISOString(),
+      });
+    }
     this.#deps.onChange();
     return this.one(id);
   }
 
   async setSetting(id: string, key: string, value: string): Promise<InstalledPlugin> {
     const pkg = await this.readPackage(id);
+    const descriptor = pkg.contributes.settings.find((item) => item.key === key);
     const settings = await this.settingsFor(id, pkg);
     await settings.set(pkg.contributes.settings, key, value);
-    // 设置变了要重载，插件才会用上新值（必须调用无锁内部 reload，B3）
-    if (this.#deps.getState().enabled.includes(id)) return this.#deps.reload(id);
+    // PC2：reloadOnChange === true 才重启 worker；默认无感 IPC 热推送（零重启）
+    if (this.#deps.getState().enabled.includes(id)) {
+      if (descriptor?.reloadOnChange === true) {
+        return this.#deps.reload(id);
+      }
+      const pushed = this.#deps.pushSettings?.(id, pkg, settings) ?? false;
+      if (!pushed) {
+        return this.#deps.reload(id);
+      }
+    }
     this.#deps.onChange();
     return this.one(id);
+  }
+
+  /** PC3：预检开发目录路径边界、macOS TCC 读取权限与清单合法性。 */
+  async preflightDevLink(rawDir: string): Promise<{ realDir: string; pkg: PluginPackage }> {
+    const trimmed = String(rawDir ?? '').trim();
+    if (!trimmed) {
+      pluginError('PLUGIN_DEV_PATH_INVALID', '开发目录路径不能为空');
+    }
+    const resolved = path.resolve(trimmed);
+    let realDir: string;
+    try {
+      realDir = await realpath(resolved);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EACCES' || code === 'EPERM') {
+        pluginError(
+          'PLUGIN_DEV_TCC_DENIED',
+          `macOS 系统权限拦截了对开发目录 ${resolved} 的访问；请在「系统设置 → 隐私与安全性 → 文件与文件夹」授权 Warren，或将插件移出受保护目录（例如 ~/dev/ 或 /tmp/）`,
+        );
+      }
+      pluginError('PLUGIN_DEV_PATH_NOT_FOUND', `开发目录不存在或不可访问: ${resolved}`);
+    }
+    const st = await stat(realDir).catch(() => null);
+    if (!st?.isDirectory()) {
+      pluginError('PLUGIN_DEV_PATH_INVALID', `开发关联目标必须是目录: ${realDir}`);
+    }
+    const fsRoot = path.parse(realDir).root;
+    const realHome = await realpath(os.homedir()).catch(() => path.resolve(os.homedir()));
+    const realTmp = await realpath(os.tmpdir()).catch(() => path.resolve(os.tmpdir()));
+    const warrenHome = process.env.WARREN_HOME
+      ? path.resolve(process.env.WARREN_HOME)
+      : path.join(os.homedir(), '.warren');
+    const realWarrenHome = await realpath(warrenHome).catch(() => warrenHome);
+    const realManagedRoot = await realpath(this.#deps.root).catch(() => path.resolve(this.#deps.root));
+
+    if (
+      realDir === fsRoot ||
+      realDir === realHome ||
+      realDir === realTmp ||
+      isStrictSameOrInside(realDir, realWarrenHome) ||
+      isStrictSameOrInside(realDir, realManagedRoot)
+    ) {
+      pluginError('PLUGIN_DEV_PATH_FORBIDDEN', `拒绝关联高危或受管目录: ${realDir}`);
+    }
+
+    try {
+      await access(realDir, fsConstants.R_OK);
+      await readdir(realDir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EACCES' || code === 'EPERM') {
+        pluginError(
+          'PLUGIN_DEV_TCC_DENIED',
+          `macOS 系统权限拦截了对开发目录 ${realDir} 的读取；请在「系统设置 → 隐私与安全性 → 文件与文件夹」授权 Warren，或将插件移出 ~/Documents 等受保护目录`,
+        );
+      }
+      throw error;
+    }
+
+    const topEntries = await readdir(realDir);
+    if (topEntries.some((entry) => entry.toLowerCase() === '_v')) {
+      pluginError('PLUGIN_RESERVED_PATH', '插件目录根目录禁止包含保留名称 "_v"（用于协议版本前缀）');
+    }
+
+    let rawPkg: unknown;
+    try {
+      rawPkg = JSON.parse(await readFile(path.join(realDir, 'package.json'), 'utf8'));
+    } catch {
+      pluginError('PLUGIN_PACKAGE_MISSING', `开发目录缺少合法的 package.json: ${realDir}`);
+    }
+    const validation = validatePluginPackage(rawPkg);
+    if (!validation.ok || !validation.package) {
+      pluginError('PLUGIN_PACKAGE_INVALID', validation.errors.join('; '));
+    }
+    const pkg = validation.package;
+    if (pkg.engines?.warren && !satisfiesEngines(pkg.engines.warren, this.#deps.appVersion)) {
+      pluginError('PLUGIN_ENGINE_MISMATCH', `插件要求 warren ${pkg.engines.warren}，当前 ${this.#deps.appVersion}`);
+    }
+    await assertPluginStylesExist(realDir, pkg.styles);
+    return { realDir, pkg };
+  }
+
+  /** PC3：在锁内记录 `devLinkPath` 元数据并保留已有托管目录不改动。 */
+  async recordDevLink(realDir: string, pkg: PluginPackage, actor: 'human' | 'agent' = 'human'): Promise<void> {
+    const state = this.#deps.getState();
+    const id = pkg.id;
+    const prev = state.installs[id];
+    const prevGranted = new Set(state.granted[id] ?? []);
+    const nextGranted = pkg.permissions.filter((p) => tierOf(p) === 'granted' || prevGranted.has(p));
+    state.granted[id] = nextGranted;
+    const nextConfirm = new Set(needsUserConfirmation(pkg.permissions));
+    const prunedRevoked = (state.revoked?.[id] ?? []).filter((p) => nextConfirm.has(p));
+    state.revoked ??= {};
+    if (prunedRevoked.length) state.revoked[id] = prunedRevoked;
+    else delete state.revoked[id];
+
+    state.installs[id] = {
+      installedAt: prev?.installedAt ?? new Date().toISOString(),
+      digest: prev?.digest ?? '',
+      version: pkg.version,
+      packageName: pkg.packageName,
+      source: prev?.source || `path:${realDir}`,
+      resolved: realDir,
+      devLinkPath: realDir,
+    };
+    if (!state.enabled.includes(id)) state.enabled.push(id);
+    this.invalidateMetadataCache(id);
+    await this.#deps.saveState();
+    this.#deps.store.record({
+      id: crypto.randomUUID(),
+      type: 'plugin.dev.linked',
+      actor,
+      message: `plugin ${id} linked to dev dir ${realDir}`,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  /** PC3：解除开发目录关联；若存在托管安装则恢复回托管版本，绝不删除开发者目录。 */
+  async devUnlink(id: string, actor: 'human' | 'agent' = 'human'): Promise<PluginDevUnlinkResult> {
+    const state = this.#deps.getState();
+    const install = state.installs[id];
+    if (!install?.devLinkPath) {
+      pluginError('PLUGIN_NOT_DEV_LINKED', `插件 ${id} 当前未处于开发关联状态`);
+    }
+    await this.#deps.unwatchDev?.(id);
+    await this.#deps.disable(id, 'disable').catch(() => undefined);
+
+    const managedDir = this.managedDirFor(id);
+    const hasManagedPkg = existsSync(path.join(managedDir, 'package.json'));
+    let restoredManaged = false;
+    if (hasManagedPkg) {
+      try {
+        const raw = JSON.parse(await readFile(path.join(managedDir, 'package.json'), 'utf8'));
+        const validation = validatePluginPackage(raw);
+        if (validation.ok && validation.package) {
+          const restoredPkg = validation.package;
+          const digest = await hashPluginDir(managedDir);
+          const nextInstall = { ...install };
+          delete nextInstall.devLinkPath;
+          nextInstall.digest = digest;
+          nextInstall.version = restoredPkg.version;
+          nextInstall.packageName = restoredPkg.packageName;
+          nextInstall.resolved = nextInstall.source.startsWith('path:') ? managedDir : restoredPkg.version;
+          state.installs[id] = nextInstall;
+          const prevGranted = new Set(state.granted[id] ?? []);
+          const nextGranted = restoredPkg.permissions.filter((p) => tierOf(p) === 'granted' || prevGranted.has(p));
+          if (nextGranted.length) state.granted[id] = nextGranted;
+          else delete state.granted[id];
+          const nextConfirm = new Set(needsUserConfirmation(restoredPkg.permissions));
+          const prunedRevoked = (state.revoked?.[id] ?? []).filter((p) => nextConfirm.has(p));
+          state.revoked ??= {};
+          if (prunedRevoked.length) state.revoked[id] = prunedRevoked;
+          else delete state.revoked[id];
+          restoredManaged = true;
+        }
+      } catch {
+        restoredManaged = false;
+      }
+    }
+
+    if (!restoredManaged) {
+      state.enabled = state.enabled.filter((entry) => entry !== id);
+      delete state.granted[id];
+      if (state.revoked) delete state.revoked[id];
+      delete state.installs[id];
+      if (state.skillExposed) delete state.skillExposed[id];
+      this.#deps.deleteStatus(id);
+    }
+
+    this.invalidateMetadataCache(id);
+    await this.#deps.saveState();
+    this.#deps.store.record({
+      id: crypto.randomUUID(),
+      type: 'plugin.dev.unlinked',
+      actor,
+      message: `plugin ${id} dev link removed${restoredManaged ? ' (restored managed copy)' : ''}`,
+      createdAt: new Date().toISOString(),
+    });
+    this.#deps.onChange();
+
+    if (restoredManaged) {
+      return { unlinked: true, restoredManaged: true, plugin: await this.one(id) };
+    }
+    return { unlinked: true, restoredManaged: false };
   }
 
   async settingDescriptors(id: string): Promise<PluginSettingDescriptor[]> {
@@ -934,10 +1335,10 @@ export class PluginInstaller {
   async readSkill(id: string): Promise<PluginSkillDocument> {
     const pkg = await this.readPackage(id);
     const state = this.#deps.getState();
-    const dir = this.dirFor(id);
+    const dir = this.codeDirFor(id);
     const enabled = state.enabled.includes(id);
     const skillExposed = state.skillExposed?.[id] !== false;
-    const digest = state.installs[id]?.digest ?? '';
+    const digest = this.#deps.devRevOf?.(id) || state.installs[id]?.digest || '';
     const entry = await this.#loadSkillEntryCached(dir, pkg, { enabled, digest, skillExposed });
     return {
       pluginId: pkg.id,
@@ -963,17 +1364,21 @@ export class PluginInstaller {
         .map((entry) => entry.name)
         .sort((a, b) => a.localeCompare(b));
     } catch {
-      return [];
+      entries = [];
     }
     const state = this.#deps.getState();
+    const devIds = Object.entries(state.installs)
+      .filter(([, rec]) => Boolean(rec.devLinkPath))
+      .map(([id]) => id);
+    const allIds = [...new Set([...entries, ...devIds])].sort((a, b) => a.localeCompare(b));
     const items = await Promise.all(
-      entries.map(async (id): Promise<PluginSkillEntry | null> => {
+      allIds.map(async (id): Promise<PluginSkillEntry | null> => {
         try {
           const pkg = await this.readPackage(id);
           const enabled = state.enabled.includes(id);
           const skillExposed = state.skillExposed?.[id] !== false;
-          const digest = state.installs[id]?.digest ?? '';
-          return await this.#loadSkillEntryCached(this.dirFor(id), pkg, { enabled, digest, skillExposed });
+          const digest = this.#deps.devRevOf?.(id) || state.installs[id]?.digest || '';
+          return await this.#loadSkillEntryCached(this.codeDirFor(id), pkg, { enabled, digest, skillExposed });
         } catch {
           // 损坏目录跳过，不影响其它插件 Skill 合成
           return null;

@@ -183,6 +183,8 @@ export interface PluginAppApi {
   React: typeof React;
   /** `React.createElement` 的短名——插件 bundle 没有构建步骤，用 h(...) 写界面 */
   h: typeof React.createElement;
+  /** `React.Fragment`——供 `esbuild --jsx-fragment=app.Fragment` 零额外 React 使用 */
+  Fragment: typeof React.Fragment;
   /** 宿主的通用组件库（见 `PLUGIN_UI` 的注释）。插件界面用它，不要手写 chrome。 */
   ui: PluginUi;
   rpc: { call<T = unknown>(method: string, input?: unknown): Promise<T> };

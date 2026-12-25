@@ -426,3 +426,19 @@ export async function requireRunningInstance(host, input) {
   if (!status) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   return { instance, status };
 }
+
+/** 将所有存活 Whistle 守护进程 PID 上报主进程 MemoryMonitor（支持 `PPID=1` 内存归因）。 */
+export async function reportWhistleExternalPids(host, instances, settings) {
+  if (typeof host?.process?.reportExternalPids !== 'function') return { accepted: [], rejected: [] };
+  const resolvedSettings = settings ?? ((await host.settings.get()) || {});
+  const pids = new Set();
+  for (const instance of Array.isArray(instances) ? instances : []) {
+    const pid = await instancePid(instance, resolvedSettings);
+    if (Number.isInteger(pid) && pid > 1) pids.add(pid);
+  }
+  try {
+    return await host.process.reportExternalPids([...pids]);
+  } catch {
+    return { accepted: [], rejected: [] };
+  }
+}

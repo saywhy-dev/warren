@@ -99,8 +99,17 @@ async function callHostRead<T>(
   return response.result as T;
 }
 
-/** 模块级最新插件设置表：供 `app.settings` 动态 getter 在增量缓存复用期间实时读到新值。 */
+/** 模块级最新插件设置表与订阅者集合：供 `app.settings` 与 `app.useSettings()` 在热推送期间实时响应。 */
 const latestSettingsByPlugin = new Map<string, PluginSettingValue[]>();
+const settingsSubscribers = new Map<string, Set<(values: PluginSettingValue[]) => void>>();
+
+function notifySettingsSubscribers(pluginId: string, values: PluginSettingValue[]): void {
+  const subs = settingsSubscribers.get(pluginId);
+  if (!subs || subs.size === 0) return;
+  for (const listener of [...subs]) {
+    listener(values);
+  }
+}
 
 interface RegistrySlice {
   railPages: PluginRailPage[];
@@ -128,6 +137,7 @@ interface MountedEntry {
   hasUiMount: boolean;
   capabilityToken: string;
   slice: RegistrySlice;
+  styleEls: HTMLLinkElement[];
   cleanup?: () => unknown;
 }
 
@@ -171,6 +181,7 @@ function createApi(
     pluginId: plugin.id,
     React,
     h: React.createElement,
+    Fragment: React.Fragment,
     ui: PLUGIN_UI,
     rpc: { call: (method, input) => callPluginRpc(token, method, input) },
     host: {
@@ -278,11 +289,27 @@ function createApi(
     },
     useSettings: () => {
       const [values, setValues] = React.useState(latestSettingsByPlugin.get(plugin.id) ?? plugin.settings);
+      React.useEffect(() => {
+        const current = latestSettingsByPlugin.get(plugin.id);
+        if (current) setValues(current);
+        let subs = settingsSubscribers.get(plugin.id);
+        if (!subs) {
+          subs = new Set();
+          settingsSubscribers.set(plugin.id, subs);
+        }
+        const listener = (next: PluginSettingValue[]) => setValues(next);
+        subs.add(listener);
+        return () => {
+          subs?.delete(listener);
+          if (subs && subs.size === 0) settingsSubscribers.delete(plugin.id);
+        };
+      }, []);
       const refresh = React.useCallback(async () => {
         const list = await hostEnvApi.plugins();
         const own = list.find((item) => item.id === plugin.id);
         if (own) {
           latestSettingsByPlugin.set(plugin.id, own.settings);
+          notifySettingsSubscribers(plugin.id, own.settings);
           setValues(own.settings);
         }
       }, []);
@@ -355,6 +382,44 @@ export function pluginBundleUrl(pluginId: string, revision: string, entry: strin
   return `warren-plugin://${pluginId}/_v/${encodeURIComponent(revision)}/${cleanEntry}`;
 }
 
+export function pluginStyleUrl(pluginId: string, revision: string, cssPath: string): string {
+  const clean = cssPath
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '');
+  return `warren-plugin://${pluginId}/_v/${encodeURIComponent(revision)}/${clean}`;
+}
+
+function removePluginStyleElements(pluginId?: string): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  const links = document.head.querySelectorAll<HTMLLinkElement>('link[data-warren-plugin-style]');
+  for (const link of links) {
+    if (!pluginId || link.getAttribute('data-warren-plugin-style') === pluginId) {
+      link.remove();
+    }
+  }
+}
+
+function injectPluginStyles(pluginId: string, revision: string, styles: string[] | undefined): HTMLLinkElement[] {
+  removePluginStyleElements(pluginId);
+  if (typeof document === 'undefined' || !document.head || !styles || styles.length === 0) return [];
+  const created: HTMLLinkElement[] = [];
+  for (const cssPath of styles) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = pluginStyleUrl(pluginId, revision, cssPath);
+    link.setAttribute('data-warren-plugin-style', pluginId);
+    link.setAttribute('data-warren-plugin-rev', revision);
+    document.head.appendChild(link);
+    created.push(link);
+  }
+  return created;
+}
+
+export function pluginRevisionOf(plugin: Pick<InstalledPlugin, 'devRev' | 'digest' | 'version'>): string {
+  return plugin.devRev || plugin.digest || plugin.version;
+}
+
 export function clearPluginBundleCache(pluginId?: string): void {
   if (!pluginId) {
     bundleCache.clear();
@@ -380,8 +445,16 @@ async function probeRevisionConflict(url: string, errorMessage: string): Promise
   }
 }
 
+let bundleLoaderForTests: ((plugin: InstalledPlugin) => Promise<{ default?: unknown; register?: unknown }>) | undefined;
+
+export function setPluginBundleLoaderForTests(
+  loader?: (plugin: InstalledPlugin) => Promise<{ default?: unknown; register?: unknown }>,
+): void {
+  bundleLoaderForTests = loader;
+}
+
 async function loadBundle(plugin: InstalledPlugin): Promise<LoadedBundle> {
-  const revision = plugin.digest || plugin.version;
+  const revision = pluginRevisionOf(plugin);
   const key = `${plugin.id}@${revision}`;
   const cached = bundleCache.get(key);
   if (cached) return cached;
@@ -391,10 +464,12 @@ async function loadBundle(plugin: InstalledPlugin): Promise<LoadedBundle> {
     let module: { default?: unknown; register?: unknown };
     try {
       // @vite-ignore：运行时协议 URL，Vite 不能静态分析
-      module = (await import(/* @vite-ignore */ url)) as {
-        default?: unknown;
-        register?: unknown;
-      };
+      module = bundleLoaderForTests
+        ? await bundleLoaderForTests(plugin)
+        : ((await import(/* @vite-ignore */ url)) as {
+            default?: unknown;
+            register?: unknown;
+          });
     } catch (error) {
       const msg = (error as Error)?.message ?? String(error);
       if (await probeRevisionConflict(url, msg)) {
@@ -433,10 +508,13 @@ function appendSlice(registry: PluginRegistry, slice: RegistrySlice): void {
 }
 
 export function resetPluginRuntimeForTests(): void {
+  bundleLoaderForTests = undefined;
   bundleCache.clear();
   latestSettingsByPlugin.clear();
+  settingsSubscribers.clear();
   mountedByMode.clear();
   conflictRetryTimestamps.clear();
+  removePluginStyleElements();
 }
 
 /**
@@ -456,7 +534,11 @@ export async function loadPluginApps(
   const targets: Array<{ plugin: InstalledPlugin; rev: string; key: string; reused?: MountedEntry }> = [];
 
   for (const plugin of plugins) {
+    const prevSettings = latestSettingsByPlugin.get(plugin.id);
     latestSettingsByPlugin.set(plugin.id, plugin.settings);
+    if (prevSettings !== plugin.settings && JSON.stringify(prevSettings) !== JSON.stringify(plugin.settings)) {
+      notifySettingsSubscribers(plugin.id, plugin.settings);
+    }
     if (options.onlyPluginId && plugin.id !== options.onlyPluginId) continue;
 
     if (plugin.enabled && mode === 'main') {
@@ -495,7 +577,7 @@ export async function loadPluginApps(
       registry.errors.push({ pluginId: plugin.id, message: '没有 ui.mount 权限，界面没有加载' });
       continue;
     }
-    const rev = plugin.digest || plugin.version;
+    const rev = pluginRevisionOf(plugin);
     const key = `${plugin.id}@${rev}`;
     const token = plugin.capabilityToken ?? '';
     liveIds.add(plugin.id);
@@ -507,17 +589,33 @@ export async function loadPluginApps(
     }
   }
 
-  // 停用 / 卸载 / 权限撤销的插件：执行 cleanup 并清除 bundleCache
+  // 停用 / 卸载 / 权限撤销的插件：执行 cleanup、移除 <link data-warren-plugin-style> 并清除 bundleCache
   for (const [id, entry] of [...mounted.entries()]) {
-    if (options.onlyPluginId && id !== options.onlyPluginId) continue;
+    if (options.onlyPluginId && id !== options.onlyPluginId) {
+      if (mode === 'popover') {
+        mounted.delete(id);
+        for (const el of entry.styleEls) el.remove();
+        removePluginStyleElements(id);
+      }
+      continue;
+    }
     if (!liveIds.has(id)) {
       mounted.delete(id);
       bundleCache.delete(entry.key);
+      for (const el of entry.styleEls) el.remove();
+      removePluginStyleElements(id);
       try {
         await entry.cleanup?.();
       } catch (error) {
         console.warn(`[plugin:${id}] cleanup 失败:`, error);
       }
+    }
+  }
+  if (mode === 'popover' && typeof document !== 'undefined' && document.head) {
+    const links = document.head.querySelectorAll<HTMLLinkElement>('link[data-warren-plugin-style]');
+    for (const link of links) {
+      const owner = link.getAttribute('data-warren-plugin-style') ?? '';
+      if (!liveIds.has(owner)) link.remove();
     }
   }
 
@@ -542,6 +640,8 @@ export async function loadPluginApps(
     if (prev) {
       mounted.delete(plugin.id);
       if (prev.key !== key) bundleCache.delete(prev.key);
+      for (const el of prev.styleEls) el.remove();
+      removePluginStyleElements(plugin.id);
       try {
         await prev.cleanup?.();
       } catch (error) {
@@ -569,7 +669,9 @@ export async function loadPluginApps(
     }
 
     const slice = emptySlice();
+    let styleEls: HTMLLinkElement[] = [];
     try {
+      styleEls = injectPluginStyles(plugin.id, rev, plugin.styles);
       const generation = mode === 'main' ? beginPluginLoad(plugin.id, rev) : 0;
       if (mode === 'main') activeBadgePlugins.add(plugin.id);
       const maybeCleanup = await settled.value.register(createApi(plugin, slice, generation, mode));
@@ -580,10 +682,13 @@ export async function loadPluginApps(
         hasUiMount: true,
         capabilityToken: plugin.capabilityToken ?? '',
         slice,
+        styleEls,
         cleanup,
       });
       appendSlice(registry, slice);
     } catch (error) {
+      for (const el of styleEls) el.remove();
+      removePluginStyleElements(plugin.id);
       if (mode === 'main') activeBadgePlugins.delete(plugin.id);
       registry.errors.push({ pluginId: plugin.id, message: (error as Error).message });
     }

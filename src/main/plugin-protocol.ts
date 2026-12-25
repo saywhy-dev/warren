@@ -35,6 +35,8 @@ const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
 };
 
 const BLOCKED_BASENAMES = new Set(['package.json', 'package-lock.json', 'data.db', 'data.db-wal', 'data.db-shm']);
@@ -172,8 +174,10 @@ export function registerPluginProtocol(options: { protocol: Protocol; getPlugins
 } {
   let cache: Map<string, CachedPluginProtocolEntry> | undefined;
   let pendingLoad: Promise<Map<string, CachedPluginProtocolEntry>> | undefined;
+  let cacheGen = 0;
 
   const invalidate = (): void => {
+    cacheGen += 1;
     cache = undefined;
     pendingLoad = undefined;
   };
@@ -181,6 +185,7 @@ export function registerPluginProtocol(options: { protocol: Protocol; getPlugins
   const resolveEntry = async (id: string): Promise<CachedPluginProtocolEntry | undefined> => {
     if (cache) return cache.get(id);
     if (!pendingLoad) {
+      const gen = cacheGen;
       pendingLoad = (async () => {
         const host = options.getPlugins();
         const list = host ? await host.list() : [];
@@ -189,14 +194,16 @@ export function registerPluginProtocol(options: { protocol: Protocol; getPlugins
           next.set(item.id, {
             enabled: item.enabled,
             dir: item.dir,
-            rev: item.digest || item.version,
+            rev: item.devRev || host?.revOf?.(item.id) || item.digest || item.version,
             app: item.app,
             server: item.server,
             host: item.host,
           });
         }
-        cache = next;
-        pendingLoad = undefined;
+        if (gen === cacheGen) {
+          cache = next;
+          pendingLoad = undefined;
+        }
         return next;
       })();
     }

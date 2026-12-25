@@ -113,4 +113,8 @@ export const storageCapabilities: Record<string, CapabilitySpec> = {
   'settings.get': {
     handler: ({ deps }) => deps.settings.get(deps.descriptors),
   },
+  'settings.onChange': {
+    // 真实订阅由 Worker 引导层本地接管并同步返回取消函数；此项保持 CapabilitySpecs 与 SDK 对齐
+    handler: () => ({ ok: true }),
+  },
 };

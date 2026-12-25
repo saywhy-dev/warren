@@ -41,9 +41,9 @@ Warren 是面向 AI Agent 与人类协同的**本地隔离浏览器工作台**�
 - **几何与皮肤契约**（唯一权威 [`docs/ui-design-language.md`](ui-design-language.md) 与 [`src/shared/skin.ts`](../src/shared/skin.ts)）：基础几何统一标准圆弧圆角（`4 / 6 / 8 / 12 / 14 / 20 / 30 / 999px`，禁用 `superellipse`）；结构 Token 锁定，皮肤层为 **4 套内置双模皮肤（8 组色板）× 12 色键**（`canvas`、`frame`、`sidebar`、`surface`、`text`、`textMuted`、`border`、`accent`、`accentForeground`、`success`、`warning`、`danger`）；产品组件只用 `src/renderer/components/ui/`，禁 import `ui-reference`。
 - **权限分层与人类独占策略**（唯一权威 [`src/shared/permissions.ts`](../src/shared/permissions.ts)）：19 项（`granted` 6 / `confirm` 8 / `denied` 5），禁二次拷贝；`controlPolicy` 与环境级 `approval` 仅桌面 UI IPC 可写。
 - **凭据与认证底线**：
-  - **Vault** 使用 `safeStorage` 加密、**零 `reveal` 明文通道**，秘密写入只走 `stdin`；代理认证缺凭据直接拒绝；证书放宽仅限单环境 `trustedCa`（`X509Certificate.verify`）；宽 Cookie `read/write` 永久 `denied`（仅走受控 `storage.cookie.port`）。
+  - **插件秘密加密（`SecretCipher`）与幽灵 Vault 校准**：独立 Vault 模块与 `vault.list` 已于 commit `7947ff3` 移除；通用插件 `type: 'secret'` 设置项改经主进程注入式 `SecretCipher`（`safeStorage`）以 `enc:v1:` 密文存 `warren.db`（启用 `PRAGMA secure_delete = ON` + `wal_checkpoint(TRUNCATE)` + 首次迁移 `VACUUM`，`list()` 热路径零解密，秘密经独立 `OverlayHost` 录入，CLI 禁明文 `argv` 改走 `--stdin`）；`vault.fill` 权限仅门控 `host.browser.fillSecret`。代理认证缺凭据直接拒绝；证书放宽仅限单环境 `trustedCa`（`X509Certificate.verify`）；宽 Cookie `read/write` 永久 `denied`（仅走受控 `storage.cookie.port`）。
   - **`com.warren.accounts` 产品例外**：仅限测试 / 可丢弃开发账号，明文独立存于 `WARREN_HOME/core/plugin-data/com.warren.accounts/data.db`（防 `warren-plugin://` 暴露，禁扩散至 Vault 或其他插件），UI 持续展示警告。域名绑定采用 Agent-first 三态（`unrestricted` / `restricted` / `invalid`，非法域名拒保存防静默退化，非空域名由宿主 `fillSecretInto` 强校验并防 TOCTOU 跳变）；主进程强认证 `caller !== 'ui'` 时禁操作 `Person Space`、禁 `allowCrossOrigin`，且永不返回明文密码 / TOTP / 用户名。
-- **插件运行时与 CSP**：插件清单 `package.json#warren`（`apiVersion: "4"`）；`node:vm` 非安全沙箱（全权走 `runtime: "host"` 并在安装时明示）；渲染层 CSP 为 `script-src 'self' warren-plugin:`（严禁 `unsafe-inline` / `unsafe-eval`）。
+- **插件运行时与 CSP**：插件清单 `package.json#warren`（`apiVersion: "4"`）；`node:vm` 非安全沙箱（全权走 `runtime: "host"` 并在安装时明示）；渲染层 CSP 为 `script-src 'self' warren-plugin:; style-src 'self' 'unsafe-inline' warren-plugin:; font-src 'self' data: warren-plugin:`（严禁 `unsafe-inline` / `unsafe-eval` 进入 `script-src`）。
 - **休眠连续性与零内容采集**：编辑脏状态探针只记布尔/代数，绝不采集表单值、密码或按键序列；休眠保留 Cookie / 会话存储与标签网址，唤醒重新加载页面（未提交表单与临时 JS 状态可能丢失）；后台/批量休眠自动跳过脏页，手动 CLI 休眠需显式 `--discard-unsaved`。
 - **唯一数据根**：`WARREN_HOME`（默认 `~/.warren`，由 `src/main/paths.ts` 与 `bin/paths.mjs` 同步维护）；测试凭据一律 `[REDACTED]`。
 
@@ -61,6 +61,9 @@ Warren 是面向 AI Agent 与人类协同的**本地隔离浏览器工作台**�
 | **W3 (`8403225`)** | 7 态空/停舞台与离线双空间演示沙盘（F10）、中文可读短码环境 ID（F11）、任务优先级 `RadioGroup` 巡检墙与键盘无障碍（F12/F14）、控件级设置直达检索（F13）、`ControlSummary` 托管会话状态机（F18） |
 | **W4 (`7dbd9b2`)** | `PreviewCaptureQueue` 原生可见性门控（F15）、`WorkspaceStream` 增量流与 G5 虚拟化（F16）、四级遥测总预算与写故障熔断/墓碑防复活（F20）、`PageOps` 剥离与 `account-manager` 四层 `src/` 确定性单文件打包（`build-account-manager.mjs` + `tests/architecture-boundaries.test.ts`） |
 | **W5（阶段 1 实施）** | 随包离线双官方插件 `.tgz` 与任务卡目录（F22）、Developer ID 签名公证硬门 + 零外部 Node `ELECTRON_RUN_AS_NODE=1` 随包 CLI 启动器 + 流式限内存带超时取消更新器 + 重写 `RELEASE.md`（F24）、`HANDOFF.md` 分卷瘦身与文档对齐（F25） |
+| **插件 3.0 PW1 (`857c1e0`)** | 门面 `withPluginLock` 与 `*Locked` 防重入分离、可执行代码全覆盖 `PluginApprovalGate`（锁外审批 + `approvalNonce` 防自批 + 连接断开撤卡）、零 `.bind` 一次性领牌与能力令牌防混淆代理、`SecretCipher` 物理擦除 & 热路径零解密、`/_v/<rev>/`（`409` 防混载）与 `Popover` 切窗重置 Realm、`cancelledIds` 软取消及带 `proxy_before_plugin` 前置快照恢复的归属账本 |
+| **插件 3.0 PW2 (`8569454`)** | 31+3 双空间 `PageKey` / `withInputContext` 浏览器 API 对齐、`undici v7 + ipaddr.js` 五重硬化 `host.net.fetch`（禁 Whistle 管理域与回环借用、纯 `trustedCa` 走 `undici` IP Pinning、`net.request` 手动重定向防 `interceptor` 漂移）、`semver` 区间与归档逃逸软链校验、动态插件快捷键（含 `devtools-host`）、CLI `--stdin` + 主进程 `ajv` `inputSchema`、Skill HTML 注释全局转义与 `env.removed` `substr` 精确清理 |
+| **插件 3.0 PW3（当前交付）** | CSP `style-src / font-src` 放行 + `warren.styles` 双窗 `/_v/<rev>/` 注入与 `data-plugin-scope`、`PluginUi` 强类型与 `SimpleMenu / SimpleSelect` 防白屏薄封装、`plugins.revoked` 单项撤销压过 `auto` 策略、`reloadOnChange` 默认无重启热推（`host.settings.onChange`）、`host.process.reportExternalPids` + `ps -ax` 归因 `PPID=1` 守护进程内存、物理隔离 `managedDirFor`/`codeDirFor` 零删库风险 `chokidar` 热监听（`warren plugin dev` 红色持久执行审批）与 `esbuild` TSX 三模板脚手架、CI `SIGNING_KEYCHAIN` 热修 |
 
 ### 4.2 已知尚未完成签署的验收边界
 

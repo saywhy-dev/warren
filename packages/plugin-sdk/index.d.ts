@@ -130,6 +130,8 @@ export interface PluginSettingDescriptor {
   description?: string;
   default?: string | number | boolean;
   options?: string[];
+  /** 为 true 时修改该设置触发 worker 重启；默认 false 走无感 IPC 热推送（`host.settings.onChange`）。 */
+  reloadOnChange?: boolean;
 }
 
 export interface PluginSettingValue {
@@ -140,6 +142,8 @@ export interface PluginSettingValue {
   options?: string[];
   value?: string | number | boolean;
   configured: boolean;
+  decryptionFailed?: boolean;
+  plaintextReadOnly?: boolean;
 }
 
 export type PluginSurfaceKind =
@@ -207,6 +211,8 @@ export interface WarrenPackageMetadata {
   server?: string;
   host?: string;
   app?: string;
+  /** 可选前端样式表（最多 4 个包内相对 `.css` 路径）。 */
+  styles?: string[];
   icon?: string;
   skill?: string | WarrenSkillMetadata;
   engines?: { warren?: string };
@@ -300,6 +306,10 @@ export interface PluginHost {
   };
   settings: {
     get(): Promise<Record<string, string | number | boolean | undefined>>;
+    onChange(listener: (values: Record<string, string | number | boolean | undefined>) => void): () => void;
+  };
+  process: {
+    reportExternalPids(pids: number[]): Promise<{ accepted: number[]; rejected: number[] }>;
   };
   environment: {
     list(): Promise<
@@ -509,6 +519,166 @@ export interface PluginSettingsHook {
   refresh(): Promise<void>;
 }
 
+export interface PluginUiBaseProps {
+  className?: string;
+  children?: import('react').ReactNode;
+  id?: string;
+  title?: string;
+  style?: import('react').CSSProperties;
+  'aria-label'?: string;
+  'aria-describedby'?: string;
+  'data-slot'?: string;
+  [key: string]: unknown;
+}
+
+export interface PluginUiButtonProps extends PluginUiBaseProps {
+  variant?: 'default' | 'secondary' | 'outline' | 'ghost' | 'destructive' | 'destructive-ghost' | 'link';
+  size?: 'default' | 'sm' | 'xs' | 'lg' | 'icon' | 'icon-md' | 'icon-sm' | 'icon-xs' | 'icon-lg';
+  type?: 'button' | 'submit' | 'reset';
+  disabled?: boolean;
+  onClick?: (event: import('react').MouseEvent<HTMLButtonElement>) => void;
+}
+
+export interface PluginUiInputProps extends PluginUiBaseProps {
+  type?: string;
+  value?: string | number;
+  defaultValue?: string | number;
+  placeholder?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
+  autoComplete?: string;
+  maxLength?: number;
+  onChange?: (event: import('react').ChangeEvent<HTMLInputElement>) => void;
+  onKeyDown?: (event: import('react').KeyboardEvent<HTMLInputElement>) => void;
+}
+
+export interface PluginUiTextareaProps extends PluginUiBaseProps {
+  value?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  rows?: number;
+  disabled?: boolean;
+  readOnly?: boolean;
+  maxLength?: number;
+  onChange?: (event: import('react').ChangeEvent<HTMLTextAreaElement>) => void;
+  onKeyDown?: (event: import('react').KeyboardEvent<HTMLTextAreaElement>) => void;
+}
+
+export interface PluginUiSwitchProps extends PluginUiBaseProps {
+  checked?: boolean;
+  defaultChecked?: boolean;
+  disabled?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+}
+
+export interface PluginUiCheckboxProps extends PluginUiBaseProps {
+  checked?: boolean;
+  defaultChecked?: boolean;
+  disabled?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+}
+
+export interface PluginUiBadgeProps extends PluginUiBaseProps {
+  variant?: 'default' | 'secondary' | 'outline' | 'destructive' | 'success' | 'warning' | 'ghost';
+}
+
+export interface PluginUiDialogProps {
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children?: import('react').ReactNode;
+}
+
+export interface PluginUiDialogTriggerProps extends PluginUiBaseProps {
+  render?: import('react').ReactElement;
+}
+
+export interface PluginUiSelectProps {
+  value?: string;
+  defaultValue?: string;
+  onValueChange?: (value: unknown) => void;
+  disabled?: boolean;
+  children?: import('react').ReactNode;
+}
+
+export interface PluginUiSelectItemProps extends PluginUiBaseProps {
+  value: string;
+  disabled?: boolean;
+}
+
+export interface PluginUiDropdownItemProps extends PluginUiBaseProps {
+  variant?: 'default' | 'destructive';
+  disabled?: boolean;
+  inset?: boolean;
+  onClick?: (event: import('react').MouseEvent<HTMLElement>) => void;
+}
+
+export interface PluginUiTabsProps extends PluginUiBaseProps {
+  value?: string;
+  defaultValue?: string;
+  onValueChange?: (value: string) => void;
+}
+
+export interface PluginUiTabsTriggerProps extends PluginUiBaseProps {
+  value: string;
+  disabled?: boolean;
+}
+
+export interface PluginUiTabsContentProps extends PluginUiBaseProps {
+  value: string;
+  keepMounted?: boolean;
+}
+
+export interface PluginUiSimpleMenuItem {
+  id: string;
+  label: import('react').ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  destructive?: boolean;
+  icon?: import('react').ReactNode;
+}
+
+export interface PluginUiSimpleMenuGroup {
+  label?: import('react').ReactNode;
+  items: PluginUiSimpleMenuItem[];
+}
+
+export interface PluginUiSimpleMenuProps {
+  trigger: import('react').ReactElement;
+  label?: import('react').ReactNode;
+  items?: PluginUiSimpleMenuItem[];
+  groups?: PluginUiSimpleMenuGroup[];
+  align?: 'start' | 'center' | 'end';
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  contentClassName?: string;
+}
+
+export interface PluginUiSimpleSelectOption {
+  value: string;
+  label: import('react').ReactNode;
+  disabled?: boolean;
+}
+
+export interface PluginUiSimpleSelectGroup {
+  label?: import('react').ReactNode;
+  options: PluginUiSimpleSelectOption[];
+}
+
+export interface PluginUiSimpleSelectProps {
+  value?: string;
+  defaultValue?: string;
+  onValueChange?: (value: string) => void;
+  placeholder?: string;
+  label?: import('react').ReactNode;
+  options?: PluginUiSimpleSelectOption[];
+  groups?: PluginUiSimpleSelectGroup[];
+  disabled?: boolean;
+  id?: string;
+  'aria-label'?: string;
+  className?: string;
+  contentClassName?: string;
+}
+
 /** 宿主注入的 `app.ui`（对应渲染层 `PLUGIN_UI`，以 React 组件与 Recipe 类名导出）。 */
 export interface PluginUi {
   cn(...inputs: unknown[]): string;
@@ -532,91 +702,116 @@ export interface PluginUi {
     className?: string;
     iconClassName?: string;
   }>;
-  Button: import('react').ComponentType<Record<string, unknown>>;
-  IconButton: import('react').ComponentType<Record<string, unknown>>;
-  Input: import('react').ComponentType<Record<string, unknown>>;
-  Textarea: import('react').ComponentType<Record<string, unknown>>;
-  Switch: import('react').ComponentType<Record<string, unknown>>;
-  Checkbox: import('react').ComponentType<Record<string, unknown>>;
-  Badge: import('react').ComponentType<Record<string, unknown>>;
-  Kbd: import('react').ComponentType<Record<string, unknown>>;
-  StatusDot: import('react').ComponentType<Record<string, unknown>>;
-  StatusMark: import('react').ComponentType<Record<string, unknown>>;
-  Separator: import('react').ComponentType<Record<string, unknown>>;
-  Spinner: import('react').ComponentType<Record<string, unknown>>;
-  Alert: import('react').ComponentType<Record<string, unknown>>;
-  AlertTitle: import('react').ComponentType<Record<string, unknown>>;
-  AlertDescription: import('react').ComponentType<Record<string, unknown>>;
-  Card: import('react').ComponentType<Record<string, unknown>>;
-  CardHeader: import('react').ComponentType<Record<string, unknown>>;
-  CardTitle: import('react').ComponentType<Record<string, unknown>>;
-  CardDescription: import('react').ComponentType<Record<string, unknown>>;
-  CardAction: import('react').ComponentType<Record<string, unknown>>;
-  CardContent: import('react').ComponentType<Record<string, unknown>>;
-  CardFooter: import('react').ComponentType<Record<string, unknown>>;
-  ResizablePanelGroup: import('react').ComponentType<Record<string, unknown>>;
-  ResizablePanel: import('react').ComponentType<Record<string, unknown>>;
-  ResizableHandle: import('react').ComponentType<Record<string, unknown>>;
-  Collapsible: import('react').ComponentType<Record<string, unknown>>;
-  CollapsibleTrigger: import('react').ComponentType<Record<string, unknown>>;
-  CollapsibleContent: import('react').ComponentType<Record<string, unknown>>;
-  Field: import('react').ComponentType<Record<string, unknown>>;
-  FieldLabel: import('react').ComponentType<Record<string, unknown>>;
-  FieldDescription: import('react').ComponentType<Record<string, unknown>>;
-  FieldError: import('react').ComponentType<Record<string, unknown>>;
-  Dialog: import('react').ComponentType<Record<string, unknown>>;
-  DialogTrigger: import('react').ComponentType<Record<string, unknown>>;
-  DialogClose: import('react').ComponentType<Record<string, unknown>>;
-  DialogContent: import('react').ComponentType<Record<string, unknown>>;
-  DialogHeader: import('react').ComponentType<Record<string, unknown>>;
-  DialogTitle: import('react').ComponentType<Record<string, unknown>>;
-  DialogDescription: import('react').ComponentType<Record<string, unknown>>;
-  DialogFooter: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialog: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialogContent: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialogHeader: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialogTitle: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialogDescription: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialogFooter: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialogAction: import('react').ComponentType<Record<string, unknown>>;
-  AlertDialogCancel: import('react').ComponentType<Record<string, unknown>>;
-  Select: import('react').ComponentType<Record<string, unknown>>;
-  SelectTrigger: import('react').ComponentType<Record<string, unknown>>;
-  SelectValue: import('react').ComponentType<Record<string, unknown>>;
-  SelectContent: import('react').ComponentType<Record<string, unknown>>;
-  SelectItem: import('react').ComponentType<Record<string, unknown>>;
-  SelectGroup: import('react').ComponentType<Record<string, unknown>>;
-  SelectLabel: import('react').ComponentType<Record<string, unknown>>;
-  SelectSeparator: import('react').ComponentType<Record<string, unknown>>;
-  DropdownMenu: import('react').ComponentType<Record<string, unknown>>;
-  DropdownMenuTrigger: import('react').ComponentType<Record<string, unknown>>;
-  DropdownMenuContent: import('react').ComponentType<Record<string, unknown>>;
-  DropdownMenuGroup: import('react').ComponentType<Record<string, unknown>>;
-  DropdownMenuItem: import('react').ComponentType<Record<string, unknown>>;
-  DropdownMenuLabel: import('react').ComponentType<Record<string, unknown>>;
-  DropdownMenuSeparator: import('react').ComponentType<Record<string, unknown>>;
-  Tooltip: import('react').ComponentType<Record<string, unknown>>;
-  TooltipProvider: import('react').ComponentType<Record<string, unknown>>;
-  TooltipTrigger: import('react').ComponentType<Record<string, unknown>>;
-  TooltipContent: import('react').ComponentType<Record<string, unknown>>;
-  ScrollArea: import('react').ComponentType<Record<string, unknown>>;
-  Tabs: import('react').ComponentType<Record<string, unknown>>;
-  TabsList: import('react').ComponentType<Record<string, unknown>>;
-  TabsTrigger: import('react').ComponentType<Record<string, unknown>>;
-  TabsContent: import('react').ComponentType<Record<string, unknown>>;
-  Empty: import('react').ComponentType<Record<string, unknown>>;
-  EmptyHeader: import('react').ComponentType<Record<string, unknown>>;
-  EmptyMedia: import('react').ComponentType<Record<string, unknown>>;
-  EmptyTitle: import('react').ComponentType<Record<string, unknown>>;
-  EmptyDescription: import('react').ComponentType<Record<string, unknown>>;
-  EmptyContent: import('react').ComponentType<Record<string, unknown>>;
-  ListRow: import('react').ComponentType<Record<string, unknown>>;
-  ListRowMain: import('react').ComponentType<Record<string, unknown>>;
-  ListRowLabel: import('react').ComponentType<Record<string, unknown>>;
-  ListRowLabelText: import('react').ComponentType<Record<string, unknown>>;
-  ListRowMeta: import('react').ComponentType<Record<string, unknown>>;
-  ListRowActions: import('react').ComponentType<Record<string, unknown>>;
-  ListRowActionButton: import('react').ComponentType<Record<string, unknown>>;
+  Button: import('react').ComponentType<PluginUiButtonProps>;
+  IconButton: import('react').ComponentType<PluginUiButtonProps>;
+  Input: import('react').ComponentType<PluginUiInputProps>;
+  Textarea: import('react').ComponentType<PluginUiTextareaProps>;
+  Switch: import('react').ComponentType<PluginUiSwitchProps>;
+  Checkbox: import('react').ComponentType<PluginUiCheckboxProps>;
+  Badge: import('react').ComponentType<PluginUiBadgeProps>;
+  Kbd: import('react').ComponentType<PluginUiBaseProps>;
+  StatusDot: import('react').ComponentType<PluginUiBaseProps>;
+  StatusMark: import('react').ComponentType<PluginUiBaseProps>;
+  Separator: import('react').ComponentType<PluginUiBaseProps>;
+  Spinner: import('react').ComponentType<PluginUiBaseProps>;
+  Alert: import('react').ComponentType<PluginUiBaseProps & { variant?: 'default' | 'warning' | 'destructive' }>;
+  AlertTitle: import('react').ComponentType<PluginUiBaseProps>;
+  AlertDescription: import('react').ComponentType<PluginUiBaseProps>;
+  Card: import('react').ComponentType<PluginUiBaseProps>;
+  CardHeader: import('react').ComponentType<PluginUiBaseProps>;
+  CardTitle: import('react').ComponentType<PluginUiBaseProps>;
+  CardDescription: import('react').ComponentType<PluginUiBaseProps>;
+  CardAction: import('react').ComponentType<PluginUiBaseProps>;
+  CardContent: import('react').ComponentType<PluginUiBaseProps>;
+  CardFooter: import('react').ComponentType<PluginUiBaseProps>;
+  SettingsSection: import('react').ComponentType<
+    PluginUiBaseProps & {
+      title: import('react').ReactNode;
+      description?: import('react').ReactNode;
+      actions?: import('react').ReactNode;
+    }
+  >;
+  ItemGroup: import('react').ComponentType<PluginUiBaseProps>;
+  Item: import('react').ComponentType<
+    PluginUiBaseProps & { size?: 'compact' | 'default' | 'spacious'; interactive?: boolean }
+  >;
+  ItemMedia: import('react').ComponentType<PluginUiBaseProps>;
+  ItemContent: import('react').ComponentType<PluginUiBaseProps>;
+  ItemTitle: import('react').ComponentType<PluginUiBaseProps>;
+  ItemDescription: import('react').ComponentType<PluginUiBaseProps>;
+  ItemActions: import('react').ComponentType<PluginUiBaseProps>;
+  ResizablePanelGroup: import('react').ComponentType<PluginUiBaseProps>;
+  ResizablePanel: import('react').ComponentType<PluginUiBaseProps>;
+  ResizableHandle: import('react').ComponentType<PluginUiBaseProps>;
+  Collapsible: import('react').ComponentType<PluginUiBaseProps>;
+  CollapsibleTrigger: import('react').ComponentType<PluginUiDialogTriggerProps>;
+  CollapsibleContent: import('react').ComponentType<PluginUiBaseProps>;
+  Field: import('react').ComponentType<PluginUiBaseProps & { orientation?: 'vertical' | 'horizontal' }>;
+  FieldLabel: import('react').ComponentType<PluginUiBaseProps & { htmlFor?: string }>;
+  FieldDescription: import('react').ComponentType<PluginUiBaseProps>;
+  FieldError: import('react').ComponentType<PluginUiBaseProps>;
+  Dialog: import('react').ComponentType<PluginUiDialogProps>;
+  DialogTrigger: import('react').ComponentType<PluginUiDialogTriggerProps>;
+  DialogClose: import('react').ComponentType<PluginUiDialogTriggerProps>;
+  DialogContent: import('react').ComponentType<PluginUiBaseProps>;
+  DialogHeader: import('react').ComponentType<PluginUiBaseProps>;
+  DialogTitle: import('react').ComponentType<PluginUiBaseProps>;
+  DialogDescription: import('react').ComponentType<PluginUiBaseProps>;
+  DialogFooter: import('react').ComponentType<PluginUiBaseProps>;
+  AlertDialog: import('react').ComponentType<PluginUiDialogProps>;
+  AlertDialogContent: import('react').ComponentType<PluginUiBaseProps>;
+  AlertDialogHeader: import('react').ComponentType<PluginUiBaseProps>;
+  AlertDialogTitle: import('react').ComponentType<PluginUiBaseProps>;
+  AlertDialogDescription: import('react').ComponentType<PluginUiBaseProps>;
+  AlertDialogFooter: import('react').ComponentType<PluginUiBaseProps>;
+  AlertDialogAction: import('react').ComponentType<PluginUiButtonProps>;
+  AlertDialogCancel: import('react').ComponentType<PluginUiButtonProps>;
+  Select: import('react').ComponentType<PluginUiSelectProps>;
+  SelectTrigger: import('react').ComponentType<PluginUiBaseProps & { size?: 'sm' | 'default' }>;
+  SelectValue: import('react').ComponentType<
+    PluginUiBaseProps & {
+      placeholder?: string;
+      children?: import('react').ReactNode | ((value: unknown) => import('react').ReactNode);
+    }
+  >;
+  SelectContent: import('react').ComponentType<PluginUiBaseProps>;
+  SelectItem: import('react').ComponentType<PluginUiSelectItemProps>;
+  SelectGroup: import('react').ComponentType<PluginUiBaseProps>;
+  SelectLabel: import('react').ComponentType<PluginUiBaseProps>;
+  SelectSeparator: import('react').ComponentType<PluginUiBaseProps>;
+  DropdownMenu: import('react').ComponentType<PluginUiDialogProps>;
+  DropdownMenuTrigger: import('react').ComponentType<PluginUiDialogTriggerProps>;
+  DropdownMenuContent: import('react').ComponentType<
+    PluginUiBaseProps & { align?: 'start' | 'center' | 'end'; side?: 'top' | 'right' | 'bottom' | 'left' }
+  >;
+  DropdownMenuGroup: import('react').ComponentType<PluginUiBaseProps>;
+  DropdownMenuItem: import('react').ComponentType<PluginUiDropdownItemProps>;
+  DropdownMenuLabel: import('react').ComponentType<PluginUiBaseProps>;
+  DropdownMenuSeparator: import('react').ComponentType<PluginUiBaseProps>;
+  SimpleMenu: import('react').ComponentType<PluginUiSimpleMenuProps>;
+  SimpleSelect: import('react').ComponentType<PluginUiSimpleSelectProps>;
+  Tooltip: import('react').ComponentType<PluginUiDialogProps>;
+  TooltipProvider: import('react').ComponentType<PluginUiBaseProps>;
+  TooltipTrigger: import('react').ComponentType<PluginUiDialogTriggerProps>;
+  TooltipContent: import('react').ComponentType<PluginUiBaseProps>;
+  ScrollArea: import('react').ComponentType<PluginUiBaseProps>;
+  Tabs: import('react').ComponentType<PluginUiTabsProps>;
+  TabsList: import('react').ComponentType<PluginUiBaseProps>;
+  TabsTrigger: import('react').ComponentType<PluginUiTabsTriggerProps>;
+  TabsContent: import('react').ComponentType<PluginUiTabsContentProps>;
+  Empty: import('react').ComponentType<PluginUiBaseProps>;
+  EmptyHeader: import('react').ComponentType<PluginUiBaseProps>;
+  EmptyMedia: import('react').ComponentType<PluginUiBaseProps>;
+  EmptyTitle: import('react').ComponentType<PluginUiBaseProps>;
+  EmptyDescription: import('react').ComponentType<PluginUiBaseProps>;
+  EmptyContent: import('react').ComponentType<PluginUiBaseProps>;
+  ListRow: import('react').ComponentType<PluginUiBaseProps & { active?: boolean; onClick?: () => void }>;
+  ListRowMain: import('react').ComponentType<PluginUiBaseProps>;
+  ListRowLabel: import('react').ComponentType<PluginUiBaseProps>;
+  ListRowLabelText: import('react').ComponentType<PluginUiBaseProps>;
+  ListRowMeta: import('react').ComponentType<PluginUiBaseProps>;
+  ListRowActions: import('react').ComponentType<PluginUiBaseProps>;
+  ListRowActionButton: import('react').ComponentType<PluginUiButtonProps>;
   [key: string]: unknown;
 }
 
@@ -624,6 +819,7 @@ export interface PluginAppApi {
   pluginId: string;
   React: typeof import('react');
   h: typeof import('react').createElement;
+  Fragment: typeof import('react').Fragment;
   ui: PluginUi;
   rpc: { call<T = unknown>(method: string, input?: unknown): Promise<T> };
   host: PluginHostApi;

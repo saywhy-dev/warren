@@ -58,6 +58,7 @@
 
 ### 插件体系演进
 
+- [`PLUGIN-ARCHITECTURE-NEXT-PLAN.md`](PLUGIN-ARCHITECTURE-NEXT-PLAN.md) — 插件机制 3.0 演进施工蓝图 v2.3（PW1–PW3：审批门、`SecretCipher`、双空间 `PageKey`、`undici` 受控网络、`warren.styles`、`chokidar` 热联调与 `esbuild` 脚手架）
 - [`PLUGIN-PACKAGE-MIGRATION-PLAN-2026-10-20.md`](PLUGIN-PACKAGE-MIGRATION-PLAN-2026-10-20.md) — 独立 npm 包（`apiVersion: "4"`）迁移方案
 - [`PLUGIN-FRONTEND-API-PLAN.md`](PLUGIN-FRONTEND-API-PLAN.md) — 调用级上下文、只读 `app.host` 与 `envBadge` 设计
 - [`PLUGIN-MODERNIZATION-PLAN.md`](PLUGIN-MODERNIZATION-PLAN.md) · [`PLUGIN-ARCH-REVIEW.md`](PLUGIN-ARCH-REVIEW.md) — 插件现代化方案与架构审阅

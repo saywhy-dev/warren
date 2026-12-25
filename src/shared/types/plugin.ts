@@ -20,6 +20,8 @@ export interface PluginSettingDescriptor {
   default?: string | number | boolean;
   /** type=select 的候选值 */
   options?: string[];
+  /** 为 true 时修改该设置触发 worker 重启；默认 false 走无感 IPC 热推送（`host.settings.onChange`）。 */
+  reloadOnChange?: boolean;
 }
 
 /** 设置项的当前值。secret 永远只有 configured，没有 value。 */
@@ -126,9 +128,13 @@ export interface InstalledPlugin {
   host?: string;
   /** 插件前端 bundle（P1 的挂载页面靠它） */
   app?: string;
+  /** 可选前端样式表（最多 4 个包内相对 `.css` 路径，随 `/_v/<rev>/` 注入） */
+  styles?: string[];
   icon?: string;
   permissions: string[];
   granted: string[];
+  /** 用户显式撤销的 confirm 层权限（压过 `pluginPolicy='auto'`）。 */
+  revoked?: string[];
   needsConfirmation: string[];
   enabled: boolean;
   /** 是否允许将该插件的 Skill 自动注入到外部 Agent 的 Warren Skill 目录（默认 true）。 */
@@ -147,6 +153,12 @@ export interface InstalledPlugin {
   source: string;
   /** 实际解析结果：版本号 / commit / 绝对路径 */
   resolved: string;
+  /** 本地开发直链路径（PC3：`warren plugin dev`，卸载时绝不删除该目录）。 */
+  devLinkPath?: string;
+  /** 开发模式内存版本号（如 `dev-1`），用于前端/样式无重启热刷新。 */
+  devRev?: string;
+  /** 最近一次崩溃记录（用于 UI 展示）。 */
+  crashed?: { count: number; lastAt: number; reason: 'timeout' | 'exit'; message: string };
   /** 安装源上比已装版本更新的版本。没有就是还没查到，或来源不是可比较的版本。 */
   updateAvailable?: { version: string; resolved: string };
   /** 主进程按 `(webContentsId, pluginId, rev)` 签发的能力令牌（防混淆代理；RPC/CLI 列表不含此字段）。 */
@@ -276,4 +288,10 @@ export interface PluginUninstallResult {
   readonly purgedData: boolean;
   readonly restoredProxyEnvIds?: string[];
   readonly residualPaths?: string[];
+}
+
+export interface PluginDevUnlinkResult {
+  readonly unlinked: boolean;
+  readonly restoredManaged: boolean;
+  readonly plugin?: InstalledPlugin;
 }

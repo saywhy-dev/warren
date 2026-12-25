@@ -110,6 +110,45 @@ export const pluginRpcEndpoints: RpcDomainTable = {
         connectionKey: ctx.connectionKey,
       }),
   },
+  'plugin.revoke': {
+    kind: 'change',
+    summary: '显式撤销插件 confirm 层权限（压过 pluginPolicy=auto）',
+    params: ['id', 'permissions'],
+    gate: 'none',
+    handler: (ctx) =>
+      ctx.deps.plugins.revoke(ctx.str('id'), (ctx.params.permissions as Permission[]) ?? [], {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      }),
+  },
+  'plugin.devLink': {
+    kind: 'change',
+    summary: '关联本地开发目录并启用热监听（无条件触发红色持久代码执行审批卡）',
+    params: ['path'],
+    gate: 'none',
+    handler: (ctx) =>
+      ctx.deps.plugins.devLink(ctx.str('path'), {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      }),
+  },
+  'plugin.devUnlink': {
+    kind: 'change',
+    summary: '解除插件本地开发目录关联（绝不删除源码目录）',
+    params: ['id'],
+    gate: 'none',
+    handler: (ctx) =>
+      ctx.deps.plugins.devUnlink(ctx.str('id'), {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      }),
+  },
   'plugin.reload': {
     kind: 'change',
     summary: '热重载插件',
