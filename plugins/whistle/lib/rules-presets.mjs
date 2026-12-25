@@ -572,14 +572,14 @@ export async function valueList(host, input) {
   const { instance } = await requireRunningInstance(host, input);
   const res = await call(instance.port, '/cgi-bin/values/list');
   if (!res.ok) fail('WHISTLE_HTTP_ERROR', `/cgi-bin/values/list HTTP ${res.status}`);
-  const data = await res.json();
+  const data = /** @type {{ list?: Array<{ name?: string, data?: unknown }> }} */ (await res.json());
   const query = String((input && input.query) || '')
     .trim()
     .toLowerCase();
   const includeValues = input?.includeValues === true;
   const list = (Array.isArray(data.list) ? data.list : [])
     .filter((item) => item && typeof item.name === 'string' && !isGroupRuleName(item.name))
-    .filter((item) => !query || item.name.toLowerCase().includes(query))
+    .filter((item) => !query || String(item.name).toLowerCase().includes(query))
     .map((item) => {
       const text = String(item.data ?? '');
       return {
@@ -603,7 +603,7 @@ export async function valueGet(host, input) {
   if (!name) fail('BAD_REQUEST', 'valueGet 需要 name');
   const res = await call(instance.port, `/cgi-bin/values/value?key=${encodeURIComponent(name)}`);
   if (!res.ok) fail('WHISTLE_HTTP_ERROR', `/cgi-bin/values/value HTTP ${res.status}`);
-  const data = await res.json();
+  const data = /** @type {{ value?: unknown }} */ (await res.json());
   if (data.value === undefined) fail('VALUE_NOT_FOUND', `没有 Value ${name}`);
   return {
     storage: instance.storage,
@@ -624,7 +624,7 @@ export async function valueSet(host, input) {
       : String(input.value);
   await writeValueRaw(instance.port, name, text);
   const verifyRes = await call(instance.port, `/cgi-bin/values/value?key=${encodeURIComponent(name)}`);
-  const verified = verifyRes.ok ? await verifyRes.json() : {};
+  const verified = /** @type {{ value?: unknown }} */ (verifyRes.ok ? await verifyRes.json() : {});
   if (verified.value === undefined || sha256(normalizeText(verified.value)) !== sha256(normalizeText(text))) {
     fail('WHISTLE_VALUE_WRITE_MISMATCH', `写入 Value ${name} 后回读不一致`);
   }
@@ -665,7 +665,7 @@ export async function valueRename(host, input) {
   const newName = String((input && input.newName) || '').trim();
   if (!name || !newName) fail('BAD_REQUEST', 'valueRename 需要 name 与 newName');
   const existing = await call(instance.port, `/cgi-bin/values/value?key=${encodeURIComponent(name)}`);
-  const existingData = existing.ok ? await existing.json() : {};
+  const existingData = /** @type {{ value?: unknown }} */ (existing.ok ? await existing.json() : {});
   if (existingData.value === undefined) fail('VALUE_NOT_FOUND', `没有 Value ${name}`);
   const result = await callJson(instance.port, '/cgi-bin/values/rename', {
     method: 'POST',
@@ -818,7 +818,7 @@ export async function clearIntents(host, input) {
   if (input?.removeValues === true) {
     const res = await call(instance.port, '/cgi-bin/values/list');
     if (res.ok) {
-      const data = await res.json();
+      const data = /** @type {{ list?: Array<{ name?: string }> }} */ (await res.json());
       const names = (Array.isArray(data.list) ? data.list : [])
         .map((item) => String(item?.name || ''))
         .filter((name) => name.startsWith(MOCK_VALUE_PREFIX));

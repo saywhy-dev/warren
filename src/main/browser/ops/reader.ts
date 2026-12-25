@@ -303,7 +303,10 @@ function compileLineFilter(raw?: string): ((line: string) => boolean) | null {
     try {
       const re = new RegExp(reMatch[1]!, reMatch[2] || 'i');
       return (line) => re.test(line);
-    } catch {}
+    } catch {
+      const needle = trimmed.toLowerCase();
+      return (line) => line.toLowerCase().includes(needle);
+    }
   }
   const needle = trimmed.toLowerCase();
   return (line) => line.toLowerCase().includes(needle);

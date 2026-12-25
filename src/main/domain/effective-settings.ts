@@ -10,7 +10,7 @@ import type {
   ResolvedEffectiveSettings,
   SettingsEnvOverride,
 } from '../../shared/types/settings.ts';
-import { DEFAULT_APP_SETTINGS } from './approval.ts';
+import { DEFAULT_APP_SETTINGS } from './settings-defaults.ts';
 
 export const LEASE_TTL_MIN_MS = 30_000;
 export const LEASE_TTL_MAX_MS = 600_000;

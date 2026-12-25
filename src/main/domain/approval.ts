@@ -7,7 +7,7 @@
  * 见 docs/APPROVAL-EMBED-MEMORY-PLAN.md §3。
  */
 import { DEVTOOLS_BOTTOM_SIZE, DEVTOOLS_RIGHT_SIZE } from '../../shared/devtools-layout.ts';
-import { DEFAULT_SKIN_ID, isSkinId, sanitizeSkinOverrides } from '../../shared/skin.ts';
+import { isSkinId, sanitizeSkinOverrides } from '../../shared/skin.ts';
 import type {
   AppSettings,
   ApprovalMode,
@@ -20,33 +20,9 @@ import type {
   ThemePreference,
   ViewportPresetId,
 } from '../../shared/types';
-import { isUpdateInterval } from '../updates/compare.ts';
+import { isUpdateInterval } from '../../shared/update-interval.ts';
 import { resolveEffectiveSettings, type StartupEnvSnapshot } from './effective-settings.ts';
-
-export const DEFAULT_APP_SETTINGS: Required<AppSettings> = {
-  controlPolicy: 'ask',
-  pluginPolicy: 'ask',
-  theme: 'dark',
-  skin: DEFAULT_SKIN_ID,
-  skinOverrides: {},
-  compactTopbar: false,
-  pageBorderRadius: true,
-  devtoolsDefaultDock: 'right',
-  devtoolsDefaultViewport: 'auto',
-  devtoolsRightSize: DEVTOOLS_RIGHT_SIZE.default,
-  devtoolsBottomSize: DEVTOOLS_BOTTOM_SIZE.default,
-  maxRunning: 8,
-  idleHibernateMinutes: 10,
-  memorySoftLimitMb: 6144,
-  tabSleepMinutes: 20,
-  lazyRestoreTabs: true,
-  throttleBackgroundTabs: true,
-  lruEvictAction: 'hibernate',
-  pinnedEnvIds: [],
-  leaseTtlMs: 60_000,
-  showControlPill: true,
-  updateInterval: '24h',
-};
+import { DEFAULT_APP_SETTINGS } from './settings-defaults.ts';
 
 const CONTROL_POLICIES: readonly ControlPolicy[] = ['ask', 'agent-created', 'auto'];
 const PLUGIN_POLICIES: readonly PluginPolicy[] = ['ask', 'auto'];

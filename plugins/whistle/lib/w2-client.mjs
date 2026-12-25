@@ -219,12 +219,16 @@ export async function call(port, pathname, options = {}) {
   return response;
 }
 
-/** 活着就回 `{storage, version}`，否则 null。这是「实例是否在跑」的唯一判据。 */
+/** 活着就回 `{storage, version}`，否则 null。这是「实例是否在跑」的唯一判据。
+ * @returns {Promise<{ name?: string, storage?: string, version?: string | null } | null>}
+ */
 export async function statusOf(port, options = {}) {
   try {
     const response = await call(port, '/cgi-bin/status', options);
     if (!response.ok) return null;
-    const data = await response.json();
+    const data = /** @type {{ name?: string, storage?: string, version?: string | null } | null} */ (
+      await response.json()
+    );
     return data && data.name === 'whistle' ? data : null;
   } catch {
     return null;
@@ -338,9 +342,12 @@ export async function pickPort(base) {
 
 // ── 规则 ─────────────────────────────────────────────────────────────
 
+/** @returns {Promise<{ allowMultipleChoice?: boolean, list?: Array<{ name?: string, data?: string, selected?: boolean }> }>} */
 export async function readRulesData(port) {
   const response = await call(port, '/cgi-bin/rules/list');
-  return response.json();
+  return /** @type {{ allowMultipleChoice?: boolean, list?: Array<{ name?: string, data?: string, selected?: boolean }> }} */ (
+    await response.json()
+  );
 }
 
 export function rulesFromData(data) {

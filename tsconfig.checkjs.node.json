@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "allowJs": true,
+    "checkJs": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": false,
+    "strictNullChecks": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "skipLibCheck": true
+  },
+  "include": [
+    "bin/cli-types.d.ts",
+    "bin/**/*.mjs",
+    "scripts/**/*.mjs",
+    "scripts/**/*.js",
+    "plugins/whistle/*.mjs",
+    "plugins/whistle/lib/*.mjs",
+    "plugins/example-*/*.js",
+    "plugins/example-*/*.mjs"
+  ],
+  "exclude": ["plugins/**/node_modules/**"]
+}

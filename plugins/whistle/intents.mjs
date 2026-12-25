@@ -504,7 +504,11 @@ export function matchRulesForUrl(ruleGroups, options = {}) {
   const includeDisabled = options.includeDisabled === true;
 
   const matched = [];
-  const effective = { hosts: [], urls: [], protocols: {} };
+  const effective = /** @type {{ hosts: string[], urls: string[], protocols: Record<string, string> }} */ ({
+    hosts: [],
+    urls: [],
+    protocols: {},
+  });
   for (const group of Array.isArray(ruleGroups) ? ruleGroups : []) {
     if (!group || typeof group !== 'object') continue;
     if (String(group.name || '').startsWith('\r')) continue;
@@ -647,6 +651,7 @@ export function diffResponses(original = {}, replayed = {}, options = {}) {
 
   const origJson = tryParseJson(original.json ?? original.body);
   const nextJson = tryParseJson(replayed.json ?? replayed.body);
+  /** @type {{ added: Array<unknown>, removed: Array<unknown>, changed: Array<unknown> } | null} */
   let jsonDiff = null;
   let bodyChanged = false;
   if (origJson && nextJson) {
@@ -693,7 +698,9 @@ function redactCurlBody(bodyText, headers) {
         }
       }
       if (mutated) return form.toString();
-    } catch {}
+    } catch {
+      return bodyText;
+    }
   }
   return bodyText;
 }

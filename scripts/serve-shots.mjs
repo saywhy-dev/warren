@@ -8,7 +8,7 @@ const port = Number(process.argv[2] ?? 8898);
 const DIR = path.join(import.meta.dirname, '..', 'shots');
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+  const url = new URL(req.url ?? '/', 'http://x');
   const name = path.basename(url.pathname);
 
   if (url.pathname === '/' || url.pathname === '/index.html') {

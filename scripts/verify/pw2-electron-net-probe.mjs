@@ -26,7 +26,9 @@ const watchdog = setTimeout(() => {
   console.error('PW2_ELECTRON_NET_PROBE_TIMEOUT');
   try {
     app.exit(1);
-  } catch {}
+  } catch (err) {
+    console.warn('PW2_ELECTRON_NET_PROBE_EXIT_ERR:', err);
+  }
   process.exit(1);
 }, 30_000);
 watchdog.unref();
@@ -36,6 +38,9 @@ function startServer(handler) {
     const server = http.createServer(handler);
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('server.address() missing TCP port');
+      }
       resolve({ server, port: addr.port, url: `http://127.0.0.1:${addr.port}` });
     });
   });
@@ -256,6 +261,7 @@ app.whenReady().then(async () => {
     assert.equal(proxyHits - proxyBeforeOffline, 1, '离线环境代理流量必须走代理出口，严禁直连旁路');
     assert.equal(offlineHop.response.headers['content-encoding'], undefined);
     assert.equal(offlineHop.response.headers['content-length'], undefined);
+    assert.ok(offlineHop.response.body);
     const offlineReader = offlineHop.response.body.getReader();
     while (!(await offlineReader.read()).done) {
       // drain
@@ -282,6 +288,7 @@ app.whenReady().then(async () => {
         signal: slowAc.signal,
       });
       assert.equal(slowHop.response.status, 200);
+      assert.ok(slowHop.response.body);
       const slowReader = slowHop.response.body.getReader();
       const firstChunk = await slowReader.read();
       assert.equal(firstChunk.done, false);

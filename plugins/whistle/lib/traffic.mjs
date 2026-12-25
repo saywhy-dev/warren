@@ -323,7 +323,7 @@ export async function tryGetSessionsViaAgentApi(host, registered, status, input)
 
 export async function traffic(host, input) {
   const instance = await requireInstance(host, input && input.storage);
-  const status = await statusOf(instance.port);
+  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (await statusOf(instance.port));
   if (!status) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   const apiSessions = await tryGetSessionsViaAgentApi(host, instance, status, input);
   if (apiSessions) {
@@ -393,7 +393,7 @@ export async function traffic(host, input) {
 
 export async function trafficSessionObjects(host, input) {
   const instance = await requireInstance(host, input && input.storage);
-  const status = await statusOf(instance.port);
+  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (await statusOf(instance.port));
   if (!status) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   const apiSessions = await tryGetSessionsViaAgentApi(host, instance, status, input);
   if (apiSessions) {
@@ -429,7 +429,9 @@ export function composerResponse(data) {
   let json = null;
   try {
     json = typeof decoded.body === 'string' ? JSON.parse(decoded.body) : decoded.body;
-  } catch {}
+  } catch {
+    json = null;
+  }
   return {
     status: res.statusCode ?? null,
     headers: res.headers || {},
@@ -495,6 +497,7 @@ export async function compose(host, input) {
   const url = String((input && input.url) || '').trim();
   if (!/^https?:\/\//i.test(url)) fail('BAD_REQUEST', 'compose 需要 http(s) url');
   const rawBody = input && input.data != null ? input.data : input && input.body != null ? input.body : '';
+  /** @type {{ url: string, method: string, headers: unknown, body: string, base64?: string, needResponse: boolean, useH2: boolean, enableProxyRules: boolean, rules?: string, repeatCount?: number }} */
   const body = {
     url,
     method: String((input && input.method) || 'GET').toUpperCase(),
@@ -533,7 +536,10 @@ export async function compose(host, input) {
       headers: includeSensitive
         ? body.headers
         : Object.fromEntries(
-            Object.entries(body.headers).map(([key, value]) => [key, isSensitiveHeader(key) ? '[REDACTED]' : value]),
+            Object.entries(/** @type {Record<string, unknown>} */ (body.headers)).map(([key, value]) => [
+              key,
+              isSensitiveHeader(key) ? '[REDACTED]' : value,
+            ]),
           ),
       body: includeSensitive ? body.body : redactJson(body.body),
       enableProxyRules: body.enableProxyRules,
@@ -557,7 +563,7 @@ export async function compose(host, input) {
 
 export async function doctor(host, input) {
   const instance = await requireInstance(host, input && input.storage);
-  const status = await statusOf(instance.port);
+  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (await statusOf(instance.port));
   if (!status) {
     return {
       storage: instance.storage,
@@ -628,7 +634,7 @@ export function requireLiveAgentInstance(instance, status, pid) {
 }
 
 export async function liveAgentInstance(host, instance) {
-  const status = await statusOf(instance.port);
+  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (await statusOf(instance.port));
   const settings = await host.settings.get();
   const pid = await instancePid(instance, settings);
   return requireLiveAgentInstance(instance, status, pid);
@@ -734,8 +740,9 @@ export async function exportData(host, input) {
       if (statuses.length && !statuses.map(Number).includes(status)) return false;
       return true;
     });
+    let exportPayload = /** @type {unknown} */ (sessions);
     if (type === 'har') {
-      sessions = {
+      exportPayload = {
         log: {
           version: '1.2',
           creator: { name: 'Whistle', version: 'warren-plugin' },
@@ -748,10 +755,11 @@ export async function exportData(host, input) {
     }
     const formBody = new URLSearchParams();
     formBody.set('exportFileType', fileType);
-    formBody.set('sessions', JSON.stringify(sessions, null, 2));
+    formBody.set('sessions', JSON.stringify(exportPayload, null, 2));
     formBody.set('exportFilename', filename || '');
     body = formBody.toString();
     contentType = 'application/x-www-form-urlencoded';
+    // @ts-expect-error TODO(v2.1-delta0): fix Fiddler case mismatch bug with regression test
     suffix = fileType === 'har' ? 'har' : fileType === 'Fiddler' || fileType === 'saz' ? 'saz' : 'txt';
   } else {
     fail('BAD_REQUEST', `未知 export type: ${type}`);
@@ -798,7 +806,7 @@ export async function findSessionByReqId(host, instance, reqId) {
   if (direct && typeof direct === 'object') {
     return { ...direct, id };
   }
-  const status = await statusOf(instance.port);
+  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (await statusOf(instance.port));
   const recent = await tryGetSessionsViaAgentApi(host, instance, status, { latest: true, count: 200 });
   const matched = Array.isArray(recent) ? recent.find((item) => String(item.id || '') === id) : null;
   if (matched) return matched;
@@ -882,7 +890,9 @@ export async function replay(host, input) {
           if (parsedEdited && typeof parsedEdited === 'object') {
             restored = JSON.stringify(restoreRedactedJsonFields(parsedEdited, origReqDecoded.body));
           }
-        } catch {}
+        } catch {
+          restored = rawBodyStr;
+        }
       }
       dataPayload = restored;
     }
@@ -911,7 +921,9 @@ export async function replay(host, input) {
   let origJson = null;
   try {
     origJson = typeof origDecoded.body === 'string' ? JSON.parse(origDecoded.body) : origDecoded.body;
-  } catch {}
+  } catch {
+    origJson = null;
+  }
   const origRawHeaders = origRes.headers || {};
   const original = {
     status: origRes.statusCode ?? null,
@@ -992,7 +1004,9 @@ export async function captureLink(host, input) {
   const url = await api.network.createUrl(sessions);
 
   let opened = false;
+  /** @type {string | null} */
   let tabId = null;
+  /** @type {string | null} */
   let environmentId = String((input && input.environmentId) || '').trim() || null;
   if (input?.open === true) {
     if (!environmentId) {

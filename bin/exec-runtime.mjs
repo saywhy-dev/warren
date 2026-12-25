@@ -45,6 +45,10 @@ export function createSleep() {
  * `page` 的形状。Playwright 形状的**子集** + Warren 高级能力：
  * 没有 `context()` / `expect()` / `route()` / `setViewportSize()`，未知方法直接报 `UNSUPPORTED_PAGE_API`。
  */
+/**
+ * @param {(method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>} call
+ * @param {{ environmentId?: string, leaseId?: string, tabRef?: string, onMutate?: (method: string) => void, onObserve?: (method: string) => void }} [options]
+ */
 export function createPageApi(call, { environmentId, leaseId, tabRef, onMutate, onObserve } = {}) {
   const scope = tabRef === undefined ? {} : { tabId: tabRef };
   const write = (method, params) => {

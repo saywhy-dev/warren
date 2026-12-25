@@ -719,7 +719,8 @@ function miniwobHardTasks(baseUrl) {
       id: 'miniwob-hard:email-inbox-star-reply',
       run: (h) => {
         const q = startMiniwob(h, baseUrl, 'email-inbox-star-reply');
-        const sender = q.match(/email by\s+(.+?)\s+and\s+/i)?.[1]?.trim();
+        const sender = q.match(/email by\s+(.+?)\s+and\s+/i)?.[1]?.trim() ?? '';
+        if (!sender) throw new Error(`未能从任务指令中提取发件人: "${q}"`);
         const isReply = /reply to them/i.test(q);
         const replyText = q.match(/with the text "([^"]+)"/i)?.[1] ?? '';
         const nodes1 = h.snapshot();
@@ -1258,10 +1259,14 @@ function main() {
         // 清理可能残留的弹窗或子 frame 选择，避免污染下一个任务
         try {
           harness.run(['browser', 'dialog', envId, 'dismiss']);
-        } catch {}
+        } catch (cleanupErr) {
+          console.warn('[public-eval] dismiss dialog cleanup failed:', cleanupErr);
+        }
         try {
           harness.run(['browser', 'frame', envId, 'select', 'main']);
-        } catch {}
+        } catch (cleanupErr) {
+          console.warn('[public-eval] frame select cleanup failed:', cleanupErr);
+        }
       }
       const durationMs = Date.now() - t0;
       const entry = {

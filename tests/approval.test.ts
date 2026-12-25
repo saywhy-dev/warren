@@ -1,11 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  controlModeFor,
-  pluginAutoApproves,
-  toAppSettings,
-  DEFAULT_APP_SETTINGS,
-} from '../src/main/domain/approval.ts';
+import { controlModeFor, pluginAutoApproves, toAppSettings } from '../src/main/domain/approval.ts';
+import { DEFAULT_APP_SETTINGS } from '../src/main/domain/settings-defaults.ts';
 
 /*
  * 审批策略的判定表。这是「AI 能不能自己动手」的唯一开关，所以组合要逐个钉住。

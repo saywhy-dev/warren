@@ -10,6 +10,7 @@ import {
   type DevToolsSplitBounds,
   type DockedDevToolsMode,
 } from '../../shared/devtools-layout.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { DevToolsDockMode, ViewportRect } from '../../shared/types.ts';
 import { buildDevToolsSplitterHtml, type DevToolsSplitterState } from './devtools-splitter.ts';
 import type { WindowLayerManager } from './layer-manager.ts';
@@ -661,8 +662,8 @@ export class DevToolsHost {
       if (view && !view.webContents.isDestroyed()) {
         view.webContents.close();
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'devtools-host:detachSplitter' });
     }
   }
 
@@ -680,8 +681,8 @@ export class DevToolsHost {
     };
     try {
       wc.send('devtools:splitterSync', payload);
-    } catch {
-      // ignore
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'devtools-host:syncSplitterUi' });
     }
   }
 
@@ -739,16 +740,16 @@ export class DevToolsHost {
       this.#closingByTarget.set(entry.targetWc, closing);
       try {
         entry.targetWc.closeDevTools();
-      } catch {
-        // ignore
+      } catch (err) {
+        ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'devtools-host:closeDevTools' });
       }
     }
     try {
       if (entry.dockView && !entry.dockView.webContents.isDestroyed()) {
         entry.dockView.webContents.close();
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'devtools-host:closeDockView' });
     }
   }
 }

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Session } from 'electron';
 import { runCli } from '../bin/cli.mjs';
-import { DEFAULT_APP_SETTINGS, toAppSettings } from '../src/main/domain/approval.ts';
+import { toAppSettings } from '../src/main/domain/approval.ts';
+import { DEFAULT_APP_SETTINGS } from '../src/main/domain/settings-defaults.ts';
 import { createEnvironmentConfig, pickDormant, pickEvictions, toEnvironment } from '../src/main/domain/environment.ts';
 import {
   aggregateMemorySnapshot,

@@ -97,6 +97,7 @@ function findWildAgentsFiles(dir, rootDir, allowedSet, out = []) {
 function collectMarkdownLinkTargets(text) {
   const targets = new Set();
   const lines = stripHtmlCommentsPreserveLines(text).split(/\r?\n/);
+  /** @type {string | null} */
   let fenceMarker = null;
   for (const rawLine of lines) {
     const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(rawLine);

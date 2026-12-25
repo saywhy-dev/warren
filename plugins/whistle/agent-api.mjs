@@ -11,11 +11,13 @@ import http from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
+import { ignoreExpectedCleanupError } from './lib/expected-error.mjs';
 
 const require = createRequire(import.meta.url);
 const cache = new Map();
 const TEMP_FILE_RE = /^(?:\/?temp\/)?([\da-f]{64})(?:\.[\w.-]+)?$/;
 
+/** @returns {never} */
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
@@ -50,7 +52,9 @@ function readInstancePid(instance) {
       if (Number(port) === Number(instance.port) && Number(pid) > 0) {
         return { pid: Number(pid), options: { port: Number(port), specialAuth: rest[0] || '' } };
       }
-    } catch {}
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'whistle:readInstancePid' });
+    }
   }
   const home = process.env.WARREN_HOME ? path.resolve(process.env.WARREN_HOME) : path.join(os.homedir(), '.warren');
   const roots = [
@@ -62,12 +66,23 @@ function readInstancePid(instance) {
   for (const root of roots) {
     for (const name of [`#${instance.storage}#`, `%23${instance.storage}%23`]) {
       const file = path.join(root, name);
+      let raw;
       try {
-        const data = JSON.parse(readFileSync(file, 'utf8'));
-        if (Number(data?.options?.port) === Number(instance.port) && Number.isInteger(data?.pid)) {
-          return data;
-        }
-      } catch {}
+        raw = readFileSync(file, 'utf8');
+      } catch (err) {
+        ignoreExpectedCleanupError(err, 'enoent', { context: 'whistle:readStartingAppData' });
+        continue;
+      }
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch (err) {
+        console.warn(`[whistle:readStartingAppData] pid 元数据 JSON 解析失败 (${file}):`, err);
+        continue;
+      }
+      if (Number(data?.options?.port) === Number(instance.port) && Number.isInteger(data?.pid)) {
+        return data;
+      }
     }
   }
   return null;

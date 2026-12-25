@@ -17,7 +17,9 @@ const watchdog = setTimeout(() => {
   console.error('PW3_PG4_E2E_SMOKE_TIMEOUT');
   try {
     app.exit(1);
-  } catch {}
+  } catch (err) {
+    console.warn('PW3_PG4_E2E_SMOKE_EXIT_ERR:', err);
+  }
   process.exit(1);
 }, 45_000);
 watchdog.unref();
@@ -235,7 +237,9 @@ export const rpc = {
 
     plugins = new PluginHost({
       root: path.join(home, 'plugins'),
-      manager: fakeManager,
+      manager: /** @type {import('../../src/main/environments.ts').EnvironmentManager} */ (
+        /** @type {unknown} */ (fakeManager)
+      ),
       store,
       db: store.database,
       appVersion: app.getVersion(),
@@ -276,7 +280,7 @@ export const rpc = {
 
     const paletteSamples = [];
     for (const skin of BUILTIN_SKINS) {
-      for (const mode of ['dark', 'light']) {
+      for (const mode of /** @type {Array<'dark' | 'light'>} */ (['dark', 'light'])) {
         const pal = resolveSkinPalette(skin.id, mode);
         paletteSamples.push({
           id: `${skin.id}:${mode}`,
@@ -421,7 +425,7 @@ export const rpc = {
     await plugins.revoke(pluginId, ['environment.write'], { adminCaller: 'trusted-ui' });
     await assert.rejects(
       () => plugins.run(pluginId, 'tryStop', {}),
-      (err) => err?.code === 'PLUGIN_PERMISSION_DENIED',
+      (err) => /** @type {{ code?: string }} */ (err)?.code === 'PLUGIN_PERMISSION_DENIED',
     );
     await plugins.grant(pluginId, ['environment.write'], { adminCaller: 'trusted-ui' });
     await plugins.run(pluginId, 'tryStop', {});
@@ -476,7 +480,10 @@ export default {
       getOverlayHost: () => undefined,
       getPopoverHost: () => undefined,
       getTooltipHost: () => undefined,
-      getManager: () => fakeManager,
+      getManager: () =>
+        /** @type {import('../../src/main/environments.ts').EnvironmentManager} */ (
+          /** @type {unknown} */ (fakeManager)
+        ),
       getPlugins: () => plugins,
       store,
     });
@@ -538,17 +545,25 @@ export default {
     if (detachedPid) {
       try {
         process.kill(detachedPid, 'SIGKILL');
-      } catch {}
+      } catch (err) {
+        console.warn('PW3_PG4_E2E_SMOKE_KILL_ERR:', err);
+      }
     }
     try {
       await plugins?.dispose();
-    } catch {}
+    } catch (err) {
+      console.warn('PW3_PG4_E2E_SMOKE_DISPOSE_ERR:', err);
+    }
     try {
       if (win && !win.isDestroyed()) win.destroy();
-    } catch {}
+    } catch (err) {
+      console.warn('PW3_PG4_E2E_SMOKE_WIN_DESTROY_ERR:', err);
+    }
     try {
       closeDatabases();
-    } catch {}
+    } catch (err) {
+      console.warn('PW3_PG4_E2E_SMOKE_DB_CLOSE_ERR:', err);
+    }
     if (prevWarrenHome === undefined) delete process.env.WARREN_HOME;
     else process.env.WARREN_HOME = prevWarrenHome;
     rmSync(baseTmp, { recursive: true, force: true });

@@ -95,7 +95,9 @@ export async function runEnvCommand({
         const errObj = error instanceof Error ? error : new Error(String(error));
         const code = errObj.code;
         if (code === 'ENV_HAS_UNSAVED_EDITS' || /ENV_HAS_UNSAVED_EDITS/.test(errObj.message)) {
-          const existing = errObj.details && typeof errObj.details === 'object' ? errObj.details : {};
+          const existing = /** @type {Record<string, unknown>} */ (
+            errObj.details && typeof errObj.details === 'object' ? errObj.details : {}
+          );
           const existingHint = typeof existing.hint === 'string' ? existing.hint : '';
           const existingRemedy = typeof existing.remedy === 'string' ? existing.remedy : '';
           const targetLabel = id || '<name>';

@@ -144,7 +144,9 @@ async function runSelfCheck(customWarrenHome) {
 
     const statsRes = await fetch(harness.urls.stats);
     assert.equal(statsRes.status, 200);
-    const stats = await statsRes.json();
+    const stats = /** @type {{ personReloadCount?: number, agentReloadCount?: number, submitCount?: number }} */ (
+      await statsRes.json()
+    );
     assert.equal(stats.personReloadCount, 1);
     assert.equal(stats.agentReloadCount, 1);
     assert.equal(stats.submitCount, 1);

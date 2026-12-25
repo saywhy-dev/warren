@@ -52,7 +52,7 @@ function promote(name) {
   const fixes = [];
   for (const [pattern, replacement] of REWRITES) {
     const before = text;
-    text = text.replace(pattern, replacement);
+    text = text.replace(/** @type {RegExp} */ (pattern), /** @type {string} */ (replacement));
     if (text !== before) fixes.push(String(pattern));
   }
   writeFileSync(dest, text);

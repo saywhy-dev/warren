@@ -2,25 +2,16 @@
  * 更新比较与版本校验的纯函数。不 import electron，也不发请求，所以 node --test 能直接加载。
  */
 
-export const UPDATE_INTERVALS_MS = {
-  off: 0,
-  '6h': 6 * 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '7d': 7 * 24 * 60 * 60 * 1000,
-} as const;
+import { isUpdateInterval, UPDATE_INTERVALS, UPDATE_INTERVALS_MS } from '../../shared/update-interval.ts';
+import type { UpdateInterval } from '../../shared/types/settings.ts';
 
-export type UpdateInterval = keyof typeof UPDATE_INTERVALS_MS;
+export { isUpdateInterval, UPDATE_INTERVALS, UPDATE_INTERVALS_MS };
+export type { UpdateInterval };
 export type ReleaseChannel = 'stable' | 'preview';
-
-export const UPDATE_INTERVALS = Object.keys(UPDATE_INTERVALS_MS) as UpdateInterval[];
 
 const DARWIN_ARM64_ZIP_RE = /^Warren-darwin-arm64-.+\.zip$/;
 const PREVIEW_MARKER_RE = /-preview(?:\.|-|$)|-(?:alpha|beta|rc)(?:\.|-|\d|$)/i;
 const STRICT_SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/;
-
-export function isUpdateInterval(value: unknown): value is UpdateInterval {
-  return typeof value === 'string' && (UPDATE_INTERVALS as readonly string[]).includes(value);
-}
 
 import semver from 'semver';
 

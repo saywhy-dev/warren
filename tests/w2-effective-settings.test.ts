@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_APP_SETTINGS } from '../src/main/domain/approval.ts';
+import { DEFAULT_APP_SETTINGS } from '../src/main/domain/settings-defaults.ts';
 import {
   captureStartupEnvSnapshot,
   diffEffectiveSettings,

@@ -32,7 +32,29 @@
      * 还有一条前提：主进程每次变更都会发 `state:changed`，所以「操作完手动 refresh」是多余的，
      * App.tsx 里那个 `refresh` 已经删掉，统一走 stateTick 重取。
      */
-    "react/set-state-in-effect": "error"
+    "react/set-state-in-effect": "error",
+    "react/rules-of-hooks": "error",
+    "typescript/no-explicit-any": "error",
+    "eslint/no-empty": "error",
+    "eslint/eqeqeq": ["error", "always", { "null": "ignore" }],
+
+    // 以下 type-aware 规则当前 0 违规，显式提升为 error 防止回退
+    "typescript/no-for-in-array": "error",
+    "typescript/no-implied-eval": "error",
+
+    // 存量 type-aware 债务在 scripts/code-health-baseline.json 中锁死只降不升（0 净增）
+    "typescript/no-floating-promises": "off",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-redundant-type-constituents": "off",
+    "typescript/unbound-method": "off",
+    "typescript/no-meaningless-void-operator": "off",
+    "typescript/restrict-template-expressions": "off",
+    "typescript/await-thenable": "off",
+    "typescript/require-array-sort-compare": "off",
+    "typescript/no-misused-spread": "off",
+    "typescript/no-misused-promises": "off",
+    "typescript/prefer-promise-reject-errors": "off",
+    "typescript/only-throw-error": "off"
   },
   // 设置 plugins 会**覆盖**默认集合，所以默认那几个要一起列出来。
   "plugins": ["eslint", "typescript", "unicorn", "oxc", "react", "jsx-a11y"]

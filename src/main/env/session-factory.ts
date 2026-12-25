@@ -12,6 +12,7 @@ import {
   type CookieInput,
 } from '../browser/cookies.ts';
 import { makeEvent } from '../domain/environment.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { leafSignedByCa, parseCa } from '../domain/trusted-ca.ts';
 import { chromeUserAgent } from '../domain/user-agent.ts';
 import { addExtension, listExtensions, removeExtension } from '../extensions.ts';
@@ -367,8 +368,8 @@ export class EnvSessionFactory {
       const abortReq = () => {
         try {
           req.abort();
-        } catch {
-          // ignore
+        } catch (err) {
+          ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'session-factory:abortReq' });
         }
       };
 
@@ -377,8 +378,8 @@ export class EnvSessionFactory {
         streamEnded = true;
         try {
           streamController?.error(err);
-        } catch {
-          // ignore
+        } catch (streamErr) {
+          ignoreExpectedCleanupError(streamErr, 'stream-aborted', { context: 'session-factory:failStream' });
         }
       };
 
@@ -492,8 +493,8 @@ export class EnvSessionFactory {
               streamEnded = true;
               try {
                 controller.close();
-              } catch {
-                // ignore if already cancelled/errored
+              } catch (err) {
+                ignoreExpectedCleanupError(err, 'already-closed', { context: 'session-factory:closeStream' });
               }
             });
             resStream.on('error', (err) => {

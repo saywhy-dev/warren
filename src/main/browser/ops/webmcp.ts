@@ -10,7 +10,7 @@ import type { PageContext } from '../ctx.ts';
 import { richErr } from '../errors.ts';
 import { redactSecrets } from '../redact.ts';
 import { withTimeout } from '../timeout.ts';
-import { stripTerminalEscapes } from '../../../../bin/output-guard.mjs';
+import { stripTerminalEscapes } from '../../../shared/terminal-sanitize.ts';
 
 const WEBMCP_CALL_TIMEOUT_MS = 15_000;
 

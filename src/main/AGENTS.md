@@ -26,6 +26,7 @@
 - `warren-plugin://` 必须在建首窗前注册 `protocol.handle()` 且开启 `corsEnabled: true`，响应带 `access-control-allow-origin`。
 - `withPluginLock` 为非重入锁，确认/授权弹窗必须置于锁外。
 - 遥测 `webRequest` 过滤器必须写 `<all_urls>`（非 `'*'`）并整体包裹 `try/catch`。
+- 预期内清理异常统一走 `src/shared/expected-error.ts` 的 `ignoreExpectedCleanupError(err, reason)`（7 枚举白名单，非预期必告警）；终端转义清理走 `src/shared/terminal-sanitize.ts`，严禁逆向引用 `bin/`。
 
 ## 5. 真机重启与探针要点
 

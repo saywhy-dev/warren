@@ -11,7 +11,8 @@ import {
   sanitizeSkinOverrides,
   validateSkinOverridesInput,
 } from '../src/shared/skin.ts';
-import { DEFAULT_APP_SETTINGS, toAppSettings } from '../src/main/domain/approval.ts';
+import { toAppSettings } from '../src/main/domain/approval.ts';
+import { DEFAULT_APP_SETTINGS } from '../src/main/domain/settings-defaults.ts';
 
 test('皮肤只允许修改 12 个 Hex 配色键，结构性 Token 键会被严格过滤', () => {
   const dirty = {

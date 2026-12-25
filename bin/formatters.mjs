@@ -18,7 +18,10 @@ export function formatCliError(error, asJson) {
   const reason = err.reason
     ? ` [reason=${err.reason}${err.expiredAt === undefined ? '' : ` expiredAt=${new Date(err.expiredAt).toISOString()}`}]`
     : '';
-  const details = err.details;
+  const details =
+    /** @type {{ hint?: string, remedy?: string, data?: { availableOptions?: Array<{ label?: string, value?: string, disabled?: boolean }> } } | undefined} */ (
+      err.details
+    );
   const payload = {
     ok: false,
     error: {

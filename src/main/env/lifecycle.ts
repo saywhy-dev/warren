@@ -7,7 +7,7 @@ import type { X509Certificate } from 'node:crypto';
 import { clearDownloads } from '../browser/downloads.ts';
 import { clearCachedSnapshots } from '../browser/ops/diff.ts';
 import { EnvPending } from '../browser/pending.ts';
-import { DEFAULT_APP_SETTINGS } from '../domain/approval.ts';
+import { DEFAULT_APP_SETTINGS } from '../domain/settings-defaults.ts';
 import { resolveEffectiveSettings, type StartupEnvSnapshot } from '../domain/effective-settings.ts';
 import { makeEvent, safeEnvKey, toEnvironment, type EnvironmentPatch } from '../domain/environment.ts';
 import {

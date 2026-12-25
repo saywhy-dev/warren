@@ -30,6 +30,7 @@ export function formatHardStopMessage(error, meta = {}) {
 
 export function createOutputBuffer(options = {}) {
   const chunks = [];
+  /** @type {string | null} */
   let hardStop = null;
   let flushed = false;
   const onWriteStdout = typeof options.onWriteStdout === 'function' ? options.onWriteStdout : null;

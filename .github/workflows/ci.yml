@@ -26,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -35,6 +37,20 @@ jobs:
       - run: node ./scripts/pack-official-plugins.mjs
       - run: node ./scripts/pack-official-plugins.mjs --check
       - run: npm run check:docs
+      - run: npm run check:deps
+      - run: npm run check:health
+      - name: Verify code-health ratchet integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${before}^{commit}" 2>/dev/null; then
+              node ./scripts/check-code-health.mjs --verify-ratchet --base="$before"
+              exit 0
+            fi
+          fi
+          node ./scripts/check-code-health.mjs --verify-ratchet
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck

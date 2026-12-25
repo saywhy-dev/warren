@@ -302,7 +302,7 @@ export async function createDualSpaceFixtureServer() {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       server.off('error', reject);
-      resolve();
+      resolve(undefined);
     });
   });
 
@@ -322,7 +322,7 @@ export async function createDualSpaceFixtureServer() {
       socket.destroy();
     }
     sockets.clear();
-    await new Promise((resolve) => server.close(() => resolve()));
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
   };
 
   return {
@@ -448,7 +448,7 @@ export async function createIsolatedHarness(options = {}) {
           settled = true;
           clearTimeout(forceTimer);
           clearTimeout(finalTimer);
-          resolve();
+          resolve(undefined);
         };
         const forceTimer = setTimeout(() => {
           killChildSync(child, 'SIGKILL');

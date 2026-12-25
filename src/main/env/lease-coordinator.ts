@@ -1,4 +1,5 @@
-import { controlModeFor, DEFAULT_APP_SETTINGS } from '../domain/approval.ts';
+import { controlModeFor } from '../domain/approval.ts';
+import { DEFAULT_APP_SETTINGS } from '../domain/settings-defaults.ts';
 import { resolveEffectiveSettings, type StartupEnvSnapshot } from '../domain/effective-settings.ts';
 import { acquireLease, diagnoseLease, releaseLease, renewLease, type LeaseDenial } from '../domain/environment.ts';
 import type {

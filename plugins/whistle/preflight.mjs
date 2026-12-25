@@ -36,10 +36,10 @@ export function interpreterOf(head) {
   const tokens = first.slice(2).trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) return { kind: 'none' };
   const command = tokens[0];
-  const base = command.split('/').pop();
+  const base = command.split('/').pop() ?? '';
   if (base === 'env' && tokens[1]) {
     const target = tokens[1];
-    if (!target.split('/').pop().startsWith('node')) return { kind: 'other', command: target };
+    if (!(target.split('/').pop() ?? '').startsWith('node')) return { kind: 'other', command: target };
     return { kind: 'node-from-path', command: target };
   }
   if (base.startsWith('node')) {
@@ -60,6 +60,9 @@ export function interpreterOf(head) {
  * @param {string|null} options.nodeOnPath  PATH 里 node 的绝对路径
  * @param {(file: string) => boolean} options.fileExists
  * @param {boolean} options.runsWithExecPath 是否由 process.execPath 执行（bundled / .js）
+ */
+/**
+ * @param {{ file?: string, label?: string, exists?: boolean, executable?: boolean, head?: string, nodeOnPath?: string | null, fileExists?: (file: string) => boolean, runsWithExecPath?: boolean, checkVolatile?: boolean, pathEnv?: string }} options
  */
 export function checkW2(options) {
   const errors = [];
@@ -96,7 +99,7 @@ export function checkW2(options) {
       hint: '安装 Node 并确保 warren 能看见它；或把设置 w2Path 指向仓库内置的 whistle.js（用 app 自带的 node 执行）。',
     });
   }
-  if (interpreter.kind === 'node-absolute' && !options.fileExists?.(interpreter.command)) {
+  if (interpreter.kind === 'node-absolute' && interpreter.command && !options.fileExists?.(interpreter.command)) {
     errors.push({
       code: 'WHISTLE_NODE_NOT_FOUND',
       message: `${label} 的解释器不存在: ${interpreter.command}`,

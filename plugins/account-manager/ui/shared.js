@@ -738,7 +738,14 @@ export function createAccountUiContext(app) {
     const [crossOriginCandidate, setCrossOriginCandidate] = useState(null);
 
     const runFill = useCallback(
-      async (account, { submit = false, allowCrossOrigin = false, expectedKey } = {}) => {
+      async (
+        account,
+        /** @type {{ submit?: boolean, allowCrossOrigin?: boolean, expectedKey?: string }} */ {
+          submit = false,
+          allowCrossOrigin = false,
+          expectedKey,
+        } = {},
+      ) => {
         if (!environmentId) {
           shell.notify('error', '未选中运行中的环境', '请先选择并启动一个环境后再填充');
           return false;

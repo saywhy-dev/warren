@@ -4,6 +4,7 @@
  * 坐标单位是 CSS 像素；位置优先用显式坐标，否则沿用上次位置（CDP 的 mouseWheel 必须带 x/y）。
  * paste 是直接插内容、不触发页面 paste 事件——原因见 HANDOFF 坑 12。
  */
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { ActionReceipt } from '../../shared/types.ts';
 import { abortableSleep, type PageContext } from './ctx.ts';
 import { keyEvents, modifierBitOf, mouseButtonParams, parseChord, type MouseButton } from './input.ts';
@@ -46,8 +47,8 @@ export async function mouseClick(
         y: Math.round(y * zoom),
         ...(opts.label ? { label: opts.label.slice(0, 48) } : {}),
       });
-    } catch {
-      // ignore
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'keymouse:onVisualAction:click' });
     }
   }
   await ctx.sendInput('Input.dispatchMouseEvent', {
@@ -103,8 +104,8 @@ export async function mouseMove(
         y: Math.round(y * zoom),
         ...(opts.label ? { label: opts.label.slice(0, 48) } : {}),
       });
-    } catch {
-      // ignore
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'keymouse:onVisualAction:move' });
     }
   }
   if (opts.label) ctx.record('browser.action', `移鼠 ${opts.label} @${x | 0},${y | 0}`);

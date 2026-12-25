@@ -152,6 +152,7 @@ const COMMANDS = {
   export: (host, input, ctx) => exportData(host, sanitizeTrafficInput(ctx, input)),
 };
 
+/** @type {AbortController | null} */
 let reconcileController = null;
 
 /** @type {Record<string, any> & { activate: (ctx: any) => Promise<void>; dispose: (ctx?: any) => Promise<void>; rpc: Record<string, any> }} */
@@ -188,7 +189,9 @@ const plugin = {
         if (registered.length > 0) {
           const checks = await Promise.all(
             registered.map(async (inst) => {
-              const status = await statusOf(inst.port, { timeoutMs: 400 }).catch(() => null);
+              const status = /** @type {{ storage?: string } | null} */ (
+                await statusOf(inst.port, { timeoutMs: 400 }).catch(() => null)
+              );
               return status && status.storage === inst.storage ? inst.storage : null;
             }),
           );

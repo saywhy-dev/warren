@@ -104,9 +104,10 @@ export function evaluateRpcCompatibility({
     };
   }
   if (serverProtocol === undefined || serverProtocol === null) {
-    const minServer = isPositiveInteger(minCompatibleServerProtocol)
-      ? minCompatibleServerProtocol
-      : MIN_COMPATIBLE_RPC_PROTOCOL;
+    const minServer =
+      typeof minCompatibleServerProtocol === 'number' && isPositiveInteger(minCompatibleServerProtocol)
+        ? minCompatibleServerProtocol
+        : MIN_COMPATIBLE_RPC_PROTOCOL;
     if (minServer > 1) {
       return {
         compatible: false,
@@ -127,9 +128,10 @@ export function evaluateRpcCompatibility({
       remedy: '请重启 Warren 桌面端应用并确认 CLI 与应用版本匹配。',
     };
   }
-  const minServer = isPositiveInteger(minCompatibleServerProtocol)
-    ? minCompatibleServerProtocol
-    : MIN_COMPATIBLE_RPC_PROTOCOL;
+  const minServer =
+    typeof minCompatibleServerProtocol === 'number' && isPositiveInteger(minCompatibleServerProtocol)
+      ? minCompatibleServerProtocol
+      : MIN_COMPATIBLE_RPC_PROTOCOL;
   if (serverProtocol < minServer) {
     return {
       compatible: false,
@@ -140,7 +142,7 @@ export function evaluateRpcCompatibility({
       remedy: '请升级并重启 Warren 桌面端应用后再执行写入操作。',
     };
   }
-  if (isPositiveInteger(minCompatibleClientProtocol)) {
+  if (typeof minCompatibleClientProtocol === 'number' && isPositiveInteger(minCompatibleClientProtocol)) {
     if (clientProtocol < minCompatibleClientProtocol) {
       return {
         compatible: false,

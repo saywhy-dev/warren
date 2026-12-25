@@ -244,7 +244,7 @@ export function diffSnapshots(prev: SnapshotResult, next: SnapshotResult): Snaps
 
   const urlChanged = prev.url !== next.url;
   const titleChanged = prev.title !== next.title;
-  const parts = [];
+  const parts: string[] = [];
   if (urlChanged) parts.push(`URL 变化: ${prev.url} -> ${next.url}`);
   if (titleChanged) parts.push(`标题变化: ${prev.title} -> ${next.title}`);
   parts.push(`新增 ${added.length} / 移除 ${removed.length} / 变更 ${changed.length}`);

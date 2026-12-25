@@ -291,7 +291,7 @@ export async function forkInstance(host, input) {
  */
 export async function startInstance(host, input) {
   const instance = await requireInstance(host, input && input.storage);
-  const current = await statusOf(instance.port);
+  const current = /** @type {{ storage?: string } | null} */ (await statusOf(instance.port));
   if (current && current.storage === instance.storage) {
     return {
       ...(await listInstances(host)),
@@ -307,7 +307,9 @@ export async function startInstance(host, input) {
   const pre = await preflight(host);
   const env = await whistleEnv(host);
   const started = await runW2(pre.w2, ['start', '-S', instance.storage, '-p', String(instance.port)], env);
-  const status = await waitForStatus(instance.port, instance.storage);
+  const status = /** @type {{ storage?: string, version?: string | null } | null} */ (
+    await waitForStatus(instance.port, instance.storage)
+  );
   if (!status) {
     fail(
       'WHISTLE_START_FAILED',
@@ -370,7 +372,7 @@ export async function bindEnvironment(host, input) {
   if (!environmentId) fail('BAD_REQUEST', 'bind 需要 environmentId');
   const environment = await host.environment.get(environmentId);
   if (!environment) fail('ENV_NOT_FOUND', `没有环境 ${environmentId}`);
-  const status = await statusOf(instance.port);
+  const status = /** @type {{ storage?: string } | null} */ (await statusOf(instance.port));
   if (!status) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑，先把它起起来`);
   if (status.storage && status.storage !== instance.storage) {
     fail('WHISTLE_INSTANCE_MISMATCH', `端口 ${instance.port} 当前运行的是 ${status.storage}，不是 ${instance.storage}`);

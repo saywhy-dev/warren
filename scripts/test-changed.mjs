@@ -107,6 +107,14 @@ const PATH_RULES = [
     ],
   },
   {
+    match: /^scripts\/(check-code-health\.mjs|lib\/code-health-ratchet\.mjs|code-health-baseline\.json)$/,
+    unit: ['tests/code-health.test.ts'],
+  },
+  {
+    match: /^(bin\/expected-error\.mjs|plugins\/whistle\/lib\/expected-error\.mjs)$/,
+    unit: ['tests/expected-error.test.ts'],
+  },
+  {
     match: /^src\/shared\//,
     unit: allUnitTests,
     ui: allUiTests,

@@ -42,7 +42,7 @@ const IPV4_PART_RE = /^\d{1,3}$/;
 const DOMAIN_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 function accountError(code, message, extra) {
-  const err = new Error(message);
+  const err = /** @type {Error & { code?: string, [key: string]: unknown }} */ (new Error(message));
   err.code = code;
   if (extra && typeof extra === 'object') {
     for (const [key, value] of Object.entries(extra)) {
@@ -709,6 +709,10 @@ const SHA512_K = [
   0x6c44198c4a475817n,
 ];
 
+/**
+ * @param {bigint} x
+ * @param {bigint} n
+ */
 function rotr64(x, n) {
   return ((x >> n) | (x << (64n - n))) & MASK64;
 }

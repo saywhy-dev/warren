@@ -124,6 +124,7 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
   const asJson = Boolean(flags.json);
   const explicitTab = typeof flags.tab === 'string' && flags.tab.trim() ? flags.tab.trim() : undefined;
   let pinnedTabId = explicitTab;
+  /** @param {string} method @param {Record<string, unknown>} [params] */
   const wrappedCall = async (method, params = {}) => {
     if (
       method.startsWith('browser.') &&

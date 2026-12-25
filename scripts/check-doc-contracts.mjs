@@ -823,6 +823,7 @@ function checkAgentsForbiddenPhrases(agentsText, docLabel, errors) {
 function checkRelativeMarkdownLinks(rootDir, docText, docRelPath, errors) {
   const docDir = path.resolve(rootDir, path.dirname(docRelPath));
   const lines = stripHtmlCommentsPreserveLines(docText).split(/\r?\n/);
+  /** @type {string | null} */
   let fenceMarker = null;
   let checked = 0;
 

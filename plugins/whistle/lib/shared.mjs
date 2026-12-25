@@ -2,6 +2,8 @@
  * Whistle 插件后端共享常量、错误与实例存储/环境绑定 helper。
  */
 
+import { ignoreExpectedCleanupError } from './expected-error.mjs';
+
 export async function withSqlTx(host, fn) {
   await host.storage.sql.exec('BEGIN');
   try {
@@ -11,7 +13,9 @@ export async function withSqlTx(host, fn) {
   } catch (err) {
     try {
       await host.storage.sql.exec('ROLLBACK');
-    } catch {}
+    } catch (rollbackErr) {
+      ignoreExpectedCleanupError(rollbackErr, 'sqlite-no-active-tx', { context: 'whistle:withSqlTx' });
+    }
     throw err;
   }
 }
@@ -36,7 +40,9 @@ export async function notifyChanged(host, action, extra = {}) {
   if (host?.signal && typeof host.signal.publish === 'function') {
     try {
       await host.signal.publish('changed', { action, ...extra });
-    } catch {}
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-closed', { context: 'whistle:notifyChanged' });
+    }
   }
 }
 

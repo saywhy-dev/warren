@@ -178,7 +178,9 @@ export function correlateStepsWithNetwork(
       try {
         const u = new URL(req.url);
         baseKey = `${u.origin}${u.pathname}`;
-      } catch {}
+      } catch {
+        baseKey = req.url;
+      }
       if (seenBase.has(baseKey)) continue;
       seenBase.add(baseKey);
       const { suggestedTemplate, matchedParams } = buildSuggestedTemplate(req.url, inputHistory);
@@ -206,7 +208,9 @@ export function correlateStepsWithNetwork(
     try {
       const u = new URL(req.url);
       baseKey = `${u.origin}${u.pathname}`;
-    } catch {}
+    } catch {
+      baseKey = req.url;
+    }
     if (seenBase.has(baseKey)) continue;
     seenBase.add(baseKey);
     standaloneIdx += 1;

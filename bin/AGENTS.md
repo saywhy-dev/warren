@@ -5,7 +5,8 @@
 ## 1. 零第三方依赖独立分发
 
 - `bin/` 随 App `extraResource` 独立分发，**100% 零第三方依赖、零 `src/` 导入**。
-- 仅允许导入 `node:*` 内置模块与 `bin/` 目录内 `.mjs` 相对路径，由 `npm run check:docs` 静态扫描守门。
+- 仅允许导入 `node:*` 内置模块与 `bin/` 目录内 `.mjs` 相对路径，由 `npm run check:docs` 与 `npm run check:deps` 静态扫描守门。
+- 预期内清理异常统一走 `bin/expected-error.mjs` 的 `ignoreExpectedCleanupError(err, reason)`（与 `src/` / `plugins/whistle/` 三域同构、物理隔离）。
 
 ## 2. 命令真源与派发结构
 

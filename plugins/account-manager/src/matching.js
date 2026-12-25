@@ -285,6 +285,10 @@ const SHA512_K = [
   0x6c44198c4a475817n,
 ];
 
+/**
+ * @param {bigint} x
+ * @param {bigint} n
+ */
 function rotr64(x, n) {
   return ((x >> n) | (x << (64n - n))) & MASK64;
 }
