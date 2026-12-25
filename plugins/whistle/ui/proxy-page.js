@@ -176,7 +176,7 @@ export function createProxyPageViews(ctx, tabs) {
           { className: 'flex min-w-0 flex-wrap items-center gap-2.5' },
           h(
             'div',
-            { className: 'flex shrink-0 items-center gap-2.5', 'data-kubai-trigger': '' },
+            { className: 'flex shrink-0 items-center gap-2.5' },
             PluginBrandGlyph
               ? h(PluginBrandGlyph, { pluginId: 'com.warren.whistle', icon: 'Globe', variant: 'chip', size: 28 })
               : h(

@@ -506,7 +506,6 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
                     itemRefs.current[idx] = el;
                   }}
                   type="button"
-                  data-kubai-trigger=""
                   onMouseEnter={() => setHighlighted(idx)}
                   onClick={() => void executeItem(item)}
                   className={cn(

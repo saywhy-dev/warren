@@ -411,7 +411,6 @@ function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover']
     >
       <div
         data-slot="plugin-popover-header"
-        data-kubai-trigger=""
         className="flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5"
       >
         <PluginBrandGlyph pluginId={pluginId} icon={surface?.icon} size={16} />

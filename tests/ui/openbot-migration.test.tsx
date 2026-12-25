@@ -352,30 +352,37 @@ describe('OpenBot 设计体系迁移与可配置配色皮肤回归测试', () =>
     expect(mocks.closePopover).toHaveBeenCalledWith('memory-quick');
   });
 
-  it('PluginBrandGlyph 采用 Kubai 方案 1：小入口渲染 Duotone，大卡片渲染 Layered', () => {
+  it('PluginBrandGlyph 采用静态 Microsoft Fluent Color 全彩图标，且多实例渐变 id 互相隔离', () => {
     const { rerender } = render(
-      <div data-kubai-trigger="">
+      <div>
+        <PluginBrandGlyph pluginId="com.warren.whistle" icon="Globe" />
         <PluginBrandGlyph pluginId="com.warren.whistle" icon="Globe" />
       </div>,
     );
 
-    const smallIcon = document.querySelector<SVGElement>('[data-slot="plugin-brand-icon"]')!;
-    expect(smallIcon).not.toBeNull();
-    expect(smallIcon.dataset.kubaiStyle).toBe('duotone');
-    expect(smallIcon.getAttribute('class')).toContain('kubai-duotone');
-    expect(smallIcon.getAttribute('class')).toContain('kubai-icon-globe');
+    const icons = document.querySelectorAll<SVGElement>('[data-slot="plugin-brand-icon"]');
+    expect(icons).toHaveLength(2);
+    expect(icons[0].dataset.iconSet).toBe('fluent-color');
+    expect(icons[0].dataset.fluentIcon).toBe('globe-24');
+    expect(icons[0].getAttribute('class') ?? '').not.toContain('kubai');
 
-    rerender(
-      <div data-kubai-trigger="">
-        <PluginBrandGlyph pluginId="com.warren.accounts" icon="User" variant="chip" size={32} />
-      </div>,
-    );
+    const gradIds0 = [...icons[0].querySelectorAll('linearGradient, radialGradient')].map((el) => el.id);
+    const gradIds1 = [...icons[1].querySelectorAll('linearGradient, radialGradient')].map((el) => el.id);
+    expect(gradIds0.length).toBeGreaterThan(0);
+    expect(new Set([...gradIds0, ...gradIds1]).size).toBe(gradIds0.length + gradIds1.length);
+    const fillRef = icons[0].querySelector('path')?.getAttribute('fill') ?? '';
+    const refId = /^url\(#(.+)\)$/.exec(fillRef)?.[1];
+    expect(refId && gradIds0.includes(refId)).toBe(true);
+
+    rerender(<PluginBrandGlyph pluginId="com.warren.accounts" icon="User" variant="chip" size={32} />);
 
     const chip = document.querySelector<HTMLElement>('[data-slot="plugin-brand-chip"]')!;
-    const layeredSvg = chip.querySelector('svg')!;
-    expect(chip.dataset.kubaiStyle).toBe('layered');
-    expect(layeredSvg.getAttribute('class')).toContain('kubai-icon-contact-book');
-    expect(layeredSvg.getAttribute('class')).not.toContain('kubai-duotone');
+    const svg = chip.querySelector('svg')!;
+    expect(chip.dataset.iconSet).toBe('fluent-color');
+    expect(chip.dataset.fluentIcon).toBe('person-key-24');
+    expect(svg.getAttribute('width')).toBe('32');
+    expect(svg.getAttribute('height')).toBe('32');
+    expect(svg.getAttribute('class') ?? '').not.toContain('kubai');
   });
 
   it('AppTitlebar 在 Agent 思考托管常驻态下不再渲染重复 control-pill，空间切换器保留脉冲指示', () => {

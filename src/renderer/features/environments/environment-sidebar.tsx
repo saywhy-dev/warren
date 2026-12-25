@@ -595,7 +595,6 @@ export function EnvironmentSidebar({
                           data-slot="dock-plugin-page"
                           data-plugin-id={page.pluginId}
                           data-surface-id={page.id}
-                          data-kubai-trigger=""
                           aria-label={page.title}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => onOpenPluginPage?.(page.pluginId, page.id)}
@@ -700,7 +699,6 @@ export function EnvironmentSidebar({
                       data-slot="dock-plugin-page"
                       data-plugin-id={page.pluginId}
                       data-surface-id={page.id}
-                      data-kubai-trigger=""
                       aria-label={page.title}
                       aria-current={active ? 'page' : undefined}
                       title={page.title}

@@ -1,7 +1,6 @@
-import type { CSSProperties } from 'react';
-import { KubaiIcon } from 'kubai-icons-react';
+import { useId, type CSSProperties } from 'react';
 import { type IconName } from '@/components/icons';
-import { resolvePluginKubaiIconData } from '@/components/plugin-kubai-icons';
+import { resolvePluginFluentIconData, type FluentColorIconData } from '@/components/plugin-fluent-icons';
 import { StatusDot } from '@/components/ui/status-dot';
 import { getEnvIdentity } from '@/lib/env-identity';
 import { statusTone } from '@/lib/labels';
@@ -66,9 +65,96 @@ export function EnvIdentityAvatar({
 }
 
 /**
- * 统一的插件品牌图标/大徽标（Kubai Icons 方案 1：小入口 Duotone + 大卡片 Layered）：
- * - `variant="icon"`（14–18px 地址栏/顶栏/Tab/命令栏/设置侧栏）：Kubai Duotone 双色实心 + 父级悬停微动效；
- * - `variant="chip"`（24–34px 插件卡片/插件页顶栏）：Kubai Layered 分层微立体 + 柔和渐变 + 父级悬停微动效。
+ * 渲染静态 Microsoft Fluent Color 全彩 SVG（经 `useId()` 隔离每个实例的渐变 id，
+ * 避免同一图标多处挂载或局部卸载时发生渐变引用碰撞导致变黑）。
+ */
+function FluentColorSvg({
+  data,
+  size,
+  className,
+  style,
+  dataSlot,
+  pluginIcon,
+}: {
+  data: FluentColorIconData;
+  size: number;
+  className?: string;
+  style?: CSSProperties;
+  dataSlot?: string;
+  pluginIcon?: string;
+}) {
+  const rawId = useId();
+  const idPrefix = `fc-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  return (
+    <svg
+      aria-hidden
+      width={size}
+      height={size}
+      viewBox={data.viewBox}
+      fill="none"
+      data-slot={dataSlot}
+      data-plugin-icon={pluginIcon}
+      data-icon-set="fluent-color"
+      data-fluent-icon={data.name}
+      style={style}
+      className={className}
+    >
+      <g fill="none">
+        {data.paths.map((node, index) => (
+          <path
+            key={index}
+            d={node.d}
+            fill={node.gradientRef ? `url(#${idPrefix}-${node.fill})` : node.fill}
+            fillOpacity={node.fillOpacity}
+            fillRule={node.fillRule}
+            clipRule={node.clipRule}
+          />
+        ))}
+      </g>
+      {data.gradients.length > 0 && (
+        <defs>
+          {data.gradients.map((grad) =>
+            grad.kind === 'linear' ? (
+              <linearGradient
+                key={grad.id}
+                id={`${idPrefix}-${grad.id}`}
+                x1={grad.x1}
+                x2={grad.x2}
+                y1={grad.y1}
+                y2={grad.y2}
+                gradientUnits={grad.gradientUnits}
+                gradientTransform={grad.gradientTransform}
+              >
+                {grad.stops.map((stop, stopIndex) => (
+                  <stop key={stopIndex} offset={stop.offset} stopColor={stop.color} stopOpacity={stop.opacity} />
+                ))}
+              </linearGradient>
+            ) : (
+              <radialGradient
+                key={grad.id}
+                id={`${idPrefix}-${grad.id}`}
+                cx={grad.cx}
+                cy={grad.cy}
+                r={grad.r}
+                gradientUnits={grad.gradientUnits}
+                gradientTransform={grad.gradientTransform}
+              >
+                {grad.stops.map((stop, stopIndex) => (
+                  <stop key={stopIndex} offset={stop.offset} stopColor={stop.color} stopOpacity={stop.opacity} />
+                ))}
+              </radialGradient>
+            ),
+          )}
+        </defs>
+      )}
+    </svg>
+  );
+}
+
+/**
+ * 统一的插件品牌图标/大徽标（Microsoft Fluent Color 静态柔渐变全彩，零弹跳动效）：
+ * - `variant="icon"`（14–18px 地址栏/顶栏/Tab/命令栏/设置侧栏/侧栏 Dock）；
+ * - `variant="chip"`（22–34px 插件卡片/插件页顶栏）。
  */
 export function PluginBrandGlyph({
   pluginId,
@@ -90,17 +176,18 @@ export function PluginBrandGlyph({
 }) {
   const brand = getPluginBrand(pluginId, icon);
   const resolvedName = brand.icon || fallback;
+  const iconData = resolvePluginFluentIconData(resolvedName);
   const brandStyle = { '--brand-hue': brand.hue } as CSSProperties;
 
   if (variant === 'chip') {
-    const layeredData = resolvePluginKubaiIconData(resolvedName, 'layered');
     const px = size ?? 32;
     return (
       <span
         aria-hidden
         data-slot="plugin-brand-chip"
         data-plugin-icon={resolvedName}
-        data-kubai-style="layered"
+        data-icon-set="fluent-color"
+        data-fluent-icon={iconData.name}
         style={brandStyle}
         className={cn(
           'plugin-brand-icon relative inline-flex shrink-0 items-center justify-center overflow-visible select-none',
@@ -108,22 +195,18 @@ export function PluginBrandGlyph({
           className,
         )}
       >
-        <KubaiIcon icon={layeredData} size={px} trigger="parent" className={cn('shrink-0', iconClassName)} />
+        <FluentColorSvg data={iconData} size={px} className={cn('shrink-0', iconClassName)} />
       </span>
     );
   }
 
-  const duotoneData = resolvePluginKubaiIconData(resolvedName, 'duotone');
   const px = size ?? 16;
   return (
-    <KubaiIcon
-      icon={duotoneData}
-      aria-hidden
-      data-slot="plugin-brand-icon"
-      data-plugin-icon={resolvedName}
-      data-kubai-style="duotone"
+    <FluentColorSvg
+      data={iconData}
       size={px}
-      trigger="parent"
+      dataSlot="plugin-brand-icon"
+      pluginIcon={resolvedName}
       style={brandStyle}
       className={cn('plugin-brand-icon shrink-0', className, iconClassName)}
     />

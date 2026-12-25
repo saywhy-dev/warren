@@ -286,7 +286,7 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
   const actionBusy = pendingAction !== null;
 
   return (
-    <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')} data-plugin={plugin.id} data-kubai-trigger="">
+    <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')} data-plugin={plugin.id}>
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <PluginBrandGlyph pluginId={plugin.id} icon={plugin.icon} variant="chip" size={32} className="mt-0.5" />

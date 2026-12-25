@@ -285,7 +285,6 @@ export function SettingsPage({
                       key={item.id}
                       value={item.id}
                       data-settings-section={item.id}
-                      data-kubai-trigger=""
                       className={SECTION_TRIGGER_CLASS}
                     >
                       {item.pluginSection ? (

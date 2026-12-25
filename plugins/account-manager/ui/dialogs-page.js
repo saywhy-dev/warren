@@ -736,7 +736,7 @@ export function createWorkbenchViews(ctx, views) {
         { className: 'flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-divider px-5 py-3' },
         h(
           'div',
-          { className: 'flex min-w-0 items-center gap-2.5', 'data-kubai-trigger': '' },
+          { className: 'flex min-w-0 items-center gap-2.5' },
           PluginBrandGlyph
             ? h(PluginBrandGlyph, { pluginId: 'com.warren.accounts', icon: 'User', variant: 'chip', size: 22 })
             : h(

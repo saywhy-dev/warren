@@ -306,7 +306,6 @@ export function EnvironmentInspector({
                   key={value}
                   value={value}
                   disabled={!running}
-                  data-kubai-trigger=""
                   className={cn(
                     'relative h-[var(--control-height-icon)] shrink-0 flex-none gap-1 px-2 text-[12px] font-medium',
                     pIdx < pluginTabs.length - 1 &&
@@ -388,7 +387,6 @@ export function EnvironmentInspector({
                         <DropdownMenuItem
                           key={value}
                           disabled={!running}
-                          data-kubai-trigger=""
                           onClick={() => onTabChange(value)}
                           className="justify-between gap-2"
                         >

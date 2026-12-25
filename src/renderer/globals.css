@@ -622,12 +622,6 @@ html[data-theme-sweep='active']::view-transition-old(root) {
   color: hsl(var(--brand-hue, 215) 84% 64%);
 }
 
-/* Kubai Duotone 暗色模式主体填充改为与深色表面混色，避免默认混纯白在暗底上过亮刺眼 */
-:root.dark .kubai-duotone,
-:root[data-theme='dark'] .kubai-duotone {
-  --kd-b: color-mix(in srgb, currentColor 32%, var(--bg-surface));
-}
-
 .plugin-brand-chip {
   background-color: hsl(var(--brand-hue, 215) 70% 48% / 0.12);
   color: hsl(var(--brand-hue, 215) 74% 34%);
