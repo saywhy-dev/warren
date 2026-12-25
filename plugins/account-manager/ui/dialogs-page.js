@@ -1,5 +1,6 @@
 /**
- * 导入/导出弹窗与全屏三区主从分栏工作台（railPage）。
+ * 导入/导出弹窗与全屏 Master-Detail 双栏账号管理工作台（06 屏 · railPage）。
+ * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 export function createWorkbenchViews(ctx, views) {
   const {
@@ -41,11 +42,6 @@ export function createWorkbenchViews(ctx, views) {
     IconButton,
     PluginBrandGlyph,
     Input,
-    ListRow,
-    ListRowLabel,
-    ListRowLabelText,
-    ListRowMain,
-    ListRowMeta,
     ResizableHandle,
     ResizablePanel,
     ResizablePanelGroup,
@@ -56,19 +52,38 @@ export function createWorkbenchViews(ctx, views) {
     SelectTrigger,
     SelectValue,
     Textarea,
-    cardSurfaceClass,
     cn,
     SORT_OPTIONS,
     IMPORT_FORMAT_OPTIONS,
     IMPORT_STRATEGY_OPTIONS,
     hostOf,
+    siteDomainOf,
+    accountMatchesEnv,
     tagsOf,
     copyText,
     sortLabelOf,
+    SiteMonogram,
     PlaintextWarning,
   } = ctx;
   const { useCallback, useEffect, useMemo, useRef, useState } = React;
   const { AccountDetailView, AccountEditorView } = views;
+
+  function groupAccountsByDomain(accounts) {
+    const groups = [];
+    const indexByDomain = new Map();
+    for (const account of accounts) {
+      const domain = siteDomainOf(account);
+      let idx = indexByDomain.get(domain);
+      if (idx === undefined) {
+        idx = groups.length;
+        indexByDomain.set(domain, idx);
+        groups.push({ domain, items: [] });
+      }
+      groups[idx].items.push(account);
+    }
+    return groups;
+  }
+
   function ImportDialog({ open, onOpenChange, onImported }) {
     const [format, setFormat] = useState('auto');
     const [strategy, setStrategy] = useState('skip');
@@ -77,10 +92,10 @@ export function createWorkbenchViews(ctx, views) {
     const [result, setResult] = useState(null);
     const fileInputRef = useRef(null);
 
-    useEffect(() => {
-      if (!open) return;
-      setResult(null);
-    }, [open]);
+    const handleOpenChange = (nextOpen) => {
+      if (nextOpen) setResult(null);
+      onOpenChange(nextOpen);
+    };
 
     const onFileChange = (event) => {
       const file = event.target.files?.[0];
@@ -118,7 +133,7 @@ export function createWorkbenchViews(ctx, views) {
 
     return h(
       Dialog,
-      { open, onOpenChange },
+      { open, onOpenChange: handleOpenChange },
       h(
         DialogContent,
         { className: 'sm:max-w-[540px]' },
@@ -191,7 +206,7 @@ export function createWorkbenchViews(ctx, views) {
               }),
               h(
                 Button,
-                { size: 'xs', variant: 'secondary', onClick: () => fileInputRef.current?.click() },
+                { size: 'xs', variant: 'outline', onClick: () => fileInputRef.current?.click() },
                 h(Icon, { name: 'FolderOpen', className: 'size-3.5' }),
                 '选择本地文件',
               ),
@@ -206,19 +221,22 @@ export function createWorkbenchViews(ctx, views) {
           result
             ? h(
                 'div',
-                { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 bg-surface-fog text-xs') },
+                {
+                  className:
+                    'flex flex-col gap-1.5 rounded-[var(--radius-lg)] border border-border bg-sheet-inset p-3 text-xs',
+                },
                 h(
                   'div',
                   { className: 'flex flex-wrap gap-3 font-medium text-foreground' },
-                  h('span', { className: 'text-[var(--success)]' }, `新增 ${result.imported}`),
-                  h('span', { className: 'text-[var(--info)]' }, `更新 ${result.updated}`),
+                  h('span', { className: 'text-success-text' }, `新增 ${result.imported}`),
+                  h('span', { className: 'text-accent-text' }, `更新 ${result.updated}`),
                   h('span', { className: 'text-muted-foreground' }, `跳过 ${result.skipped}`),
-                  result.failed > 0 ? h('span', { className: 'text-destructive' }, `失败 ${result.failed}`) : null,
+                  result.failed > 0 ? h('span', { className: 'text-danger-text' }, `失败 ${result.failed}`) : null,
                 ),
                 Array.isArray(result.errors) && result.errors.length > 0
                   ? h(
                       'div',
-                      { className: 'max-h-24 overflow-y-auto text-[11px] text-destructive' },
+                      { className: 'max-h-24 overflow-y-auto text-[11px] text-danger-text' },
                       ...result.errors.map((e, i) =>
                         h('div', { key: i }, `#${e.index + 1} ${e.name || ''}: ${e.message}`),
                       ),
@@ -229,7 +247,7 @@ export function createWorkbenchViews(ctx, views) {
           h(
             DialogFooter,
             null,
-            h(Button, { variant: 'ghost', onClick: () => onOpenChange(false) }, '关闭'),
+            h(Button, { variant: 'ghost', onClick: () => handleOpenChange(false) }, '关闭'),
             h(
               Button,
               { disabled: busy || !content.trim(), onClick: () => void runImport() },
@@ -246,14 +264,15 @@ export function createWorkbenchViews(ctx, views) {
     const [busy, setBusy] = useState(false);
     const [exportedJson, setExportedJson] = useState('');
 
-    useEffect(() => {
-      if (!open) return;
+    const handleOpenChange = (nextOpen) => {
       setExportedJson('');
-    }, [open]);
+      onOpenChange(nextOpen);
+    };
 
     const runExport = async () => {
       setBusy(true);
       try {
+        // 安全铁律：明文备份导出必须显式传递 confirm: 'plaintext'
         const res = await rpc.call('export', { confirm: 'plaintext', includeDeleted });
         setExportedJson(JSON.stringify(res, null, 2));
         shell.notify('info', '已生成明文备份 JSON', '请妥善保管导出文件，勿提交到版本库');
@@ -279,7 +298,7 @@ export function createWorkbenchViews(ctx, views) {
 
     return h(
       Dialog,
-      { open, onOpenChange },
+      { open, onOpenChange: handleOpenChange },
       h(
         DialogContent,
         { className: 'sm:max-w-[540px]' },
@@ -294,7 +313,7 @@ export function createWorkbenchViews(ctx, views) {
           ),
           h(
             Alert,
-            { className: 'border-[var(--warning)]/35 bg-[var(--warning)]/10 text-[var(--warning)]' },
+            { variant: 'warning' },
             h(Icon, { name: 'AlertTriangle', className: 'size-4' }),
             h(AlertTitle, null, '安全提醒'),
             h(AlertDescription, null, '导出文件不加密。完成后请存放在安全位置，切勿分享或放入公共仓库。'),
@@ -302,7 +321,13 @@ export function createWorkbenchViews(ctx, views) {
           h(
             'label',
             { className: 'flex cursor-pointer items-center gap-2 text-xs text-foreground select-none' },
-            h(Checkbox, { checked: includeDeleted, onCheckedChange: (next) => setIncludeDeleted(Boolean(next)) }),
+            h(Checkbox, {
+              checked: includeDeleted,
+              onCheckedChange: (next) => {
+                setIncludeDeleted(Boolean(next));
+                setExportedJson('');
+              },
+            }),
             h('span', null, '同时包含回收站中的已删除账号'),
           ),
           exportedJson
@@ -315,14 +340,14 @@ export function createWorkbenchViews(ctx, views) {
           h(
             DialogFooter,
             null,
-            h(Button, { variant: 'ghost', onClick: () => onOpenChange(false) }, '关闭'),
+            h(Button, { variant: 'ghost', onClick: () => handleOpenChange(false) }, '关闭'),
             exportedJson
               ? h(
                   React.Fragment,
                   null,
                   h(
                     Button,
-                    { variant: 'secondary', onClick: () => void copyText(exportedJson, '明文备份 JSON') },
+                    { variant: 'outline', onClick: () => void copyText(exportedJson, '明文备份 JSON') },
                     h(Icon, { name: 'Copy', className: 'size-3.5' }),
                     '复制 JSON',
                   ),
@@ -344,9 +369,10 @@ export function createWorkbenchViews(ctx, views) {
     );
   }
 
-  function AccountsPage({ environmentId, space = 'person' }) {
+  function AccountsPage({ environmentId, space = 'person', url = '' }) {
     const [allAccounts, setAllAccounts] = useState([]);
-    const [filterMode, setFilterMode] = useState('all'); // all | pinned | totp | trash
+    const [environments, setEnvironments] = useState([]);
+    const [filterMode, setFilterMode] = useState('all'); // all | totp | bound | trash
     const [selectedTag, setSelectedTag] = useState('');
     const [query, setQuery] = useState('');
     const [sortBy, setSortBy] = useState('updated');
@@ -364,48 +390,76 @@ export function createWorkbenchViews(ctx, views) {
       useCallback(() => setTick((n) => n + 1), []),
     );
 
-    const loadAll = useCallback(async () => {
-      try {
-        const res = await rpc.call('list', {
-          includeDeleted: true,
-          pinnedFirst: true,
-          sortBy,
-        });
-        const list = Array.isArray(res?.accounts) ? res.accounts : [];
-        setAllAccounts(list);
-        setError('');
-      } catch (err) {
-        setError(String((err && err.message) || err));
-      }
-    }, [sortBy]);
+    useEffect(() => {
+      let cancelled = false;
+      const load = async () => {
+        try {
+          const res = await rpc.call('list', {
+            includeDeleted: true,
+            pinnedFirst: true,
+            sortBy,
+          });
+          if (cancelled) return;
+          const list = Array.isArray(res?.accounts) ? res.accounts : [];
+          setAllAccounts(list);
+          setError('');
+        } catch (err) {
+          if (!cancelled) setError(String((err && err.message) || err));
+        }
+      };
+      void load();
+      return () => {
+        cancelled = true;
+      };
+    }, [sortBy, tick]);
 
     useEffect(() => {
-      void loadAll();
-    }, [loadAll, tick]);
+      let cancelled = false;
+      const loadEnvs = async () => {
+        try {
+          const list = await host.environment.list();
+          if (!cancelled) setEnvironments(Array.isArray(list) ? list : []);
+        } catch {
+          if (!cancelled) setEnvironments([]);
+        }
+      };
+      void loadEnvs();
+      return () => {
+        cancelled = true;
+      };
+    }, [environmentId, tick]);
+
+    const envNameMap = useMemo(() => {
+      const map = new Map();
+      for (const env of environments) {
+        if (env && env.id) map.set(env.id, env.name || env.id);
+      }
+      return map;
+    }, [environments]);
+
+    const currentEnv = useMemo(
+      () => environments.find((e) => e.id === environmentId) || null,
+      [environments, environmentId],
+    );
+    const currentEnvUrl = url || currentEnv?.currentUrl || '';
 
     const activeAccounts = useMemo(() => allAccounts.filter((a) => !a.deletedAt), [allAccounts]);
     const trashedAccounts = useMemo(() => allAccounts.filter((a) => Boolean(a.deletedAt)), [allAccounts]);
-    const pinnedCount = useMemo(() => activeAccounts.filter((a) => a.pinned).length, [activeAccounts]);
+    const activeSiteCount = useMemo(() => new Set(activeAccounts.map((a) => siteDomainOf(a))).size, [activeAccounts]);
     const totpCount = useMemo(() => activeAccounts.filter((a) => a.hasTotp).length, [activeAccounts]);
-
-    const tagStats = useMemo(() => {
-      const map = new Map();
-      for (const acc of activeAccounts) {
-        for (const t of tagsOf(acc.tags)) {
-          map.set(t, (map.get(t) || 0) + 1);
-        }
-      }
-      return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    }, [activeAccounts]);
+    const boundCount = useMemo(
+      () => activeAccounts.filter((a) => Array.isArray(a.envIds) && a.envIds.length > 0).length,
+      [activeAccounts],
+    );
 
     const visibleAccounts = useMemo(() => {
       const base =
         filterMode === 'trash'
           ? trashedAccounts
-          : filterMode === 'pinned'
-            ? activeAccounts.filter((a) => a.pinned)
-            : filterMode === 'totp'
-              ? activeAccounts.filter((a) => a.hasTotp)
+          : filterMode === 'totp'
+            ? activeAccounts.filter((a) => a.hasTotp)
+            : filterMode === 'bound'
+              ? activeAccounts.filter((a) => Array.isArray(a.envIds) && a.envIds.length > 0)
               : activeAccounts;
 
       const byTag =
@@ -414,27 +468,37 @@ export function createWorkbenchViews(ctx, views) {
       const q = query.trim().toLowerCase();
       if (!q) return byTag;
       return byTag.filter((a) => {
-        const hay = [a.name, a.url, ...(a.urls || []), ...(a.displayAliases || []), a.username, a.note, a.tags]
+        const hay = [
+          a.name,
+          siteDomainOf(a),
+          a.url,
+          ...(a.urls || []),
+          ...(a.allowedHosts || []),
+          ...(a.displayAliases || []),
+          a.username,
+          a.note,
+          a.tags,
+        ]
           .join(' ')
           .toLowerCase();
         return hay.includes(q);
       });
     }, [filterMode, selectedTag, query, activeAccounts, trashedAccounts]);
 
-    useEffect(() => {
-      if (mode === 'create') return;
-      if (visibleAccounts.length === 0) {
-        if (mode === 'view') setSelectedId(null);
-        return;
-      }
-      if (!selectedId || !visibleAccounts.some((a) => a.id === selectedId)) {
-        setSelectedId(visibleAccounts[0].id);
-      }
-    }, [visibleAccounts, selectedId, mode]);
+    const groupedAccounts = useMemo(() => groupAccountsByDomain(visibleAccounts), [visibleAccounts]);
+
+    const effectiveSelectedId =
+      mode === 'create'
+        ? null
+        : mode === 'edit'
+          ? selectedId
+          : visibleAccounts.some((a) => a.id === selectedId)
+            ? selectedId
+            : (visibleAccounts[0]?.id ?? null);
 
     const selectedAccount = useMemo(
-      () => allAccounts.find((a) => a.id === selectedId) || null,
-      [allAccounts, selectedId],
+      () => allAccounts.find((a) => a.id === effectiveSelectedId) || null,
+      [allAccounts, effectiveSelectedId],
     );
 
     const runAction = useCallback(async (work, failureTitle) => {
@@ -460,6 +524,7 @@ export function createWorkbenchViews(ctx, views) {
       if (!res) return;
       shell.notify('success', isEdit ? `已保存「${payload.name}」` : `已新建「${payload.name}」`);
       if (res.id) setSelectedId(res.id);
+      else if (payload.id) setSelectedId(payload.id);
       setMode('view');
     };
 
@@ -469,6 +534,11 @@ export function createWorkbenchViews(ctx, views) {
         '置顶操作失败',
       );
       if (res) shell.notify('success', !account.pinned ? `已置顶「${account.name}」` : `已取消置顶「${account.name}」`);
+    };
+
+    const handleUpdateEnvIds = async (account, nextEnvIds, successMsg) => {
+      const res = await runAction(() => rpc.call('update', { id: account.id, envIds: nextEnvIds }), '更新环境绑定失败');
+      if (res) shell.notify('success', successMsg || `已更新「${account.name}」的环境绑定`);
     };
 
     const handleTrash = async (account) => {
@@ -505,13 +575,8 @@ export function createWorkbenchViews(ctx, views) {
       if (!account.url) return;
       let targetEnvId = environmentId;
       if (!targetEnvId) {
-        try {
-          const envs = await host.environment.list();
-          const running = envs.find((e) => e.status === 'running') || envs[0];
-          targetEnvId = running?.id || '';
-        } catch {
-          targetEnvId = '';
-        }
+        const running = environments.find((e) => e.status === 'running') || environments[0];
+        targetEnvId = running?.id || '';
       }
       if (!targetEnvId) {
         shell.notify('info', '没有可用环境', '请先在左侧栏新建一个 Warren 环境');
@@ -522,7 +587,6 @@ export function createWorkbenchViews(ctx, views) {
       try {
         await shell.openTab(targetEnvId, account.url, targetSpace);
         const targetHost = hostOf(account.url);
-        // 轮询等待新标签就绪并探测到登录框后尝试自动填充
         let filled = false;
         for (let attempt = 0; attempt < 8; attempt += 1) {
           await new Promise((r) => window.setTimeout(r, 550));
@@ -550,7 +614,7 @@ export function createWorkbenchViews(ctx, views) {
           }
         }
         if (!filled) {
-          shell.notify('info', '已在环境中打开站点', '页面加载完成后可用 ⇧⌘L 或右侧工作台一键填充');
+          shell.notify('info', '已在环境中打开站点', '页面加载完成后可用 ⇧⌘L 或检查器一键填充');
         }
       } catch (err) {
         shell.notify('error', '打开并登录失败', String((err && err.message) || err));
@@ -560,7 +624,10 @@ export function createWorkbenchViews(ctx, views) {
     };
 
     const handleFillCurrent = async (account) => {
-      if (!environmentId) return;
+      if (!environmentId) {
+        if (account.url) void handleOpenAndFill(account);
+        return;
+      }
       setBusy(true);
       try {
         const res = await rpc.call('autoFill', {
@@ -569,7 +636,11 @@ export function createWorkbenchViews(ctx, views) {
           space: space || 'person',
           submit: false,
         });
-        shell.notify('success', `已填充「${account.name}」`, `已填入：${res?.filled?.join(' / ') || '凭据'}`);
+        const fieldsText = Array.isArray(res?.filled) && res.filled.length ? res.filled.join(' / ') : '凭据';
+        shell.notify('success', `已填充「${account.name}」`, `已填入：${fieldsText}`);
+        if (res?.manualVerificationHint) {
+          shell.notify('info', '需人工验证配合', res.manualVerificationHint);
+        }
       } catch (err) {
         shell.notify('error', '填充失败', String((err && err.message) || err));
       } finally {
@@ -577,458 +648,504 @@ export function createWorkbenchViews(ctx, views) {
       }
     };
 
-    const navItems = [
-      { id: 'all', label: '全部账号', count: activeAccounts.length, icon: 'User' },
-      { id: 'pinned', label: '已置顶', count: pinnedCount, icon: 'Zap' },
-      { id: 'totp', label: '含 2FA 动态码', count: totpCount, icon: 'Key' },
-      { id: 'trash', label: '回收站', count: trashedAccounts.length, icon: 'Trash' },
+    const filterChips = [
+      { id: 'all', label: `全部 ${activeAccounts.length}` },
+      { id: 'totp', label: `含 2FA (${totpCount})` },
+      { id: 'bound', label: boundCount > 0 ? `已绑环境 (${boundCount})` : '已绑环境' },
     ];
+    if (trashedAccounts.length > 0 || filterMode === 'trash') {
+      filterChips.push({ id: 'trash', label: `回收站 (${trashedAccounts.length})` });
+    }
+
+    const hasActiveFilter = Boolean(query.trim() || selectedTag || (filterMode !== 'all' && filterMode !== 'trash'));
 
     return h(
       'div',
       {
-        className: 'flex h-full min-h-0 flex-col overflow-hidden bg-background',
+        className: 'flex h-full min-h-0 flex-col overflow-hidden bg-canvas',
         'data-slot': 'account-manager-page',
       },
-      // 顶部固定条
+      // 顶部工具栏
       h(
-        'div',
-        { className: 'flex shrink-0 flex-col gap-2.5 border-b border-divider px-5 py-3' },
+        'header',
+        { className: 'flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-divider px-5 py-3' },
         h(
           'div',
-          { className: 'flex flex-wrap items-center gap-2', 'data-kubai-trigger': '' },
+          { className: 'flex min-w-0 items-center gap-2.5', 'data-kubai-trigger': '' },
           PluginBrandGlyph
-            ? h(PluginBrandGlyph, { pluginId: 'com.warren.accounts', icon: 'User', variant: 'chip', size: 24 })
+            ? h(PluginBrandGlyph, { pluginId: 'com.warren.accounts', icon: 'User', variant: 'chip', size: 22 })
             : h(
                 'span',
                 {
                   'aria-hidden': true,
-                  style: { '--brand-hue': 36 },
+                  style: { '--brand-hue': 35 },
                   className:
                     'plugin-brand-chip flex size-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)]',
                 },
                 h(Icon, { name: 'User', className: 'size-3.5' }),
               ),
-          h('span', { className: 'text-sm font-semibold text-foreground' }, '账号管理'),
+          h('h1', { className: 'text-[16px] font-semibold tracking-tight text-foreground' }, '账号管理'),
           h(
-            'span',
-            { className: 'text-xs text-muted-foreground' },
-            `${activeAccounts.length} 条可用 · ${trashedAccounts.length} 条在回收站`,
-          ),
-          h(
-            'div',
-            { className: 'ml-auto flex items-center gap-1.5' },
-            h(
-              Button,
-              { size: 'sm', variant: 'secondary', onClick: () => setImportOpen(true) },
-              h(Icon, { name: 'FolderOpen', className: 'size-3.5' }),
-              '导入',
-            ),
-            h(
-              Button,
-              { size: 'sm', variant: 'secondary', onClick: () => setExportOpen(true) },
-              h(Icon, { name: 'Download', className: 'size-3.5' }),
-              '导出明文',
-            ),
-            h(
-              Button,
-              {
-                size: 'sm',
-                onClick: () => {
-                  setSelectedId(null);
-                  setMode('create');
-                },
-              },
-              h(Icon, { name: 'Plus', className: 'size-3.5' }),
-              '新建账号',
-            ),
+            Badge,
+            { variant: 'secondary', className: 'tabular-nums' },
+            `${activeAccounts.length} 条 · ${activeSiteCount} 个站点`,
           ),
         ),
-        h(PlaintextWarning),
-      ),
-
-      // 3 区主从分栏工作台
-      h(
-        'div',
-        { className: 'flex min-h-0 flex-1 overflow-hidden' },
-        // 左栏：筛选与标签导航
         h(
           'div',
-          { className: 'flex w-48 shrink-0 flex-col border-r border-divider bg-surface-drawer' },
+          { className: 'flex shrink-0 items-center gap-2' },
+          h(
+            Button,
+            { size: 'sm', variant: 'outline', onClick: () => setImportOpen(true) },
+            h(Icon, { name: 'FolderOpen', className: 'size-3.5' }),
+            '导入 JSON',
+          ),
+          h(
+            Button,
+            { size: 'sm', variant: 'outline', onClick: () => setExportOpen(true) },
+            h(Icon, { name: 'Download', className: 'size-3.5' }),
+            '明文备份导出…',
+          ),
+          h(
+            Button,
+            {
+              size: 'sm',
+              onClick: () => {
+                setSelectedId(null);
+                setMode('create');
+              },
+            },
+            h(Icon, { name: 'Plus', className: 'size-3.5' }),
+            '新建账号',
+          ),
+        ),
+      ),
+
+      // 常驻暖琥珀色明文警示条（AGENTS.md #8：禁止折叠、隐藏或移除）
+      h(PlaintextWarning, { fullBleed: true }),
+
+      // 高信噪比 Master-Detail 双栏
+      h(
+        ResizablePanelGroup,
+        { orientation: 'horizontal', className: 'min-h-0 min-w-0 flex-1' },
+        // 左侧列表栏（300–340px 默认 320px）
+        h(
+          ResizablePanel,
+          { defaultSize: 320, minSize: 268, maxSize: 440, className: 'flex min-h-0 flex-col bg-sheet/35' },
+          // 搜索与紧凑筛选芯片区
+          h(
+            'div',
+            { className: 'flex shrink-0 flex-col gap-2.5 border-b border-divider p-3' },
+            h(
+              'div',
+              { className: 'flex items-center gap-1.5' },
+              h(
+                'div',
+                { className: 'relative min-w-0 flex-1' },
+                h(Icon, {
+                  name: 'Search',
+                  className:
+                    'pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground',
+                }),
+                h(Input, {
+                  size: 'sm',
+                  value: query,
+                  placeholder: '搜索域名、标题、账号、标签…',
+                  'aria-label': '搜索账号',
+                  className: cn('pl-8 text-xs', query && 'pr-7'),
+                  onChange: (event) => setQuery(event.target.value),
+                }),
+                query
+                  ? h(
+                      IconButton,
+                      {
+                        size: 'icon-xs',
+                        'aria-label': '清空搜索',
+                        title: '清空搜索',
+                        className: 'absolute top-1/2 right-1 -translate-y-1/2',
+                        onClick: () => setQuery(''),
+                      },
+                      h(Icon, { name: 'X' }),
+                    )
+                  : null,
+              ),
+              h(
+                Select,
+                { value: sortBy, onValueChange: (val) => setSortBy(String(val || 'updated')) },
+                h(
+                  SelectTrigger,
+                  { size: 'sm', className: 'w-24 shrink-0 text-xs', 'aria-label': '排序方式' },
+                  h(SelectValue, null, sortLabelOf(sortBy)),
+                ),
+                h(
+                  SelectContent,
+                  null,
+                  ...SORT_OPTIONS.map((opt) => h(SelectItem, { key: opt.value, value: opt.value }, opt.label)),
+                ),
+              ),
+            ),
+            // 筛选芯片
+            h(
+              'div',
+              { className: 'flex flex-wrap items-center gap-1' },
+              ...filterChips.map((chip) => {
+                const active = filterMode === chip.id;
+                return h(
+                  Button,
+                  {
+                    key: chip.id,
+                    type: 'button',
+                    size: 'xs',
+                    variant: active ? 'secondary' : 'ghost',
+                    className: cn(
+                      'rounded-full px-2.5 text-[11px] tabular-nums',
+                      active
+                        ? 'bg-control-active text-foreground hover:bg-control-active'
+                        : 'text-muted-foreground hover:text-foreground',
+                    ),
+                    onClick: () => {
+                      setFilterMode(chip.id);
+                      if (chip.id === 'trash') setSelectedTag('');
+                      setMode('view');
+                    },
+                  },
+                  chip.label,
+                );
+              }),
+              selectedTag && filterMode !== 'trash'
+                ? h(
+                    Button,
+                    {
+                      type: 'button',
+                      size: 'xs',
+                      variant: 'secondary',
+                      className:
+                        'rounded-full bg-accent-soft px-2 text-[11px] text-accent-text hover:bg-accent-strong/30',
+                      onClick: () => setSelectedTag(''),
+                    },
+                    `# ${selectedTag}`,
+                    h(Icon, { name: 'X', className: 'size-3' }),
+                  )
+                : null,
+            ),
+            filterMode === 'trash'
+              ? h(
+                  'div',
+                  {
+                    className:
+                      'flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-danger-border/40 bg-danger-soft/60 px-2.5 py-1.5 text-[11px] text-danger-text',
+                  },
+                  h('span', null, `回收站共 ${trashedAccounts.length} 条`),
+                  trashedAccounts.length > 0
+                    ? h(
+                        Button,
+                        {
+                          size: 'xs',
+                          variant: 'destructive',
+                          onClick: () => setPurgingTarget({ all: true }),
+                        },
+                        '清空回收站',
+                      )
+                    : null,
+                )
+              : null,
+          ),
+
+          error ? h('p', { className: 'px-3 pt-2 text-xs text-danger-text' }, error) : null,
+
+          // 按站点域名分组的账号列表
           h(
             ScrollArea,
             { className: 'min-h-0 flex-1' },
-            h(
-              'div',
-              { className: 'flex flex-col gap-3 p-2.5' },
-              h(
-                'div',
-                { className: 'flex flex-col gap-0.5' },
-                h('span', { className: 'px-2 py-1 text-[11px] font-medium text-muted-foreground' }, '视图'),
-                ...navItems.map((nav) => {
-                  const selected = filterMode === nav.id && (!selectedTag || nav.id === 'trash');
-                  return h(
-                    ListRow,
-                    { key: nav.id, selected },
-                    h(
-                      ListRowMain,
-                      {
-                        onClick: () => {
-                          setFilterMode(nav.id);
-                          if (nav.id === 'trash') setSelectedTag('');
-                          setMode('view');
-                        },
-                      },
-                      h(Icon, { name: nav.icon, className: 'size-3.5 shrink-0 text-muted-foreground' }),
-                      h(ListRowLabel, null, h(ListRowLabelText, null, nav.label)),
-                      h(ListRowMeta, null, String(nav.count)),
-                    ),
-                  );
-                }),
-              ),
-              tagStats.length > 0
-                ? h(
-                    'div',
-                    { className: 'flex flex-col gap-0.5' },
-                    h(
-                      'div',
-                      { className: 'flex items-center justify-between px-2 py-1' },
-                      h('span', { className: 'text-[11px] font-medium text-muted-foreground' }, '标签筛选'),
-                      selectedTag
-                        ? h(
-                            'button',
-                            {
-                              type: 'button',
-                              className: 'text-[11px] text-[var(--theme-accent)] hover:underline',
-                              onClick: () => setSelectedTag(''),
-                            },
-                            '清除',
-                          )
-                        : null,
-                    ),
-                    ...tagStats.map(([tagName, count]) =>
-                      h(
-                        ListRow,
-                        { key: tagName, selected: filterMode !== 'trash' && selectedTag === tagName },
-                        h(
-                          ListRowMain,
-                          {
-                            onClick: () => {
-                              if (filterMode === 'trash') setFilterMode('all');
-                              setSelectedTag((prev) => (prev === tagName ? '' : tagName));
-                              setMode('view');
-                            },
-                          },
-                          h(ListRowLabel, null, h(ListRowLabelText, null, `# ${tagName}`)),
-                          h(ListRowMeta, null, String(count)),
-                        ),
-                      ),
-                    ),
-                  )
-                : null,
-            ),
-          ),
-        ),
-
-        // 中栏 + 右栏可调分栏
-        h(
-          ResizablePanelGroup,
-          { orientation: 'horizontal', className: 'min-h-0 min-w-0 flex-1' },
-          h(
-            ResizablePanel,
-            { defaultSize: 336, minSize: 250, maxSize: 480, className: 'flex min-h-0 flex-col' },
-            // 搜索与排序工具条
-            h(
-              'div',
-              { className: 'flex shrink-0 flex-col gap-2 border-b border-divider p-2.5' },
-              h(
-                'div',
-                { className: 'flex items-center gap-1.5' },
-                h(
+            visibleAccounts.length === 0
+              ? h(
                   'div',
-                  { className: 'relative min-w-0 flex-1' },
-                  h(Icon, {
-                    name: 'Search',
-                    className:
-                      'pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground',
-                  }),
-                  h(Input, {
-                    value: query,
-                    placeholder: '搜索站点、账号、备注…',
-                    className: 'pl-8 text-xs',
-                    onChange: (event) => setQuery(event.target.value),
-                  }),
-                ),
-                h(
-                  Select,
-                  { value: sortBy, onValueChange: (val) => setSortBy(String(val || 'updated')) },
+                  { className: 'flex flex-col items-center justify-center gap-2.5 px-5 py-16 text-center' },
                   h(
-                    SelectTrigger,
-                    { size: 'sm', className: 'w-28 shrink-0 text-xs' },
-                    h(SelectValue, null, sortLabelOf(sortBy)),
+                    'span',
+                    {
+                      className:
+                        'flex size-9 items-center justify-center rounded-[var(--radius-md)] bg-muted text-muted-foreground',
+                    },
+                    h(Icon, { name: filterMode === 'trash' ? 'Trash' : 'Key', className: 'size-4' }),
                   ),
                   h(
-                    SelectContent,
-                    null,
-                    ...SORT_OPTIONS.map((opt) => h(SelectItem, { key: opt.value, value: opt.value }, opt.label)),
+                    'p',
+                    { className: 'text-[13px] font-medium text-foreground' },
+                    filterMode === 'trash'
+                      ? '回收站是空的'
+                      : activeAccounts.length === 0
+                        ? '还没有保存任何账号'
+                        : '没有符合条件的账号',
                   ),
-                ),
-              ),
-              filterMode === 'trash'
-                ? h(
-                    'div',
-                    { className: 'flex items-center justify-between gap-2 text-[11px] text-muted-foreground' },
-                    h('span', null, `回收站共 ${trashedAccounts.length} 条`),
-                    trashedAccounts.length > 0
-                      ? h(
+                  h(
+                    'p',
+                    { className: 'max-w-[220px] text-xs leading-relaxed text-muted-foreground' },
+                    filterMode === 'trash'
+                      ? '移入回收站的账号会暂时保存在这里，可随时恢复或彻底清除。'
+                      : activeAccounts.length === 0
+                        ? '新建第一条站点账号，或直接导入 JSON / CSV。'
+                        : '试试调整搜索关键词，或清除当前筛选条件。',
+                  ),
+                  filterMode !== 'trash'
+                    ? h(
+                        'div',
+                        { className: 'flex flex-wrap items-center justify-center gap-1.5 pt-1' },
+                        hasActiveFilter
+                          ? h(
+                              Button,
+                              {
+                                size: 'xs',
+                                variant: 'outline',
+                                onClick: () => {
+                                  setQuery('');
+                                  setSelectedTag('');
+                                  setFilterMode('all');
+                                },
+                              },
+                              '清除筛选',
+                            )
+                          : null,
+                        h(
                           Button,
                           {
                             size: 'xs',
-                            variant: 'destructive',
-                            onClick: () => setPurgingTarget({ all: true }),
-                          },
-                          '清空回收站',
-                        )
-                      : null,
-                  )
-                : null,
-            ),
-            error ? h('p', { className: 'px-3 pt-2 text-xs text-destructive' }, error) : null,
-            // 账号列表
-            h(
-              ScrollArea,
-              { className: 'min-h-0 flex-1' },
-              visibleAccounts.length === 0
-                ? h(
-                    'div',
-                    { className: 'flex flex-col items-center justify-center gap-2 px-4 py-14 text-center' },
-                    h(Icon, {
-                      name: filterMode === 'trash' ? 'Trash' : 'User',
-                      className: 'size-6 text-muted-foreground',
-                    }),
-                    h(
-                      'p',
-                      { className: 'text-xs font-medium text-foreground' },
-                      filterMode === 'trash' ? '回收站是空的' : '没有符合条件的账号',
-                    ),
-                    filterMode !== 'trash'
-                      ? h(
-                          Button,
-                          {
-                            size: 'xs',
-                            variant: 'secondary',
                             onClick: () => {
                               setSelectedId(null);
                               setMode('create');
                             },
                           },
+                          h(Icon, { name: 'Plus', className: 'size-3' }),
                           '新建账号',
-                        )
-                      : null,
-                  )
-                : h(
-                    'div',
-                    { className: 'flex flex-col gap-1.5 p-2', 'data-slot': 'account-list' },
-                    ...visibleAccounts.map((account) => {
-                      const selected = mode !== 'create' && selectedId === account.id;
-                      const accTags = tagsOf(account.tags);
-                      return h(
+                        ),
+                      )
+                    : null,
+                )
+              : h(
+                  'div',
+                  { className: 'flex flex-col gap-3 p-2.5', 'data-slot': 'account-list' },
+                  ...groupedAccounts.map((group) =>
+                    h(
+                      'section',
+                      { key: group.domain, className: 'flex flex-col gap-0.5' },
+                      h(
                         'div',
                         {
-                          key: account.id,
-                          'data-slot': 'account-card',
-                          'data-id': String(account.id),
-                          'data-selected': selected ? 'true' : undefined,
-                          className: cn(
-                            'flex w-full items-start gap-1 rounded-[var(--control-radius)] border transition-colors',
-                            selected
-                              ? 'border-border bg-surface-selected'
-                              : 'border-transparent hover:bg-surface-hover',
-                          ),
+                          className:
+                            'flex items-center justify-between gap-2 px-2 pb-1 text-[11px] font-medium text-muted-foreground',
                         },
                         h(
-                          'button',
+                          'span',
+                          { className: 'min-w-0 truncate font-mono' },
+                          `${group.domain} · ${group.items.length}`,
+                        ),
+                      ),
+                      ...group.items.map((account) => {
+                        const selected = mode !== 'create' && effectiveSelectedId === account.id;
+                        const envIds = Array.isArray(account.envIds) ? account.envIds : [];
+                        const matchInfo = accountMatchesEnv(account, environmentId, currentEnvUrl);
+                        const primaryEnvLabel = envIds.length > 0 ? envNameMap.get(envIds[0]) || envIds[0] : '';
+                        return h(
+                          'div',
                           {
-                            type: 'button',
-                            onClick: () => {
-                              setSelectedId(account.id);
-                              setMode('view');
-                            },
-                            className:
-                              'flex min-w-0 flex-1 flex-col gap-1 rounded-[var(--control-radius)] px-2.5 py-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                            key: account.id,
+                            'data-slot': 'account-card',
+                            'data-id': String(account.id),
+                            'data-selected': selected ? 'true' : undefined,
+                            className: cn(
+                              'group/row flex w-full items-center gap-1 rounded-[var(--radius-md)] border transition-none',
+                              selected
+                                ? 'border-surface-selected-border bg-surface-selected'
+                                : 'border-transparent hover:bg-surface-hover',
+                            ),
                           },
                           h(
-                            'div',
-                            { className: 'flex w-full items-center gap-1.5' },
-                            account.pinned
-                              ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-[var(--warning)]' })
-                              : null,
+                            'button',
+                            {
+                              type: 'button',
+                              onClick: () => {
+                                setSelectedId(account.id);
+                                setMode('view');
+                              },
+                              className:
+                                'flex min-w-0 flex-1 items-center gap-2.5 rounded-[var(--radius-md)] px-2 py-2 text-left outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                            },
+                            h(SiteMonogram, { account, size: 'sm' }),
                             h(
-                              'span',
-                              { className: 'min-w-0 flex-1 truncate text-xs font-medium text-foreground' },
-                              account.name,
-                            ),
-                            account.hasTotp
-                              ? h(
-                                  Badge,
-                                  {
-                                    variant: 'outline',
-                                    className:
-                                      'h-4 shrink-0 bg-[var(--theme-accent)]/12 px-1 text-[length:var(--font-size-micro)] text-[var(--theme-accent)]',
-                                  },
-                                  '2FA',
-                                )
-                              : null,
-                          ),
-                          h(
-                            'div',
-                            { className: 'flex w-full items-center gap-1.5 text-[11px] text-muted-foreground' },
-                            h('span', { className: 'min-w-0 flex-1 truncate font-mono' }, account.username || '—'),
-                            account.useCount > 0
-                              ? h('span', { className: 'shrink-0 tabular-nums' }, `${account.useCount}次`)
-                              : null,
-                          ),
-                          accTags.length > 0
-                            ? h(
+                              'div',
+                              { className: 'flex min-w-0 flex-1 flex-col gap-0.5' },
+                              h(
                                 'div',
-                                { className: 'flex flex-wrap gap-1 pt-0.5' },
-                                ...accTags.slice(0, 2).map((t) =>
-                                  h(
+                                { className: 'flex min-w-0 items-center gap-1' },
+                                account.pinned
+                                  ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-warning' })
+                                  : null,
+                                h(
+                                  'span',
+                                  { className: 'min-w-0 flex-1 truncate text-[13px] font-medium text-foreground' },
+                                  account.name,
+                                ),
+                              ),
+                              h(
+                                'span',
+                                { className: 'truncate font-mono text-[11px] text-muted-foreground' },
+                                account.username || '（未填用户名）',
+                              ),
+                            ),
+                            h(
+                              'div',
+                              { className: 'flex shrink-0 flex-col items-end gap-1' },
+                              account.hasTotp
+                                ? h(
                                     Badge,
                                     {
-                                      key: t,
-                                      variant: 'outline',
-                                      className: 'h-4 px-1 text-[length:var(--font-size-micro)]',
+                                      variant: 'primary-light',
+                                      className: 'h-4 px-1.5 font-mono text-[length:var(--font-size-micro)]',
                                     },
-                                    t,
-                                  ),
+                                    'TOTP',
+                                  )
+                                : null,
+                              envIds.length > 0
+                                ? h(
+                                    Badge,
+                                    {
+                                      variant: matchInfo.reason === 'bound' ? 'success' : 'outline',
+                                      className:
+                                        'h-4 max-w-[84px] truncate px-1.5 text-[length:var(--font-size-micro)]',
+                                      title: envIds.map((id) => envNameMap.get(id) || id).join(', '),
+                                    },
+                                    envIds.length > 1 ? `${primaryEnvLabel} +${envIds.length - 1}` : primaryEnvLabel,
+                                  )
+                                : null,
+                            ),
+                          ),
+                          filterMode === 'trash'
+                            ? h(
+                                'div',
+                                { className: 'flex shrink-0 items-center gap-0.5 pr-1.5' },
+                                h(
+                                  IconButton,
+                                  {
+                                    size: 'icon-xs',
+                                    title: '恢复',
+                                    'aria-label': '恢复',
+                                    onClick: () => void handleRestore(account),
+                                  },
+                                  h(Icon, { name: 'RotateClockwise', className: 'size-3.5' }),
                                 ),
-                                accTags.length > 2
-                                  ? h(
-                                      'span',
-                                      { className: 'text-[length:var(--font-size-micro)] text-muted-foreground' },
-                                      `+${accTags.length - 2}`,
-                                    )
-                                  : null,
+                                h(
+                                  IconButton,
+                                  {
+                                    size: 'icon-xs',
+                                    variant: 'destructive-ghost',
+                                    title: '彻底删除',
+                                    'aria-label': '彻底删除',
+                                    onClick: () => setPurgingTarget(account),
+                                  },
+                                  h(Icon, { name: 'Trash', className: 'size-3.5' }),
+                                ),
                               )
                             : null,
-                        ),
-                        filterMode === 'trash'
-                          ? h(
-                              'div',
-                              { className: 'flex shrink-0 items-center gap-0.5 pr-1.5 pt-1.5' },
-                              h(
-                                IconButton,
-                                {
-                                  size: 'icon-xs',
-                                  title: '恢复',
-                                  'aria-label': '恢复',
-                                  onClick: () => void handleRestore(account),
-                                },
-                                h(Icon, { name: 'RotateClockwise', className: 'size-3.5' }),
-                              ),
-                              h(
-                                IconButton,
-                                {
-                                  size: 'icon-xs',
-                                  className: 'text-destructive hover:text-destructive',
-                                  title: '彻底删除',
-                                  'aria-label': '彻底删除',
-                                  onClick: () => setPurgingTarget(account),
-                                },
-                                h(Icon, { name: 'Trash', className: 'size-3.5' }),
-                              ),
-                            )
-                          : null,
-                      );
-                    }),
+                        );
+                      }),
+                    ),
                   ),
-            ),
+                ),
           ),
+        ),
 
-          h(ResizableHandle),
+        h(ResizableHandle),
 
-          // 右栏：详情 / 编辑工作台
-          h(
-            ResizablePanel,
-            { minSize: 320, className: 'flex min-h-0 min-w-0 flex-col' },
-            mode === 'create'
+        // 右侧详情 / 编辑工作台
+        h(
+          ResizablePanel,
+          { minSize: 380, className: 'flex min-h-0 min-w-0 flex-col bg-canvas' },
+          mode === 'create'
+            ? h(AccountEditorView, {
+                key: 'create',
+                editing: null,
+                environmentId,
+                space,
+                busy,
+                onSave: handleSave,
+                onCancel: () => setMode('view'),
+              })
+            : mode === 'edit' && selectedAccount
               ? h(AccountEditorView, {
-                  editing: null,
+                  key: `edit:${selectedAccount.id}:${selectedAccount.updatedAt}`,
+                  editing: selectedAccount,
                   environmentId,
                   space,
                   busy,
                   onSave: handleSave,
                   onCancel: () => setMode('view'),
                 })
-              : mode === 'edit' && selectedAccount
-                ? h(AccountEditorView, {
-                    editing: selectedAccount,
+              : selectedAccount
+                ? h(AccountDetailView, {
+                    key: `${selectedAccount.id}:${selectedAccount.updatedAt}`,
+                    account: selectedAccount,
                     environmentId,
-                    space,
+                    currentUrl: currentEnvUrl,
+                    environments,
                     busy,
-                    onSave: handleSave,
-                    onCancel: () => setMode('view'),
+                    onEdit: () => setMode('edit'),
+                    onTogglePin: (acc) => void handleTogglePin(acc),
+                    onUpdateEnvIds: (acc, nextIds, msg) => void handleUpdateEnvIds(acc, nextIds, msg),
+                    onTrash: (acc) => void handleTrash(acc),
+                    onRestore: (acc) => void handleRestore(acc),
+                    onPurge: (acc) => setPurgingTarget(acc),
+                    onOpenAndFill: handleOpenAndFill,
+                    onFillCurrent: handleFillCurrent,
+                    onSelectTag: (tag) => {
+                      if (filterMode === 'trash') setFilterMode('all');
+                      setSelectedTag((prev) => (prev === tag ? '' : tag));
+                    },
                   })
-                : selectedAccount
-                  ? h(AccountDetailView, {
-                      account: selectedAccount,
-                      environmentId,
-                      busy,
-                      onEdit: () => setMode('edit'),
-                      onTogglePin: (acc) => void handleTogglePin(acc),
-                      onTrash: (acc) => void handleTrash(acc),
-                      onRestore: (acc) => void handleRestore(acc),
-                      onPurge: (acc) => setPurgingTarget(acc),
-                      onOpenAndFill: handleOpenAndFill,
-                      onFillCurrent: handleFillCurrent,
-                    })
-                  : h(
-                      'div',
-                      { className: 'flex h-full items-center justify-center p-6' },
+                : h(
+                    'div',
+                    { className: 'flex h-full items-center justify-center p-6' },
+                    h(
+                      Empty,
+                      null,
                       h(
-                        Empty,
+                        EmptyHeader,
+                        null,
+                        h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Key' })),
+                        h(EmptyTitle, null, '选择或新建一个账号'),
+                        h(
+                          EmptyDescription,
+                          null,
+                          '支持零手写选择器自动填充、实时 TOTP 动态码、环境绑定推荐与批量导入导出。',
+                        ),
+                      ),
+                      h(
+                        EmptyContent,
                         null,
                         h(
-                          EmptyHeader,
-                          null,
-                          h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Key' })),
-                          h(EmptyTitle, null, '选择或新建一个账号'),
+                          'div',
+                          { className: 'flex gap-2' },
                           h(
-                            EmptyDescription,
-                            null,
-                            '支持零手写选择器自动填充、实时 TOTP 动态码、域名白名单与批量导入导出。',
-                          ),
-                        ),
-                        h(
-                          EmptyContent,
-                          null,
-                          h(
-                            'div',
-                            { className: 'flex gap-2' },
-                            h(
-                              Button,
-                              {
-                                size: 'sm',
-                                onClick: () => {
-                                  setSelectedId(null);
-                                  setMode('create');
-                                },
+                            Button,
+                            {
+                              size: 'sm',
+                              onClick: () => {
+                                setSelectedId(null);
+                                setMode('create');
                               },
-                              h(Icon, { name: 'Plus', className: 'size-3.5' }),
-                              '新建账号',
-                            ),
-                            h(
-                              Button,
-                              { size: 'sm', variant: 'secondary', onClick: () => setImportOpen(true) },
-                              h(Icon, { name: 'FolderOpen', className: 'size-3.5' }),
-                              '批量导入',
-                            ),
+                            },
+                            h(Icon, { name: 'Plus', className: 'size-3.5' }),
+                            '新建账号',
+                          ),
+                          h(
+                            Button,
+                            { size: 'sm', variant: 'outline', onClick: () => setImportOpen(true) },
+                            h(Icon, { name: 'FolderOpen', className: 'size-3.5' }),
+                            '导入 JSON',
                           ),
                         ),
                       ),
                     ),
-          ),
+                  ),
         ),
       ),
 

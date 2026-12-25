@@ -1,5 +1,5 @@
 /**
- * 全屏工作台子标签：Traffic 实时抓包重放与 Doctor 环境诊断。
+ * 全屏工作台子标签：Traffic 实时抓包重放与 Doctor 环境诊断（缎面风格）。
  */
 export function createTrafficDoctorTabs(ctx) {
   const {
@@ -58,6 +58,16 @@ export function createTrafficDoctorTabs(ctx) {
     MapLocalForm,
   } = ctx;
   const { useEffect, useRef, useState } = React;
+
+  function statusBadgeVariant(code) {
+    const num = Number(code);
+    if (!num) return 'outline';
+    if (num >= 200 && num < 300) return 'success';
+    if (num >= 300 && num < 400) return 'info';
+    if (num >= 400 && num < 500) return 'warning';
+    return 'destructive';
+  }
+
   function TrafficTab({ instance, busy, run, signalTick }) {
     const [subUrl, setSubUrl] = useState('');
     const [typeFilter, setTypeFilter] = useState('ALL');
@@ -114,23 +124,49 @@ export function createTrafficDoctorTabs(ctx) {
 
     const liveEntries = instance?.alive ? entries : [];
     const selected = liveEntries.find((e) => e.entryId === selectedId) ?? liveEntries[0] ?? null;
+    const selectedEntryId = selected?.entryId || '';
 
-    const selectEntry = (entry) => {
+    const syncReplayForm = (entry) => {
+      if (!entry) {
+        replayOrigRef.current = { entryId: '', headers: {}, body: '' };
+        setReplayUrl('');
+        setReplayMethod('GET');
+        setReplayHeaders('{}');
+        setReplayBody('');
+        setReplayRules('');
+        setReplayTimes('1');
+        setReplayRes(null);
+        setFramesData(null);
+        return;
+      }
       const formattedBody = formatJsonSafe(entry.requestBody);
+      const origHeaders =
+        entry.requestHeaders && typeof entry.requestHeaders === 'object' && !Array.isArray(entry.requestHeaders)
+          ? { ...entry.requestHeaders }
+          : {};
       replayOrigRef.current = {
         entryId: entry.entryId || '',
-        headers: entry.requestHeaders && typeof entry.requestHeaders === 'object' ? { ...entry.requestHeaders } : {},
+        headers: origHeaders,
         body: formattedBody,
       };
-      setSelectedId(entry.entryId);
       setReplayUrl(entry.url || '');
       setReplayMethod(entry.method || 'GET');
-      setReplayHeaders(JSON.stringify(entry.requestHeaders || {}, null, 2));
+      setReplayHeaders(JSON.stringify(origHeaders, null, 2));
       setReplayBody(formattedBody);
       setReplayRules('');
       setReplayTimes('1');
       setReplayRes(null);
       setFramesData(null);
+    };
+
+    useEffect(() => {
+      if (replayOrigRef.current.entryId === selectedEntryId) return;
+      syncReplayForm(selected);
+    }, [selectedEntryId, selected]);
+
+    const selectEntry = (entry) => {
+      setSelectedId(entry.entryId);
+      syncReplayForm(entry);
     };
 
     const doReplay = async () => {
@@ -217,16 +253,20 @@ export function createTrafficDoctorTabs(ctx) {
     if (!instance.alive) {
       return h(
         'div',
-        { className: 'p-4' },
+        { className: 'flex h-full items-center justify-center p-6' },
         h(
-          Empty,
-          null,
+          'div',
+          { className: cn(cardSurfaceClass, 'max-w-md p-6') },
           h(
-            EmptyHeader,
+            Empty,
             null,
-            h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Activity' })),
-            h(EmptyTitle, null, '实例已停止'),
-            h(EmptyDescription, null, '启动 Whistle 实例后即可查看实时抓包流、分阶段耗时与改参重放。'),
+            h(
+              EmptyHeader,
+              null,
+              h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Activity' })),
+              h(EmptyTitle, null, '实例已停止'),
+              h(EmptyDescription, null, '启动 Whistle 实例后即可查看实时抓包流、分阶段耗时与改参重放。'),
+            ),
           ),
         ),
       );
@@ -234,16 +274,18 @@ export function createTrafficDoctorTabs(ctx) {
 
     return h(
       'div',
-      { className: 'flex h-full min-h-0 flex-col overflow-hidden', 'data-slot': 'whistle-traffic' },
+      { className: 'flex h-full min-h-0 flex-col overflow-hidden bg-canvas', 'data-slot': 'whistle-traffic' },
       // 过滤工具栏
       h(
         'div',
-        { className: 'flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs' },
+        {
+          className: 'flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-canvas px-4 py-2.5 text-xs',
+        },
         h(Input, {
           value: subUrl,
           onChange: (e) => setSubUrl(e.target.value),
-          placeholder: '搜索 subUrl…',
-          className: 'w-44 text-xs',
+          placeholder: '搜索 URL / 路径…',
+          className: 'w-48 text-xs',
         }),
         h(
           Select,
@@ -280,6 +322,11 @@ export function createTrafficDoctorTabs(ctx) {
           className: 'w-32 font-mono text-xs',
         }),
         h(
+          Badge,
+          { variant: 'secondary', className: 'font-mono text-[length:var(--font-size-micro)] tabular-nums' },
+          `${liveEntries.length} 条`,
+        ),
+        h(
           'div',
           { className: 'ml-auto flex items-center gap-1.5' },
           h(
@@ -308,7 +355,7 @@ export function createTrafficDoctorTabs(ctx) {
               onClick: () => void doCaptureLink(),
             },
             h(Icon, { name: 'ExternalLink', className: 'size-3' }),
-            '生成排障链接',
+            '排障链接',
           ),
         ),
       ),
@@ -320,72 +367,103 @@ export function createTrafficDoctorTabs(ctx) {
         // 左请求表
         h(
           'div',
-          { className: 'flex w-[44%] min-w-[260px] shrink-0 flex-col border-r border-border min-h-0 overflow-y-auto' },
-          liveEntries.length === 0
-            ? h('p', { className: 'p-4 text-xs text-muted-foreground' }, '暂无匹配的抓包请求。')
-            : liveEntries.map((entry) => {
-                const isSelected = selected?.entryId === entry.entryId;
-                const ruleCount = Array.isArray(entry.matchedRules) ? entry.matchedRules.length : 0;
-                return h(
-                  'button',
-                  {
-                    key: entry.entryId,
-                    type: 'button',
-                    onClick: () => selectEntry(entry),
-                    className: cn(
-                      'flex w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left text-xs transition-colors hover:bg-surface-hover',
-                      isSelected && 'bg-surface-selected',
+          {
+            className: 'flex w-[44%] min-w-[272px] shrink-0 flex-col border-r border-border bg-sheet-inset/25 min-h-0',
+          },
+          h(
+            'div',
+            {
+              className:
+                'grid shrink-0 grid-cols-[44px_48px_minmax(0,1fr)_auto_56px] items-center gap-2 border-b border-border bg-sheet-inset/60 px-3 py-1.5 text-[length:var(--font-size-micro)] font-medium text-muted-foreground',
+            },
+            h('span', null, '状态'),
+            h('span', null, '方法'),
+            h('span', null, '请求路径'),
+            h('span', null, '规则'),
+            h('span', { className: 'text-right' }, '耗时'),
+          ),
+          h(
+            'div',
+            { className: 'flex-1 min-h-0 overflow-y-auto' },
+            liveEntries.length === 0
+              ? h('p', { className: 'p-4 text-center text-xs text-muted-foreground' }, '暂无匹配的抓包请求。')
+              : liveEntries.map((entry) => {
+                  const isSelected = selected?.entryId === entry.entryId;
+                  const ruleCount = Array.isArray(entry.matchedRules) ? entry.matchedRules.length : 0;
+                  return h(
+                    'button',
+                    {
+                      key: entry.entryId,
+                      type: 'button',
+                      onClick: () => selectEntry(entry),
+                      className: cn(
+                        'grid w-full cursor-pointer grid-cols-[44px_48px_minmax(0,1fr)_auto_56px] items-center gap-2 border-b border-border/60 px-3 py-2 text-left text-xs transition-none outline-none',
+                        'focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-focus)]',
+                        isSelected ? 'bg-surface-selected text-foreground' : 'hover:bg-surface-hover',
+                      ),
+                    },
+                    h(
+                      'span',
+                      {
+                        className: cn(
+                          'font-mono text-[11px] font-semibold tabular-nums',
+                          statusToneClass(entry.status),
+                        ),
+                      },
+                      entry.status ?? '—',
                     ),
-                  },
-                  h(
-                    'span',
-                    { className: cn('w-9 shrink-0 font-mono font-medium', statusToneClass(entry.status)) },
-                    entry.status ?? '—',
-                  ),
-                  h(
-                    'span',
-                    { className: 'w-11 shrink-0 font-mono text-[11px] text-muted-foreground' },
-                    entry.method || 'GET',
-                  ),
-                  h(
-                    'span',
-                    { className: 'min-w-0 flex-1 truncate font-mono text-[11px] text-foreground', title: entry.url },
-                    shortUrlPath(entry.url),
-                  ),
-                  ruleCount > 0
-                    ? h(
-                        Badge,
-                        { variant: 'secondary', className: 'shrink-0 text-[length:var(--font-size-micro)]' },
-                        `${ruleCount}`,
-                      )
-                    : null,
-                  h(
-                    'span',
-                    { className: 'w-14 shrink-0 text-right font-mono text-[11px] text-muted-foreground' },
-                    formatMs(entry.timings?.total),
-                  ),
-                );
-              }),
+                    h(
+                      'span',
+                      { className: 'truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground' },
+                      entry.method || 'GET',
+                    ),
+                    h(
+                      'span',
+                      { className: 'min-w-0 truncate font-mono text-[11px] text-foreground', title: entry.url },
+                      shortUrlPath(entry.url),
+                    ),
+                    h(
+                      'span',
+                      { className: 'flex justify-end' },
+                      ruleCount > 0
+                        ? h(
+                            Badge,
+                            {
+                              variant: 'info',
+                              className: 'h-[18px] px-1.5 font-mono text-[length:var(--font-size-micro)] tabular-nums',
+                            },
+                            `${ruleCount}`,
+                          )
+                        : null,
+                    ),
+                    h(
+                      'span',
+                      { className: 'text-right font-mono text-[11px] text-muted-foreground tabular-nums' },
+                      formatMs(entry.timings?.total),
+                    ),
+                  );
+                }),
+          ),
         ),
 
         // 右详情与重放面板
         h(
           'div',
-          { className: 'min-w-0 flex-1 overflow-y-auto p-3 text-xs' },
+          { className: 'min-w-0 flex-1 overflow-y-auto bg-canvas p-4 text-xs' },
           selected
             ? h(
                 'div',
                 { className: 'flex flex-col gap-3' },
                 h(
                   'div',
-                  { className: cn(cardSurfaceClass, 'flex flex-col gap-2 p-3') },
+                  { className: cn(cardSurfaceClass, 'flex flex-col gap-2.5 p-3.5') },
                   h(
                     'div',
                     { className: 'flex flex-wrap items-center gap-2' },
                     h(
-                      'span',
-                      { className: cn('font-mono text-sm font-semibold', statusToneClass(selected.status)) },
-                      selected.status ?? '—',
+                      Badge,
+                      { variant: statusBadgeVariant(selected.status), className: 'font-mono tabular-nums' },
+                      String(selected.status ?? '—'),
                     ),
                     h(Badge, { variant: 'outline', className: 'font-mono' }, selected.method || 'GET'),
                     selected.requestId
@@ -427,53 +505,49 @@ export function createTrafficDoctorTabs(ctx) {
                       ),
                     ),
                   ),
-                  h('div', { className: 'break-all font-mono text-[11px] text-muted-foreground' }, selected.url),
+                  h(
+                    'div',
+                    { className: 'break-all font-mono text-[11px] leading-relaxed text-muted-foreground' },
+                    selected.url,
+                  ),
                   // 分阶段 timings
                   h(
                     'div',
-                    { className: 'grid grid-cols-5 gap-1.5 border-t border-border pt-2 font-mono text-[11px]' },
-                    h(
-                      'div',
-                      null,
-                      h('span', { className: 'text-muted-foreground' }, 'DNS: '),
-                      formatMs(selected.timings?.dns),
-                    ),
-                    h(
-                      'div',
-                      null,
-                      h('span', { className: 'text-muted-foreground' }, 'Connect: '),
-                      formatMs(selected.timings?.connect),
-                    ),
-                    h(
-                      'div',
-                      null,
-                      h('span', { className: 'text-muted-foreground' }, 'TTFB: '),
-                      formatMs(selected.timings?.ttfb),
-                    ),
-                    h(
-                      'div',
-                      null,
-                      h('span', { className: 'text-muted-foreground' }, 'Download: '),
-                      formatMs(selected.timings?.download),
-                    ),
-                    h(
-                      'div',
-                      null,
-                      h('span', { className: 'text-muted-foreground' }, 'Total: '),
-                      formatMs(selected.timings?.total),
+                    { className: 'grid grid-cols-5 gap-2 border-t border-border pt-2.5' },
+                    ...[
+                      ['DNS', selected.timings?.dns],
+                      ['Connect', selected.timings?.connect],
+                      ['TTFB', selected.timings?.ttfb],
+                      ['Download', selected.timings?.download],
+                      ['Total', selected.timings?.total],
+                    ].map(([label, val]) =>
+                      h(
+                        'div',
+                        {
+                          key: label,
+                          className:
+                            'flex flex-col gap-0.5 rounded-[var(--radius-sm)] border border-border bg-sheet-inset px-2.5 py-1.5',
+                        },
+                        h('span', { className: 'text-[length:var(--font-size-micro)] text-subtle-foreground' }, label),
+                        h(
+                          'span',
+                          { className: 'font-mono text-[11px] font-medium text-foreground tabular-nums' },
+                          formatMs(val),
+                        ),
+                      ),
                     ),
                   ),
                   selected.matchedRules?.length
                     ? h(
                         'div',
-                        { className: 'flex flex-wrap gap-1 border-t border-border pt-2' },
+                        { className: 'flex flex-wrap gap-1.5 border-t border-border pt-2.5' },
                         ...selected.matchedRules.map((mr, i) =>
                           h(
                             Badge,
                             {
                               key: `dmr-${i}-${mr.protocol}`,
                               variant: 'outline',
-                              className: 'font-mono text-[length:var(--font-size-micro)]',
+                              className: 'max-w-full font-mono text-[length:var(--font-size-micro)]',
                             },
                             `${mr.protocol} · ${mr.matcher || mr.raw}`,
                           ),
@@ -487,118 +561,138 @@ export function createTrafficDoctorTabs(ctx) {
                   { value: detailTab, onValueChange: setDetailTab },
                   h(
                     TabsList,
-                    null,
-                    h(TabsTrigger, { value: 'inspect', className: 'text-xs' }, '请求 / 响应预览（脱敏）'),
-                    h(TabsTrigger, { value: 'replay', className: 'text-xs' }, '编辑并重放（带 Diff）'),
+                    { variant: 'line', className: 'w-full justify-start gap-4' },
+                    h(
+                      TabsTrigger,
+                      { value: 'inspect', className: 'flex-none px-0.5 text-xs' },
+                      '请求 / 响应预览（脱敏）',
+                    ),
+                    h(TabsTrigger, { value: 'replay', className: 'flex-none px-0.5 text-xs' }, '编辑并重放（带 Diff）'),
                   ),
                   h(
                     TabsContent,
-                    { value: 'inspect', className: 'flex flex-col gap-2.5 pt-2' },
+                    { value: 'inspect', className: 'flex flex-col gap-2.5 pt-2.5' },
                     h(
                       'div',
-                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-2.5') },
-                      h('span', { className: 'font-medium text-muted-foreground' }, 'Request Headers'),
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3') },
+                      h('span', { className: 'text-[11px] font-medium text-muted-foreground' }, 'Request Headers'),
                       h(
                         'pre',
-                        { className: 'max-h-36 overflow-auto font-mono text-[11px]' },
+                        {
+                          className:
+                            'max-h-36 overflow-auto rounded-[var(--radius-sm)] border border-border bg-sheet-inset p-2.5 font-mono text-[11px] leading-[1.6] text-foreground',
+                        },
                         formatJsonSafe(selected.requestHeaders),
                       ),
                     ),
                     selected.requestBody
                       ? h(
                           'div',
-                          { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-2.5') },
-                          h('span', { className: 'font-medium text-muted-foreground' }, 'Request Body'),
+                          { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3') },
+                          h('span', { className: 'text-[11px] font-medium text-muted-foreground' }, 'Request Body'),
                           h(
                             'pre',
-                            { className: 'max-h-40 overflow-auto font-mono text-[11px]' },
+                            {
+                              className:
+                                'max-h-40 overflow-auto rounded-[var(--radius-sm)] border border-border bg-sheet-inset p-2.5 font-mono text-[11px] leading-[1.6] text-foreground',
+                            },
                             formatJsonSafe(selected.requestBody),
                           ),
                         )
                       : null,
                     h(
                       'div',
-                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-2.5') },
-                      h('span', { className: 'font-medium text-muted-foreground' }, 'Response Headers'),
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3') },
+                      h('span', { className: 'text-[11px] font-medium text-muted-foreground' }, 'Response Headers'),
                       h(
                         'pre',
-                        { className: 'max-h-36 overflow-auto font-mono text-[11px]' },
+                        {
+                          className:
+                            'max-h-36 overflow-auto rounded-[var(--radius-sm)] border border-border bg-sheet-inset p-2.5 font-mono text-[11px] leading-[1.6] text-foreground',
+                        },
                         formatJsonSafe(selected.responseHeaders),
                       ),
                     ),
                     h(
                       'div',
-                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-2.5') },
-                      h('span', { className: 'font-medium text-muted-foreground' }, 'Response Body'),
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3') },
+                      h('span', { className: 'text-[11px] font-medium text-muted-foreground' }, 'Response Body'),
                       h(
                         'pre',
-                        { className: 'max-h-56 overflow-auto font-mono text-[11px]' },
+                        {
+                          className:
+                            'max-h-56 overflow-auto rounded-[var(--radius-sm)] border border-border bg-sheet-inset p-2.5 font-mono text-[11px] leading-[1.6] text-foreground',
+                        },
                         formatJsonSafe(selected.responseBody) || '(空)',
                       ),
                     ),
                   ),
                   h(
                     TabsContent,
-                    { value: 'replay', className: 'flex flex-col gap-2.5 pt-2' },
+                    { value: 'replay', className: 'flex flex-col gap-2.5 pt-2.5' },
                     h(
                       'div',
-                      { className: 'flex items-center gap-2' },
-                      h(Input, {
-                        value: replayMethod,
-                        onChange: (e) => setReplayMethod(e.target.value),
-                        className: 'w-24 font-mono text-xs',
-                      }),
-                      h(Input, {
-                        value: replayUrl,
-                        onChange: (e) => setReplayUrl(e.target.value),
-                        className: 'min-w-0 flex-1 font-mono text-xs',
-                      }),
-                      h(Input, {
-                        value: replayTimes,
-                        onChange: (e) => setReplayTimes(e.target.value),
-                        placeholder: '次数',
-                        className: 'w-16 font-mono text-xs',
-                      }),
-                    ),
-                    h(
-                      Field,
-                      null,
-                      h(FieldLabel, null, '覆写 Headers (JSON)'),
-                      h(Textarea, {
-                        value: replayHeaders,
-                        onChange: (e) => setReplayHeaders(e.target.value),
-                        className: 'min-h-24 font-mono text-xs',
-                      }),
-                    ),
-                    h(
-                      Field,
-                      null,
-                      h(FieldLabel, null, '覆写 Body（留空沿用原请求体）'),
-                      h(Textarea, {
-                        value: replayBody,
-                        onChange: (e) => setReplayBody(e.target.value),
-                        className: 'min-h-24 font-mono text-xs',
-                      }),
-                    ),
-                    h(
-                      Field,
-                      null,
-                      h(FieldLabel, null, '临时附加规则（可选）'),
-                      h(Input, {
-                        value: replayRules,
-                        onChange: (e) => setReplayRules(e.target.value),
-                        placeholder: '例如 api.example.com resDelay://500',
-                        className: 'font-mono text-xs',
-                      }),
-                    ),
-                    h(
-                      'div',
-                      { className: 'flex justify-end' },
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-3 p-3.5') },
                       h(
-                        Button,
-                        { size: 'sm', disabled: replaying, onClick: () => void doReplay() },
-                        h(Icon, { name: 'RotateClockwise', className: 'size-3.5' }),
-                        replaying ? '重放中…' : '执行重放并对比',
+                        'div',
+                        { className: 'flex items-center gap-2' },
+                        h(Input, {
+                          value: replayMethod,
+                          onChange: (e) => setReplayMethod(e.target.value),
+                          className: 'w-24 font-mono text-xs',
+                        }),
+                        h(Input, {
+                          value: replayUrl,
+                          onChange: (e) => setReplayUrl(e.target.value),
+                          className: 'min-w-0 flex-1 font-mono text-xs',
+                        }),
+                        h(Input, {
+                          value: replayTimes,
+                          onChange: (e) => setReplayTimes(e.target.value),
+                          placeholder: '次数',
+                          className: 'w-16 font-mono text-xs tabular-nums',
+                        }),
+                      ),
+                      h(
+                        Field,
+                        null,
+                        h(FieldLabel, null, '覆写 Headers (JSON)'),
+                        h(Textarea, {
+                          value: replayHeaders,
+                          onChange: (e) => setReplayHeaders(e.target.value),
+                          className: 'min-h-24 font-mono text-xs',
+                        }),
+                      ),
+                      h(
+                        Field,
+                        null,
+                        h(FieldLabel, null, '覆写 Body（留空沿用原请求体）'),
+                        h(Textarea, {
+                          value: replayBody,
+                          onChange: (e) => setReplayBody(e.target.value),
+                          className: 'min-h-24 font-mono text-xs',
+                        }),
+                      ),
+                      h(
+                        Field,
+                        null,
+                        h(FieldLabel, null, '临时附加规则（可选）'),
+                        h(Input, {
+                          value: replayRules,
+                          onChange: (e) => setReplayRules(e.target.value),
+                          placeholder: '例如 api.example.com resDelay://500',
+                          className: 'font-mono text-xs',
+                        }),
+                      ),
+                      h(
+                        'div',
+                        { className: 'flex justify-end' },
+                        h(
+                          Button,
+                          { size: 'sm', disabled: replaying, onClick: () => void doReplay() },
+                          h(Icon, { name: 'RotateClockwise', className: 'size-3.5' }),
+                          replaying ? '重放中…' : '执行重放并对比',
+                        ),
                       ),
                     ),
                     replayRes ? h(ReplayDiffView, { replayRes }) : null,
@@ -608,11 +702,14 @@ export function createTrafficDoctorTabs(ctx) {
                 framesData
                   ? h(
                       'div',
-                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-2.5') },
-                      h('span', { className: 'font-medium text-muted-foreground' }, 'WebSocket / 流式帧'),
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3') },
+                      h('span', { className: 'text-[11px] font-medium text-muted-foreground' }, 'WebSocket / 流式帧'),
                       h(
                         'pre',
-                        { className: 'max-h-40 overflow-auto font-mono text-[11px]' },
+                        {
+                          className:
+                            'max-h-40 overflow-auto rounded-[var(--radius-sm)] border border-border bg-sheet-inset p-2.5 font-mono text-[11px] leading-[1.6]',
+                        },
                         formatJsonSafe(framesData),
                       ),
                     )
@@ -701,15 +798,21 @@ export function createTrafficDoctorTabs(ctx) {
 
     return h(
       'div',
-      { className: 'h-full overflow-y-auto p-4 flex flex-col gap-4 text-xs', 'data-slot': 'whistle-doctor' },
+      { className: 'flex h-full flex-col gap-4 overflow-y-auto bg-canvas p-4 text-xs', 'data-slot': 'whistle-doctor' },
       // 上半区：3 张快捷意图操作卡
       h(
         'div',
         { className: 'flex flex-col gap-2.5' },
         h(
           'div',
-          { className: 'flex items-center justify-between gap-2' },
-          h('span', { className: 'text-sm font-medium' }, '快捷调试意图（写入受控调试组，不伤主规则）'),
+          { className: 'flex flex-wrap items-center justify-between gap-2' },
+          h(
+            'div',
+            { className: 'flex items-center gap-2' },
+            h(Icon, { name: 'Zap', className: 'size-3.5 text-muted-foreground' }),
+            h('span', { className: 'text-sm font-semibold text-foreground' }, '快捷调试意图'),
+            h('span', { className: 'text-xs text-muted-foreground' }, '写入受控调试组，不覆盖主规则'),
+          ),
           h(
             'div',
             { className: 'flex items-center gap-2' },
@@ -737,13 +840,17 @@ export function createTrafficDoctorTabs(ctx) {
           ),
         ),
         !instance.alive
-          ? h('p', { className: 'text-muted-foreground' }, '实例停止时不可执行意图写入，请先启动实例。')
+          ? h(
+              'div',
+              { className: cn(cardSurfaceClass, 'p-4 text-muted-foreground') },
+              '实例停止时不可执行意图写入，请先在顶部工作台启动实例。',
+            )
           : h(
               'div',
               { className: 'grid grid-cols-1 gap-3 lg:grid-cols-3' },
               h(
                 Card,
-                { className: 'flex flex-col gap-3 py-3' },
+                { className: 'flex flex-col gap-3 py-3.5' },
                 h(
                   CardHeader,
                   { className: 'px-4 pb-0' },
@@ -758,7 +865,7 @@ export function createTrafficDoctorTabs(ctx) {
               ),
               h(
                 Card,
-                { className: 'flex flex-col gap-3 py-3' },
+                { className: 'flex flex-col gap-3 py-3.5' },
                 h(
                   CardHeader,
                   { className: 'px-4 pb-0' },
@@ -773,7 +880,7 @@ export function createTrafficDoctorTabs(ctx) {
               ),
               h(
                 Card,
-                { className: 'flex flex-col gap-3 py-3' },
+                { className: 'flex flex-col gap-3 py-3.5' },
                 h(
                   CardHeader,
                   { className: 'px-4 pb-0' },
@@ -794,17 +901,14 @@ export function createTrafficDoctorTabs(ctx) {
       // 下半区：Doctor 健康体检
       h(
         'div',
-        { className: 'flex flex-col gap-2.5' },
+        { className: 'flex flex-col gap-3' },
         h(
           'div',
           { className: 'flex flex-wrap items-center gap-2' },
-          h('span', { className: 'text-sm font-medium' }, 'Doctor 健康体检与 Agent API 状态'),
+          h(Icon, { name: 'Shield', className: 'size-3.5 text-muted-foreground' }),
+          h('span', { className: 'text-sm font-semibold text-foreground' }, 'Doctor 健康体检与 Agent API 状态'),
           doctorRes
-            ? h(
-                Badge,
-                { variant: doctorRes.ok ? 'secondary' : 'destructive' },
-                doctorRes.ok ? '全部健康' : '存在异常项',
-              )
+            ? h(Badge, { variant: doctorRes.ok ? 'success' : 'destructive' }, doctorRes.ok ? '全部健康' : '存在异常项')
             : null,
           h(
             'div',
@@ -842,6 +946,23 @@ export function createTrafficDoctorTabs(ctx) {
                   '修复：启用全局规则',
                 )
               : null,
+            instance.alive
+              ? h(
+                  Button,
+                  {
+                    size: 'xs',
+                    variant: 'outline',
+                    disabled: busy,
+                    onClick: () =>
+                      void run(
+                        () => rpc.call('clearDnsCache', { storage: instance.storage }),
+                        '清理 DNS 缓存失败',
+                        'DNS 与本地地址缓存已清理',
+                      ),
+                  },
+                  '清 DNS 缓存',
+                )
+              : null,
             h(
               Button,
               { size: 'xs', variant: 'outline', onClick: () => setNonce((n) => n + 1) },
@@ -853,18 +974,25 @@ export function createTrafficDoctorTabs(ctx) {
         doctorRes
           ? h(
               'div',
-              { className: 'grid grid-cols-2 gap-2 lg:grid-cols-4' },
+              { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4' },
               ...(doctorRes.checks || []).map((chk) =>
                 h(
                   'div',
-                  { key: chk.name, className: cn(cardSurfaceClass, 'flex items-center justify-between gap-2 p-2.5') },
+                  {
+                    key: chk.name,
+                    className: cn(
+                      cardSurfaceClass,
+                      'flex items-center justify-between gap-2 px-3.5 py-2.5',
+                      !chk.ok && 'border-[var(--danger-border)]/45',
+                    ),
+                  },
                   h(
                     'div',
-                    { className: 'flex items-center gap-1.5' },
+                    { className: 'flex min-w-0 items-center gap-2' },
                     h(StatusDot, { tone: chk.ok ? 'success' : 'error' }),
-                    h('span', { className: 'font-mono font-medium' }, chk.name),
+                    h('span', { className: 'truncate font-mono text-xs font-medium text-foreground' }, chk.name),
                   ),
-                  h(Badge, { variant: chk.ok ? 'secondary' : 'destructive' }, chk.ok ? '正常' : '异常'),
+                  h(Badge, { variant: chk.ok ? 'success' : 'destructive' }, chk.ok ? '正常' : '异常'),
                 ),
               ),
             )
@@ -872,32 +1000,54 @@ export function createTrafficDoctorTabs(ctx) {
         liveAgentRes
           ? h(
               'div',
-              { className: cn(cardSurfaceClass, 'flex flex-wrap items-center gap-3 p-3 text-xs') },
-              h('span', { className: 'font-medium text-foreground' }, 'Agent API 状态：'),
+              { className: cn(cardSurfaceClass, 'flex flex-col gap-2.5 p-3.5') },
+              h('span', { className: 'text-xs font-medium text-foreground' }, 'Agent API 运行态'),
               h(
-                'span',
-                { className: 'font-mono text-muted-foreground' },
-                `version: ${liveAgentRes.status?.version || '—'}`,
-              ),
-              h(
-                'span',
-                { className: 'font-mono text-muted-foreground' },
-                `HTTPS: ${liveAgentRes.https ? 'on' : 'off'}`,
-              ),
-              h(
-                'span',
-                { className: 'font-mono text-muted-foreground' },
-                `Rules: ${liveAgentRes.rules?.disabled ? 'disabled' : 'enabled'}`,
-              ),
-              h(
-                'span',
-                { className: 'font-mono text-muted-foreground' },
-                `MultiSelect: ${liveAgentRes.rules?.multiSelect ? 'on' : 'off'}`,
-              ),
-              h(
-                'span',
-                { className: 'font-mono text-muted-foreground' },
-                `Plugins: ${liveAgentRes.plugins?.disabled ? 'disabled' : 'enabled'}`,
+                'div',
+                { className: 'grid grid-cols-2 gap-2 sm:grid-cols-5' },
+                ...[
+                  ['Version', liveAgentRes.status?.version || '—', 'neutral'],
+                  ['HTTPS', liveAgentRes.https ? 'on' : 'off', liveAgentRes.https ? 'success' : 'warning'],
+                  [
+                    'Rules',
+                    liveAgentRes.rules?.disabled ? 'disabled' : 'enabled',
+                    liveAgentRes.rules?.disabled ? 'warning' : 'success',
+                  ],
+                  [
+                    'MultiSelect',
+                    liveAgentRes.rules?.multiSelect ? 'on' : 'off',
+                    liveAgentRes.rules?.multiSelect ? 'success' : 'warning',
+                  ],
+                  [
+                    'Plugins',
+                    liveAgentRes.plugins?.disabled ? 'disabled' : 'enabled',
+                    liveAgentRes.plugins?.disabled ? 'warning' : 'neutral',
+                  ],
+                ].map(([label, value, tone]) =>
+                  h(
+                    'div',
+                    {
+                      key: label,
+                      className:
+                        'flex flex-col gap-0.5 rounded-[var(--radius-sm)] border border-border bg-sheet-inset px-3 py-2',
+                    },
+                    h('span', { className: 'text-[length:var(--font-size-micro)] text-subtle-foreground' }, label),
+                    h(
+                      'span',
+                      {
+                        className: cn(
+                          'font-mono text-xs font-medium',
+                          tone === 'success'
+                            ? 'text-[var(--success-text)]'
+                            : tone === 'warning'
+                              ? 'text-[var(--warning-text)]'
+                              : 'text-foreground',
+                        ),
+                      },
+                      value,
+                    ),
+                  ),
+                ),
               ),
             )
           : null,

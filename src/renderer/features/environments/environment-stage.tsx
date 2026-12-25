@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 import { DevToolsResizeHandle } from './devtools-resize-handle';
 import { EnvironmentAddressBar } from './environment-address-bar';
 import { EnvironmentInspector } from './environment-inspector';
+import { InspectorResizeHandle } from './inspector-resize-handle';
 import {
   PanelExclusivityNoticeBar,
   SimulatedViewportBackdrop,
@@ -20,10 +21,12 @@ import type {
 import {
   openPluginPage,
   openSettings,
+  setInspectorDock,
   setInspectorOpen,
   setInspectorTab,
   subscribePluginSurfaceRequests,
   useNavigationState,
+  type InspectorDockMode,
 } from '@/state/navigation-store';
 import { shouldExcludeRightPanels } from '@/state/workbench-layout';
 import {
@@ -85,8 +88,30 @@ interface Props {
 
 const INSPECTOR_WIDTH = { default: 360, min: 280, max: 560 };
 const INSPECTOR_WIDTH_KEY = 'warren.inspector.width';
+const INSPECTOR_HEIGHT = { default: 300, min: 180 };
+const INSPECTOR_HEIGHT_KEY = 'warren.inspector.height';
 const EXCLUSIVITY_HINT_COUNT_KEY = 'warren.panelExclusivityHintCount';
 const INSPECTOR_TABS = ['events', 'snapshot', 'console', 'network', 'rules', 'storage'] as const;
+
+function computeInspectorMaxHeight(containerHeight: number): number {
+  if (!Number.isFinite(containerHeight) || containerHeight <= 0) {
+    // 容器尚未完成布局测量时兜底上限，避免把默认 300px 错误夹紧到 240px
+    return Math.max(INSPECTOR_HEIGHT.default, 480);
+  }
+  return Math.max(240, Math.floor(containerHeight * 0.65));
+}
+
+function readInitialInspectorHeight(): number {
+  try {
+    const saved = Number(localStorage.getItem(INSPECTOR_HEIGHT_KEY));
+    if (Number.isFinite(saved) && saved > 0) {
+      return Math.max(INSPECTOR_HEIGHT.min, Math.round(saved));
+    }
+  } catch (err) {
+    console.warn('[warren] read inspector height failed', err);
+  }
+  return INSPECTOR_HEIGHT.default;
+}
 
 function nextExclusivityHintCount(): number {
   try {
@@ -201,7 +226,9 @@ export function EnvironmentStage({
 
   const stageContainerRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-  const { inspectorOpen, inspectorTab } = useNavigationState();
+  const [stageContainerHeight, setStageContainerHeight] = useState(0);
+  const { inspectorOpen, inspectorTab, inspectorDock } = useNavigationState();
+  const isBottomDock = inspectorDock === 'bottom';
   const [inspectorMaximized, setInspectorMaximized] = useState(false);
   const inspectorTabIds = [...INSPECTOR_TABS, ...pluginTabs.map((tab) => `plugin:${tab.pluginId}:${tab.id}`)];
   const activeInspectorTab = inspectorTabIds.includes(inspectorTab) ? inspectorTab : 'events';
@@ -211,6 +238,7 @@ export function EnvironmentStage({
       ? Math.min(INSPECTOR_WIDTH.max, Math.max(INSPECTOR_WIDTH.min, saved))
       : INSPECTOR_WIDTH.default;
   });
+  const [inspectorHeight, setInspectorHeight] = useState(readInitialInspectorHeight);
   const inspectorWidthRef = useRef(inspectorWidth);
   useEffect(() => {
     inspectorWidthRef.current = inspectorWidth;
@@ -223,6 +251,19 @@ export function EnvironmentStage({
       // 忽略存储写入异常
     }
   }, []);
+
+  const persistInspectorHeight = useCallback((nextHeight: number) => {
+    try {
+      localStorage.setItem(INSPECTOR_HEIGHT_KEY, String(Math.round(nextHeight)));
+    } catch (err) {
+      console.warn('[warren] persist inspector height failed', err);
+    }
+  }, []);
+
+  const effectiveInspectorHeight =
+    stageContainerHeight > 0
+      ? Math.min(Math.max(INSPECTOR_HEIGHT.min, inspectorHeight), computeInspectorMaxHeight(stageContainerHeight))
+      : Math.max(INSPECTOR_HEIGHT.min, inspectorHeight);
 
   useEffect(() => {
     onInspectorMaximizedChange?.(inspectorOpen && inspectorMaximized);
@@ -300,14 +341,46 @@ export function EnvironmentStage({
   }, [currentId, running, activeSpaceId, activeTabId, nav?.url, stageReplaced]);
 
   const shouldExcludeRight = useCallback(
-    (dock: DevToolsDockMode = devToolsState.dock) =>
+    (dock: DevToolsDockMode = devToolsState.dock, targetInspectorDock: InspectorDockMode = inspectorDock) =>
       shouldExcludeRightPanels({
         stageContainerWidth: stageContainerRef.current?.getBoundingClientRect().width ?? 0,
         inspectorWidth: inspectorWidthRef.current,
+        inspectorDock: targetInspectorDock,
         devToolsDock: dock,
         devToolsSize: devToolsState.size,
       }),
-    [devToolsState.dock, devToolsState.size],
+    [devToolsState.dock, devToolsState.size, inspectorDock],
+  );
+
+  const handleInspectorDockChange = useCallback(
+    (nextDock: InspectorDockMode) => {
+      if (
+        nextDock === 'right' &&
+        inspectorOpen &&
+        current &&
+        running &&
+        devToolsState.open &&
+        shouldExcludeRight(devToolsState.dock, 'right')
+      ) {
+        void window.envApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+        showExclusivityNotice('devtools');
+      } else {
+        dismissExclusivityNotice();
+      }
+      setInspectorDock(nextDock);
+    },
+    [
+      inspectorOpen,
+      current,
+      running,
+      devToolsState.open,
+      devToolsState.dock,
+      activeSpaceId,
+      shouldExcludeRight,
+      syncPagePrefs,
+      showExclusivityNotice,
+      dismissExclusivityNotice,
+    ],
   );
 
   const closeInspector = useCallback(() => {
@@ -375,12 +448,20 @@ export function EnvironmentStage({
       if (dock === 'right' && devToolsState.open && inspectorOpen && shouldExcludeRight('right')) {
         setInspectorMaximized(false);
         setInspectorOpen(false);
+        showExclusivityNotice('inspector');
       } else {
         dismissExclusivityNotice();
       }
       void window.envApi.setDevToolsDock(dock).then(() => void syncPagePrefs());
     },
-    [devToolsState.open, inspectorOpen, shouldExcludeRight, syncPagePrefs, dismissExclusivityNotice],
+    [
+      devToolsState.open,
+      inspectorOpen,
+      shouldExcludeRight,
+      syncPagePrefs,
+      showExclusivityNotice,
+      dismissExclusivityNotice,
+    ],
   );
 
   const resizeDevTools = useCallback(
@@ -415,13 +496,13 @@ export function EnvironmentStage({
   const switchToBottomCoexist = useCallback(() => {
     if (!current || !running) return;
     dismissExclusivityNotice();
-    void window.envApi
-      .setDevToolsDock('bottom')
-      .then(() => window.envApi.openDevTools(current.id, activeSpaceId))
-      .then(() => void syncPagePrefs());
+    setInspectorDock('bottom');
     setInspectorMaximized(false);
     setInspectorOpen(true);
-  }, [current, running, activeSpaceId, dismissExclusivityNotice, syncPagePrefs]);
+    if (!devToolsState.open) {
+      void window.envApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+    }
+  }, [current, running, devToolsState.open, activeSpaceId, dismissExclusivityNotice, syncPagePrefs]);
 
   const openPluginPopover = useCallback(
     (
@@ -604,6 +685,22 @@ export function EnvironmentStage({
     };
   }, [stageRef]);
 
+  useEffect(() => {
+    const node = stageContainerRef.current;
+    if (!node) return;
+    const sync = () => {
+      const height = Math.round(node.getBoundingClientRect().height);
+      setStageContainerHeight((prev) => (prev === height ? prev : height));
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(node);
+    const frame = window.requestAnimationFrame(sync);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, []);
+
   // 未启动环境时按 Enter 快速拉起（不在输入框/按钮/弹窗中时触发）
   useEffect(() => {
     if (!current || running || stageReplaced) return;
@@ -623,6 +720,9 @@ export function EnvironmentStage({
       setInspectorTab(`plugin:${pluginId}:${surfaceId}`);
       if (!inspectorOpen && current && running && devToolsState.open && shouldExcludeRight(devToolsState.dock)) {
         void window.envApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+        showExclusivityNotice('devtools');
+      } else if (!inspectorOpen) {
+        dismissExclusivityNotice();
       }
       setInspectorOpen(true);
     },
@@ -635,6 +735,8 @@ export function EnvironmentStage({
       activeSpaceId,
       shouldExcludeRight,
       syncPagePrefs,
+      showExclusivityNotice,
+      dismissExclusivityNotice,
     ],
   );
 
@@ -778,7 +880,7 @@ export function EnvironmentStage({
         registerPluginAnchor={registerPluginAnchor}
       />
 
-      {exclusivityNotice && running && (
+      {exclusivityNotice && running && inspectorDock === 'right' && (
         <PanelExclusivityNoticeBar
           collapsed={exclusivityNotice.collapsed}
           compact={exclusivityNotice.compact}
@@ -787,10 +889,19 @@ export function EnvironmentStage({
         />
       )}
 
-      <div ref={stageContainerRef} className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
+      <div
+        ref={stageContainerRef}
+        data-slot="stage-container"
+        data-inspector-dock={inspectorDock}
+        className={cn(
+          'relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas',
+          isBottomDock ? 'flex-col' : 'flex-row',
+        )}
+      >
         <div
           className={cn(
-            'h-full min-h-0 min-w-0 flex-1 px-1.5 pt-0 pb-1.5',
+            'min-w-0 flex-1 px-1.5 pt-0 pb-1.5',
+            isBottomDock ? 'min-h-[160px]' : 'h-full min-h-0',
             inspectorOpen && inspectorMaximized && 'hidden',
           )}
         >
@@ -834,7 +945,7 @@ export function EnvironmentStage({
           </div>
         </div>
 
-        {inspectorOpen && !inspectorMaximized && (
+        {inspectorOpen && !inspectorMaximized && !isBottomDock && (
           <PanelResizer
             label="调整右侧工作台宽度"
             controls="warren-inspector-pane"
@@ -856,39 +967,69 @@ export function EnvironmentStage({
           <div
             id="warren-inspector-pane"
             data-slot="inspector-pane"
-            style={inspectorMaximized ? undefined : { width: `${inspectorWidth}px` }}
+            data-dock={inspectorDock}
+            style={
+              inspectorMaximized
+                ? undefined
+                : isBottomDock
+                  ? { height: `${effectiveInspectorHeight}px` }
+                  : { width: `${inspectorWidth}px` }
+            }
             className={cn(
-              'warren-side-panel-enter h-full min-h-0 min-w-0 shrink-0 overflow-hidden bg-canvas',
-              inspectorMaximized ? 'flex-1' : 'border-l border-border',
+              'flex min-h-0 min-w-0 flex-col overflow-hidden bg-canvas',
+              inspectorMaximized
+                ? 'flex-1'
+                : isBottomDock
+                  ? 'w-full shrink-0 border-t border-border'
+                  : 'warren-side-panel-enter h-full shrink-0 border-l border-border',
             )}
           >
-            <EnvironmentInspector
-              current={current}
-              events={events}
-              snapshot={snapshot}
-              snapshotLoading={snapshotLoading}
-              consoleEntries={consoleEntries}
-              networkEntries={networkEntries}
-              netRules={netRules}
-              netHits={netHits}
-              onNetRuleToggle={(ruleId, enabled) => current && onNetRuleToggle(current.id, ruleId, enabled)}
-              activeTab={activeInspectorTab}
-              onTabChange={(tab) => {
-                setInspectorTab(tab);
-                if (tab === 'storage' && current) onReadCookies(current.id);
-              }}
-              onRefreshSnapshot={() => current && onRefreshSnapshot(current.id)}
-              onRefreshCookies={() => current && onReadCookies(current.id)}
-              cookies={cookies}
-              pluginTabs={pluginTabs}
-              environmentId={current?.id}
-              space={activeSpaceId}
-              url={currentUrl}
-              onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
-              maximized={inspectorMaximized}
-              onToggleMaximize={() => setInspectorMaximized((prev) => !prev)}
-              onClose={closeInspector}
-            />
+            {!inspectorMaximized && isBottomDock && (
+              <InspectorResizeHandle
+                controls="warren-inspector-pane"
+                value={effectiveInspectorHeight}
+                defaultValue={INSPECTOR_HEIGHT.default}
+                min={INSPECTOR_HEIGHT.min}
+                max={() => computeInspectorMaxHeight(stageContainerRef.current?.getBoundingClientRect().height ?? 0)}
+                onResize={setInspectorHeight}
+                onResizeEnd={persistInspectorHeight}
+                onReset={() => {
+                  setInspectorHeight(INSPECTOR_HEIGHT.default);
+                  persistInspectorHeight(INSPECTOR_HEIGHT.default);
+                }}
+              />
+            )}
+            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+              <EnvironmentInspector
+                current={current}
+                events={events}
+                snapshot={snapshot}
+                snapshotLoading={snapshotLoading}
+                consoleEntries={consoleEntries}
+                networkEntries={networkEntries}
+                netRules={netRules}
+                netHits={netHits}
+                onNetRuleToggle={(ruleId, enabled) => current && onNetRuleToggle(current.id, ruleId, enabled)}
+                activeTab={activeInspectorTab}
+                onTabChange={(tab) => {
+                  setInspectorTab(tab);
+                  if (tab === 'storage' && current) onReadCookies(current.id);
+                }}
+                onRefreshSnapshot={() => current && onRefreshSnapshot(current.id)}
+                onRefreshCookies={() => current && onReadCookies(current.id)}
+                cookies={cookies}
+                pluginTabs={pluginTabs}
+                environmentId={current?.id}
+                space={activeSpaceId}
+                url={currentUrl}
+                onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
+                dock={inspectorDock}
+                onToggleDock={() => handleInspectorDockChange(isBottomDock ? 'right' : 'bottom')}
+                maximized={inspectorMaximized}
+                onToggleMaximize={() => setInspectorMaximized((prev) => !prev)}
+                onClose={closeInspector}
+              />
+            </div>
           </div>
         )}
       </div>

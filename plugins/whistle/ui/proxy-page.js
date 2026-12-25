@@ -1,42 +1,41 @@
 /**
- * 全屏主从分栏工作台（railPage）与 Whistle 使用说明设置分节（settingsSection）。
+ * 全屏 Whistle 代理工作台（railPage，对齐 Wave 1 缎面外壳与 07 屏布局）
+ * 与 Whistle 使用说明设置分节（settingsSection）。
  */
 export function createProxyPageViews(ctx, tabs) {
   const {
     h,
     React,
     rpc,
+    shell,
     Badge,
     Button,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
     Empty,
     EmptyDescription,
     EmptyHeader,
     EmptyMedia,
     EmptyTitle,
     Icon,
-    IconButton,
     PluginBrandGlyph,
-    ListRow,
-    ListRowActionButton,
-    ListRowActions,
-    ListRowLabel,
-    ListRowLabelText,
-    ListRowMain,
-    ListRowMeta,
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
     StatusDot,
-    Switch,
     Tabs,
     TabsContent,
     TabsList,
     TabsTrigger,
     cardSurfaceClass,
     cn,
+    BIND_NONE,
     activeIntentGroups,
+    envStatusMeta,
+    loopbackPortOf,
+    newInstanceFormRequest,
+    notifyError,
+    notifySuccess,
     useSignalTick,
     useInstances,
     useAgentControls,
@@ -45,236 +44,461 @@ export function createProxyPageViews(ctx, tabs) {
   } = ctx;
   const { useState } = React;
   const { RulesTab, ValuesTab, PresetsTab, TrafficTab, DoctorTab } = tabs;
-  // ── 5. 全屏主从分栏工作台 railPage ─────────────────────────────────────────
+
+  // ── 5. 全屏代理工作台 railPage ────────────────────────────────────────────
   function ProxyPage() {
     const signalTick = useSignalTick();
-    const { instances, environments, w2, error, busy, reload, run } = useInstances(signalTick);
+    const [manualTick, setManualTick] = useState(0);
+    const combinedTick = signalTick + manualTick;
+
+    const { instances, environments, w2, error, busy, reload, run } = useInstances(combinedTick);
     const [selectedStorage, setSelectedStorage] = useState('');
     const [activeTab, setActiveTab] = useState('rules');
-    const [bindEnvId, setBindEnvId] = useState('');
     const [deleteTarget, setDeleteTarget] = useState(null);
+    const [creatingInstance, setCreatingInstance] = useState(false);
 
     const current = instances.find((item) => item.storage === selectedStorage) ?? instances[0] ?? null;
-    const { httpsEnabled, rulesEnabled, toggling, toggleHttps, toggleAllRules } = useAgentControls(
+    const { httpsEnabled, rulesEnabled, toggling, toggleHttps, toggleAllRules, refreshStatus } = useAgentControls(
       current?.storage,
       Boolean(current?.alive),
-      signalTick,
+      combinedTick,
     );
 
-    const effectiveBindEnv = bindEnvId || current?.environmentId || '';
-    const alreadyBoundCurrent = Boolean(effectiveBindEnv && current?.environmentId === effectiveBindEnv);
+    const currentRules = current?.alive && Array.isArray(current.rules) ? current.rules : [];
+    const enabledRuleCount = currentRules.filter((grp) => Boolean(grp.selected)).length;
+    const activeIntents = activeIntentGroups(currentRules);
+
+    const boundEnvs = current ? environments.filter((env) => loopbackPortOf(env.proxy) === current.port) : [];
+    const openEnvId = current?.environmentId || boundEnvs[0]?.id || '';
+    const versionText = current?.version ? `whistle@${current.version}` : 'whistle@2.10.15';
+
+    const handleRefreshAll = () => {
+      reload();
+      refreshStatus();
+      setManualTick((t) => t + 1);
+    };
+
+    const handleCreateViaForm = async () => {
+      if (creatingInstance || busy) return;
+      setCreatingInstance(true);
+      try {
+        const values = await shell.openForm(newInstanceFormRequest({ environments, defaultBindEnvId: '' }));
+        if (!values) return;
+        const bindTo = values.bindTo === BIND_NONE ? '' : String(values.bindTo || '');
+        const result = await run(
+          () =>
+            rpc.call('fork', {
+              storage: String(values.storage || '').trim(),
+              hostPattern: String(values.hostPattern || '').trim(),
+              targetPort: Number(values.targetPort) || 0,
+            }),
+          '新建实例失败',
+        );
+        if (!result) return;
+        const created = result.created;
+        if (bindTo) {
+          await run(() => rpc.call('bind', { storage: created.storage, environmentId: bindTo }), '绑定环境失败');
+        }
+        notifySuccess(`实例 ${created.storage} 已创建`, `端口 :${created.port}`);
+        if (created?.storage) setSelectedStorage(created.storage);
+      } catch (err) {
+        notifyError('新建实例失败', err);
+      } finally {
+        setCreatingInstance(false);
+      }
+    };
+
+    const handleRestartCurrent = async () => {
+      if (!current || busy) return;
+      await run(
+        async () => {
+          await rpc.call('stop', { storage: current.storage });
+          return rpc.call('start', { storage: current.storage });
+        },
+        '重启实例失败',
+        `实例 ${current.storage} 已重启`,
+        `127.0.0.1:${current.port}`,
+      );
+    };
 
     return h(
       'div',
       {
-        className: 'flex h-full min-h-0 overflow-hidden bg-background text-foreground',
+        className: 'flex h-full min-h-0 flex-col overflow-hidden bg-canvas text-foreground',
         'data-slot': 'whistle-proxy-page',
       },
-      // 左侧实例栏
+
+      // ── 顶部工作台主头 ────────────────────────────────────────────────────
       h(
-        'aside',
-        { className: 'flex w-[256px] shrink-0 flex-col border-r border-border bg-surface-drawer min-h-0' },
+        'header',
+        {
+          className:
+            'flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border bg-canvas px-5 py-3',
+          'data-slot': 'whistle-header',
+        },
+        // 左侧：标题 + 实例状态切换胶囊 + HTTPS 状态徽标 + 版本号
         h(
           'div',
-          { className: 'flex items-center justify-between gap-1.5 border-b border-border px-3 py-2.5' },
+          { className: 'flex min-w-0 flex-wrap items-center gap-2.5' },
           h(
             'div',
-            { className: 'flex min-w-0 items-center gap-2', 'data-kubai-trigger': '' },
+            { className: 'flex shrink-0 items-center gap-2.5', 'data-kubai-trigger': '' },
             PluginBrandGlyph
-              ? h(PluginBrandGlyph, { pluginId: 'com.warren.whistle', icon: 'Globe', variant: 'chip', size: 24 })
+              ? h(PluginBrandGlyph, { pluginId: 'com.warren.whistle', icon: 'Globe', variant: 'chip', size: 28 })
               : h(
                   'span',
                   {
                     'aria-hidden': true,
                     style: { '--brand-hue': 192 },
                     className:
-                      'plugin-brand-chip flex size-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)]',
+                      'plugin-brand-chip flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)]',
                   },
                   h(Icon, { name: 'Globe', className: 'size-3.5' }),
                 ),
-            h('span', { className: 'truncate text-sm font-medium' }, 'Whistle 代理'),
-          ),
-          h(
-            'div',
-            { className: 'flex shrink-0 items-center gap-1' },
             h(
-              IconButton,
-              { size: 'icon-sm', title: '刷新实例列表', onClick: reload },
-              h(Icon, { name: 'Refresh', className: 'size-3.5' }),
+              'h1',
+              { className: 'whitespace-nowrap text-[15px] font-semibold tracking-[-0.015em] text-foreground' },
+              'Whistle 代理工作台',
             ),
-            h(NewInstanceFormButton, {
-              environments,
-              busy,
-              run,
-              compact: true,
-              variant: 'outline',
-              triggerLabel: '新建',
-              onCreated: (created) => created?.storage && setSelectedStorage(created.storage),
-            }),
+          ),
+
+          // 实例运行状态胶囊 + 多实例下拉切换
+          current
+            ? h(
+                DropdownMenu,
+                null,
+                h(DropdownMenuTrigger, {
+                  render: h(
+                    'button',
+                    {
+                      type: 'button',
+                      'data-slot': 'whistle-instance-switcher',
+                      'data-storage': current.storage,
+                      'data-alive': String(current.alive),
+                      title: `当前实例：${current.storage}（点击切换或管理实例）`,
+                      className: cn(
+                        'inline-flex h-[var(--control-height-compact)] max-w-[300px] cursor-pointer items-center gap-1.5 rounded-full border border-border-strong bg-control px-2.5 text-xs text-foreground outline-none transition-none',
+                        'hover:bg-control-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                      ),
+                    },
+                    h(StatusDot, { tone: current.alive ? 'success' : 'warning' }),
+                    h(
+                      'span',
+                      { className: 'font-mono text-[11px] tabular-nums text-foreground' },
+                      `127.0.0.1:${current.port}`,
+                    ),
+                    h('span', { className: 'text-subtle-foreground' }, '·'),
+                    h(
+                      'span',
+                      {
+                        className: cn(
+                          'whitespace-nowrap text-[11px] font-medium',
+                          current.alive ? 'text-[var(--success-text)]' : 'text-[var(--warning-text)]',
+                        ),
+                      },
+                      current.alive ? '运行中' : '已停止',
+                    ),
+                    instances.length > 1
+                      ? h(
+                          'span',
+                          { className: 'max-w-[72px] truncate font-mono text-[11px] text-muted-foreground' },
+                          current.storage,
+                        )
+                      : null,
+                    h(Icon, { name: 'ChevronDown', className: 'size-3 shrink-0 text-muted-foreground' }),
+                  ),
+                }),
+                h(
+                  DropdownMenuContent,
+                  { align: 'start', className: 'w-72' },
+                  h(
+                    'div',
+                    {
+                      className:
+                        'flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground',
+                    },
+                    h('span', null, `代理实例 (${instances.length})`),
+                    h('span', { className: 'font-mono text-[length:var(--font-size-micro)]' }, current.storage),
+                  ),
+                  ...instances.map((inst) => {
+                    const isSelected = inst.storage === current.storage;
+                    const envCount = environments.filter((env) => loopbackPortOf(env.proxy) === inst.port).length;
+                    return h(
+                      DropdownMenuItem,
+                      {
+                        key: inst.storage,
+                        'data-slot': 'whistle-instance',
+                        'data-storage': inst.storage,
+                        'data-alive': String(inst.alive),
+                        onClick: () => setSelectedStorage(inst.storage),
+                      },
+                      h(StatusDot, { tone: inst.alive ? 'success' : 'warning' }),
+                      h(
+                        'div',
+                        { className: 'flex min-w-0 flex-1 flex-col gap-0.5' },
+                        h(
+                          'div',
+                          { className: 'flex items-center gap-1.5' },
+                          h('span', { className: 'truncate font-mono text-xs font-medium' }, inst.storage),
+                          h('span', { className: 'font-mono text-[11px] text-muted-foreground' }, `:${inst.port}`),
+                        ),
+                        envCount > 0
+                          ? h(
+                              'span',
+                              { className: 'text-[length:var(--font-size-micro)] text-muted-foreground' },
+                              `已接入 ${envCount} 个隔离环境`,
+                            )
+                          : null,
+                      ),
+                      isSelected ? h(Icon, { name: 'Check', className: 'size-3.5 shrink-0 text-foreground' }) : null,
+                    );
+                  }),
+                  h(DropdownMenuSeparator),
+                  h(
+                    DropdownMenuItem,
+                    { disabled: busy || creatingInstance, onClick: () => void handleCreateViaForm() },
+                    h(Icon, { name: 'Plus', className: 'size-3.5' }),
+                    '新建代理实例…',
+                  ),
+                  current.alive
+                    ? h(
+                        DropdownMenuItem,
+                        { disabled: busy || toggling, onClick: () => void toggleAllRules(!rulesEnabled) },
+                        h(Icon, { name: 'Sliders', className: 'size-3.5' }),
+                        rulesEnabled ? '暂停全局规则' : '启用全局规则',
+                      )
+                    : null,
+                  current.alive
+                    ? h(
+                        DropdownMenuItem,
+                        {
+                          disabled: busy,
+                          onClick: () =>
+                            void run(
+                              () => rpc.call('clearDnsCache', { storage: current.storage }),
+                              '清理 DNS 缓存失败',
+                              'DNS 与本地地址缓存已清理',
+                            ),
+                        },
+                        h(Icon, { name: 'Refresh', className: 'size-3.5' }),
+                        '清理 DNS 缓存',
+                      )
+                    : null,
+                  h(DropdownMenuSeparator),
+                  h(
+                    DropdownMenuItem,
+                    { variant: 'destructive', disabled: busy, onClick: () => setDeleteTarget(current.storage) },
+                    h(Icon, { name: 'Trash', className: 'size-3.5' }),
+                    `移除实例 ${current.storage}`,
+                  ),
+                  w2
+                    ? h(
+                        'div',
+                        {
+                          className:
+                            'mt-1 truncate border-t border-border px-2.5 pt-1.5 pb-1 font-mono text-[length:var(--font-size-micro)] text-subtle-foreground',
+                          title: w2,
+                        },
+                        w2,
+                      )
+                    : null,
+                ),
+              )
+            : null,
+
+          // 紧凑新建实例入口（单/多实例均直达）
+          h(NewInstanceFormButton, {
+            environments,
+            busy,
+            run,
+            compact: true,
+            variant: 'ghost',
+            triggerLabel: '新建',
+            onCreated: (created) => created?.storage && setSelectedStorage(created.storage),
+          }),
+
+          // HTTPS 根证书 / 拦截状态徽标（点击切换）
+          current
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: !current.alive || toggling,
+                  onClick: () => void toggleHttps(!httpsEnabled),
+                  title: !current.alive
+                    ? '启动实例后可切换 HTTPS 解密'
+                    : httpsEnabled
+                      ? '已开启 HTTPS 拦截，根证书按环境独立信任（点击关闭）'
+                      : '当前未开启 HTTPS 解密（点击开启）',
+                  className: cn(
+                    'inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium leading-none transition-none outline-none',
+                    'focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] disabled:cursor-default disabled:opacity-60',
+                    !current.alive
+                      ? 'border-border bg-transparent text-muted-foreground'
+                      : httpsEnabled
+                        ? 'border-[var(--success)]/30 bg-[var(--success-soft)] text-[var(--success-text)] hover:opacity-90'
+                        : 'border-[var(--warning)]/30 bg-[var(--warning-soft)] text-[var(--warning-text)] hover:opacity-90',
+                  ),
+                },
+                h(Icon, { name: current.alive && httpsEnabled ? 'Lock' : 'Shield', className: 'size-3' }),
+                h('span', null, !current.alive ? 'HTTPS 未启用' : httpsEnabled ? 'HTTPS 拦截已启用' : 'HTTPS 未解密'),
+              )
+            : null,
+
+          // 全局规则被暂停时给出显眼提示
+          current?.alive && !rulesEnabled
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: toggling,
+                  onClick: () => void toggleAllRules(true),
+                  title: '点击恢复全局规则生效',
+                  className:
+                    'inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-2 text-[11px] font-medium leading-none text-[var(--warning-text)] outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                },
+                h(Icon, { name: 'AlertTriangle', className: 'size-3' }),
+                '全局规则已暂停',
+              )
+            : null,
+
+          // Whistle 版本号
+          h(
+            Badge,
+            {
+              variant: 'secondary',
+              className: 'font-mono text-[11px] font-normal text-muted-foreground',
+            },
+            versionText,
           ),
         ),
-        error ? h('p', { className: 'px-3 pt-2 text-xs text-destructive' }, error) : null,
+
+        // 右侧：临时调试清理 + 重启/启停 + 打开原生 WebUI + 刷新
         h(
           'div',
-          { className: 'flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-1' },
-          instances.length === 0
-            ? h('p', { className: 'p-2 text-xs text-muted-foreground' }, '还没有代理实例，点右上角「新建」。')
-            : instances.map((inst) => {
-                const isSelected = current?.storage === inst.storage;
-                return h(
-                  ListRow,
-                  {
-                    key: inst.storage,
-                    selected: isSelected,
-                    'data-slot': 'whistle-instance',
-                    'data-storage': inst.storage,
-                    'data-alive': String(inst.alive),
-                  },
-                  h(
-                    ListRowMain,
-                    {
-                      onClick: () => {
-                        setSelectedStorage(inst.storage);
-                        setBindEnvId(inst.environmentId || '');
-                      },
-                    },
-                    h(StatusDot, { tone: inst.alive ? 'success' : 'warning' }),
-                    h(ListRowLabel, null, h(ListRowLabelText, { className: 'text-xs font-medium' }, inst.storage)),
-                    h(ListRowMeta, null, `:${inst.port}${inst.environmentName ? ` · ${inst.environmentName}` : ''}`),
-                  ),
-                  h(
-                    ListRowActions,
-                    { alwaysVisible: isSelected },
-                    !inst.alive
-                      ? h(
-                          ListRowActionButton,
-                          {
-                            tone: 'success',
-                            title: '启动实例',
-                            onClick: () =>
-                              void run(
-                                () => rpc.call('start', { storage: inst.storage }),
-                                '启动实例失败',
-                                `实例 ${inst.storage} 已启动`,
-                              ),
-                          },
-                          h(Icon, { name: 'Play' }),
-                        )
-                      : h(
-                          ListRowActionButton,
-                          {
-                            title: '停止实例',
-                            onClick: () =>
-                              void run(
-                                () => rpc.call('stop', { storage: inst.storage }),
-                                '停止实例失败',
-                                `实例 ${inst.storage} 已停止`,
-                              ),
-                          },
-                          h(Icon, { name: 'Stop' }),
-                        ),
-                    h(
-                      ListRowActionButton,
-                      {
-                        tone: 'destructive',
-                        title: '删除实例',
-                        onClick: () => setDeleteTarget(inst.storage),
-                      },
-                      h(Icon, { name: 'Trash' }),
+          { className: 'flex shrink-0 flex-wrap items-center gap-1.5' },
+          current?.alive && activeIntents.length > 0
+            ? h(
+                Button,
+                {
+                  size: 'sm',
+                  variant: 'destructive',
+                  disabled: busy,
+                  onClick: () =>
+                    void run(
+                      () => rpc.call('clearIntents', { storage: current.storage, removeValues: true }),
+                      '清空临时调试规则失败',
+                      '已清空临时调试规则',
                     ),
-                  ),
-                );
-              }),
-        ),
-
-        // 底部快捷绑定管理
-        current
-          ? h(
-              'div',
-              { className: 'flex flex-col gap-2 border-t border-border p-3 text-xs' },
-              h(
-                'div',
-                { className: 'flex items-center justify-between' },
-                h('span', { className: 'font-medium text-muted-foreground' }, `绑定管理 · ${current.storage}`),
-                current.environmentName
-                  ? h(
-                      Badge,
-                      { variant: 'secondary', className: 'text-[length:var(--font-size-micro)]' },
-                      current.environmentName,
-                    )
-                  : null,
-              ),
-              h(
-                Select,
-                { value: effectiveBindEnv, onValueChange: setBindEnvId },
-                h(
-                  SelectTrigger,
+                },
+                h(Icon, { name: 'Trash', className: 'size-3.5' }),
+                `清空调试 (${activeIntents.length})`,
+              )
+            : null,
+          current
+            ? current.alive
+              ? h(
+                  React.Fragment,
                   null,
-                  h(SelectValue, { placeholder: '选择绑定环境' }, (v) =>
-                    v ? (environments.find((e) => e.id === v)?.name ?? String(v)) : '选择绑定环境',
+                  h(
+                    Button,
+                    {
+                      size: 'sm',
+                      variant: 'outline',
+                      disabled: busy,
+                      title: '重启当前 Whistle 代理实例',
+                      onClick: () => void handleRestartCurrent(),
+                    },
+                    h(Icon, { name: 'RotateClockwise', className: 'size-3.5' }),
+                    '重启',
                   ),
-                ),
-                h(
-                  SelectContent,
-                  null,
-                  h(SelectItem, { value: '' }, '不绑定环境'),
-                  ...environments.map((env) => h(SelectItem, { key: env.id, value: env.id }, env.name)),
-                ),
-              ),
-              h(
-                'div',
-                { className: 'flex items-center gap-1.5' },
-                h(
+                  h(
+                    Button,
+                    {
+                      size: 'sm',
+                      variant: 'ghost',
+                      disabled: busy,
+                      title: '停止当前 Whistle 代理实例',
+                      onClick: () =>
+                        void run(
+                          () => rpc.call('stop', { storage: current.storage }),
+                          '停止实例失败',
+                          `实例 ${current.storage} 已停止`,
+                        ),
+                    },
+                    h(Icon, { name: 'Stop', className: 'size-3.5' }),
+                    '停止',
+                  ),
+                )
+              : h(
                   Button,
                   {
-                    size: 'xs',
-                    variant: alreadyBoundCurrent ? 'secondary' : 'default',
-                    className: 'flex-1',
-                    disabled: busy || !effectiveBindEnv || !current.alive || alreadyBoundCurrent,
+                    size: 'sm',
+                    disabled: busy,
                     onClick: () =>
                       void run(
-                        () => rpc.call('bind', { storage: current.storage, environmentId: effectiveBindEnv }),
-                        '绑定环境失败',
-                        `已绑定到环境`,
+                        () => rpc.call('start', { storage: current.storage }),
+                        '启动实例失败',
+                        `实例 ${current.storage} 已启动`,
                       ),
                   },
-                  alreadyBoundCurrent ? '已绑定当前环境' : '绑定环境',
-                ),
-                current.environmentId
-                  ? h(
-                      Button,
-                      {
-                        size: 'xs',
-                        variant: 'outline',
-                        disabled: busy,
-                        onClick: () =>
-                          void run(
-                            () => rpc.call('unbind', { environmentId: current.environmentId }),
-                            '解绑失败',
-                            '已解除环境代理绑定',
-                          ).then((r) => r && setBindEnvId('')),
-                      },
-                      '解绑',
-                    )
-                  : null,
-              ),
-              h(
-                'span',
-                { className: 'truncate text-[length:var(--font-size-micro)] text-muted-foreground', title: w2 },
-                w2,
-              ),
-            )
-          : null,
+                  h(Icon, { name: 'Play', className: 'size-3.5' }),
+                  '启动实例',
+                )
+            : null,
+          current
+            ? h(
+                Button,
+                {
+                  size: 'sm',
+                  variant: 'outline',
+                  disabled: busy || !current.alive || !openEnvId,
+                  title: !current.alive
+                    ? '请先启动 Whistle 实例'
+                    : !openEnvId
+                      ? '请先在下方接入至少一个隔离环境，再于环境标签中打开原生 WebUI'
+                      : '在已接入的隔离环境标签页中打开 Whistle 原生 WebUI',
+                  onClick: () => void run(() => rpc.call('open', { environmentId: openEnvId }), '打开原生 WebUI 失败'),
+                },
+                h(Icon, { name: 'ExternalLink', className: 'size-3.5' }),
+                '打开原生 WebUI',
+              )
+            : null,
+          h(
+            Button,
+            {
+              size: 'sm',
+              variant: 'ghost',
+              disabled: busy,
+              title: '刷新实例、规则与抓包状态',
+              onClick: handleRefreshAll,
+            },
+            h(Icon, { name: 'Refresh', className: 'size-3.5' }),
+            '刷新',
+          ),
+        ),
       ),
 
-      // 右侧多 Tab 详情区
-      h(
-        'main',
-        { className: 'flex min-w-0 flex-1 flex-col min-h-0 overflow-hidden' },
-        !current
-          ? h(
+      error
+        ? h(
+            'div',
+            {
+              className:
+                'flex shrink-0 items-center justify-between gap-2 border-b border-[var(--danger-border)]/40 bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger-text)]',
+            },
+            h('span', { className: 'min-w-0 truncate' }, error),
+            h(Button, { size: 'xs', variant: 'ghost', onClick: handleRefreshAll }, '重试'),
+          )
+        : null,
+
+      // ── 中部主体：无实例空态 或 5 大结构化子 Tab 工作台 ───────────────────
+      !current
+        ? h(
+            'main',
+            { className: 'flex min-h-0 flex-1 items-center justify-center p-6' },
+            h(
               'div',
-              { className: 'flex flex-1 items-center justify-center p-6' },
+              { className: cn(cardSurfaceClass, 'max-w-md p-6') },
               h(
                 Empty,
                 null,
@@ -286,190 +510,240 @@ export function createProxyPageViews(ctx, tabs) {
                   h(
                     EmptyDescription,
                     null,
-                    '点击左侧「新建」创建一个独立的 Whistle 2.10.15 实例，即可配置规则、Values、预设与抓包。',
-                  ),
-                ),
-              ),
-            )
-          : h(
-              React.Fragment,
-              null,
-              // 实例头部概览栏
-              h(
-                'div',
-                {
-                  className: 'flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border px-4 py-2.5 text-xs',
-                },
-                h(StatusDot, { tone: current.alive ? 'success' : 'warning' }),
-                h('span', { className: 'text-sm font-medium' }, current.storage),
-                h('span', { className: 'font-mono text-muted-foreground' }, `:${current.port}`),
-                h(Badge, { variant: current.alive ? 'secondary' : 'outline' }, current.alive ? '运行中' : '已停止'),
-                current.version
-                  ? h(Badge, { variant: 'outline', className: 'font-mono' }, `v${current.version}`)
-                  : null,
-                current.environmentName
-                  ? h(Badge, { variant: 'secondary' }, `已绑定：${current.environmentName}`)
-                  : h(Badge, { variant: 'outline' }, '未绑定环境'),
-                h(
-                  'div',
-                  { className: 'ml-auto flex flex-wrap items-center gap-2' },
-                  current.alive
-                    ? h(
-                        React.Fragment,
-                        null,
-                        h(
-                          'label',
-                          { className: 'flex items-center gap-1.5 text-xs' },
-                          h(Switch, {
-                            checked: httpsEnabled,
-                            disabled: toggling,
-                            onCheckedChange: (v) => void toggleHttps(v),
-                          }),
-                          h('span', null, 'HTTPS 解密'),
-                        ),
-                        h(
-                          'label',
-                          { className: 'flex items-center gap-1.5 text-xs' },
-                          h(Switch, {
-                            checked: rulesEnabled,
-                            disabled: toggling,
-                            onCheckedChange: (v) => void toggleAllRules(v),
-                          }),
-                          h('span', null, '全局规则'),
-                        ),
-                        h(
-                          Button,
-                          {
-                            size: 'xs',
-                            variant: 'outline',
-                            disabled: busy,
-                            onClick: () =>
-                              void run(
-                                () => rpc.call('clearDnsCache', { storage: current.storage }),
-                                '清理 DNS 缓存失败',
-                                'DNS 与本地地址缓存已清理',
-                              ),
-                          },
-                          h(Icon, { name: 'Refresh', className: 'size-3' }),
-                          '清 DNS 缓存',
-                        ),
-                        activeIntentGroups(current.rules).length > 0
-                          ? h(
-                              Button,
-                              {
-                                size: 'xs',
-                                variant: 'destructive',
-                                disabled: busy,
-                                onClick: () =>
-                                  void run(
-                                    () => rpc.call('clearIntents', { storage: current.storage, removeValues: true }),
-                                    '清空临时调试规则失败',
-                                    '已清空临时调试规则',
-                                  ),
-                              },
-                              '清空临时调试',
-                            )
-                          : null,
-                        current.environmentId
-                          ? h(
-                              Button,
-                              {
-                                size: 'xs',
-                                variant: 'outline',
-                                disabled: busy,
-                                onClick: () =>
-                                  void run(
-                                    () => rpc.call('open', { environmentId: current.environmentId }),
-                                    '打开 Web UI 失败',
-                                  ),
-                              },
-                              h(Icon, { name: 'ExternalLink', className: 'size-3' }),
-                              '打开 Web UI',
-                            )
-                          : null,
-                        h(
-                          Button,
-                          {
-                            size: 'xs',
-                            variant: 'outline',
-                            disabled: busy,
-                            onClick: () =>
-                              void run(
-                                () => rpc.call('stop', { storage: current.storage }),
-                                '停止实例失败',
-                                `实例 ${current.storage} 已停止`,
-                              ),
-                          },
-                          '停止',
-                        ),
-                      )
-                    : h(
-                        Button,
-                        {
-                          size: 'xs',
-                          disabled: busy,
-                          onClick: () =>
-                            void run(
-                              () => rpc.call('start', { storage: current.storage }),
-                              '启动实例失败',
-                              `实例 ${current.storage} 已启动`,
-                            ),
-                        },
-                        h(Icon, { name: 'Play', className: 'size-3' }),
-                        '启动实例',
-                      ),
-                ),
-              ),
-
-              // 5 个专业子 Tab
-              h(
-                Tabs,
-                {
-                  value: activeTab,
-                  onValueChange: setActiveTab,
-                  className: 'flex min-h-0 flex-1 flex-col overflow-hidden gap-0',
-                },
-                h(
-                  'div',
-                  { className: 'shrink-0 border-b border-border px-4 py-1.5' },
-                  h(
-                    TabsList,
-                    null,
-                    h(TabsTrigger, { value: 'rules', className: 'text-xs' }, '规则'),
-                    h(TabsTrigger, { value: 'values', className: 'text-xs' }, 'Values'),
-                    h(TabsTrigger, { value: 'presets', className: 'text-xs' }, '预设与场景'),
-                    h(TabsTrigger, { value: 'traffic', className: 'text-xs' }, '抓包与重放'),
-                    h(TabsTrigger, { value: 'doctor', className: 'text-xs' }, '诊断与意图'),
+                    '创建一个独立的 whistle@2.10.15 实例，即可配置规则组、Values 数据区、场景预设、实时抓包与健康诊断。',
                   ),
                 ),
                 h(
-                  TabsContent,
-                  { value: 'rules', className: 'min-h-0 flex-1 overflow-hidden' },
-                  h(RulesTab, { instance: current, busy, run, signalTick }),
-                ),
-                h(
-                  TabsContent,
-                  { value: 'values', className: 'min-h-0 flex-1 overflow-hidden' },
-                  h(ValuesTab, { instance: current, busy, run, signalTick }),
-                ),
-                h(
-                  TabsContent,
-                  { value: 'presets', className: 'min-h-0 flex-1 overflow-hidden' },
-                  h(PresetsTab, { instance: current, busy, run, signalTick }),
-                ),
-                h(
-                  TabsContent,
-                  { value: 'traffic', className: 'min-h-0 flex-1 overflow-hidden' },
-                  h(TrafficTab, { instance: current, busy, run, signalTick }),
-                ),
-                h(
-                  TabsContent,
-                  { value: 'doctor', className: 'min-h-0 flex-1 overflow-hidden' },
-                  h(DoctorTab, { instance: current, busy, run, signalTick }),
+                  'div',
+                  { className: 'mt-3 flex justify-center' },
+                  h(NewInstanceFormButton, {
+                    environments,
+                    busy,
+                    run,
+                    variant: 'default',
+                    triggerLabel: '新建代理实例',
+                    onCreated: (created) => created?.storage && setSelectedStorage(created.storage),
+                  }),
                 ),
               ),
             ),
-      ),
+          )
+        : h(
+            'main',
+            { className: 'flex min-h-0 flex-1 flex-col overflow-hidden' },
+            h(
+              Tabs,
+              {
+                value: activeTab,
+                onValueChange: setActiveTab,
+                className: 'flex min-h-0 flex-1 flex-col gap-0 overflow-hidden',
+              },
+              // 5 大结构化子 Tab 导航栏
+              h(
+                'div',
+                {
+                  className: 'flex shrink-0 items-center justify-between gap-4 border-b border-border bg-canvas px-5',
+                  'data-slot': 'whistle-subtabs',
+                },
+                h(
+                  TabsList,
+                  { variant: 'line', className: 'h-10 gap-5 border-b-0' },
+                  h(
+                    TabsTrigger,
+                    { value: 'rules', className: 'flex-none gap-1.5 px-0.5 text-[13px]' },
+                    h('span', null, 'Rules 规则组'),
+                    current.alive
+                      ? h(
+                          'span',
+                          {
+                            className: cn(
+                              'inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 font-mono text-[length:var(--font-size-micro)] leading-none tabular-nums',
+                              enabledRuleCount > 0
+                                ? 'bg-[var(--success-soft)] text-[var(--success-text)]'
+                                : 'bg-control-hover text-muted-foreground',
+                            ),
+                          },
+                          String(enabledRuleCount),
+                        )
+                      : null,
+                  ),
+                  h(TabsTrigger, { value: 'values', className: 'flex-none px-0.5 text-[13px]' }, 'Values 数据'),
+                  h(TabsTrigger, { value: 'presets', className: 'flex-none px-0.5 text-[13px]' }, 'Presets 预设'),
+                  h(
+                    TabsTrigger,
+                    { value: 'traffic', className: 'flex-none gap-1.5 px-0.5 text-[13px]' },
+                    h(StatusDot, { tone: current.alive ? 'success' : 'idle' }),
+                    h('span', null, 'Traffic 实时抓包'),
+                  ),
+                  h(TabsTrigger, { value: 'doctor', className: 'flex-none px-0.5 text-[13px]' }, 'Doctor 环境诊断'),
+                ),
+                h(
+                  'span',
+                  {
+                    className: 'hidden shrink-0 items-center gap-1.5 text-[11px] text-subtle-foreground lg:inline-flex',
+                  },
+                  h(Icon, { name: 'Zap', className: 'size-3 opacity-75' }),
+                  '修改规则后自动热重载，无需重启浏览器环境',
+                ),
+              ),
+
+              h(
+                TabsContent,
+                { value: 'rules', className: 'min-h-0 flex-1 overflow-hidden' },
+                h(RulesTab, {
+                  key: current.storage,
+                  instance: current,
+                  busy,
+                  run,
+                  signalTick: combinedTick,
+                  rulesEnabled,
+                  toggleAllRules,
+                  toggling,
+                  onOpenPresets: () => setActiveTab('presets'),
+                }),
+              ),
+              h(
+                TabsContent,
+                { value: 'values', className: 'min-h-0 flex-1 overflow-hidden' },
+                h(ValuesTab, { key: current.storage, instance: current, busy, run, signalTick: combinedTick }),
+              ),
+              h(
+                TabsContent,
+                { value: 'presets', className: 'min-h-0 flex-1 overflow-hidden' },
+                h(PresetsTab, { key: current.storage, instance: current, busy, run, signalTick: combinedTick }),
+              ),
+              h(
+                TabsContent,
+                { value: 'traffic', className: 'min-h-0 flex-1 overflow-hidden' },
+                h(TrafficTab, { key: current.storage, instance: current, busy, run, signalTick: combinedTick }),
+              ),
+              h(
+                TabsContent,
+                { value: 'doctor', className: 'min-h-0 flex-1 overflow-hidden' },
+                h(DoctorTab, { key: current.storage, instance: current, busy, run, signalTick: combinedTick }),
+              ),
+            ),
+          ),
+
+      // ── 贴底隔离环境代理接入栏 ────────────────────────────────────────────
+      current
+        ? h(
+            'footer',
+            {
+              className: 'flex shrink-0 flex-col gap-2 border-t border-border bg-sheet-inset px-5 py-2.5',
+              'data-slot': 'whistle-env-bar',
+            },
+            h(
+              'div',
+              { className: 'flex flex-wrap items-center justify-between gap-2 text-xs' },
+              h(
+                'div',
+                { className: 'flex items-center gap-2' },
+                h(Icon, { name: 'Plug', className: 'size-3.5 text-muted-foreground' }),
+                h('span', { className: 'font-medium text-foreground' }, `已接入 Whistle (:${current.port}) 的隔离环境`),
+                h(
+                  Badge,
+                  {
+                    variant: boundEnvs.length > 0 ? 'success' : 'outline',
+                    className: 'font-mono text-[length:var(--font-size-micro)] tabular-nums',
+                  },
+                  `${boundEnvs.length} / ${environments.length}`,
+                ),
+              ),
+              h('span', { className: 'text-[11px] text-subtle-foreground' }, '可单独按环境启停代理接管，互不干扰'),
+            ),
+            environments.length === 0
+              ? h(
+                  'p',
+                  { className: 'py-1 text-xs text-muted-foreground' },
+                  '当前暂无隔离环境，创建后可在此一键接入代理。',
+                )
+              : h(
+                  'div',
+                  { className: 'flex items-stretch gap-2.5 overflow-x-auto pb-0.5' },
+                  ...environments.map((env) => {
+                    const boundPort = loopbackPortOf(env.proxy);
+                    const isBoundCurrent = boundPort === current.port;
+                    const meta = envStatusMeta(env.status);
+                    const otherProxyHint =
+                      !isBoundCurrent && boundPort
+                        ? `当前接入 :${boundPort}`
+                        : !isBoundCurrent && env.proxy
+                          ? '使用外部代理'
+                          : null;
+
+                    return h(
+                      'div',
+                      {
+                        key: env.id,
+                        'data-slot': 'whistle-env-card',
+                        'data-env-id': env.id,
+                        'data-bound': String(isBoundCurrent),
+                        className: cn(
+                          'flex min-w-[236px] max-w-[288px] shrink-0 items-center justify-between gap-3 rounded-[var(--radius-lg)] border bg-grouped px-3 py-2 transition-none',
+                          isBoundCurrent ? 'border-[var(--success)]/35' : 'border-border',
+                        ),
+                      },
+                      h(
+                        'div',
+                        { className: 'flex min-w-0 items-center gap-2' },
+                        h(StatusDot, { tone: meta.tone }),
+                        h(
+                          'div',
+                          { className: 'flex min-w-0 flex-col' },
+                          h('span', { className: 'truncate text-[13px] font-medium text-foreground' }, env.name),
+                          h(
+                            'span',
+                            { className: 'truncate text-[length:var(--font-size-micro)] text-muted-foreground' },
+                            otherProxyHint ? `${meta.label} · ${otherProxyHint}` : meta.label,
+                          ),
+                        ),
+                      ),
+                      isBoundCurrent
+                        ? h(
+                            'div',
+                            { className: 'flex shrink-0 items-center gap-1' },
+                            h(Badge, { variant: 'success' }, '已接入'),
+                            h(
+                              Button,
+                              {
+                                size: 'xs',
+                                variant: 'ghost',
+                                disabled: busy,
+                                title: `解除 ${env.name} 对 :${current.port} 的代理接入`,
+                                onClick: () =>
+                                  void run(
+                                    () => rpc.call('unbind', { environmentId: env.id }),
+                                    '解除代理接入失败',
+                                    `已解除 ${env.name} 代理接入`,
+                                  ),
+                              },
+                              '解除',
+                            ),
+                          )
+                        : h(
+                            Button,
+                            {
+                              size: 'xs',
+                              variant: 'outline',
+                              disabled: busy || !current.alive,
+                              title: !current.alive
+                                ? '请先启动 Whistle 实例'
+                                : `将 ${env.name} 代理切换至 127.0.0.1:${current.port} 并自动信任根证书`,
+                              onClick: () =>
+                                void run(
+                                  () => rpc.call('bind', { storage: current.storage, environmentId: env.id }),
+                                  '接入代理失败',
+                                  `${env.name} 已接入 :${current.port}`,
+                                ),
+                            },
+                            '一键接入',
+                          ),
+                    );
+                  }),
+                ),
+          )
+        : null,
 
       h(ConfirmDialog, {
         open: Boolean(deleteTarget),
@@ -514,12 +788,12 @@ export function createProxyPageViews(ctx, tabs) {
         h(
           'p',
           null,
-          '• 右侧工作台随页侧栏：按关键字与类型过滤实时抓包、改参重放对比 Diff、复制脱敏 cURL、测试 URL 规则命中与生成排障直达链接。',
+          '• 检查器随页抓包面板：自适应底部宽屏检查器与右侧窄抽屉，按关键字与类型过滤实时抓包、改参重放对比 Diff、复制脱敏 cURL 与测试 URL 规则命中。',
         ),
         h(
           'p',
           null,
-          '• 全屏主从分栏工作台：完整管理实例启停与绑定、规则语法校验/Diff/命中诊断、Values 数据区编辑、预设导入导出与 Doctor 健康体检。',
+          '• 全屏代理工作台：顶栏多实例切换与启停、5 大结构化子 Tab（Rules / Values / Presets / Traffic / Doctor）及贴底隔离环境一键接入栏。',
         ),
       ),
       h(

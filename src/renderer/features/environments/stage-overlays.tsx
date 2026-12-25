@@ -29,11 +29,11 @@ export function PanelExclusivityNoticeBar({
         <Icon name="Info" className="size-3.5 shrink-0 text-[var(--info)]" />
         <span className="truncate">
           {collapsed === 'inspector'
-            ? '已收起工作台抽屉为右侧 DevTools 留出空间'
-            : '已收起右侧 DevTools 为工作台留出空间'}
+            ? '已收起右侧检查器为右侧 DevTools 留出空间'
+            : '已收起右侧 DevTools 为右侧检查器留出空间'}
         </span>
         {!compact && (
-          <span className="hidden truncate text-muted-foreground xl:inline">· 切到底部停靠即可与工作台并存</span>
+          <span className="hidden truncate text-muted-foreground xl:inline">· 将检查器切到底部停靠即可并行查看</span>
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">

@@ -25,7 +25,6 @@ import type {
   EventRecord,
   NetHit,
   NetRule,
-  NetworkEntry,
   SnapshotResult,
   SpaceId,
 } from '@shared/types';
@@ -36,6 +35,7 @@ import {
   NetworkInspectorPanel,
   SnapshotInspectorPanel,
   StorageInspectorPanel,
+  type NetworkEntryDetail,
 } from './inspector-panels';
 
 interface Props {
@@ -44,7 +44,7 @@ interface Props {
   snapshot?: SnapshotResult;
   snapshotLoading: boolean;
   consoleEntries: ConsoleEntry[];
-  networkEntries: NetworkEntry[];
+  networkEntries: NetworkEntryDetail[];
   netRules: NetRule[];
   netHits: NetHit[];
   /** 存储页：cookie 元数据（没有值）；undefined = 还没读过 */
@@ -59,17 +59,18 @@ interface Props {
   space?: SpaceId;
   url?: string;
   onOpenPluginPage?: (pluginId: string, surfaceId: string) => void;
+  dock?: 'bottom' | 'right';
+  onToggleDock?: () => void;
   maximized?: boolean;
   onToggleMaximize?: () => void;
   onClose?: () => void;
 }
 
 /**
- * 右侧伴随工作台抽屉（OpenBot SidePanel 风格）：
+ * 结构化检查器（支持默认底部宽屏与右侧抽屉两种停靠形态）：
  * - CSS mask-image 左右边缘滚动渐隐（无翻页箭头噪音）；
- * - 隐藏在悬停/激活项两侧的智能 1px 竖向分隔线；
- * - 支持全舞台最大化 / 还原 + 关闭按钮；
- * - 覆盖事件 / 快照 / 控制台 / 网络 / 规则 / 存储 / 插件伴随页。
+ * - 6 个内置结构化标签 + 分隔符后动态挂载的随页插件伴随页；
+ * - 支持一键切换底部/右侧停靠、全舞台最大化 / 还原 + 关闭按钮。
  */
 export function EnvironmentInspector({
   current,
@@ -91,12 +92,16 @@ export function EnvironmentInspector({
   space = 'person',
   url = '',
   onOpenPluginPage,
+  dock = 'bottom',
+  onToggleDock,
   maximized = false,
   onToggleMaximize,
   onClose,
 }: Props) {
   const running = current?.status === 'running';
+  const wide = dock === 'bottom' || maximized;
   const errorCount = consoleEntries.filter((entry) => entry.level === 'error').length;
+  const networkErrorCount = networkEntries.filter((entry) => entry.status === 0 || entry.status >= 400).length;
   const tabsListRef = useRef<HTMLDivElement>(null);
   const [eventActorFilter, setEventActorFilter] = useState<'all' | 'agent' | 'human' | 'system'>('all');
   const [onlyCurrentEnv, setOnlyCurrentEnv] = useState(false);
@@ -145,37 +150,66 @@ export function EnvironmentInspector({
   }, [events, eventActorFilter, eventQuery, onlyCurrentEnv, current]);
 
   const builtinTabItems = [
-    { id: 'events', label: '事件', disabled: false, badge: null as React.ReactNode },
+    { id: 'events', label: 'Agent 轨迹', disabled: false, badge: null as React.ReactNode },
     { id: 'snapshot', label: '快照', disabled: !running, badge: null },
     {
       id: 'console',
       label: '控制台',
       disabled: !running,
-      badge: errorCount > 0 ? <Badge variant="destructive">{errorCount}</Badge> : null,
+      badge:
+        errorCount > 0 ? (
+          <Badge
+            variant="destructive"
+            data-slot="inspector-console-errors"
+            className="h-4 min-w-4 gap-1 px-1.5 text-[10px] tabular-nums"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-danger" />
+            {errorCount}
+          </Badge>
+        ) : null,
     },
     {
       id: 'network',
-      label: '网络',
+      label: '网络请求',
       disabled: !running,
-      badge: networkEntries.length > 0 ? <Badge variant="secondary">{networkEntries.length}</Badge> : null,
+      badge:
+        networkErrorCount > 0 ? (
+          <Badge
+            variant="destructive"
+            data-slot="inspector-network-errors"
+            title={`共 ${networkEntries.length} 条请求，其中 ${networkErrorCount} 条异常`}
+            className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums"
+          >
+            {networkErrorCount}
+          </Badge>
+        ) : networkEntries.length > 0 ? (
+          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
+            {networkEntries.length}
+          </Badge>
+        ) : null,
     },
     {
       id: 'rules',
-      label: '规则',
+      label: '拦截规则',
       disabled: !running,
-      badge: netRules.length > 0 ? <Badge variant="secondary">{netRules.length}</Badge> : null,
+      badge:
+        netRules.length > 0 ? (
+          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
+            {netRules.length}
+          </Badge>
+        ) : null,
     },
     {
       id: 'storage',
       label: '存储',
       disabled: !running,
-      badge: cookies && cookies.length > 0 ? <Badge variant="secondary">{cookies.length}</Badge> : null,
+      badge:
+        cookies && cookies.length > 0 ? (
+          <Badge variant="secondary" className="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
+            {cookies.length}
+          </Badge>
+        ) : null,
     },
-  ];
-
-  const allTabIds = [
-    ...builtinTabItems.map((item) => item.id),
-    ...pluginTabs.map((t) => `plugin:${t.pluginId}:${t.id}`),
   ];
 
   return (
@@ -183,10 +217,16 @@ export function EnvironmentInspector({
       value={activeTab}
       onValueChange={onTabChange}
       data-slot="environment-inspector"
+      data-dock={dock}
       data-maximized={maximized ? 'true' : 'false'}
       className="h-full w-full min-w-0 gap-0 overflow-hidden bg-canvas"
     >
-      <div className="flex h-[var(--shell-address-row-height)] shrink-0 items-center gap-1 border-b border-border px-1.5">
+      <div
+        className={cn(
+          'flex shrink-0 items-center gap-1 border-b border-border px-1.5',
+          dock === 'bottom' && !maximized ? 'h-[38px]' : 'h-[var(--shell-address-row-height)]',
+        )}
+      >
         <div className="relative min-w-0 flex-1 overflow-hidden">
           <TabsList
             ref={tabsListRef}
@@ -196,7 +236,8 @@ export function EnvironmentInspector({
           >
             {builtinTabItems.map((item, idx) => {
               const isSelected = activeTab === item.id;
-              const nextIsSelected = allTabIds[idx + 1] === activeTab;
+              const nextIsSelected = builtinTabItems[idx + 1]?.id === activeTab;
+              const hasNextBuiltin = idx < builtinTabItems.length - 1;
               return (
                 <TabsTrigger
                   key={item.id}
@@ -204,9 +245,9 @@ export function EnvironmentInspector({
                   disabled={item.disabled}
                   className={cn(
                     'relative h-[var(--control-height-icon)] shrink-0 flex-none px-2 text-[12px] font-medium',
-                    !isSelected &&
+                    hasNextBuiltin &&
+                      !isSelected &&
                       !nextIsSelected &&
-                      idx < allTabIds.length - 1 &&
                       'after:pointer-events-none after:absolute after:top-1/2 after:-right-[3px] after:h-4 after:w-px after:-translate-y-1/2 after:bg-border-strong hover:after:opacity-0',
                   )}
                 >
@@ -215,22 +256,31 @@ export function EnvironmentInspector({
                 </TabsTrigger>
               );
             })}
+            {pluginTabs.length > 0 && (
+              <span
+                data-slot="inspector-plugin-group"
+                className="inline-flex shrink-0 items-center gap-1 pl-1 pr-0.5 select-none"
+              >
+                <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border-strong" />
+                <span className="px-0.5 text-[11px] font-medium text-subtle-foreground">随页</span>
+              </span>
+            )}
             {pluginTabs.map((tab, pIdx) => {
               const value = `plugin:${tab.pluginId}:${tab.id}`;
-              const globalIdx = builtinTabItems.length + pIdx;
               const isSelected = activeTab === value;
-              const nextIsSelected = allTabIds[globalIdx + 1] === activeTab;
+              const nextTab = pluginTabs[pIdx + 1];
+              const nextIsSelected = nextTab ? activeTab === `plugin:${nextTab.pluginId}:${nextTab.id}` : false;
               return (
                 <TabsTrigger
-                  key={tab.id}
+                  key={value}
                   value={value}
                   disabled={!running}
                   data-kubai-trigger=""
                   className={cn(
                     'relative h-[var(--control-height-icon)] shrink-0 flex-none gap-1 px-2 text-[12px] font-medium',
-                    !isSelected &&
+                    pIdx < pluginTabs.length - 1 &&
+                      !isSelected &&
                       !nextIsSelected &&
-                      globalIdx < allTabIds.length - 1 &&
                       'after:pointer-events-none after:absolute after:top-1/2 after:-right-[3px] after:h-4 after:w-px after:-translate-y-1/2 after:bg-border-strong hover:after:opacity-0',
                   )}
                 >
@@ -315,8 +365,23 @@ export function EnvironmentInspector({
             </DropdownMenuContent>
           </DropdownMenu>
 
+          {onToggleDock && (
+            <ActionTooltip label={dock === 'bottom' ? '切到右侧停靠' : '切到底部停靠'} side="bottom">
+              <IconButton
+                size="icon-xs"
+                variant="ghost"
+                data-slot="inspector-dock-toggle"
+                data-dock={dock}
+                aria-label={dock === 'bottom' ? '切到右侧停靠' : '切到底部停靠'}
+                onClick={onToggleDock}
+              >
+                <Icon name={dock === 'bottom' ? 'DockRight' : 'DockBottom'} />
+              </IconButton>
+            </ActionTooltip>
+          )}
+
           {onToggleMaximize && (
-            <ActionTooltip label={maximized ? '还原伴随面板宽度' : '最大化伴随面板'} side="bottom">
+            <ActionTooltip label={maximized ? '还原检查器尺寸' : '最大化检查器'} side="bottom">
               <IconButton
                 size="icon-xs"
                 variant="ghost"
@@ -331,12 +396,12 @@ export function EnvironmentInspector({
           )}
 
           {onClose && (
-            <ActionTooltip label="关闭工作台面板" side="bottom">
+            <ActionTooltip label="关闭检查器" side="bottom">
               <IconButton
                 size="icon-xs"
                 variant="ghost"
                 data-slot="inspector-close"
-                aria-label="关闭工作台面板"
+                aria-label="关闭检查器"
                 onClick={onClose}
               >
                 <Icon name="X" />
@@ -355,6 +420,7 @@ export function EnvironmentInspector({
           onToggleOnlyCurrentEnv={current ? () => setOnlyCurrentEnv((prev) => !prev) : undefined}
           query={eventQuery}
           expandedEventId={expandedEventId}
+          wide={wide}
           onActorFilterChange={setEventActorFilter}
           onQueryChange={setEventQuery}
           onToggleExpand={(id) => setExpandedEventId((prev) => (prev === id ? null : id))}
@@ -397,8 +463,8 @@ export function EnvironmentInspector({
         </TabsContent>
       ))}
 
-      <TabsContent value="network" className="min-h-0">
-        <NetworkInspectorPanel entries={networkEntries} />
+      <TabsContent value="network" className="flex min-h-0 flex-col">
+        <NetworkInspectorPanel entries={networkEntries} wide={wide} onOpenRules={() => onTabChange('rules')} />
       </TabsContent>
 
       <TabsContent value="rules" className="min-h-0">

@@ -1,5 +1,6 @@
 /**
- * 右侧工作台随页账号检测与一键填充侧栏（inspectorTab）。
+ * 随页账号检测与一键填充检查器（inspectorTab）。
+ * 兼容 Wave 2A 底部宽屏检查器（容器查询双列）与窄屏右侧检查器（单列堆叠），零硬编码颜色。
  */
 export function createInspectorViews(ctx) {
   const {
@@ -27,11 +28,13 @@ export function createInspectorViews(ctx) {
     hostWithPortOf,
     formatSelectorTarget,
     copyText,
+    SiteMonogram,
     TotpLiveBar,
     PlaintextWarning,
     useAutoFillRunner,
   } = ctx;
   const { useCallback, useEffect, useState } = React;
+
   function AccountsInspectorTab({ environmentId, space = 'person', url = '', openPluginPage }) {
     const [matches, setMatches] = useState([]);
     const [allAccounts, setAllAccounts] = useState([]);
@@ -52,7 +55,7 @@ export function createInspectorViews(ctx) {
 
     useEffect(() => {
       setPageUrl(url || '');
-      if (url || !environmentId) return;
+      if (url || !environmentId) return undefined;
       let cancelled = false;
       host.browser
         .info(environmentId, { space })
@@ -65,38 +68,42 @@ export function createInspectorViews(ctx) {
       };
     }, [url, environmentId, space]);
 
-    const loadData = useCallback(async () => {
-      try {
-        const [matchRes, listRes] = await Promise.all([
-          rpc.call('match', {
-            ...(pageUrl ? { url: pageUrl } : {}),
-            ...(environmentId ? { environmentId } : {}),
-            ...(space ? { space } : {}),
-            includeUnmatched: false,
-            limit: 12,
-          }),
-          rpc.call('list', {}),
-        ]);
-        const nextMatches = Array.isArray(matchRes?.matches) ? matchRes.matches : [];
-        const nextAll = Array.isArray(listRes?.accounts) ? listRes.accounts : [];
-        setMatches(nextMatches);
-        setAllAccounts(nextAll);
-        if (matchRes?.url && !pageUrl) setPageUrl(matchRes.url);
-        setTargetAccountId((prev) => {
-          if (prev && nextAll.some((a) => String(a.id) === prev)) return prev;
-          if (nextMatches[0]?.account?.id) return String(nextMatches[0].account.id);
-          if (nextAll[0]?.id) return String(nextAll[0].id);
-          return '';
-        });
-        setError('');
-      } catch (err) {
-        setError(String((err && err.message) || err));
-      }
-    }, [pageUrl, environmentId, space]);
-
     useEffect(() => {
-      void loadData();
-    }, [loadData, tick]);
+      let cancelled = false;
+      const load = async () => {
+        try {
+          const [matchRes, listRes] = await Promise.all([
+            rpc.call('match', {
+              ...(pageUrl ? { url: pageUrl } : {}),
+              ...(environmentId ? { environmentId } : {}),
+              ...(space ? { space } : {}),
+              includeUnmatched: false,
+              limit: 12,
+            }),
+            rpc.call('list', {}),
+          ]);
+          if (cancelled) return;
+          const nextMatches = Array.isArray(matchRes?.matches) ? matchRes.matches : [];
+          const nextAll = Array.isArray(listRes?.accounts) ? listRes.accounts : [];
+          setMatches(nextMatches);
+          setAllAccounts(nextAll);
+          if (matchRes?.url && !pageUrl) setPageUrl(matchRes.url);
+          setTargetAccountId((prev) => {
+            if (prev && nextAll.some((a) => String(a.id) === prev)) return prev;
+            if (nextMatches[0]?.account?.id) return String(nextMatches[0].account.id);
+            if (nextAll[0]?.id) return String(nextAll[0].id);
+            return '';
+          });
+          setError('');
+        } catch (err) {
+          if (!cancelled) setError(String((err && err.message) || err));
+        }
+      };
+      void load();
+      return () => {
+        cancelled = true;
+      };
+    }, [pageUrl, environmentId, space, tick]);
 
     const { busyKey, crossOriginCandidate, runFill } = useAutoFillRunner(environmentId, space);
 
@@ -194,9 +201,366 @@ export function createInspectorViews(ctx) {
           .map((k) => [k, detected.fields[k]])
       : [];
 
+    const matchedSection = h(
+      'div',
+      { className: 'flex min-w-0 flex-col gap-2' },
+      h(
+        'div',
+        { className: 'flex items-center justify-between gap-2' },
+        h(
+          'span',
+          { className: 'flex items-center gap-1.5 font-medium text-foreground' },
+          '当前页匹配账号',
+          h(Badge, { variant: 'secondary', className: 'h-[18px] px-1.5 tabular-nums' }, String(matches.length)),
+        ),
+        allAccounts.length > matches.length
+          ? h(
+              Button,
+              {
+                size: 'xs',
+                variant: 'ghost',
+                onClick: () => setShowUnmatched((prev) => !prev),
+              },
+              showUnmatched ? '收起其他' : `显示全部 (${allAccounts.length})`,
+            )
+          : null,
+      ),
+      displayList.length === 0
+        ? h(
+            'div',
+            { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3 text-muted-foreground') },
+            h('span', { className: 'font-medium text-foreground' }, '当前站点暂无匹配账号'),
+            h(
+              'p',
+              { className: 'text-[11px] leading-relaxed' },
+              '可在地址栏快捷入口（⇧⌘L）新建，或打开全屏「账号管理」工作台维护。',
+            ),
+          )
+        : h(
+            'div',
+            { className: 'flex flex-col gap-2' },
+            ...displayList.slice(0, 10).map((item) => {
+              const account = item.account;
+              const reasons = Array.isArray(item.reasons) ? item.reasons : [];
+              const isSelectedTarget = String(account.id) === targetAccountId;
+              const showCrossConfirm = crossOriginCandidate && crossOriginCandidate.accountId === account.id;
+              return h(
+                'div',
+                {
+                  key: account.id,
+                  className: cn(
+                    cardSurfaceClass,
+                    'flex flex-col gap-2 p-2.5',
+                    isSelectedTarget && 'border-focus/60 dark:border-focus/60',
+                  ),
+                },
+                h(
+                  'div',
+                  { className: 'flex items-center gap-2' },
+                  h(SiteMonogram, { account, size: 'xs' }),
+                  h(
+                    'div',
+                    { className: 'flex min-w-0 flex-1 items-center gap-1.5' },
+                    account.pinned ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-warning' }) : null,
+                    h('span', { className: 'min-w-0 flex-1 truncate font-medium text-foreground' }, account.name),
+                  ),
+                  reasons[0]
+                    ? h(
+                        Badge,
+                        { variant: 'secondary', className: 'h-4 shrink-0 px-1.5 text-[length:var(--font-size-micro)]' },
+                        REASON_LABELS[reasons[0]] || reasons[0],
+                      )
+                    : null,
+                ),
+                h(
+                  'div',
+                  { className: 'flex items-center justify-between gap-1.5' },
+                  h(
+                    'span',
+                    { className: 'min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground' },
+                    account.username || account.usernameHint || '—',
+                  ),
+                  h(
+                    'div',
+                    { className: 'flex shrink-0 items-center gap-0.5' },
+                    account.username
+                      ? h(
+                          IconButton,
+                          {
+                            size: 'icon-xs',
+                            title: '复制账号',
+                            'aria-label': '复制账号',
+                            onClick: () => void copyText(account.username, '账号'),
+                          },
+                          h(Icon, { name: 'Copy' }),
+                        )
+                      : null,
+                    account.hasPassword
+                      ? h(
+                          IconButton,
+                          {
+                            size: 'icon-xs',
+                            title: '复制密码',
+                            'aria-label': '复制密码',
+                            onClick: () => void copyPassword(account),
+                          },
+                          h(Icon, { name: 'Lock' }),
+                        )
+                      : null,
+                  ),
+                ),
+                account.hasTotp ? h(TotpLiveBar, { accountId: account.id, compact: true }) : null,
+                showCrossConfirm
+                  ? h(
+                      'div',
+                      {
+                        className:
+                          'flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-warning/30 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text',
+                      },
+                      h('span', null, '跨站拦截'),
+                      h(
+                        Button,
+                        {
+                          size: 'xs',
+                          variant: 'outline',
+                          onClick: () =>
+                            void runFill(account, {
+                              submit: crossOriginCandidate.submit,
+                              allowCrossOrigin: true,
+                            }),
+                        },
+                        '允许跨站填充',
+                      ),
+                    )
+                  : null,
+                h(
+                  'div',
+                  { className: 'flex flex-wrap items-center gap-1.5' },
+                  h(
+                    Button,
+                    {
+                      size: 'xs',
+                      variant: isSelectedTarget ? 'default' : 'secondary',
+                      disabled: !environmentId || Boolean(busyKey),
+                      onClick: () => void runFill(account, { submit: false }),
+                    },
+                    busyKey === `${account.id}:fill` ? '填充中…' : '一键填充',
+                  ),
+                  h(
+                    Button,
+                    {
+                      size: 'xs',
+                      variant: 'outline',
+                      disabled: !environmentId || Boolean(busyKey),
+                      onClick: () => void runFill(account, { submit: true }),
+                    },
+                    busyKey === `${account.id}:submit` ? '登录中…' : '填充并登录',
+                  ),
+                  isSelectedTarget
+                    ? h(
+                        Badge,
+                        {
+                          variant: 'primary-light',
+                          className: 'ml-auto h-5 px-1.5 text-[length:var(--font-size-micro)]',
+                        },
+                        '绑定目标',
+                      )
+                    : h(
+                        Button,
+                        {
+                          size: 'xs',
+                          variant: 'ghost',
+                          className: 'ml-auto',
+                          onClick: () => setTargetAccountId(String(account.id)),
+                        },
+                        '设为绑定目标',
+                      ),
+                ),
+              );
+            }),
+          ),
+    );
+
+    const detectSection = h(
+      'div',
+      { className: 'flex min-w-0 flex-col gap-2' },
+      h(
+        'div',
+        { className: 'flex items-center justify-between gap-2' },
+        h('span', { className: 'font-medium text-foreground' }, '表单探测与选择器绑定'),
+        h(
+          'div',
+          { className: 'flex shrink-0 items-center gap-1' },
+          highlightedKey
+            ? h(Button, { size: 'xs', variant: 'ghost', onClick: () => void clearHighlight() }, '清除高亮')
+            : null,
+          h(
+            Button,
+            {
+              size: 'xs',
+              variant: 'secondary',
+              disabled: !environmentId || detectBusy,
+              onClick: () => void runDetect(),
+            },
+            h(Icon, { name: 'Search', className: 'size-3' }),
+            detectBusy ? '探测中…' : '探测登录框',
+          ),
+        ),
+      ),
+      !detected
+        ? h(
+            'div',
+            { className: cn(cardSurfaceClass, 'p-3 text-[11px] leading-relaxed text-muted-foreground') },
+            '在隔离世界中无侵入扫描当前页（含 Shadow DOM 与 iframe）登录表单，并支持高亮定位与保存选择器模板。',
+          )
+        : h(
+            'div',
+            { className: cn(cardSurfaceClass, 'flex flex-col gap-2.5 p-3') },
+            h(
+              'div',
+              { className: 'flex flex-wrap items-center gap-1.5' },
+              stepMeta
+                ? h(
+                    Badge,
+                    {
+                      variant: 'outline',
+                      className: cn('h-5 px-1.5 text-[length:var(--font-size-micro)]', stepMeta.cls),
+                    },
+                    stepMeta.label,
+                  )
+                : null,
+              detected.hasOtp
+                ? h(
+                    Badge,
+                    {
+                      variant: 'info',
+                      className: 'h-5 px-1.5 text-[length:var(--font-size-micro)]',
+                    },
+                    '含 OTP/2FA',
+                  )
+                : null,
+              detected.hasCaptcha
+                ? h(
+                    Badge,
+                    {
+                      variant: 'warning',
+                      className: 'h-5 px-1.5 text-[length:var(--font-size-micro)]',
+                    },
+                    '含验证码提醒',
+                  )
+                : null,
+            ),
+            detectedEntries.length === 0
+              ? h('p', { className: 'text-[11px] text-muted-foreground' }, '当前页未识别到可见登录输入控件。')
+              : h(
+                  'div',
+                  { className: 'flex flex-col gap-1.5' },
+                  ...detectedEntries.map(([key, field]) => {
+                    const target = field.target ?? field.selector;
+                    const confidencePct =
+                      typeof field.confidence === 'number' ? `${Math.round(field.confidence * 100)}%` : '';
+                    const isHighlighted = highlightedKey === key;
+                    return h(
+                      'div',
+                      {
+                        key,
+                        className:
+                          'flex flex-col gap-1 rounded-[var(--radius-sm)] border border-border bg-sheet-inset px-2.5 py-1.5',
+                      },
+                      h(
+                        'div',
+                        { className: 'flex items-center justify-between gap-1.5' },
+                        h(
+                          'div',
+                          { className: 'flex min-w-0 items-center gap-1.5' },
+                          h('span', { className: 'font-medium text-foreground' }, FIELD_LABELS[key] || key),
+                          confidencePct
+                            ? h(
+                                'span',
+                                { className: 'font-mono text-[length:var(--font-size-micro)] text-muted-foreground' },
+                                confidencePct,
+                              )
+                            : null,
+                          field.inCrossOriginFrame
+                            ? h(
+                                Badge,
+                                { variant: 'outline', className: 'h-4 px-1 text-[length:var(--font-size-micro)]' },
+                                '跨源框',
+                              )
+                            : field.inShadow
+                              ? h(
+                                  Badge,
+                                  { variant: 'outline', className: 'h-4 px-1 text-[length:var(--font-size-micro)]' },
+                                  'Shadow',
+                                )
+                              : null,
+                        ),
+                        h(
+                          Button,
+                          {
+                            size: 'xs',
+                            variant: isHighlighted ? 'secondary' : 'ghost',
+                            onClick: () => void highlightField(key, target),
+                          },
+                          h(Icon, { name: 'Cursor', className: 'size-3' }),
+                          isHighlighted ? '已高亮' : '高亮定位',
+                        ),
+                      ),
+                      h(
+                        'span',
+                        {
+                          className: 'truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground',
+                          title: formatSelectorTarget(target),
+                        },
+                        formatSelectorTarget(target),
+                      ),
+                    );
+                  }),
+                ),
+            detectedEntries.length > 0 && allAccounts.length > 0
+              ? h(
+                  'div',
+                  { className: 'flex flex-col gap-1.5 border-t border-divider pt-2.5' },
+                  h('span', { className: 'text-[11px] text-muted-foreground' }, '绑定到账号选择器模板'),
+                  h(
+                    'div',
+                    { className: 'flex items-center gap-1.5' },
+                    h(
+                      Select,
+                      { value: targetAccountId, onValueChange: (val) => setTargetAccountId(String(val || '')) },
+                      h(
+                        SelectTrigger,
+                        { size: 'sm', className: 'min-w-0 flex-1 text-xs' },
+                        h(SelectValue, null, targetAccountName),
+                      ),
+                      h(
+                        SelectContent,
+                        null,
+                        ...allAccounts.map((acc) => h(SelectItem, { key: acc.id, value: String(acc.id) }, acc.name)),
+                      ),
+                    ),
+                    h(
+                      Button,
+                      {
+                        size: 'xs',
+                        className: 'shrink-0 px-2.5',
+                        disabled: !targetAccountId || saveBusy,
+                        onClick: () => void saveDetectedSelectors(),
+                      },
+                      saveBusy ? '保存中…' : '存为模板',
+                    ),
+                  ),
+                )
+              : null,
+          ),
+    );
+
     return h(
       'div',
-      { className: 'flex flex-col gap-3 pb-14 text-xs', 'data-slot': 'account-inspector' },
+      {
+        className: '@container flex flex-col gap-3 pb-6 text-xs',
+        'data-slot': 'account-inspector',
+      },
       h(PlaintextWarning, { compact: true }),
       h(
         'div',
@@ -218,353 +582,13 @@ export function createInspectorViews(ctx) {
           h(Icon, { name: 'ExternalLink', className: 'size-3' }),
         ),
       ),
-      error ? h('p', { className: 'text-xs text-destructive' }, error) : null,
-
-      // 上半区：当前页匹配账号
+      error ? h('p', { className: 'text-xs text-danger-text' }, error) : null,
       h(
         'div',
-        { className: 'flex flex-col gap-2' },
-        h(
-          'div',
-          { className: 'flex items-center justify-between' },
-          h('span', { className: 'font-medium text-foreground' }, `当前页匹配账号（${matches.length}）`),
-          allAccounts.length > matches.length
-            ? h(
-                Button,
-                {
-                  size: 'xs',
-                  variant: 'ghost',
-                  onClick: () => setShowUnmatched((prev) => !prev),
-                },
-                showUnmatched ? '收起其他' : `显示全部 (${allAccounts.length})`,
-              )
-            : null,
-        ),
-        displayList.length === 0
-          ? h(
-              'div',
-              { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 py-3 text-muted-foreground') },
-              h('span', { className: 'font-medium text-foreground' }, '当前站点暂无匹配账号'),
-              h(
-                'p',
-                { className: 'text-[11px] leading-relaxed' },
-                '可在地址栏点账号快捷图标（⇧⌘L）新建，或打开全屏「账号」页管理。',
-              ),
-            )
-          : h(
-              'div',
-              { className: 'flex flex-col gap-2' },
-              ...displayList.slice(0, 10).map((item) => {
-                const account = item.account;
-                const reasons = Array.isArray(item.reasons) ? item.reasons : [];
-                const isSelectedTarget = String(account.id) === targetAccountId;
-                const showCrossConfirm = crossOriginCandidate && crossOriginCandidate.accountId === account.id;
-                return h(
-                  'div',
-                  {
-                    key: account.id,
-                    className: cn(
-                      cardSurfaceClass,
-                      'flex flex-col gap-1.5 p-2.5',
-                      isSelectedTarget && 'border-focus/60',
-                    ),
-                  },
-                  h(
-                    'div',
-                    { className: 'flex items-center gap-1.5' },
-                    account.pinned
-                      ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-[var(--warning)]' })
-                      : null,
-                    h('span', { className: 'min-w-0 flex-1 truncate font-medium text-foreground' }, account.name),
-                    reasons[0]
-                      ? h(
-                          Badge,
-                          { variant: 'secondary', className: 'h-4 px-1.5 text-[length:var(--font-size-micro)]' },
-                          REASON_LABELS[reasons[0]] || reasons[0],
-                        )
-                      : null,
-                  ),
-                  h(
-                    'div',
-                    { className: 'flex items-center justify-between gap-1' },
-                    h(
-                      'span',
-                      { className: 'truncate font-mono text-[11px] text-muted-foreground' },
-                      account.username || account.usernameHint || '—',
-                    ),
-                    h(
-                      'div',
-                      { className: 'flex shrink-0 items-center gap-0.5' },
-                      account.username
-                        ? h(
-                            IconButton,
-                            {
-                              size: 'icon-xs',
-                              title: '复制账号',
-                              onClick: () => void copyText(account.username, '账号'),
-                            },
-                            h(Icon, { name: 'Copy' }),
-                          )
-                        : null,
-                      account.hasPassword
-                        ? h(
-                            IconButton,
-                            {
-                              size: 'icon-xs',
-                              title: '复制密码',
-                              onClick: () => void copyPassword(account),
-                            },
-                            h(Icon, { name: 'Lock' }),
-                          )
-                        : null,
-                    ),
-                  ),
-                  account.hasTotp ? h(TotpLiveBar, { accountId: account.id, compact: true }) : null,
-                  showCrossConfirm
-                    ? h(
-                        'div',
-                        {
-                          className:
-                            'flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-[var(--warning)]/10 px-2 py-1 text-[11px] text-[var(--warning)]',
-                        },
-                        h('span', null, '跨站拦截'),
-                        h(
-                          Button,
-                          {
-                            size: 'xs',
-                            variant: 'secondary',
-                            onClick: () =>
-                              void runFill(account, {
-                                submit: crossOriginCandidate.submit,
-                                allowCrossOrigin: true,
-                              }),
-                          },
-                          '允许跨站填充',
-                        ),
-                      )
-                    : null,
-                  h(
-                    'div',
-                    { className: 'flex flex-wrap items-center gap-1.5 pt-0.5' },
-                    h(
-                      Button,
-                      {
-                        size: 'xs',
-                        variant: isSelectedTarget ? 'default' : 'secondary',
-                        disabled: !environmentId || Boolean(busyKey),
-                        onClick: () => void runFill(account, { submit: false }),
-                      },
-                      busyKey === `${account.id}:fill` ? '填充中…' : '一键填充',
-                    ),
-                    h(
-                      Button,
-                      {
-                        size: 'xs',
-                        variant: 'outline',
-                        disabled: !environmentId || Boolean(busyKey),
-                        onClick: () => void runFill(account, { submit: true }),
-                      },
-                      busyKey === `${account.id}:submit` ? '登录中…' : '填充并登录',
-                    ),
-                    isSelectedTarget
-                      ? h(
-                          Badge,
-                          { variant: 'secondary', className: 'ml-auto text-[length:var(--font-size-micro)]' },
-                          '当前绑定目标',
-                        )
-                      : h(
-                          Button,
-                          {
-                            size: 'xs',
-                            variant: 'outline',
-                            className: 'ml-auto',
-                            onClick: () => setTargetAccountId(String(account.id)),
-                          },
-                          '设为绑定目标',
-                        ),
-                  ),
-                );
-              }),
-            ),
-      ),
-
-      h(Separator),
-
-      // 下半区：页面登录表单探测 + 高亮 + 选择器绑定
-      h(
-        'div',
-        { className: 'flex flex-col gap-2' },
-        h(
-          'div',
-          { className: 'flex items-center justify-between gap-1.5' },
-          h('span', { className: 'font-medium text-foreground' }, '表单探测与选择器绑定'),
-          h(
-            'div',
-            { className: 'flex items-center gap-1' },
-            highlightedKey
-              ? h(Button, { size: 'xs', variant: 'ghost', onClick: () => void clearHighlight() }, '清除高亮')
-              : null,
-            h(
-              Button,
-              {
-                size: 'xs',
-                variant: 'secondary',
-                disabled: !environmentId || detectBusy,
-                onClick: () => void runDetect(),
-              },
-              h(Icon, { name: 'Search', className: 'size-3' }),
-              detectBusy ? '探测中…' : '探测登录框',
-            ),
-          ),
-        ),
-        !detected
-          ? h(
-              'p',
-              { className: 'text-[11px] leading-relaxed text-muted-foreground' },
-              '在隔离世界中无侵入扫描当前页（含 Shadow DOM 与 iframe）登录表单，并支持高亮定位与保存选择器模板。',
-            )
-          : h(
-              'div',
-              { className: cn(cardSurfaceClass, 'flex flex-col gap-2.5 p-2.5') },
-              h(
-                'div',
-                { className: 'flex flex-wrap items-center gap-1.5' },
-                stepMeta
-                  ? h(
-                      Badge,
-                      {
-                        variant: 'outline',
-                        className: cn('h-4 px-1.5 text-[length:var(--font-size-micro)]', stepMeta.cls),
-                      },
-                      stepMeta.label,
-                    )
-                  : null,
-                detected.hasOtp
-                  ? h(
-                      Badge,
-                      {
-                        variant: 'outline',
-                        className:
-                          'h-4 bg-[var(--info)]/15 px-1.5 text-[length:var(--font-size-micro)] text-[var(--info)]',
-                      },
-                      '含 OTP/2FA',
-                    )
-                  : null,
-                detected.hasCaptcha
-                  ? h(
-                      Badge,
-                      {
-                        variant: 'outline',
-                        className:
-                          'h-4 bg-[var(--warning)]/15 px-1.5 text-[length:var(--font-size-micro)] text-[var(--warning)]',
-                      },
-                      '含验证码提醒',
-                    )
-                  : null,
-              ),
-              detectedEntries.length === 0
-                ? h('p', { className: 'text-[11px] text-muted-foreground' }, '当前页未识别到可见登录输入控件。')
-                : h(
-                    'div',
-                    { className: 'flex flex-col gap-1.5' },
-                    ...detectedEntries.map(([key, field]) => {
-                      const target = field.target ?? field.selector;
-                      const confidencePct =
-                        typeof field.confidence === 'number' ? `${Math.round(field.confidence * 100)}%` : '';
-                      const isHighlighted = highlightedKey === key;
-                      return h(
-                        'div',
-                        {
-                          key,
-                          className:
-                            'flex flex-col gap-1 rounded-[var(--radius-sm)] border border-border/70 bg-surface-fog px-2 py-1.5',
-                        },
-                        h(
-                          'div',
-                          { className: 'flex items-center justify-between gap-1.5' },
-                          h(
-                            'div',
-                            { className: 'flex min-w-0 items-center gap-1.5' },
-                            h('span', { className: 'font-medium text-foreground' }, FIELD_LABELS[key] || key),
-                            confidencePct
-                              ? h(
-                                  'span',
-                                  { className: 'font-mono text-[length:var(--font-size-micro)] text-muted-foreground' },
-                                  confidencePct,
-                                )
-                              : null,
-                            field.inCrossOriginFrame
-                              ? h(
-                                  Badge,
-                                  { variant: 'outline', className: 'h-4 px-1 text-[length:var(--font-size-micro)]' },
-                                  '跨源框',
-                                )
-                              : field.inShadow
-                                ? h(
-                                    Badge,
-                                    { variant: 'outline', className: 'h-4 px-1 text-[length:var(--font-size-micro)]' },
-                                    'Shadow',
-                                  )
-                                : null,
-                          ),
-                          h(
-                            Button,
-                            {
-                              size: 'xs',
-                              variant: isHighlighted ? 'secondary' : 'ghost',
-                              onClick: () => void highlightField(key, target),
-                            },
-                            h(Icon, { name: 'Cursor', className: 'size-3' }),
-                            isHighlighted ? '已高亮' : '高亮定位',
-                          ),
-                        ),
-                        h(
-                          'span',
-                          {
-                            className: 'truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground',
-                            title: formatSelectorTarget(target),
-                          },
-                          formatSelectorTarget(target),
-                        ),
-                      );
-                    }),
-                  ),
-              detectedEntries.length > 0 && allAccounts.length > 0
-                ? h(
-                    'div',
-                    { className: 'flex flex-col gap-1.5 border-t border-divider pt-2' },
-                    h('span', { className: 'text-[11px] text-muted-foreground' }, '绑定到账号选择器模板'),
-                    h(
-                      'div',
-                      { className: 'flex items-center gap-1.5' },
-                      h(
-                        Select,
-                        { value: targetAccountId, onValueChange: (val) => setTargetAccountId(String(val || '')) },
-                        h(
-                          SelectTrigger,
-                          { size: 'sm', className: 'min-w-0 flex-1 text-xs' },
-                          h(SelectValue, null, targetAccountName),
-                        ),
-                        h(
-                          SelectContent,
-                          null,
-                          ...allAccounts.map((acc) => h(SelectItem, { key: acc.id, value: String(acc.id) }, acc.name)),
-                        ),
-                      ),
-                      h(
-                        Button,
-                        {
-                          size: 'xs',
-                          className: 'px-2.5',
-                          disabled: !targetAccountId || saveBusy,
-                          onClick: () => void saveDetectedSelectors(),
-                        },
-                        saveBusy ? '保存中…' : '存为模板',
-                      ),
-                    ),
-                  )
-                : null,
-            ),
+        { className: 'grid grid-cols-1 gap-3 @2xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] @2xl:gap-4' },
+        matchedSection,
+        h(Separator, { className: '@2xl:hidden' }),
+        detectSection,
       ),
     );
   }

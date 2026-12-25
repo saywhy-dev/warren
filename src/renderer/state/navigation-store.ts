@@ -8,6 +8,7 @@ export type { BuiltinSettingsSection };
 export type SettingsSection = BuiltinSettingsSection | `plugin:${string}:${string}`;
 
 export type StageRoute = 'environments' | 'settings' | 'pluginPage';
+export type InspectorDockMode = 'bottom' | 'right';
 
 export interface PluginPopoverRequest {
   pluginId: string;
@@ -28,6 +29,7 @@ export interface NavigationSnapshot {
   requestedPage?: { pluginId: string; surfaceId: string };
   inspectorOpen: boolean;
   inspectorTab: string;
+  inspectorDock: InspectorDockMode;
 }
 
 interface SurfaceRequestHandlers {
@@ -36,12 +38,21 @@ interface SurfaceRequestHandlers {
 }
 
 const INSPECTOR_TAB_KEY = 'warren.inspector.tab';
+const INSPECTOR_DOCK_KEY = 'warren.inspector.dock';
 
 function readInitialInspectorTab(): string {
   try {
     return localStorage.getItem(INSPECTOR_TAB_KEY) || 'events';
   } catch {
     return 'events';
+  }
+}
+
+function readInitialInspectorDock(): InspectorDockMode {
+  try {
+    return localStorage.getItem(INSPECTOR_DOCK_KEY) === 'right' ? 'right' : 'bottom';
+  } catch {
+    return 'bottom';
   }
 }
 
@@ -52,6 +63,7 @@ let state: NavigationSnapshot = {
   requestedPage: undefined,
   inspectorOpen: false,
   inspectorTab: readInitialInspectorTab(),
+  inspectorDock: readInitialInspectorDock(),
 };
 
 const listeners = new Set<() => void>();
@@ -162,6 +174,17 @@ export function setInspectorTab(inspectorTab: string): void {
     // 忽略隐私模式或配额错误
   }
   state = { ...state, inspectorTab };
+  emit();
+}
+
+export function setInspectorDock(inspectorDock: InspectorDockMode): void {
+  if (state.inspectorDock === inspectorDock) return;
+  try {
+    localStorage.setItem(INSPECTOR_DOCK_KEY, inspectorDock);
+  } catch (err) {
+    console.warn('[warren] persist inspector dock failed', err);
+  }
+  state = { ...state, inspectorDock };
   emit();
 }
 

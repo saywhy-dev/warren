@@ -33,6 +33,11 @@ export function createWhistleUiContext(app) {
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
     Empty,
     EmptyDescription,
     EmptyHeader,
@@ -42,6 +47,7 @@ export function createWhistleUiContext(app) {
     FieldLabel,
     Icon,
     IconButton,
+    Kbd,
     PluginBrandGlyph,
     Input,
     ListRow,
@@ -51,13 +57,16 @@ export function createWhistleUiContext(app) {
     ListRowLabelText,
     ListRowMain,
     ListRowMeta,
+    ScrollArea,
     Select,
     SelectContent,
     SelectItem,
     SelectTrigger,
     SelectValue,
     Separator,
+    Spinner,
     StatusDot,
+    StatusMark,
     Switch,
     Tabs,
     TabsContent,
@@ -65,6 +74,9 @@ export function createWhistleUiContext(app) {
     TabsTrigger,
     Textarea,
     cardSurfaceClass,
+    controlFieldClass,
+    elevatedMenuSurfaceClass,
+    menuItemInteractiveClass,
     cn,
   } = ui;
 
@@ -77,6 +89,71 @@ export function createWhistleUiContext(app) {
   ];
   const TRAFFIC_TYPES = ['ALL', 'JSON', 'HTML', 'JS', 'CSS', 'WS', 'SSE', 'Mock', 'Rules', 'Error', 'captureError'];
   const TRAFFIC_METHODS = ['ALL', 'GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'];
+  const RULE_TEMPLATES = [
+    {
+      id: 'local-port',
+      label: '本地端口转发',
+      desc: '将线上 API 或静态资源映射到 127.0.0.1:5173',
+      snippet: '# 本地开发端口映射\nhttps://app.example.com/api/ http://127.0.0.1:5173/api/',
+    },
+    {
+      id: 'mock-json',
+      label: '静态 JSON Mock',
+      desc: '引用 Values 数据返回模拟响应并允许跨域',
+      snippet:
+        '# 静态 Mock（请先在 Values 中创建 mock-user.json）\nhttps://api.example.com/v1/user resBody://{mock-user.json} resCors://*',
+    },
+    {
+      id: 'delay-throttle',
+      label: '弱网延迟与限速',
+      desc: '注入 1500ms 延迟与 64KB/s 限速验证加载态',
+      snippet: '# 模拟弱网延迟\nhttps://api.example.com/ resDelay://1500 resSpeed://64 disable://cache',
+    },
+    {
+      id: 'fault-502',
+      label: '强制 502 故障',
+      desc: '验证前端错误边界与降级重试逻辑',
+      snippet: '# 故障注入\nhttps://api.example.com/v1/order statusCode://502',
+    },
+    {
+      id: 'cors-header',
+      label: '注入 CORS 与响应头',
+      desc: '快速解决本地联调跨域及调试响应头',
+      snippet: '# 跨域与自定义响应头\nhttps://api.example.com/ resCors://* resHeaders://{"x-warren-debug":"1"}',
+    },
+    {
+      id: 'disable-cache',
+      label: '禁用缓存与压缩',
+      desc: '抓包调试时避免 304 与 gzip 干扰',
+      snippet: '# 调试禁用缓存与压缩\nhttps://app.example.com/ disable://cache disable://encoding',
+    },
+  ];
+
+  function loopbackPortOf(proxy) {
+    if (!proxy) return undefined;
+    try {
+      const parsed = new URL(String(proxy));
+      if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return undefined;
+      return Number(parsed.port) || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function envStatusMeta(status) {
+    if (status === 'running') return { label: '运行中', tone: 'success', running: true };
+    if (status === 'starting') return { label: '启动中', tone: 'info', running: false };
+    if (status === 'dormant') return { label: '已休眠', tone: 'warning', running: false };
+    return { label: '已停止', tone: 'idle', running: false };
+  }
+
+  function countRuleLines(rawRules) {
+    if (!rawRules) return 0;
+    return String(rawRules)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#')).length;
+  }
 
   function errorMessage(err) {
     return String((err && err.message) || err || '未知错误');
@@ -132,10 +209,10 @@ export function createWhistleUiContext(app) {
   function statusToneClass(code) {
     const num = Number(code);
     if (!num) return 'text-muted-foreground';
-    if (num >= 200 && num < 300) return 'text-[var(--success)]';
+    if (num >= 200 && num < 300) return 'text-[var(--success-text)]';
     if (num >= 300 && num < 400) return 'text-[var(--info)]';
-    if (num >= 400 && num < 500) return 'text-[var(--warning)]';
-    return 'text-destructive';
+    if (num >= 400 && num < 500) return 'text-[var(--warning-text)]';
+    return 'text-[var(--danger-text)]';
   }
 
   function formatMs(ms) {
@@ -591,7 +668,7 @@ export function createWhistleUiContext(app) {
     return h(
       'div',
       {
-        className: cn(cardSurfaceClass, 'flex min-w-0 flex-col gap-2 overflow-hidden text-xs'),
+        className: cn(cardSurfaceClass, 'flex min-w-0 flex-col gap-2 overflow-hidden p-3 text-xs'),
         'data-slot': 'whistle-rule-test-result',
       },
       h(
@@ -604,20 +681,25 @@ export function createWhistleUiContext(app) {
         ? h('p', { className: 'text-muted-foreground' }, '当前启用规则组未命中该 URL（将走直连或上游代理）。')
         : h(
             'div',
-            { className: 'flex min-w-0 flex-col gap-1' },
+            { className: 'flex min-w-0 flex-col gap-1.5' },
             ...matched.map((item) =>
               h(
                 'div',
                 {
                   key: `${item.group}-${item.lineNumber}-${item.line}`,
-                  className: 'flex min-w-0 flex-col gap-0.5 rounded-[var(--radius-sm)] bg-muted/40 px-2 py-1',
+                  className:
+                    'flex min-w-0 flex-col gap-0.5 rounded-[var(--radius-sm)] border border-border bg-sheet-inset px-2.5 py-1.5',
                 },
                 h(
                   'div',
                   { className: 'flex items-center gap-1.5' },
                   h(Badge, { variant: item.selected ? 'secondary' : 'outline' }, `${item.group}#L${item.lineNumber}`),
                   !item.selected
-                    ? h('span', { className: 'text-[length:var(--font-size-micro)] text-[var(--warning)]' }, '未启用')
+                    ? h(
+                        'span',
+                        { className: 'text-[length:var(--font-size-micro)] text-[var(--warning-text)]' },
+                        '未启用',
+                      )
                     : null,
                 ),
                 h(
@@ -689,18 +771,26 @@ export function createWhistleUiContext(app) {
 
     return h(
       'div',
-      { className: cn(cardSurfaceClass, 'flex flex-col gap-2 text-xs'), 'data-slot': 'whistle-replay-diff' },
+      { className: cn(cardSurfaceClass, 'flex flex-col gap-2 p-3 text-xs'), 'data-slot': 'whistle-replay-diff' },
       h(
         'div',
         { className: 'flex flex-wrap items-center gap-2' },
         h('span', { className: 'font-medium text-foreground' }, '重放结果对比'),
-        h('span', { className: cn('font-mono', statusToneClass(orig.status)) }, `原 ${orig.status ?? '—'}`),
+        h(
+          'span',
+          { className: cn('font-mono tabular-nums', statusToneClass(orig.status)) },
+          `原 ${orig.status ?? '—'}`,
+        ),
         h('span', { className: 'text-muted-foreground' }, '→'),
-        h('span', { className: cn('font-mono font-medium', statusToneClass(rep.status)) }, `新 ${rep.status ?? '—'}`),
+        h(
+          'span',
+          { className: cn('font-mono font-medium tabular-nums', statusToneClass(rep.status)) },
+          `新 ${rep.status ?? '—'}`,
+        ),
         diff
           ? h(
               Badge,
-              { variant: diff.changed ? 'secondary' : 'outline', className: 'ml-auto' },
+              { variant: diff.changed ? 'warning' : 'success', className: 'ml-auto' },
               diff.changed ? '响应存在差异' : '响应一致',
             )
           : null,
@@ -711,13 +801,13 @@ export function createWhistleUiContext(app) {
             { className: 'flex flex-col gap-0.5 border-t border-border pt-1.5 font-mono text-[11px]' },
             h('span', { className: 'font-sans text-[11px] font-medium text-muted-foreground' }, '响应头差异：'),
             ...addedHeaders.map(([k, v]) =>
-              h('div', { key: `ha-${k}`, className: 'text-[var(--success)]' }, `+ ${k}: ${v}`),
+              h('div', { key: `ha-${k}`, className: 'text-[var(--success-text)]' }, `+ ${k}: ${v}`),
             ),
             ...removedHeaders.map(([k, v]) =>
-              h('div', { key: `hr-${k}`, className: 'text-destructive' }, `- ${k}: ${v}`),
+              h('div', { key: `hr-${k}`, className: 'text-[var(--danger-text)]' }, `- ${k}: ${v}`),
             ),
             ...changedHeaders.map(([k, v]) =>
-              h('div', { key: `hc-${k}`, className: 'text-[var(--warning)]' }, `~ ${k}: ${v.from} → ${v.to}`),
+              h('div', { key: `hc-${k}`, className: 'text-[var(--warning-text)]' }, `~ ${k}: ${v.from} → ${v.to}`),
             ),
           )
         : null,
@@ -734,7 +824,7 @@ export function createWhistleUiContext(app) {
               .map((item) =>
                 h(
                   'div',
-                  { key: `ja-${item.path}`, className: 'break-all text-[var(--success)]' },
+                  { key: `ja-${item.path}`, className: 'break-all text-[var(--success-text)]' },
                   `+ ${item.path}: ${JSON.stringify(item.value)}`,
                 ),
               ),
@@ -743,7 +833,7 @@ export function createWhistleUiContext(app) {
               .map((item) =>
                 h(
                   'div',
-                  { key: `jr-${item.path}`, className: 'break-all text-destructive' },
+                  { key: `jr-${item.path}`, className: 'break-all text-[var(--danger-text)]' },
                   `- ${item.path}: ${JSON.stringify(item.value)}`,
                 ),
               ),
@@ -752,7 +842,7 @@ export function createWhistleUiContext(app) {
               .map((item) =>
                 h(
                   'div',
-                  { key: `jc-${item.path}`, className: 'break-all text-[var(--warning)]' },
+                  { key: `jc-${item.path}`, className: 'break-all text-[var(--warning-text)]' },
                   `~ ${item.path}: ${JSON.stringify(item.from)} → ${JSON.stringify(item.to)}`,
                 ),
               ),
@@ -762,7 +852,7 @@ export function createWhistleUiContext(app) {
               'pre',
               {
                 className:
-                  'max-h-36 overflow-auto rounded-[var(--radius-sm)] bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground',
+                  'max-h-36 overflow-auto rounded-[var(--radius-sm)] border border-border bg-sheet-inset p-2.5 font-mono text-[11px] text-foreground',
               },
               formatJsonSafe(rep.json ?? rep.body),
             )
@@ -1171,6 +1261,11 @@ export function createWhistleUiContext(app) {
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
     Empty,
     EmptyDescription,
     EmptyHeader,
@@ -1179,6 +1274,7 @@ export function createWhistleUiContext(app) {
     Field,
     FieldLabel,
     Icon,
+    Kbd,
     PluginBrandGlyph,
     Input,
     ListRow,
@@ -1188,13 +1284,16 @@ export function createWhistleUiContext(app) {
     ListRowLabelText,
     ListRowMain,
     ListRowMeta,
+    ScrollArea,
     Select,
     SelectContent,
     SelectItem,
     SelectTrigger,
     SelectValue,
     Separator,
+    Spinner,
     StatusDot,
+    StatusMark,
     Switch,
     Tabs,
     TabsContent,
@@ -1202,11 +1301,20 @@ export function createWhistleUiContext(app) {
     TabsTrigger,
     Textarea,
     cardSurfaceClass,
+    controlFieldClass,
+    elevatedMenuSurfaceClass,
+    menuItemInteractiveClass,
     cn,
     CONTROLLED_GROUPS,
     SCENARIO_LIST,
     TRAFFIC_TYPES,
     TRAFFIC_METHODS,
+    RULE_TEMPLATES,
+    BIND_NONE,
+    loopbackPortOf,
+    envStatusMeta,
+    countRuleLines,
+    newInstanceFormRequest,
     errorMessage,
     notifySuccess,
     notifyError,

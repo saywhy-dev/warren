@@ -1,5 +1,6 @@
 /**
- * 账号管理 UI 共享常量、纯格式化 helper、TOTP Hook、明文警告条、密码生成器与填充调度 Hook。
+ * 账号管理 UI 共享常量、纯格式化 helper、站点首字色块、TOTP Hook、常驻明文警示条、密码生成器与填充调度 Hook。
+ * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 export function createAccountUiContext(app) {
   const { h, React, ui, rpc, host, shell, useSignal } = app;
@@ -85,11 +86,11 @@ export function createAccountUiContext(app) {
   };
 
   const STEP_META = {
-    single: { label: '账号 + 密码', cls: 'bg-[var(--success)]/15 text-[var(--success)]' },
-    'username-only': { label: '仅账号（两步登录）', cls: 'bg-[var(--info)]/15 text-[var(--info)]' },
-    'password-only': { label: '仅密码', cls: 'bg-[var(--info)]/15 text-[var(--info)]' },
-    'totp-only': { label: '仅验证码 / TOTP', cls: 'bg-[var(--warning)]/15 text-[var(--warning)]' },
-    none: { label: '未发现登录框', cls: 'bg-surface-fog text-subtle-foreground' },
+    single: { label: '账号 + 密码', cls: 'border-success/25 bg-success-soft text-success-text' },
+    'username-only': { label: '仅账号（两步登录）', cls: 'border-accent-strong/30 bg-accent-soft text-accent-text' },
+    'password-only': { label: '仅密码', cls: 'border-accent-strong/30 bg-accent-soft text-accent-text' },
+    'totp-only': { label: '仅验证码 / TOTP', cls: 'border-warning/30 bg-warning-soft text-warning-text' },
+    none: { label: '未发现登录框', cls: 'border-border bg-muted text-subtle-foreground' },
   };
 
   const SORT_OPTIONS = [
@@ -119,6 +120,9 @@ export function createAccountUiContext(app) {
     submit: '登录 / 提交按钮',
   };
 
+  // 对齐 theme-tokens.css 中定义的 --glyph-hue-1..8 身份色相
+  const SITE_HUES = [210, 160, 35, 280, 10, 320, 190, 55];
+
   function hostOf(rawUrl) {
     if (!rawUrl) return '';
     try {
@@ -135,6 +139,70 @@ export function createAccountUiContext(app) {
     } catch {
       return hostOf(rawUrl);
     }
+  }
+
+  function siteDomainOf(account) {
+    if (!account) return '未指定站点';
+    const primary = hostOf(account.url);
+    if (primary) return primary;
+    if (Array.isArray(account.urls) && account.urls[0]) {
+      const extra = hostOf(account.urls[0]);
+      if (extra) return extra;
+    }
+    if (Array.isArray(account.allowedHosts) && account.allowedHosts[0]) {
+      const cleaned = String(account.allowedHosts[0])
+        .trim()
+        .replace(/^\*?\./, '')
+        .toLowerCase();
+      if (cleaned) return cleaned;
+    }
+    return '未指定站点';
+  }
+
+  function siteHueOf(seed) {
+    const str = String(seed || 'account');
+    let hash = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      hash = (hash * 31 + str.charCodeAt(i)) | 0;
+    }
+    return SITE_HUES[Math.abs(hash) % SITE_HUES.length];
+  }
+
+  function siteInitialOf(account) {
+    const source = String(account?.name || siteDomainOf(account) || '?').trim();
+    const cleaned = source.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+    const ch = [...cleaned][0] || '?';
+    return ch.toUpperCase();
+  }
+
+  function hostMatchesPattern(host, pattern) {
+    if (!host || !pattern) return false;
+    const h = String(host).toLowerCase();
+    const p = String(pattern)
+      .toLowerCase()
+      .replace(/^\*?\./, '');
+    if (!p) return false;
+    return h === p || h.endsWith(`.${p}`);
+  }
+
+  function accountMatchesEnv(account, environmentId, envUrl) {
+    if (!account) return { matched: false, reason: null };
+    if (environmentId && Array.isArray(account.envIds) && account.envIds.includes(environmentId)) {
+      return { matched: true, reason: 'bound' };
+    }
+    const targetHost = hostOf(envUrl);
+    if (!targetHost) return { matched: false, reason: null };
+    const candidates = [
+      hostOf(account.url),
+      ...(Array.isArray(account.urls) ? account.urls.map(hostOf) : []),
+      ...(Array.isArray(account.allowedHosts) ? account.allowedHosts : []),
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (hostMatchesPattern(targetHost, candidate) || hostMatchesPattern(candidate, targetHost)) {
+        return { matched: true, reason: 'domain' };
+      }
+    }
+    return { matched: false, reason: null };
   }
 
   function tagsOf(value) {
@@ -235,8 +303,34 @@ export function createAccountUiContext(app) {
   }
 
   // ---------------------------------------------------------------------------
-  // 共享 Hooks 与复用组件（TOTP / 明文警告 / 密码生成器 / 自动填充）
+  // 共享 Hooks 与复用组件（站点首字标 / TOTP / 明文警示条 / 密码生成器 / 自动填充）
   // ---------------------------------------------------------------------------
+
+  const MONOGRAM_SIZES = {
+    xs: 'size-5 rounded-[var(--radius-sm)] text-[11px]',
+    sm: 'size-7 rounded-[var(--radius-md)] text-xs',
+    md: 'size-8 rounded-[var(--radius-md)] text-[13px]',
+    lg: 'size-11 rounded-[var(--radius-lg)] text-[17px]',
+  };
+
+  function SiteMonogram({ account, label, seed, size = 'sm', className = '' }) {
+    const domainSeed = seed || siteDomainOf(account);
+    const hue = siteHueOf(domainSeed === '未指定站点' ? account?.name || label || 'account' : domainSeed);
+    const glyph = label || siteInitialOf(account);
+    return h(
+      'span',
+      {
+        'aria-hidden': true,
+        style: { '--env-hue': hue },
+        className: cn(
+          'env-identity-chip inline-flex shrink-0 items-center justify-center font-semibold select-none',
+          MONOGRAM_SIZES[size] || MONOGRAM_SIZES.sm,
+          className,
+        ),
+      },
+      glyph,
+    );
+  }
 
   function useTotp(accountId, enabled) {
     const [state, setState] = useState({
@@ -298,7 +392,7 @@ export function createAccountUiContext(app) {
     if (totp.error) {
       return h(
         'div',
-        { className: 'rounded-[var(--radius-sm)] bg-destructive/10 px-2 py-1 text-[11px] text-destructive' },
+        { className: 'rounded-[var(--radius-sm)] bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger-text' },
         `TOTP 异常：${totp.error}`,
       );
     }
@@ -311,8 +405,8 @@ export function createAccountUiContext(app) {
         onClick: () => void copyText(totp.code, '动态验证码'),
         disabled: !totp.code,
         className: cn(
-          'group/totp flex w-full flex-col gap-1 rounded-[var(--radius-sm)] border border-border/80 bg-surface-fog text-left transition-colors hover:bg-surface-hover',
-          compact ? 'px-2 py-1' : 'px-3 py-2',
+          'group/totp flex w-full flex-col gap-1.5 rounded-[var(--radius-md)] border border-border bg-sheet-inset text-left transition-none hover:bg-control-hover',
+          compact ? 'px-2.5 py-1.5' : 'px-3 py-2',
         ),
       },
       h(
@@ -321,7 +415,7 @@ export function createAccountUiContext(app) {
         h(
           'span',
           { className: 'flex items-center gap-1.5 text-[11px] text-muted-foreground' },
-          h(Icon, { name: 'Key', className: 'size-3 text-[var(--theme-accent)]' }),
+          h(Icon, { name: 'Key', className: 'size-3 text-accent-text' }),
           '动态码',
         ),
         h(
@@ -330,7 +424,7 @@ export function createAccountUiContext(app) {
             className: cn(
               'font-mono font-semibold tracking-wider tabular-nums',
               compact ? 'text-sm' : 'text-base',
-              expiring ? 'text-[var(--warning)]' : 'text-foreground',
+              expiring ? 'text-warning-text' : 'text-foreground',
             ),
           },
           totp.loading && !totp.code ? '••••••' : formatTotpCode(totp.code || '------'),
@@ -340,7 +434,7 @@ export function createAccountUiContext(app) {
           {
             className: cn(
               'flex items-center gap-1 font-mono text-[11px] tabular-nums',
-              expiring ? 'text-[var(--warning)]' : 'text-muted-foreground',
+              expiring ? 'text-warning-text' : 'text-muted-foreground',
             ),
           },
           totp.code ? `${totp.remaining}s` : '—',
@@ -352,11 +446,11 @@ export function createAccountUiContext(app) {
       ),
       h(
         'div',
-        { className: 'h-1 w-full overflow-hidden rounded-full bg-border/80' },
+        { className: 'h-1 w-full overflow-hidden rounded-full bg-border-strong/60' },
         h('div', {
           className: cn(
             'h-full rounded-full transition-[width] duration-700 ease-linear',
-            expiring ? 'bg-[var(--warning)]' : 'bg-[var(--theme-accent)]',
+            expiring ? 'bg-warning' : 'bg-accent-seed',
           ),
           style: { width: `${pct}%` },
         }),
@@ -364,39 +458,49 @@ export function createAccountUiContext(app) {
     );
   }
 
-  function PlaintextWarning({ compact = false, className = '' }) {
+  /**
+   * 常驻本地明文存储警示条（AGENTS.md #8）：禁止折叠、隐藏或移除。
+   */
+  function PlaintextWarning({ compact = false, fullBleed = false, className = '' }) {
     return h(
       'div',
       {
+        role: 'note',
         'data-slot': 'account-plaintext-warning',
         className: cn(
-          'flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-[var(--warning)]/35 bg-[var(--warning)]/10 text-[var(--warning)]',
-          compact ? 'px-2.5 py-2 text-[11px] leading-snug' : 'px-3 py-2 text-xs leading-relaxed',
+          'flex shrink-0 items-center justify-between gap-3 bg-warning-soft text-warning-text',
+          fullBleed
+            ? 'w-full border-b border-warning/30 px-5 py-2 text-xs leading-snug'
+            : compact
+              ? 'flex-wrap rounded-[var(--radius-md)] border border-warning/30 px-2.5 py-2 text-[11px] leading-snug'
+              : 'rounded-[var(--radius-lg)] border border-warning/30 px-3.5 py-2 text-xs leading-relaxed',
           className,
         ),
       },
       h(
         'div',
-        { className: 'flex min-w-0 flex-1 items-start gap-2' },
-        h(Icon, { name: 'Shield', className: cn('shrink-0', compact ? 'mt-0.5 size-3.5' : 'mt-0.5 size-4') }),
+        { className: 'flex min-w-0 flex-1 items-center gap-2' },
+        h(Icon, {
+          name: 'AlertTriangle',
+          className: cn('shrink-0 text-warning', compact ? 'size-3.5' : 'size-4'),
+        }),
         h(
           'p',
           { className: 'min-w-0 flex-1' },
           compact
-            ? '本插件以明文保存账号密码于本地，仅放测试或低敏感账号；Agent 通道不暴露明文密码与验证码。'
-            : '明文存储边界：本插件把账号、密码、TOTP 密钥及备注以明文保存在本地数据库，仅建议存放测试或低敏感账号；高权限或生产核心凭据请勿放入。',
+            ? '本插件数据存于独立 data.db，明文仅限人工界面查看；Agent 通道永远不返回明文。'
+            : '本插件数据存于独立 data.db，明文仅限当前人工界面查看；Agent 通道永远不返回明文，登录由主进程直接填充',
         ),
       ),
       h(
-        Button,
+        'span',
         {
-          size: 'xs',
-          variant: 'outline',
-          className: 'shrink-0 border-[var(--warning)]/40 text-foreground',
-          onClick: () => shell.openSettings?.('vault'),
+          className: cn(
+            'shrink-0 font-mono text-warning-text/70 select-text',
+            compact ? 'text-[length:var(--font-size-micro)]' : 'text-[11px]',
+          ),
         },
-        h(Icon, { name: 'Key', className: 'size-3.5' }),
-        compact ? '加密 Vault' : '前往加密 Vault',
+        'com.warren.accounts',
       ),
     );
   }
@@ -453,9 +557,8 @@ export function createAccountUiContext(app) {
       'div',
       {
         className: cn(
-          cardSurfaceClass,
-          'flex flex-col gap-2.5 bg-surface-fog',
-          compact ? 'p-2.5 text-xs' : 'p-3 text-xs',
+          'flex flex-col gap-2.5 rounded-[var(--radius-lg)] border border-border bg-sheet-inset text-xs',
+          compact ? 'p-2.5' : 'p-3.5',
         ),
       },
       h(
@@ -464,7 +567,7 @@ export function createAccountUiContext(app) {
         h(
           'span',
           { className: 'flex items-center gap-1.5 font-medium text-foreground' },
-          h(Icon, { name: 'Sparkles', className: 'size-3.5 text-[var(--theme-accent)]' }),
+          h(Icon, { name: 'Sparkles', className: 'size-3.5 text-accent-text' }),
           '强密码生成器',
         ),
         h(
@@ -473,8 +576,10 @@ export function createAccountUiContext(app) {
           h(
             IconButton,
             {
+              type: 'button',
               size: 'icon-xs',
               title: '重新生成',
+              'aria-label': '重新生成',
               disabled: busy,
               onClick: () => void generate(),
             },
@@ -483,8 +588,10 @@ export function createAccountUiContext(app) {
           h(
             IconButton,
             {
+              type: 'button',
               size: 'icon-xs',
               title: '复制生成密码',
+              'aria-label': '复制生成密码',
               disabled: !preview,
               onClick: () => void copyText(preview, '生成密码'),
             },
@@ -496,26 +603,26 @@ export function createAccountUiContext(app) {
         'div',
         {
           className:
-            'rounded-[var(--radius-sm)] border border-border bg-background px-2.5 py-1.5 font-mono text-xs break-all text-foreground',
+            'rounded-[var(--radius-sm)] border border-border bg-control px-2.5 py-1.5 font-mono text-xs break-all text-foreground select-text',
         },
         preview || '生成中…',
       ),
       h(
         'div',
         { className: 'flex items-center gap-2' },
-        h('span', { className: 'shrink-0 text-muted-foreground' }, `长度 ${length}`),
+        h('span', { className: 'shrink-0 tabular-nums text-muted-foreground' }, `长度 ${length}`),
         h('input', {
           type: 'range',
           min: 8,
           max: 64,
           value: length,
           onChange: (event) => setLength(Number(event.target.value) || 20),
-          className: 'h-1.5 flex-1 accent-[var(--theme-accent)]',
+          className: 'h-1.5 flex-1 accent-[var(--accent-seed)]',
         }),
       ),
       h(
         'div',
-        { className: 'flex flex-wrap gap-x-3 gap-y-1.5' },
+        { className: 'flex flex-wrap gap-x-3.5 gap-y-1.5' },
         toggleBox('大写 A-Z', uppercase, setUppercase),
         toggleBox('小写 a-z', lowercase, setLowercase),
         toggleBox('数字 0-9', numbers, setNumbers),
@@ -529,6 +636,7 @@ export function createAccountUiContext(app) {
             h(
               Button,
               {
+                type: 'button',
                 size: 'sm',
                 disabled: !preview || busy,
                 onClick: () => onApply(preview),
@@ -590,10 +698,6 @@ export function createAccountUiContext(app) {
 
     return { busyKey, crossOriginCandidate, setCrossOriginCandidate, runFill };
   }
-
-  // ---------------------------------------------------------------------------
-  // 面 1：statusBadge（地址栏微标 —— 禁止内嵌 <button>）
-  // ---------------------------------------------------------------------------
 
   return {
     app,
@@ -668,6 +772,10 @@ export function createAccountUiContext(app) {
     FIELD_LABELS,
     hostOf,
     hostWithPortOf,
+    siteDomainOf,
+    siteHueOf,
+    siteInitialOf,
+    accountMatchesEnv,
     tagsOf,
     splitListText,
     formatSelectorTarget,
@@ -678,6 +786,7 @@ export function createAccountUiContext(app) {
     copyText,
     sortLabelOf,
     parseSelectorInput,
+    SiteMonogram,
     useTotp,
     TotpLiveBar,
     PlaintextWarning,

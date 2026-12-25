@@ -1,5 +1,5 @@
 /**
- * 全屏工作台子标签：Rules 规则组、Values 数据区、Presets 预设编排。
+ * 全屏工作台子标签：Rules 规则组、Values 数据区、Presets 预设编排（缎面主从分栏）。
  */
 export function createRulesValuesPresetsTabs(ctx) {
   const {
@@ -18,6 +18,10 @@ export function createRulesValuesPresetsTabs(ctx) {
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
     Empty,
     EmptyDescription,
     EmptyHeader,
@@ -26,14 +30,9 @@ export function createRulesValuesPresetsTabs(ctx) {
     Field,
     FieldLabel,
     Icon,
+    IconButton,
     Input,
-    ListRow,
-    ListRowActionButton,
-    ListRowActions,
-    ListRowLabel,
-    ListRowLabelText,
-    ListRowMain,
-    ListRowMeta,
+    Kbd,
     Select,
     SelectContent,
     SelectItem,
@@ -43,7 +42,9 @@ export function createRulesValuesPresetsTabs(ctx) {
     Textarea,
     cardSurfaceClass,
     cn,
+    RULE_TEMPLATES,
     SCENARIO_LIST,
+    countRuleLines,
     notifySuccess,
     notifyError,
     notifyInfo,
@@ -53,11 +54,66 @@ export function createRulesValuesPresetsTabs(ctx) {
     ConfirmDialog,
     RuleMatchResultView,
   } = ctx;
-  const { useEffect, useState } = React;
-  function RulesTab({ instance, busy, run, signalTick }) {
+  const { useEffect, useRef, useState } = React;
+
+  function LineNumberEditor({ value, onChange, onKeyDown, placeholder, ariaLabel, minHeightClass = 'min-h-[240px]' }) {
+    const gutterRef = useRef(null);
+    const lineCount = Math.max(1, String(value || '').split('\n').length);
+
+    return h(
+      'div',
+      {
+        className: cn(
+          'flex flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-border bg-sheet-inset',
+          minHeightClass,
+        ),
+        'data-slot': 'whistle-code-editor',
+      },
+      h(
+        'div',
+        {
+          ref: gutterRef,
+          'aria-hidden': true,
+          className:
+            'w-11 shrink-0 overflow-hidden border-r border-border bg-frame/65 py-3 pr-2.5 text-right font-mono text-[12px] leading-[1.6] text-subtle-foreground tabular-nums select-none',
+        },
+        Array.from({ length: lineCount }, (_, idx) => h('div', { key: idx }, String(idx + 1))),
+      ),
+      h(Textarea, {
+        value,
+        onChange,
+        onKeyDown,
+        onScroll: (e) => {
+          if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+        },
+        placeholder,
+        'aria-label': ariaLabel,
+        spellCheck: false,
+        wrap: 'off',
+        className:
+          'h-full min-h-0 flex-1 resize-none overflow-auto rounded-none border-0 bg-transparent px-3.5 py-3 font-mono text-[12px] leading-[1.6] whitespace-pre text-foreground shadow-none [field-sizing:fixed] focus-visible:border-transparent focus-visible:bg-transparent',
+      }),
+    );
+  }
+
+  async function computeSha256Hex(text) {
+    try {
+      const subtle = globalThis.crypto?.subtle;
+      if (!subtle || typeof TextEncoder === 'undefined') return undefined;
+      const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
+      const digest = await subtle.digest('SHA-256', new TextEncoder().encode(normalized));
+      return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    } catch {
+      return undefined;
+    }
+  }
+
+  function RulesTab({ instance, busy, run, signalTick, rulesEnabled = true, toggleAllRules, toggling, onOpenPresets }) {
     const [rulesView, setRulesView] = useState(null);
     const [selectedName, setSelectedName] = useState('');
     const [draftMap, setDraftMap] = useState({});
+    const [savingRule, setSavingRule] = useState(false);
+    const [staleNotice, setStaleNotice] = useState(null);
     const [validation, setValidation] = useState(null);
     const [diffResult, setDiffResult] = useState(null);
     const [newGroupOpen, setNewGroupOpen] = useState(false);
@@ -69,15 +125,73 @@ export function createRulesValuesPresetsTabs(ctx) {
     const [testMethod, setTestMethod] = useState('GET');
     const [includeDisabled, setIncludeDisabled] = useState(false);
     const [testResult, setTestResult] = useState(null);
+    const draftMapRef = useRef({});
+    const baseHashMapRef = useRef({});
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
+
+    const draftKeyOf = (name) => `${instance?.storage || ''}:${name}`;
+
+    const setDraftEntry = (key, value) => {
+      draftMapRef.current = { ...draftMapRef.current, [key]: value };
+      setDraftMap((prev) => ({ ...prev, [key]: value }));
+    };
+
+    const deleteDraftEntry = (key) => {
+      if (Object.hasOwn(draftMapRef.current, key)) {
+        const nextRef = { ...draftMapRef.current };
+        delete nextRef[key];
+        draftMapRef.current = nextRef;
+      }
+      setDraftMap((prev) => {
+        if (!Object.hasOwn(prev, key)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    };
+
+    const recordBaseline = (storage, grp) => {
+      if (!storage || !grp?.name) return;
+      const key = `${storage}:${grp.name}`;
+      const text = String(grp.data ?? '');
+      const serverHash = typeof grp.hash === 'string' && grp.hash ? grp.hash : undefined;
+      baseHashMapRef.current[key] = { text, hash: serverHash };
+      if (!serverHash) {
+        void computeSha256Hex(text).then((hash) => {
+          if (!mountedRef.current || !hash) return;
+          const current = baseHashMapRef.current[key];
+          if (current && current.text === text && !current.hash) {
+            baseHashMapRef.current[key] = { text, hash };
+          }
+        });
+      }
+    };
 
     useEffect(() => {
       if (!instance?.storage || !instance?.alive) return;
       let cancelled = false;
+      const storage = instance.storage;
       rpc
-        .call('rules', { storage: instance.storage })
+        .call('rules', { storage })
         .then((res) => {
           if (cancelled) return;
           setRulesView(res);
+          if (Array.isArray(res?.rules)) {
+            for (const grp of res.rules) {
+              const key = `${storage}:${grp.name}`;
+              // 有未保存草稿时冻结原基线，防止外部变更静默刷新后绕过 RULE_STALE 校验
+              if (!Object.hasOwn(draftMapRef.current, key)) {
+                recordBaseline(storage, grp);
+              }
+            }
+          }
         })
         .catch(() => {
           if (!cancelled) setRulesView(null);
@@ -89,14 +203,24 @@ export function createRulesValuesPresetsTabs(ctx) {
 
     const groups = instance?.alive && Array.isArray(rulesView?.rules) ? rulesView.rules : [];
     const activeGroup = groups.find((g) => g.name === selectedName) ?? groups[0] ?? null;
+    const activeDraftKey = activeGroup ? draftKeyOf(activeGroup.name) : '';
     const editorText = activeGroup
-      ? draftMap[activeGroup.name] !== undefined
-        ? draftMap[activeGroup.name]
+      ? draftMap[activeDraftKey] !== undefined
+        ? draftMap[activeDraftKey]
         : activeGroup.data
       : '';
     const isDirty = activeGroup
-      ? draftMap[activeGroup.name] !== undefined && draftMap[activeGroup.name] !== activeGroup.data
+      ? draftMap[activeDraftKey] !== undefined && draftMap[activeDraftKey] !== activeGroup.data
       : false;
+    const activeStaleNotice = staleNotice && staleNotice.key === activeDraftKey ? staleNotice : null;
+
+    const ensureBaselineForGroup = (grp) => {
+      if (!grp || !instance?.storage) return;
+      const key = draftKeyOf(grp.name);
+      if (!Object.hasOwn(baseHashMapRef.current, key)) {
+        recordBaseline(instance.storage, grp);
+      }
+    };
 
     const validateCurrent = async (textToCheck) => {
       try {
@@ -123,28 +247,89 @@ export function createRulesValuesPresetsTabs(ctx) {
       }
     };
 
-    const saveCurrent = async () => {
+    const discardDraftAndReload = async () => {
       if (!activeGroup) return;
-      const res = await run(
-        () =>
-          rpc.call('ruleSet', {
-            storage: instance.storage,
-            name: activeGroup.name,
-            rules: editorText,
-            allowErrors: true,
-          }),
-        '保存规则失败',
-        `规则组 ${activeGroup.name} 已保存并启用`,
-      );
-      if (res && Array.isArray(res.rules)) {
-        setRulesView(res);
-        setDraftMap((prev) => {
-          const next = { ...prev };
-          delete next[activeGroup.name];
-          return next;
-        });
-        setDiffResult(null);
+      const key = draftKeyOf(activeGroup.name);
+      const storage = instance.storage;
+      const name = activeGroup.name;
+      deleteDraftEntry(key);
+      delete baseHashMapRef.current[key];
+      setStaleNotice(null);
+      setDiffResult(null);
+      setValidation(null);
+      try {
+        const latest = await rpc.call('rules', { storage });
+        if (!mountedRef.current) return;
+        setRulesView(latest);
+        const freshGroup = Array.isArray(latest?.rules) ? latest.rules.find((g) => g.name === name) : null;
+        if (freshGroup) recordBaseline(storage, freshGroup);
+      } catch (err) {
+        if (mountedRef.current) notifyError('重新加载规则失败', err);
       }
+    };
+
+    const saveCurrent = async () => {
+      if (!activeGroup || busy || savingRule || !isDirty) return;
+      const storage = instance.storage;
+      const groupName = activeGroup.name;
+      const key = draftKeyOf(groupName);
+      const textToSave = editorText;
+      const baseline = baseHashMapRef.current[key];
+      const expectedHash =
+        baseline?.hash ||
+        (typeof activeGroup.hash === 'string' && activeGroup.hash ? activeGroup.hash : undefined) ||
+        (await computeSha256Hex(baseline?.text ?? activeGroup.data));
+      setSavingRule(true);
+      try {
+        const res = await rpc.call('ruleSet', {
+          storage,
+          name: groupName,
+          rules: textToSave,
+          allowErrors: true,
+          ...(expectedHash ? { expectedHash } : {}),
+        });
+        if (!mountedRef.current) return;
+        if (res && Array.isArray(res.rules)) {
+          setRulesView(res);
+          deleteDraftEntry(key);
+          const nextHash = typeof res.hash === 'string' && res.hash ? res.hash : await computeSha256Hex(textToSave);
+          baseHashMapRef.current[key] = { text: textToSave, hash: nextHash };
+          setDiffResult(null);
+          setStaleNotice((prev) => (prev && prev.key === key ? null : prev));
+          notifySuccess(`规则组 ${groupName} 已保存并热重载`);
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const msg = String((err && err.message) || err || '');
+        const isStale = err?.code === 'RULE_STALE' || /RULE_STALE|已经变了/.test(msg);
+        if (isStale) {
+          setStaleNotice({ key, name: groupName });
+          notifyError('规则组已在外部变更', '本地草稿已保留，请先点击「对比 Diff」核对差异后再处理。');
+          rpc
+            .call('rules', { storage })
+            .then((latest) => {
+              if (mountedRef.current && latest) setRulesView(latest);
+            })
+            .catch((refreshErr) => {
+              console.warn('[whistle] refresh rules after stale failed', refreshErr);
+            });
+        } else {
+          notifyError('保存规则失败', err);
+        }
+      } finally {
+        if (mountedRef.current) setSavingRule(false);
+      }
+    };
+
+    const insertTemplate = (template) => {
+      if (!activeGroup || !template) return;
+      ensureBaselineForGroup(activeGroup);
+      const trimmed = editorText.replace(/\s+$/, '');
+      const next = trimmed ? `${trimmed}\n\n${template.snippet}\n` : `${template.snippet}\n`;
+      setDraftEntry(draftKeyOf(activeGroup.name), next);
+      setValidation(null);
+      setDiffResult(null);
+      notifyInfo(`已插入模板：${template.label}`, '记得按 ⌘S 保存并热重载');
     };
 
     const createGroup = async () => {
@@ -162,25 +347,40 @@ export function createRulesValuesPresetsTabs(ctx) {
         `已创建并启用规则组 ${name}`,
       );
       if (res && Array.isArray(res.rules)) {
+        const key = draftKeyOf(name);
+        deleteDraftEntry(key);
+        const hash = typeof res.hash === 'string' && res.hash ? res.hash : undefined;
+        baseHashMapRef.current[key] = { text: newGroupBody, hash };
         setRulesView(res);
         setSelectedName(name);
         setNewGroupOpen(false);
       }
     };
 
+    const handleEditorKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (isDirty && !busy && !savingRule) void saveCurrent();
+      }
+    };
+
     if (!instance.alive) {
       return h(
         'div',
-        { className: 'p-4' },
+        { className: 'flex h-full items-center justify-center p-6' },
         h(
-          Empty,
-          null,
+          'div',
+          { className: cn(cardSurfaceClass, 'max-w-md p-6') },
           h(
-            EmptyHeader,
+            Empty,
             null,
-            h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Code' })),
-            h(EmptyTitle, null, '实例已停止'),
-            h(EmptyDescription, null, '请先在左侧栏启动该 Whistle 实例，再读取与编辑规则组。'),
+            h(
+              EmptyHeader,
+              null,
+              h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Code' })),
+              h(EmptyTitle, null, '实例已停止'),
+              h(EmptyDescription, null, '请先在顶部工作台启动该 Whistle 实例，再读取与编辑规则组。'),
+            ),
           ),
         ),
       );
@@ -188,15 +388,19 @@ export function createRulesValuesPresetsTabs(ctx) {
 
     return h(
       'div',
-      { className: 'flex h-full min-h-0 overflow-hidden', 'data-slot': 'whistle-rules' },
-      // 左栏：规则组列表
+      {
+        className: 'flex h-full min-h-0 overflow-hidden bg-canvas',
+        'data-slot': 'whistle-rules',
+      },
+
+      // ── 左侧规则组栏 (240px) ─────────────────────────────────────────────
       h(
-        'div',
-        { className: 'flex w-56 shrink-0 flex-col border-r border-border min-h-0' },
+        'aside',
+        { className: 'flex w-[244px] shrink-0 flex-col border-r border-border bg-sheet-inset/35 min-h-0' },
         h(
           'div',
-          { className: 'flex items-center justify-between gap-1.5 border-b border-border px-3 py-2' },
-          h('span', { className: 'text-xs font-medium' }, `规则组 (${groups.length})`),
+          { className: 'flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2.5' },
+          h('span', { className: 'text-xs font-medium text-foreground' }, `规则组 (${groups.length})`),
           h(
             Button,
             {
@@ -209,35 +413,75 @@ export function createRulesValuesPresetsTabs(ctx) {
               },
             },
             h(Icon, { name: 'Plus', className: 'size-3' }),
-            '新建组',
+            '新建规则组',
           ),
         ),
+
         h(
           'div',
-          { className: 'flex-1 min-h-0 overflow-y-auto p-1.5 flex flex-col gap-1' },
+          { className: 'flex flex-1 min-h-0 flex-col gap-1 overflow-y-auto p-2' },
           groups.length === 0
-            ? h('p', { className: 'p-2 text-xs text-muted-foreground' }, '暂无规则组')
+            ? h('p', { className: 'px-2 py-4 text-center text-xs text-muted-foreground' }, '暂无规则组，点击上方新建')
             : groups.map((grp) => {
+                const isSelected = activeGroup?.name === grp.name;
                 const tag = controlledTag(grp.name);
+                const lines = countRuleLines(grp.data);
+                const grpKey = draftKeyOf(grp.name);
+                const dirtyMark = draftMap[grpKey] !== undefined && draftMap[grpKey] !== grp.data;
                 return h(
-                  ListRow,
-                  { key: grp.name, selected: activeGroup?.name === grp.name },
+                  'div',
+                  {
+                    key: grp.name,
+                    'data-slot': 'whistle-rule-group',
+                    'data-selected': isSelected ? 'true' : undefined,
+                    className: cn(
+                      'group/rule-row flex items-center gap-2 rounded-[var(--radius-md)] border px-2.5 py-2 transition-none',
+                      isSelected
+                        ? 'border-surface-selected-border bg-surface-selected'
+                        : 'border-transparent hover:bg-surface-hover',
+                    ),
+                  },
                   h(
-                    ListRowMain,
+                    'button',
                     {
+                      type: 'button',
                       onClick: () => {
                         setSelectedName(grp.name);
                         setValidation(null);
                         setDiffResult(null);
                       },
+                      className:
+                        'flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
                     },
-                    h(ListRowLabel, null, h(ListRowLabelText, { className: 'font-mono text-xs' }, grp.name)),
-                    tag ? h(ListRowMeta, null, tag) : null,
+                    h(
+                      'div',
+                      { className: 'flex min-w-0 items-center gap-1.5' },
+                      h('span', { className: 'truncate font-mono text-xs font-medium text-foreground' }, grp.name),
+                      tag
+                        ? h(
+                            Badge,
+                            { variant: 'outline', className: 'h-[18px] px-1.5 text-[length:var(--font-size-micro)]' },
+                            tag,
+                          )
+                        : null,
+                      dirtyMark
+                        ? h('span', {
+                            'aria-label': '未保存',
+                            className: 'size-1.5 shrink-0 rounded-full bg-[var(--warning)]',
+                          })
+                        : null,
+                    ),
+                    h(
+                      'span',
+                      { className: 'truncate text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums' },
+                      `${lines} 条规则 · ${grp.selected ? '已启用' : '未启用'}`,
+                    ),
                   ),
                   h(
-                    ListRowActions,
-                    { alwaysVisible: true, className: 'gap-1' },
+                    'div',
+                    { className: 'flex shrink-0 items-center gap-1' },
                     h(Switch, {
+                      size: 'sm',
                       checked: Boolean(grp.selected),
                       disabled: busy,
                       'aria-label': `切换 ${grp.name}`,
@@ -253,39 +497,139 @@ export function createRulesValuesPresetsTabs(ctx) {
                         ).then((res) => res && Array.isArray(res.rules) && setRulesView(res)),
                     }),
                     h(
-                      ListRowActionButton,
+                      IconButton,
                       {
-                        tone: 'destructive',
+                        size: 'icon-xs',
+                        variant: 'destructive-ghost',
                         title: `删除 ${grp.name}`,
+                        'aria-label': `删除 ${grp.name}`,
+                        className: 'opacity-0 group-hover/rule-row:opacity-100 focus-visible:opacity-100',
                         onClick: () => setDeleteTarget(grp.name),
                       },
-                      h(Icon, { name: 'Trash' }),
+                      h(Icon, { name: 'Trash', className: 'size-3' }),
                     ),
                   ),
                 );
               }),
         ),
+
+        // 底部快捷场景预设引导卡
+        h(
+          'div',
+          { className: 'shrink-0 border-t border-border p-2.5' },
+          h(
+            'div',
+            { className: cn(cardSurfaceClass, 'flex flex-col gap-2 p-3') },
+            h(
+              'div',
+              { className: 'flex items-center gap-1.5 text-xs font-medium text-foreground' },
+              h(Icon, { name: 'Sparkles', className: 'size-3.5 text-[var(--accent-text)]' }),
+              h('span', null, '快捷场景预设'),
+            ),
+            h(
+              'p',
+              { className: 'text-[11px] leading-relaxed text-muted-foreground' },
+              '按线上 / 测试 / 本地一键组合多组规则，避免手动逐条切换。',
+            ),
+            h(
+              Button,
+              {
+                size: 'xs',
+                variant: 'outline',
+                className: 'w-full justify-between',
+                onClick: () => onOpenPresets?.(),
+              },
+              h('span', null, '切换到 Presets 预设'),
+              h(Icon, { name: 'ChevronRight', className: 'size-3' }),
+            ),
+          ),
+        ),
       ),
 
-      // 右栏：规则编辑器 + 实时校验 + Diff + 命中诊断
+      // ── 右侧规则编辑器区 ─────────────────────────────────────────────────
       h(
-        'div',
-        { className: 'flex min-w-0 flex-1 flex-col min-h-0 overflow-hidden' },
+        'section',
+        { className: 'flex min-w-0 flex-1 flex-col min-h-0 overflow-hidden bg-canvas' },
         activeGroup
           ? h(
-              'div',
-              { className: 'flex min-h-0 flex-1 flex-col gap-2.5 p-3 overflow-y-auto' },
+              React.Fragment,
+              null,
+              // 编辑器工具条
               h(
                 'div',
-                { className: 'flex flex-wrap items-center gap-2' },
-                h('span', { className: 'font-mono text-sm font-medium' }, activeGroup.name),
-                activeGroup.selected
-                  ? h(Badge, { variant: 'secondary' }, '已启用')
-                  : h(Badge, { variant: 'outline' }, '未启用'),
-                isDirty ? h(Badge, { variant: 'outline', className: 'text-[var(--warning)]' }, '未保存') : null,
+                { className: 'flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5' },
+                h('span', { className: 'font-mono text-sm font-semibold text-foreground' }, activeGroup.name),
+                h(
+                  Badge,
+                  { variant: activeGroup.selected ? 'success' : 'outline' },
+                  activeGroup.selected ? '已启用' : '未启用',
+                ),
+                controlledTag(activeGroup.name)
+                  ? h(Badge, { variant: 'secondary' }, `受控组 · ${controlledTag(activeGroup.name)}`)
+                  : null,
+                isDirty ? h(Badge, { variant: 'warning' }, '未保存') : null,
+                validation
+                  ? h(
+                      Badge,
+                      { variant: validation.ok ? 'success' : 'destructive' },
+                      validation.ok ? '语法校验通过' : `${validation.errors.length} 个语法错误`,
+                    )
+                  : null,
+                !rulesEnabled && toggleAllRules
+                  ? h(
+                      Button,
+                      {
+                        size: 'xs',
+                        variant: 'outline',
+                        disabled: toggling,
+                        className: 'border-[var(--warning)]/35 text-[var(--warning-text)]',
+                        onClick: () => void toggleAllRules(true),
+                      },
+                      '全局规则已暂停 · 点此恢复',
+                    )
+                  : null,
+
                 h(
                   'div',
                   { className: 'ml-auto flex flex-wrap items-center gap-1.5' },
+                  h(
+                    DropdownMenu,
+                    null,
+                    h(DropdownMenuTrigger, {
+                      render: h(
+                        Button,
+                        { size: 'xs', variant: 'outline' },
+                        h(Icon, { name: 'Plus', className: 'size-3' }),
+                        '插入模板',
+                        h(Icon, { name: 'ChevronDown', className: 'size-3 opacity-70' }),
+                      ),
+                    }),
+                    h(
+                      DropdownMenuContent,
+                      { align: 'end', className: 'w-72' },
+                      h(
+                        'div',
+                        { className: 'px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground' },
+                        'Whistle 常用语法片段',
+                      ),
+                      ...RULE_TEMPLATES.map((tpl) =>
+                        h(
+                          DropdownMenuItem,
+                          { key: tpl.id, onClick: () => insertTemplate(tpl) },
+                          h(
+                            'div',
+                            { className: 'flex min-w-0 flex-col gap-0.5' },
+                            h('span', { className: 'text-xs font-medium text-foreground' }, tpl.label),
+                            h(
+                              'span',
+                              { className: 'truncate text-[length:var(--font-size-micro)] text-muted-foreground' },
+                              tpl.desc,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   h(
                     Button,
                     { size: 'xs', variant: 'outline', onClick: () => void validateCurrent(editorText) },
@@ -294,164 +638,222 @@ export function createRulesValuesPresetsTabs(ctx) {
                   h(Button, { size: 'xs', variant: 'outline', onClick: () => void diffCurrent() }, '对比 Diff'),
                   h(
                     Button,
-                    { size: 'xs', disabled: busy || !isDirty, onClick: () => void saveCurrent() },
+                    {
+                      size: 'xs',
+                      variant: 'default',
+                      disabled: busy || savingRule || !isDirty,
+                      onClick: () => void saveCurrent(),
+                    },
                     h(Icon, { name: 'Save', className: 'size-3' }),
-                    '保存并启用',
+                    '保存并热重载',
+                    h(Kbd, { className: 'ml-0.5 h-4 min-w-0 px-1 text-[10px]' }, '⌘S'),
                   ),
                 ),
               ),
-              h(Textarea, {
-                value: editorText,
-                onChange: (e) => {
-                  const val = e.target.value;
-                  setDraftMap((prev) => ({ ...prev, [activeGroup.name]: val }));
-                },
-                placeholder:
-                  '# 在此编写 Whistle 规则，例如：\n# app.example.com/api/ 127.0.0.1:8080\n# https://api.example.com/v1/user resBody://{mock.json}',
-                className: 'min-h-[220px] flex-1 resize-none font-mono text-xs leading-relaxed',
-              }),
-              validation
+
+              activeStaleNotice
                 ? h(
                     'div',
-                    { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-2.5 text-xs') },
+                    {
+                      'data-slot': 'whistle-rule-stale-banner',
+                      className:
+                        'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning)]/35 bg-[var(--warning-soft)] px-4 py-2 text-xs text-[var(--warning-text)]',
+                    },
                     h(
                       'div',
-                      { className: 'flex items-center gap-2' },
+                      { className: 'flex min-w-0 items-center gap-1.5' },
+                      h(Icon, { name: 'AlertTriangle', className: 'size-3.5 shrink-0' }),
                       h(
                         'span',
-                        {
-                          className: validation.ok
-                            ? 'font-medium text-[var(--success)]'
-                            : 'font-medium text-destructive',
-                        },
-                        validation.ok ? '语法校验通过' : `发现 ${validation.errors.length} 个错误`,
-                      ),
-                      h(
-                        'span',
-                        { className: 'text-muted-foreground' },
-                        `${validation.lineCount} 行 · ${validation.charCount} 字符`,
+                        null,
+                        `规则组「${activeStaleNotice.name}」已在外部变更，本地草稿已保留。请先对比 Diff 确认差异。`,
                       ),
                     ),
-                    ...(validation.errors || []).map((item, idx) =>
-                      h(
-                        'p',
-                        { key: `ve-${idx}-${item.message}`, className: 'text-destructive' },
-                        `错误：${item.message}`,
-                      ),
-                    ),
-                    ...(validation.warnings || []).map((item, idx) =>
-                      h(
-                        'p',
-                        { key: `vw-${idx}-${item.message}`, className: 'text-[var(--warning)]' },
-                        `提示：${item.message}`,
-                      ),
-                    ),
-                  )
-                : null,
-              diffResult
-                ? h(
-                    'div',
-                    { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-2.5 font-mono text-[11px]') },
                     h(
                       'div',
-                      { className: 'flex items-center justify-between font-sans text-xs' },
-                      h('span', { className: 'font-medium' }, diffResult.same ? '与当前生效规则一致' : '变更对比预览'),
+                      { className: 'flex shrink-0 items-center gap-1.5' },
+                      h(Button, { size: 'xs', variant: 'outline', onClick: () => void diffCurrent() }, '对比 Diff'),
                       h(
-                        'span',
-                        { className: 'text-muted-foreground' },
-                        `+${diffResult.added.length} / -${diffResult.removed.length}`,
+                        Button,
+                        { size: 'xs', variant: 'ghost', onClick: () => void discardDraftAndReload() },
+                        '放弃草稿并重新加载',
                       ),
-                    ),
-                    ...diffResult.added.map((line, i) =>
-                      h('div', { key: `da-${i}-${line}`, className: 'text-[var(--success)]' }, `+ ${line}`),
-                    ),
-                    ...diffResult.removed.map((line, i) =>
-                      h('div', { key: `dr-${i}-${line}`, className: 'text-destructive' }, `- ${line}`),
                     ),
                   )
                 : null,
 
-              // 底部折叠规则命中诊断
+              // 编辑器主体 + 校验/Diff/诊断面板
               h(
-                Collapsible,
-                { open: ruleTestOpen, onOpenChange: setRuleTestOpen, className: 'border-t border-border pt-2' },
+                'div',
+                {
+                  className: 'flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3.5',
+                  onKeyDown: handleEditorKeyDown,
+                },
+                h(LineNumberEditor, {
+                  value: editorText,
+                  ariaLabel: `编辑规则组 ${activeGroup.name}`,
+                  placeholder:
+                    '# 在此编写 Whistle 规则，例如：\n# app.example.com/api/ 127.0.0.1:8080\n# https://api.example.com/v1/user resBody://{mock.json}',
+                  onChange: (e) => {
+                    ensureBaselineForGroup(activeGroup);
+                    const val = e.target.value;
+                    setDraftEntry(draftKeyOf(activeGroup.name), val);
+                    setValidation(null);
+                  },
+                }),
+
+                validation
+                  ? h(
+                      'div',
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-3 text-xs') },
+                      h(
+                        'div',
+                        { className: 'flex items-center gap-2' },
+                        h(
+                          'span',
+                          {
+                            className: validation.ok
+                              ? 'font-medium text-[var(--success-text)]'
+                              : 'font-medium text-[var(--danger-text)]',
+                          },
+                          validation.ok ? '语法校验通过' : `发现 ${validation.errors.length} 个错误`,
+                        ),
+                        h(
+                          'span',
+                          { className: 'text-muted-foreground tabular-nums' },
+                          `${validation.lineCount} 行 · ${validation.charCount} 字符`,
+                        ),
+                      ),
+                      ...(validation.errors || []).map((item, idx) =>
+                        h(
+                          'p',
+                          { key: `ve-${idx}-${item.message}`, className: 'text-[var(--danger-text)]' },
+                          `错误：${item.message}`,
+                        ),
+                      ),
+                      ...(validation.warnings || []).map((item, idx) =>
+                        h(
+                          'p',
+                          { key: `vw-${idx}-${item.message}`, className: 'text-[var(--warning-text)]' },
+                          `提示：${item.message}`,
+                        ),
+                      ),
+                    )
+                  : null,
+
+                diffResult
+                  ? h(
+                      'div',
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-1 p-3 font-mono text-[11px]') },
+                      h(
+                        'div',
+                        { className: 'flex items-center justify-between font-sans text-xs' },
+                        h(
+                          'span',
+                          { className: 'font-medium text-foreground' },
+                          diffResult.same ? '与当前生效规则一致' : '变更对比预览',
+                        ),
+                        h(
+                          'span',
+                          { className: 'text-muted-foreground tabular-nums' },
+                          `+${diffResult.added.length} / -${diffResult.removed.length}`,
+                        ),
+                      ),
+                      ...diffResult.added.map((line, i) =>
+                        h('div', { key: `da-${i}-${line}`, className: 'text-[var(--success-text)]' }, `+ ${line}`),
+                      ),
+                      ...diffResult.removed.map((line, i) =>
+                        h('div', { key: `dr-${i}-${line}`, className: 'text-[var(--danger-text)]' }, `- ${line}`),
+                      ),
+                    )
+                  : null,
+
+                // 底部折叠规则命中诊断
                 h(
-                  CollapsibleTrigger,
-                  { render: h(Button, { size: 'xs', variant: 'outline', className: 'w-full justify-between' }) },
+                  Collapsible,
+                  {
+                    open: ruleTestOpen,
+                    onOpenChange: setRuleTestOpen,
+                    className: 'shrink-0 border-t border-border pt-2',
+                  },
                   h(
-                    'span',
-                    { className: 'flex items-center gap-1.5' },
-                    h(Icon, { name: 'Search', className: 'size-3' }),
-                    '规则命中诊断（ruleTest）',
+                    CollapsibleTrigger,
+                    { render: h(Button, { size: 'xs', variant: 'outline', className: 'w-full justify-between' }) },
+                    h(
+                      'span',
+                      { className: 'flex items-center gap-1.5' },
+                      h(Icon, { name: 'Search', className: 'size-3' }),
+                      '规则命中诊断（ruleTest）',
+                    ),
+                    h(Icon, { name: ruleTestOpen ? 'ChevronDown' : 'ChevronRight', className: 'size-3.5' }),
                   ),
-                  h(Icon, { name: ruleTestOpen ? 'ChevronDown' : 'ChevronRight', className: 'size-3.5' }),
-                ),
-                h(
-                  CollapsibleContent,
-                  { className: 'pt-2' },
                   h(
-                    'div',
-                    { className: 'flex flex-col gap-2' },
+                    CollapsibleContent,
+                    { className: 'pt-2' },
                     h(
                       'div',
-                      { className: 'flex flex-wrap items-center gap-2' },
+                      { className: 'flex flex-col gap-2' },
                       h(
-                        Select,
-                        { value: testMethod, onValueChange: setTestMethod },
+                        'div',
+                        { className: 'flex flex-wrap items-center gap-2' },
                         h(
-                          SelectTrigger,
-                          { className: 'w-24' },
-                          h(SelectValue, null, (v) => v),
-                        ),
-                        h(
-                          SelectContent,
-                          null,
-                          ...['GET', 'POST', 'PUT', 'DELETE', 'PATCH'].map((m) =>
-                            h(SelectItem, { key: m, value: m }, m),
+                          Select,
+                          { value: testMethod, onValueChange: setTestMethod },
+                          h(
+                            SelectTrigger,
+                            { className: 'w-24' },
+                            h(SelectValue, null, (v) => v),
+                          ),
+                          h(
+                            SelectContent,
+                            null,
+                            ...['GET', 'POST', 'PUT', 'DELETE', 'PATCH'].map((m) =>
+                              h(SelectItem, { key: m, value: m }, m),
+                            ),
                           ),
                         ),
-                      ),
-                      h(Input, {
-                        value: testUrl,
-                        onChange: (e) => setTestUrl(e.target.value),
-                        placeholder: 'https://api.example.com/v1/user',
-                        className: 'min-w-[200px] flex-1 font-mono text-xs',
-                      }),
-                      h(
-                        'label',
-                        { className: 'flex items-center gap-1.5 text-xs text-muted-foreground' },
-                        h(Checkbox, {
-                          checked: includeDisabled,
-                          onCheckedChange: (v) => setIncludeDisabled(Boolean(v)),
+                        h(Input, {
+                          value: testUrl,
+                          onChange: (e) => setTestUrl(e.target.value),
+                          placeholder: 'https://api.example.com/v1/user',
+                          className: 'min-w-[200px] flex-1 font-mono text-xs',
                         }),
-                        h('span', null, '含未启用组'),
+                        h(
+                          'label',
+                          { className: 'flex items-center gap-1.5 text-xs text-muted-foreground' },
+                          h(Checkbox, {
+                            checked: includeDisabled,
+                            onCheckedChange: (v) => setIncludeDisabled(Boolean(v)),
+                          }),
+                          h('span', null, '含未启用组'),
+                        ),
+                        h(
+                          Button,
+                          {
+                            size: 'xs',
+                            onClick: () =>
+                              void rpc
+                                .call('ruleTest', {
+                                  storage: instance.storage,
+                                  url: testUrl.trim(),
+                                  method: testMethod,
+                                  includeDisabled,
+                                })
+                                .then(setTestResult)
+                                .catch((err) => notifyError('规则命中测试失败', err)),
+                          },
+                          '诊断命中',
+                        ),
                       ),
-                      h(
-                        Button,
-                        {
-                          size: 'xs',
-                          onClick: () =>
-                            void rpc
-                              .call('ruleTest', {
-                                storage: instance.storage,
-                                url: testUrl.trim(),
-                                method: testMethod,
-                                includeDisabled,
-                              })
-                              .then(setTestResult)
-                              .catch((err) => notifyError('规则命中测试失败', err)),
-                        },
-                        '诊断命中',
-                      ),
+                      testResult ? h(RuleMatchResultView, { result: testResult }) : null,
                     ),
-                    testResult ? h(RuleMatchResultView, { result: testResult }) : null,
                   ),
                 ),
               ),
             )
           : h(
               'div',
-              { className: 'flex flex-1 items-center justify-center p-4 text-xs text-muted-foreground' },
+              { className: 'flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground' },
               '在左侧选择或新建一个规则组开始编辑。',
             ),
       ),
@@ -514,12 +916,19 @@ export function createRulesValuesPresetsTabs(ctx) {
         busy,
         onConfirm: async () => {
           if (!deleteTarget) return;
+          const target = deleteTarget;
+          const key = draftKeyOf(target);
           const res = await run(
-            () => rpc.call('ruleRemove', { storage: instance.storage, name: deleteTarget }),
+            () => rpc.call('ruleRemove', { storage: instance.storage, name: target }),
             '删除规则组失败',
-            `已删除规则组 ${deleteTarget}`,
+            `已删除规则组 ${target}`,
           );
-          if (res && Array.isArray(res.rules)) setRulesView(res);
+          if (res && Array.isArray(res.rules)) {
+            setRulesView(res);
+            deleteDraftEntry(key);
+            delete baseHashMapRef.current[key];
+            setStaleNotice((prev) => (prev && prev.key === key ? null : prev));
+          }
           setDeleteTarget(null);
         },
       }),
@@ -530,14 +939,56 @@ export function createRulesValuesPresetsTabs(ctx) {
     const [query, setQuery] = useState('');
     const [values, setValues] = useState([]);
     const [selectedName, setSelectedName] = useState('');
-    const [editorValue, setEditorValue] = useState('');
-    const [loadedValue, setLoadedValue] = useState('');
+    const [loadedMap, setLoadedMap] = useState({});
+    const [draftMap, setDraftMap] = useState({});
     const [newOpen, setNewOpen] = useState(false);
     const [newName, setNewName] = useState('');
     const [newBody, setNewBody] = useState('{\n  "ok": true\n}');
     const [renameOpen, setRenameOpen] = useState(false);
     const [renameTarget, setRenameTarget] = useState('');
     const [deleteTarget, setDeleteTarget] = useState(null);
+    const loadedMapRef = useRef({});
+    const draftMapRef = useRef({});
+
+    const keyOf = (name) => `${instance?.storage || ''}:${name}`;
+
+    const setLoadedEntry = (key, value) => {
+      loadedMapRef.current = { ...loadedMapRef.current, [key]: value };
+      setLoadedMap((prev) => ({ ...prev, [key]: value }));
+    };
+
+    const setDraftEntry = (key, value) => {
+      draftMapRef.current = { ...draftMapRef.current, [key]: value };
+      setDraftMap((prev) => ({ ...prev, [key]: value }));
+    };
+
+    const deleteDraftEntry = (key) => {
+      if (Object.hasOwn(draftMapRef.current, key)) {
+        const nextRef = { ...draftMapRef.current };
+        delete nextRef[key];
+        draftMapRef.current = nextRef;
+      }
+      setDraftMap((prev) => {
+        if (!Object.hasOwn(prev, key)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    };
+
+    const deleteLoadedEntry = (key) => {
+      if (Object.hasOwn(loadedMapRef.current, key)) {
+        const nextRef = { ...loadedMapRef.current };
+        delete nextRef[key];
+        loadedMapRef.current = nextRef;
+      }
+      setLoadedMap((prev) => {
+        if (!Object.hasOwn(prev, key)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    };
 
     useEffect(() => {
       if (!instance?.storage || !instance?.alive) return;
@@ -556,17 +1007,25 @@ export function createRulesValuesPresetsTabs(ctx) {
     }, [instance?.storage, instance?.alive, query, signalTick]);
 
     const activeName = values.some((v) => v.name === selectedName) ? selectedName : (values[0]?.name ?? '');
+    const activeKey = activeName ? keyOf(activeName) : '';
 
     useEffect(() => {
       if (!instance?.storage || !instance?.alive || !activeName) return;
       let cancelled = false;
+      const key = `${instance.storage}:${activeName}`;
       rpc
         .call('valueGet', { storage: instance.storage, name: activeName })
         .then((res) => {
           if (cancelled) return;
           const text = String(res?.value ?? '');
-          setLoadedValue(text);
-          setEditorValue(text);
+          const prevDraft = draftMapRef.current[key];
+          const prevLoaded = loadedMapRef.current[key];
+          const currentlyDirty = prevDraft !== undefined && prevDraft !== prevLoaded;
+          setLoadedEntry(key, text);
+          // 存在未保存编辑时，刷新绝不覆盖当前草稿
+          if (!currentlyDirty && prevDraft !== undefined) {
+            deleteDraftEntry(key);
+          }
         })
         .catch((err) => {
           if (!cancelled) notifyError(`读取 Value ${activeName} 失败`, err);
@@ -579,47 +1038,128 @@ export function createRulesValuesPresetsTabs(ctx) {
     if (!instance.alive) {
       return h(
         'div',
-        { className: 'p-4' },
+        { className: 'flex h-full items-center justify-center p-6' },
         h(
-          Empty,
-          null,
+          'div',
+          { className: cn(cardSurfaceClass, 'max-w-md p-6') },
           h(
-            EmptyHeader,
+            Empty,
             null,
-            h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Package' })),
-            h(EmptyTitle, null, '实例已停止'),
-            h(EmptyDescription, null, '启动 Whistle 实例后即可管理 `{mock.json}` 等 Values 数据区条目。'),
+            h(
+              EmptyHeader,
+              null,
+              h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Package' })),
+              h(EmptyTitle, null, '实例已停止'),
+              h(EmptyDescription, null, '启动 Whistle 实例后即可管理 `{mock.json}` 等 Values 数据区条目。'),
+            ),
           ),
         ),
       );
     }
 
     const activeItem = values.find((v) => v.name === activeName);
-    const isDirty = Boolean(activeName) && editorValue !== loadedValue;
+    const loadedValue = activeKey && loadedMap[activeKey] !== undefined ? loadedMap[activeKey] : '';
+    const editorValue = activeKey ? (draftMap[activeKey] !== undefined ? draftMap[activeKey] : loadedValue) : '';
+    const isDirty = Boolean(activeKey) && draftMap[activeKey] !== undefined && draftMap[activeKey] !== loadedValue;
+
+    const saveValue = async () => {
+      if (!activeName || busy || !isDirty) return;
+      const key = keyOf(activeName);
+      const valueToSave = editorValue;
+      const res = await run(
+        () => rpc.call('valueSet', { storage: instance.storage, name: activeName, value: valueToSave }),
+        '保存 Value 失败',
+        `Value ${activeName} 已保存`,
+      );
+      if (res) {
+        setLoadedEntry(key, valueToSave);
+        deleteDraftEntry(key);
+      }
+    };
 
     const formatJson = () => {
+      if (!activeKey) return;
       try {
         const parsed = JSON.parse(editorValue);
-        setEditorValue(JSON.stringify(parsed, null, 2));
+        setDraftEntry(activeKey, JSON.stringify(parsed, null, 2));
       } catch (err) {
         notifyError('正文不是合法 JSON', err);
       }
     };
 
+    const renameValueItem = async () => {
+      if (!activeName || busy) return;
+      const oldName = activeName;
+      const nextName = renameTarget.trim();
+      if (!nextName || nextName === oldName) return;
+      if (values.some((item) => item.name === nextName)) {
+        notifyError('重命名 Value 失败', `已存在同名 Value「${nextName}」`);
+        return;
+      }
+      if (query.trim()) {
+        try {
+          const allRes = await rpc.call('valueList', { storage: instance.storage });
+          if (Array.isArray(allRes?.values) && allRes.values.some((item) => item.name === nextName)) {
+            notifyError('重命名 Value 失败', `已存在同名 Value「${nextName}」`);
+            return;
+          }
+        } catch (err) {
+          notifyError('重命名校验失败，已取消重命名', err);
+          return;
+        }
+      }
+      const oldKey = keyOf(oldName);
+      const newKey = keyOf(nextName);
+      const hadDraft = Object.hasOwn(draftMapRef.current, oldKey);
+      const oldDraft = draftMapRef.current[oldKey];
+      const hadLoaded = Object.hasOwn(loadedMapRef.current, oldKey);
+      const oldLoaded = loadedMapRef.current[oldKey];
+      const res = await run(
+        () =>
+          rpc.call('valueRename', {
+            storage: instance.storage,
+            name: oldName,
+            newName: nextName,
+          }),
+        '重命名 Value 失败',
+        `已重命名为 ${nextName}`,
+      );
+      if (res) {
+        if (hadLoaded) {
+          setLoadedEntry(newKey, oldLoaded);
+          deleteLoadedEntry(oldKey);
+        }
+        if (hadDraft) {
+          setDraftEntry(newKey, oldDraft);
+          deleteDraftEntry(oldKey);
+        }
+        setValues((prev) => prev.map((item) => (item.name === oldName ? { ...item, name: nextName } : item)));
+        setSelectedName(nextName);
+        setRenameOpen(false);
+      }
+    };
+
+    const handleEditorKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveValue();
+      }
+    };
+
     return h(
       'div',
-      { className: 'flex h-full min-h-0 overflow-hidden', 'data-slot': 'whistle-values' },
+      { className: 'flex h-full min-h-0 overflow-hidden bg-canvas', 'data-slot': 'whistle-values' },
       // 左栏：Value 列表
       h(
-        'div',
-        { className: 'flex w-60 shrink-0 flex-col border-r border-border min-h-0' },
+        'aside',
+        { className: 'flex w-[244px] shrink-0 flex-col border-r border-border bg-sheet-inset/35 min-h-0' },
         h(
           'div',
-          { className: 'flex flex-col gap-2 border-b border-border p-2.5' },
+          { className: 'flex shrink-0 flex-col gap-2 border-b border-border p-2.5' },
           h(
             'div',
             { className: 'flex items-center justify-between gap-1.5' },
-            h('span', { className: 'text-xs font-medium' }, `Values (${values.length})`),
+            h('span', { className: 'text-xs font-medium text-foreground' }, `Values (${values.length})`),
             h(
               Button,
               {
@@ -644,42 +1184,70 @@ export function createRulesValuesPresetsTabs(ctx) {
         ),
         h(
           'div',
-          { className: 'flex-1 min-h-0 overflow-y-auto p-1.5 flex flex-col gap-1' },
+          { className: 'flex flex-1 min-h-0 flex-col gap-1 overflow-y-auto p-2' },
           values.length === 0
-            ? h('p', { className: 'p-2 text-xs text-muted-foreground' }, '暂无 Value')
-            : values.map((item) =>
-                h(
-                  ListRow,
-                  { key: item.name, selected: activeName === item.name },
-                  h(
-                    ListRowMain,
-                    { onClick: () => setSelectedName(item.name) },
-                    h(
-                      ListRowLabel,
-                      { className: 'min-w-0 flex-1' },
-                      h(ListRowLabelText, { className: 'font-mono text-xs' }, item.name),
+            ? h('p', { className: 'px-2 py-4 text-center text-xs text-muted-foreground' }, '暂无 Value')
+            : values.map((item) => {
+                const isSelected = activeName === item.name;
+                const itemKey = keyOf(item.name);
+                const itemDirty =
+                  draftMap[itemKey] !== undefined &&
+                  loadedMap[itemKey] !== undefined &&
+                  draftMap[itemKey] !== loadedMap[itemKey];
+                return h(
+                  'button',
+                  {
+                    key: item.name,
+                    type: 'button',
+                    onClick: () => setSelectedName(item.name),
+                    className: cn(
+                      'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-md)] border px-2.5 py-2 text-left transition-none outline-none',
+                      'focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                      isSelected
+                        ? 'border-surface-selected-border bg-surface-selected'
+                        : 'border-transparent hover:bg-surface-hover',
                     ),
-                    h(ListRowMeta, { className: 'shrink-0 whitespace-nowrap tabular-nums' }, formatBytes(item.size)),
+                  },
+                  h(
+                    'span',
+                    { className: 'flex min-w-0 flex-1 items-center gap-1.5' },
+                    h('span', { className: 'truncate font-mono text-xs font-medium text-foreground' }, item.name),
+                    itemDirty
+                      ? h('span', {
+                          'aria-label': '未保存',
+                          className: 'size-1.5 shrink-0 rounded-full bg-[var(--warning)]',
+                        })
+                      : null,
                   ),
-                ),
-              ),
+                  h(
+                    'span',
+                    {
+                      className:
+                        'shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums',
+                    },
+                    formatBytes(item.size),
+                  ),
+                );
+              }),
         ),
       ),
 
       // 右栏：Value 编辑器
       h(
-        'div',
-        { className: 'flex min-w-0 flex-1 flex-col min-h-0 p-3 gap-2.5 overflow-hidden' },
+        'section',
+        { className: 'flex min-w-0 flex-1 flex-col min-h-0 overflow-hidden bg-canvas' },
         activeName
           ? h(
               React.Fragment,
               null,
               h(
                 'div',
-                { className: 'flex flex-wrap items-center gap-1.5' },
-                h('span', { className: 'font-mono text-sm font-medium' }, activeName),
-                activeItem ? h(Badge, { variant: 'outline' }, formatBytes(activeItem.size)) : null,
-                isDirty ? h(Badge, { variant: 'outline', className: 'text-[var(--warning)]' }, '未保存') : null,
+                { className: 'flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5' },
+                h('span', { className: 'font-mono text-sm font-semibold text-foreground' }, activeName),
+                activeItem
+                  ? h(Badge, { variant: 'outline', className: 'font-mono tabular-nums' }, formatBytes(activeItem.size))
+                  : null,
+                isDirty ? h(Badge, { variant: 'warning' }, '未保存') : null,
                 h(
                   'div',
                   { className: 'ml-auto flex flex-wrap items-center gap-1.5' },
@@ -694,7 +1262,7 @@ export function createRulesValuesPresetsTabs(ctx) {
                     Button,
                     {
                       size: 'xs',
-                      variant: 'outline',
+                      variant: 'ghost',
                       onClick: () => {
                         setRenameTarget(activeName);
                         setRenameOpen(true);
@@ -704,37 +1272,44 @@ export function createRulesValuesPresetsTabs(ctx) {
                     '重命名',
                   ),
                   h(
-                    Button,
-                    { size: 'xs', variant: 'ghost', onClick: () => setDeleteTarget(activeName) },
-                    h(Icon, { name: 'Trash', className: 'size-3 text-destructive' }),
+                    IconButton,
+                    {
+                      size: 'icon-sm',
+                      variant: 'destructive-ghost',
+                      title: `删除 ${activeName}`,
+                      'aria-label': `删除 ${activeName}`,
+                      onClick: () => setDeleteTarget(activeName),
+                    },
+                    h(Icon, { name: 'Trash', className: 'size-3.5' }),
                   ),
                   h(
                     Button,
                     {
                       size: 'xs',
+                      variant: 'default',
                       disabled: busy || !isDirty,
-                      onClick: () =>
-                        void run(
-                          () =>
-                            rpc.call('valueSet', { storage: instance.storage, name: activeName, value: editorValue }),
-                          '保存 Value 失败',
-                          `Value ${activeName} 已保存`,
-                        ).then((res) => res && setLoadedValue(editorValue)),
+                      onClick: () => void saveValue(),
                     },
                     h(Icon, { name: 'Save', className: 'size-3' }),
                     '保存',
+                    h(Kbd, { className: 'ml-0.5 h-4 min-w-0 px-1 text-[10px]' }, '⌘S'),
                   ),
                 ),
               ),
-              h(Textarea, {
-                value: editorValue,
-                onChange: (e) => setEditorValue(e.target.value),
-                className: 'min-h-[240px] flex-1 resize-none font-mono text-xs leading-relaxed',
-              }),
+              h(
+                'div',
+                { className: 'flex min-h-0 flex-1 flex-col p-3.5', onKeyDown: handleEditorKeyDown },
+                h(LineNumberEditor, {
+                  value: editorValue,
+                  ariaLabel: `编辑 Value ${activeName}`,
+                  placeholder: '{\n  "ok": true\n}',
+                  onChange: (e) => setDraftEntry(activeKey, e.target.value),
+                }),
+              ),
             )
           : h(
               'div',
-              { className: 'flex flex-1 items-center justify-center text-xs text-muted-foreground' },
+              { className: 'flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground' },
               '在左侧选择或新建 Value（可在规则中以 `resBody://{name}` 引用）。',
             ),
       ),
@@ -792,7 +1367,11 @@ export function createRulesValuesPresetsTabs(ctx) {
                     `已创建 ${newName.trim()}`,
                   ).then((res) => {
                     if (res) {
-                      setSelectedName(newName.trim());
+                      const createdName = newName.trim();
+                      const createdKey = keyOf(createdName);
+                      setLoadedEntry(createdKey, newBody);
+                      deleteDraftEntry(createdKey);
+                      setSelectedName(createdName);
                       setNewOpen(false);
                     }
                   }),
@@ -829,22 +1408,7 @@ export function createRulesValuesPresetsTabs(ctx) {
               Button,
               {
                 disabled: busy || !renameTarget.trim() || renameTarget.trim() === activeName,
-                onClick: () =>
-                  void run(
-                    () =>
-                      rpc.call('valueRename', {
-                        storage: instance.storage,
-                        name: activeName,
-                        newName: renameTarget.trim(),
-                      }),
-                    '重命名 Value 失败',
-                    `已重命名为 ${renameTarget.trim()}`,
-                  ).then((res) => {
-                    if (res) {
-                      setSelectedName(renameTarget.trim());
-                      setRenameOpen(false);
-                    }
-                  }),
+                onClick: () => void renameValueItem(),
               },
               '确认重命名',
             ),
@@ -863,11 +1427,17 @@ export function createRulesValuesPresetsTabs(ctx) {
         busy,
         onConfirm: async () => {
           if (!deleteTarget) return;
-          await run(
-            () => rpc.call('valueRemove', { storage: instance.storage, name: deleteTarget }),
+          const target = deleteTarget;
+          const key = keyOf(target);
+          const res = await run(
+            () => rpc.call('valueRemove', { storage: instance.storage, name: target }),
             '删除 Value 失败',
-            `已删除 ${deleteTarget}`,
+            `已删除 ${target}`,
           );
+          if (res) {
+            deleteDraftEntry(key);
+            deleteLoadedEntry(key);
+          }
           setDeleteTarget(null);
         },
       }),
@@ -1040,15 +1610,15 @@ export function createRulesValuesPresetsTabs(ctx) {
 
     return h(
       'div',
-      { className: 'flex h-full min-h-0 flex-col overflow-hidden', 'data-slot': 'whistle-presets' },
+      { className: 'flex h-full min-h-0 flex-col overflow-hidden bg-canvas', 'data-slot': 'whistle-presets' },
       // 顶部场景切换条 + Profile 状态
       h(
         'div',
-        { className: 'flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5 text-xs' },
+        { className: 'flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5 text-xs' },
         h(
           'div',
           { className: 'flex flex-wrap items-center gap-1.5' },
-          h('span', { className: 'font-medium text-muted-foreground' }, '场景切换：'),
+          h('span', { className: 'font-medium text-muted-foreground' }, '一键场景切换：'),
           ...SCENARIO_LIST.map((sc) =>
             h(
               Button,
@@ -1070,7 +1640,7 @@ export function createRulesValuesPresetsTabs(ctx) {
               { className: 'ml-auto flex items-center gap-2' },
               h(
                 Badge,
-                { variant: 'secondary', className: 'font-mono text-[11px]' },
+                { variant: 'success', className: 'font-mono text-[11px]' },
                 `已应用 ${profile.presetId} r${profile.revision}`,
               ),
               h(
@@ -1111,19 +1681,23 @@ export function createRulesValuesPresetsTabs(ctx) {
       presets.length === 0
         ? h(
             'div',
-            { className: 'flex flex-1 items-center justify-center p-4' },
+            { className: 'flex flex-1 items-center justify-center p-6' },
             h(
-              Empty,
-              null,
+              'div',
+              { className: cn(cardSurfaceClass, 'max-w-md p-6') },
               h(
-                EmptyHeader,
+                Empty,
                 null,
-                h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Sliders' })),
-                h(EmptyTitle, null, '还没有已保存的预设'),
                 h(
-                  EmptyDescription,
+                  EmptyHeader,
                   null,
-                  '点击上方「导入规则为预设」，把现有 Whistle 规则导入为可按场景切换的结构化预设。',
+                  h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Sliders' })),
+                  h(EmptyTitle, null, '还没有已保存的预设'),
+                  h(
+                    EmptyDescription,
+                    null,
+                    '点击上方「导入规则为预设」，把现有 Whistle 规则导入为可按场景切换的结构化预设。',
+                  ),
                 ),
               ),
             ),
@@ -1133,50 +1707,87 @@ export function createRulesValuesPresetsTabs(ctx) {
             { className: 'flex min-h-0 flex-1 overflow-hidden' },
             // 左预设列表
             h(
-              'div',
-              { className: 'flex w-56 shrink-0 flex-col border-r border-border min-h-0 overflow-y-auto p-1.5 gap-1' },
-              ...presets.map((preset) =>
-                h(
-                  ListRow,
-                  { key: preset.id, selected: activePresetId === preset.id },
+              'aside',
+              {
+                className:
+                  'flex w-[244px] shrink-0 flex-col gap-1 border-r border-border bg-sheet-inset/35 min-h-0 overflow-y-auto p-2',
+              },
+              ...presets.map((preset) => {
+                const isSelected = activePresetId === preset.id;
+                return h(
+                  'div',
+                  {
+                    key: preset.id,
+                    className: cn(
+                      'group/preset-row flex items-center gap-1.5 rounded-[var(--radius-md)] border px-2.5 py-2 transition-none',
+                      isSelected
+                        ? 'border-surface-selected-border bg-surface-selected'
+                        : 'border-transparent hover:bg-surface-hover',
+                    ),
+                  },
                   h(
-                    ListRowMain,
-                    { onClick: () => setSelectedId(preset.id) },
-                    h(ListRowLabel, null, h(ListRowLabelText, null, preset.name)),
-                    h(ListRowMeta, null, `r${preset.revision}`),
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => setSelectedId(preset.id),
+                      className:
+                        'flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                    },
+                    h('span', { className: 'truncate text-xs font-medium text-foreground' }, preset.name),
+                    h(
+                      'span',
+                      {
+                        className:
+                          'truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums',
+                      },
+                      `${preset.id} · r${preset.revision}`,
+                    ),
                   ),
                   h(
-                    ListRowActions,
-                    { alwaysVisible: false },
+                    'div',
+                    {
+                      className: cn(
+                        'flex shrink-0 items-center gap-0.5 transition-opacity',
+                        isSelected
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover/preset-row:opacity-100 focus-within:opacity-100',
+                      ),
+                    },
                     h(
-                      ListRowActionButton,
+                      IconButton,
                       {
+                        size: 'icon-xs',
+                        variant: 'ghost',
                         title: '导出 JSON',
+                        'aria-label': `导出预设 ${preset.name}`,
                         onClick: () =>
                           void rpc
                             .call('presetExport', { id: preset.id })
                             .then((res) => setExportText(JSON.stringify(res.definition, null, 2)))
                             .catch((err) => notifyError('导出预设失败', err)),
                       },
-                      h(Icon, { name: 'Download' }),
+                      h(Icon, { name: 'Download', className: 'size-3' }),
                     ),
                     h(
-                      ListRowActionButton,
+                      IconButton,
                       {
-                        tone: 'destructive',
+                        size: 'icon-xs',
+                        variant: 'destructive-ghost',
                         title: '删除预设',
+                        'aria-label': `删除预设 ${preset.name}`,
                         onClick: () => setDeleteTarget(preset.id),
                       },
-                      h(Icon, { name: 'Trash' }),
+                      h(Icon, { name: 'Trash', className: 'size-3' }),
                     ),
                   ),
-                ),
-              ),
+                );
+              }),
             ),
+
             // 右预设合成与预览工作台
             h(
-              'div',
-              { className: 'min-w-0 flex-1 overflow-y-auto p-4 flex flex-col gap-3 text-xs' },
+              'section',
+              { className: 'flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto bg-canvas p-4 text-xs' },
               definition
                 ? h(
                     React.Fragment,
@@ -1184,7 +1795,7 @@ export function createRulesValuesPresetsTabs(ctx) {
                     h(
                       'div',
                       { className: 'flex flex-wrap items-center gap-2' },
-                      h('span', { className: 'text-sm font-medium' }, definition.name),
+                      h('span', { className: 'text-sm font-semibold text-foreground' }, definition.name),
                       h(Badge, { variant: 'outline', className: 'font-mono' }, `${definition.id} · r${revision}`),
                       h(
                         'div',
@@ -1192,83 +1803,104 @@ export function createRulesValuesPresetsTabs(ctx) {
                         h(Button, { size: 'xs', variant: 'outline', onClick: () => void doPreview() }, '预览合成'),
                         h(
                           Button,
-                          { size: 'xs', disabled: busy || !instance.alive, onClick: () => void doApply() },
+                          {
+                            size: 'xs',
+                            variant: 'default',
+                            disabled: busy || !instance.alive,
+                            onClick: () => void doApply(),
+                          },
                           '应用到当前实例',
                         ),
                       ),
                     ),
-                    h(
-                      Field,
-                      null,
-                      h(FieldLabel, null, '本地服务地址（可选，自动提取端口）'),
-                      h(Input, {
-                        value: localUrl,
-                        onChange: (e) => {
-                          setLocalUrl(e.target.value);
-                          setPreview(null);
-                        },
-                        placeholder: 'http://127.0.0.1:5173',
-                        className: 'font-mono text-xs',
-                      }),
-                    ),
-                    Object.keys(definition.variables || {}).length > 0
-                      ? h(
-                          'div',
-                          { className: 'grid grid-cols-2 gap-2' },
-                          ...Object.entries(definition.variables).map(([key, desc]) =>
-                            h(
-                              Field,
-                              { key },
-                              h(FieldLabel, null, `${desc.label || key}${desc.required ? ' *' : ''}`),
-                              h(Input, {
-                                value: String(variables[key] ?? ''),
-                                onChange: (e) => {
-                                  setVariables({ ...variables, [key]: e.target.value });
-                                  setPreview(null);
-                                },
-                                className: 'font-mono text-xs',
-                              }),
-                            ),
-                          ),
-                        )
-                      : null,
+
                     h(
                       'div',
-                      { className: cn(cardSurfaceClass, 'flex flex-col gap-2 p-3') },
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-3 p-3.5') },
+                      h(
+                        Field,
+                        null,
+                        h(FieldLabel, null, '本地服务地址（可选，自动提取端口）'),
+                        h(Input, {
+                          value: localUrl,
+                          onChange: (e) => {
+                            setLocalUrl(e.target.value);
+                            setPreview(null);
+                          },
+                          placeholder: 'http://127.0.0.1:5173',
+                          className: 'font-mono text-xs',
+                        }),
+                      ),
+                      Object.keys(definition.variables || {}).length > 0
+                        ? h(
+                            'div',
+                            { className: 'grid grid-cols-1 gap-2.5 sm:grid-cols-2' },
+                            ...Object.entries(definition.variables).map(([key, desc]) =>
+                              h(
+                                Field,
+                                { key },
+                                h(FieldLabel, null, `${desc.label || key}${desc.required ? ' *' : ''}`),
+                                h(Input, {
+                                  value: String(variables[key] ?? ''),
+                                  onChange: (e) => {
+                                    setVariables({ ...variables, [key]: e.target.value });
+                                    setPreview(null);
+                                  },
+                                  className: 'font-mono text-xs',
+                                }),
+                              ),
+                            ),
+                          )
+                        : null,
+                    ),
+
+                    h(
+                      'div',
+                      { className: cn(cardSurfaceClass, 'flex flex-col gap-2.5 p-3.5') },
                       h(
                         'span',
-                        { className: 'font-medium text-muted-foreground' },
+                        { className: 'font-medium text-foreground' },
                         `规则层 (${(definition.layers || []).length})`,
                       ),
                       h(
                         'div',
-                        { className: 'grid grid-cols-2 gap-2' },
+                        { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2' },
                         ...(definition.layers || []).map((layer) =>
                           h(
                             'label',
-                            { key: layer.id, className: 'flex items-center gap-2 text-xs' },
+                            {
+                              key: layer.id,
+                              className:
+                                'flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-sheet-inset px-3 py-2 text-xs',
+                            },
+                            h(
+                              'span',
+                              { className: 'truncate font-mono text-foreground' },
+                              `${layer.id} (${layer.kind})`,
+                            ),
                             h(Switch, {
+                              size: 'sm',
                               checked: Boolean(layers[layer.id]),
                               onCheckedChange: (checked) => {
                                 setLayers({ ...layers, [layer.id]: Boolean(checked) });
                                 setPreview(null);
                               },
                             }),
-                            h('span', { className: 'truncate font-mono' }, `${layer.id} (${layer.kind})`),
                           ),
                         ),
                       ),
                     ),
+
                     preview
                       ? h(
                           'div',
-                          { className: cn(cardSurfaceClass, 'flex flex-col gap-2 p-3') },
+                          { className: cn(cardSurfaceClass, 'flex flex-col gap-2 p-3.5') },
                           h(
                             'div',
                             { className: 'flex items-center justify-between' },
                             h(
                               'span',
-                              { className: 'font-medium' },
+                              { className: 'font-medium text-foreground tabular-nums' },
                               `预览结果：${preview.lineCount} 行 · ${preview.charCount} 字符`,
                             ),
                             h(
@@ -1278,16 +1910,16 @@ export function createRulesValuesPresetsTabs(ctx) {
                             ),
                           ),
                           ...(preview.errors || []).map((e, i) =>
-                            h('p', { key: `pe-${i}-${e.message}`, className: 'text-destructive' }, e.message),
+                            h('p', { key: `pe-${i}-${e.message}`, className: 'text-[var(--danger-text)]' }, e.message),
                           ),
                           ...(preview.warnings || []).map((w, i) =>
-                            h('p', { key: `pw-${i}-${w.message}`, className: 'text-[var(--warning)]' }, w.message),
+                            h('p', { key: `pw-${i}-${w.message}`, className: 'text-[var(--warning-text)]' }, w.message),
                           ),
                           h(
                             'pre',
                             {
                               className:
-                                'max-h-56 overflow-auto rounded-[var(--radius-sm)] bg-muted/40 p-2 font-mono text-[11px] text-foreground',
+                                'max-h-60 overflow-auto rounded-[var(--radius-md)] border border-border bg-sheet-inset p-3 font-mono text-[11px] leading-[1.6] text-foreground',
                             },
                             preview.rules || '# (空规则)',
                           ),
@@ -1380,7 +2012,10 @@ export function createRulesValuesPresetsTabs(ctx) {
           h(DialogHeader, null, h(DialogTitle, null, '预设 JSON 定义')),
           h(
             'pre',
-            { className: 'max-h-72 overflow-auto rounded-[var(--radius-sm)] bg-muted/40 p-3 font-mono text-[11px]' },
+            {
+              className:
+                'max-h-72 overflow-auto rounded-[var(--radius-md)] border border-border bg-sheet-inset p-3 font-mono text-[11px] leading-[1.6]',
+            },
             exportText || '',
           ),
           h(

@@ -10,6 +10,7 @@ import {
   openEnvironments,
   openPluginPage,
   openSettings,
+  setInspectorDock,
   setInspectorOpen,
   setInspectorTab,
   toggleSettings,
@@ -17,11 +18,31 @@ import {
 import { ENV_IDENTITY_HUES, getEnvIdentity } from '../src/renderer/lib/env-identity.ts';
 import { getPluginBrand } from '../src/renderer/lib/plugin-brand.ts';
 
-test('shouldExcludeRightPanels：bottom 与 detach 永不与工作台互斥', () => {
+test('shouldExcludeRightPanels：检查器底部停靠（含默认未传）与 DevTools bottom/detach 均和平共存', () => {
   assert.equal(
     shouldExcludeRightPanels({
       stageContainerWidth: 900,
       inspectorWidth: 360,
+      devToolsDock: 'right',
+      devToolsSize: 420,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldExcludeRightPanels({
+      stageContainerWidth: 720,
+      inspectorWidth: 360,
+      inspectorDock: 'bottom',
+      devToolsDock: 'right',
+      devToolsSize: 420,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldExcludeRightPanels({
+      stageContainerWidth: 900,
+      inspectorWidth: 360,
+      inspectorDock: 'right',
       devToolsDock: 'bottom',
       devToolsSize: 420,
     }),
@@ -31,6 +52,7 @@ test('shouldExcludeRightPanels：bottom 与 detach 永不与工作台互斥', ()
     shouldExcludeRightPanels({
       stageContainerWidth: 900,
       inspectorWidth: 360,
+      inspectorDock: 'right',
       devToolsDock: 'detach',
       devToolsSize: 420,
     }),
@@ -38,11 +60,32 @@ test('shouldExcludeRightPanels：bottom 与 detach 永不与工作台互斥', ()
   );
 });
 
-test('shouldExcludeRightPanels：右侧停靠在窄屏或网页剩宽不足 520px 时互斥，超宽屏可并存', () => {
+test('shouldExcludeRightPanels：仅右-右停靠且宽度不足或非法时互斥，超宽屏可并存', () => {
+  assert.equal(
+    shouldExcludeRightPanels({
+      stageContainerWidth: 0,
+      inspectorWidth: 360,
+      inspectorDock: 'right',
+      devToolsDock: 'right',
+      devToolsSize: 420,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldExcludeRightPanels({
+      stageContainerWidth: Number.NaN,
+      inspectorWidth: 360,
+      inspectorDock: 'right',
+      devToolsDock: 'right',
+      devToolsSize: 420,
+    }),
+    true,
+  );
   assert.equal(
     shouldExcludeRightPanels({
       stageContainerWidth: COMPACT_STAGE_WIDTH_THRESHOLD - 1,
       inspectorWidth: 300,
+      inspectorDock: 'right',
       devToolsDock: 'right',
       devToolsSize: 300,
     }),
@@ -52,6 +95,7 @@ test('shouldExcludeRightPanels：右侧停靠在窄屏或网页剩宽不足 520p
     shouldExcludeRightPanels({
       stageContainerWidth: 1200,
       inspectorWidth: 360,
+      inspectorDock: 'right',
       devToolsDock: 'right',
       devToolsSize: 420,
     }),
@@ -61,6 +105,7 @@ test('shouldExcludeRightPanels：右侧停靠在窄屏或网页剩宽不足 520p
     shouldExcludeRightPanels({
       stageContainerWidth: 360 + 420 + MIN_PAGE_WIDTH_FOR_DUAL_RIGHT,
       inspectorWidth: 360,
+      inspectorDock: 'right',
       devToolsDock: 'right',
       devToolsSize: 420,
     }),
@@ -68,7 +113,7 @@ test('shouldExcludeRightPanels：右侧停靠在窄屏或网页剩宽不足 520p
   );
 });
 
-test('navigation-store：全局设置、插件页切换及返回环境状态流转清晰', () => {
+test('navigation-store：全局设置、插件页切换、检查器停靠态及返回环境状态流转清晰', () => {
   openEnvironments();
   assert.equal(getNavigationSnapshot().route, 'environments');
 
@@ -90,6 +135,12 @@ test('navigation-store：全局设置、插件页切换及返回环境状态流�
   openEnvironments();
   assert.equal(getNavigationSnapshot().route, 'environments');
   assert.equal(getNavigationSnapshot().requestedPage, undefined);
+
+  assert.equal(getNavigationSnapshot().inspectorDock, 'bottom');
+  setInspectorDock('right');
+  assert.equal(getNavigationSnapshot().inspectorDock, 'right');
+  setInspectorDock('bottom');
+  assert.equal(getNavigationSnapshot().inspectorDock, 'bottom');
 
   setInspectorOpen(true);
   setInspectorTab('rules');
