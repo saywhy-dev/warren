@@ -68,6 +68,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -92,7 +93,7 @@ import {
   elevatedMenuSurfaceClass,
   menuItemInteractiveClass,
 } from '@/theme/surface';
-import { cn } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
 
 // 保留 React 命名空间引用提示，确保插件环境与宿主共享一致的 JSX/createElement 契约。
 export type PluginReact = typeof React;
@@ -114,6 +115,7 @@ export type PluginReact = typeof React;
 export const PLUGIN_UI = {
   // 工具
   cn,
+  isImeEvent,
   toast,
   cardSurfaceClass,
   controlFieldClass,
@@ -196,6 +198,7 @@ export const PLUGIN_UI = {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,

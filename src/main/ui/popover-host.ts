@@ -45,11 +45,13 @@ export class PopoverHost {
   #focusable?: Slot;
   #activeId: PopoverId | null = null;
   #activeSlot?: Slot;
+  #seq = 0;
   #lastUsedAt = Date.now();
   #currentOptions?: PopoverOpenOptions;
   #lastBounds?: { x: number; y: number; width: number; height: number };
   #hoverTimer?: ReturnType<typeof setInterval>;
   #suppressBlur = false;
+  #suppressBlurTimer?: ReturnType<typeof setTimeout>;
   #onMove = () => this.#repositionOrDismiss('move');
   #onResize = () => this.close(undefined, 'resize');
   #onHide = () => this.close(undefined, 'host');
@@ -112,10 +114,13 @@ export class PopoverHost {
   }
 
   async open(options: PopoverOpenOptions): Promise<void> {
+    const seq = ++this.#seq;
     this.#lastUsedAt = Date.now();
+    if (this.#mainWindow.isDestroyed()) return;
     const focusable = Boolean(options.focusable);
     const slot = this.#ensureSlot(focusable);
     await slot.ready;
+    if (seq !== this.#seq || this.#mainWindow.isDestroyed() || slot.win.isDestroyed()) return;
 
     // 切槽时先藏掉另一个
     this.#stopHoverBridge();
@@ -127,11 +132,17 @@ export class PopoverHost {
     this.#activeSlot = slot;
     this.#currentOptions = options;
     this.#suppressBlur = true;
+    if (this.#suppressBlurTimer) {
+      clearTimeout(this.#suppressBlurTimer);
+      this.#suppressBlurTimer = undefined;
+    }
 
     const bounds = this.#calcBounds(options);
     this.#lastBounds = bounds;
     slot.win.setBounds(bounds);
-    slot.win.webContents.send('popover:state', { id: options.id, props: options.props } as PopoverState);
+    if (!slot.win.webContents.isDestroyed()) {
+      slot.win.webContents.send('popover:state', { id: options.id, props: options.props } as PopoverState);
+    }
     const shouldFocus = shouldFocusPopover(focusable, !this.#mainWindow.isDestroyed() && this.#mainWindow.isFocused());
     if (shouldFocus) {
       slot.win.show();
@@ -143,7 +154,8 @@ export class PopoverHost {
         this.#startHoverBridge(slot);
       }
     }
-    setTimeout(() => {
+    this.#suppressBlurTimer = setTimeout(() => {
+      this.#suppressBlurTimer = undefined;
       this.#suppressBlur = false;
     }, 80);
   }
@@ -179,9 +191,15 @@ export class PopoverHost {
   }
 
   close(id?: PopoverId, reason = 'programmatic'): void {
+    this.#seq += 1;
     if (!this.#activeId) return;
     if (id && id !== this.#activeId) return;
     this.#stopHoverBridge();
+    if (this.#suppressBlurTimer) {
+      clearTimeout(this.#suppressBlurTimer);
+      this.#suppressBlurTimer = undefined;
+    }
+    this.#suppressBlur = false;
     const closedId = this.#activeId;
     const slot = this.#activeSlot;
     this.#activeId = null;
@@ -191,7 +209,9 @@ export class PopoverHost {
     this.#lastBounds = undefined;
     if (slot && !slot.win.isDestroyed()) {
       slot.win.hide();
-      slot.win.webContents.send('popover:state', null);
+      if (!slot.win.webContents.isDestroyed()) {
+        slot.win.webContents.send('popover:state', null);
+      }
     }
     this.#onDismissed({ id: closedId, reason });
   }
@@ -209,7 +229,13 @@ export class PopoverHost {
   }
 
   destroy(): void {
+    this.#seq += 1;
     this.#stopHoverBridge();
+    if (this.#suppressBlurTimer) {
+      clearTimeout(this.#suppressBlurTimer);
+      this.#suppressBlurTimer = undefined;
+    }
+    this.#suppressBlur = false;
     if (!this.#mainWindow.isDestroyed()) {
       this.#mainWindow.off('move', this.#onMove);
       this.#mainWindow.off('resize', this.#onResize);
@@ -294,7 +320,9 @@ export class PopoverHost {
       source.devUrl
         ? win.webContents.loadURL(source.devUrl)
         : win.webContents.loadFile(source.filePath ?? path.resolve('index.html'), { search: 'surface=popover' })
-    ).catch(() => {});
+    ).catch((err) => {
+      console.warn('[popover-host] load surface failed:', err instanceof Error ? err.message : String(err));
+    });
 
     if (focusable) {
       win.on('blur', () => {

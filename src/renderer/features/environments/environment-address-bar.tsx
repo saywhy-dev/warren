@@ -12,8 +12,9 @@ import type {
   PluginRailPage,
   PluginStatusBadge,
 } from '@/lib/plugin-sdk-types';
-import { cn } from '@/lib/utils';
+import { cn, copyText, isImeEvent } from '@/lib/utils';
 import { estimateAddressSuggestHeight } from '@shared/popover-sizing';
+import { redactProxyUrl } from '@shared/redact';
 import type {
   DevToolsDockMode,
   NativeMenuItem,
@@ -24,7 +25,6 @@ import type {
   ViewportRect,
 } from '@shared/types';
 import { AddressBarRightControls } from './address-bar-controls';
-import { egressLabel } from './sidebar-env-row';
 
 function splitUrlDisplay(raw: string): { prefix: string; host: string; rest: string } | null {
   if (!raw) return null;
@@ -165,10 +165,15 @@ export function EnvironmentAddressBar({
 
   const handleCopyUrl = () => {
     if (!url) return;
-    void navigator.clipboard.writeText(url);
-    setCopiedUrl(true);
-    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
-    copiedTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1500);
+    void copyText(url).then((ok) => {
+      if (!ok) {
+        toast.error('复制链接失败');
+        return;
+      }
+      setCopiedUrl(true);
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1500);
+    });
   };
 
   useEffect(() => {
@@ -287,7 +292,7 @@ export function EnvironmentAddressBar({
   });
 
   useEffect(() => {
-    return window.envApi.onPopoverAction((event) => {
+    const unsubAction = window.envApi.onPopoverAction((event) => {
       if (event.id === 'address-suggest') {
         if (event.action === 'hover') {
           setHighlighted(event.payload);
@@ -300,6 +305,17 @@ export function EnvironmentAddressBar({
         presetChangedRef.current?.(event.payload);
       }
     });
+    const unsubDismissed = window.envApi.onPopoverDismissed((payload) => {
+      if (payload.id === 'address-suggest') {
+        suggestOpenRef.current = false;
+        setHistoryOpen(false);
+        setHighlighted(-1);
+      }
+    });
+    return () => {
+      unsubAction();
+      unsubDismissed();
+    };
   }, []);
 
   const chooseHistory = (entry: UrlHistoryEntry) => {
@@ -464,52 +480,55 @@ export function EnvironmentAddressBar({
   const zoomPercent = Math.round(zoomFactor * 100);
   const presetLabel = PRESET_BADGE[viewportPreset];
   const urlParts = !editing ? splitUrlDisplay(url) : null;
+  const safeEgress = redactProxyUrl(resolvedProxy) || '直连';
 
   return (
     <div
       data-slot="address-bar"
       className="flex h-[var(--shell-address-row-height)] min-w-0 shrink-0 items-center gap-1 overflow-hidden bg-canvas px-2"
     >
-      <ActionTooltip label={title('后退')} shortcut="⌘[" side="top">
-        <IconButton
-          variant="ghost"
-          aria-label="后退"
-          disabled={!editable || !canGoBack}
-          onClick={() => onNavigate({ kind: 'back' })}
-          className="disabled:opacity-50"
-        >
-          <Icon name="ChevronLeft" />
-        </IconButton>
-      </ActionTooltip>
-      <ActionTooltip label={title('前进')} shortcut="⌘]" side="top">
-        <IconButton
-          variant="ghost"
-          aria-label="前进"
-          disabled={!editable || !canGoForward}
-          onClick={() => onNavigate({ kind: 'forward' })}
-          className="disabled:opacity-50"
-        >
-          <Icon name="ChevronRight" />
-        </IconButton>
-      </ActionTooltip>
-      <ActionTooltip label={title('刷新（右键硬刷新）')} shortcut="⌘R" side="top">
-        <IconButton
-          variant="ghost"
-          aria-label="刷新"
-          disabled={!editable}
-          onClick={() => onNavigate({ kind: 'reload' })}
-          onContextMenu={(event) => void openReloadMenu(event)}
-          className="disabled:opacity-50"
-        >
-          <Icon name="Refresh" />
-        </IconButton>
-      </ActionTooltip>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <ActionTooltip label={title('后退')} shortcut="⌘[" side="top">
+          <IconButton
+            variant="ghost"
+            aria-label="后退"
+            disabled={!editable || !canGoBack}
+            onClick={() => onNavigate({ kind: 'back' })}
+            className="disabled:opacity-50"
+          >
+            <Icon name="ChevronLeft" />
+          </IconButton>
+        </ActionTooltip>
+        <ActionTooltip label={title('前进')} shortcut="⌘]" side="top">
+          <IconButton
+            variant="ghost"
+            aria-label="前进"
+            disabled={!editable || !canGoForward}
+            onClick={() => onNavigate({ kind: 'forward' })}
+            className="disabled:opacity-50"
+          >
+            <Icon name="ChevronRight" />
+          </IconButton>
+        </ActionTooltip>
+        <ActionTooltip label={title('刷新（右键硬刷新）')} shortcut="⌘R" side="top">
+          <IconButton
+            variant="ghost"
+            aria-label="刷新"
+            disabled={!editable}
+            onClick={() => onNavigate({ kind: 'reload' })}
+            onContextMenu={(event) => void openReloadMenu(event)}
+            className="disabled:opacity-50"
+          >
+            <Icon name="Refresh" />
+          </IconButton>
+        </ActionTooltip>
+      </div>
 
-      <div className="flex min-w-0 flex-1 justify-center px-1">
+      <div className="flex min-w-0 flex-1 justify-center overflow-hidden px-1">
         <div ref={boxRef} className="group/omnibox relative w-full max-w-[820px] min-w-0">
           <div
             className={cn(
-              'flex h-[var(--control-size-md)] min-w-0 items-center gap-2 rounded-[var(--radius-lg)] border border-border bg-control/75 px-2.5 transition-none',
+              'flex h-[var(--control-size-md)] min-w-0 items-center gap-2 overflow-hidden rounded-[var(--radius-lg)] border border-border bg-control/75 px-2.5 transition-none',
               'hover:bg-control focus-within:border-border-strong focus-within:bg-control',
               !inputEditable && 'opacity-70',
             )}
@@ -521,15 +540,17 @@ export function EnvironmentAddressBar({
                 aria-label={security.label}
               />
             </span>
-            <div className="relative flex min-w-0 flex-1 items-center">
+            <div className="relative flex min-w-0 flex-1 items-center overflow-hidden">
               {urlParts && (
                 <div
                   aria-hidden
-                  className="pointer-events-none absolute inset-0 flex items-center truncate font-mono text-xs"
+                  className="pointer-events-none absolute inset-0 flex min-w-0 items-center overflow-hidden font-mono text-xs"
                 >
                   <span className="shrink-0 text-muted-foreground">{urlParts.prefix}</span>
-                  <span className="shrink-0 font-medium text-foreground">{urlParts.host}</span>
-                  <span className="truncate text-muted-foreground">{urlParts.rest}</span>
+                  <span className="min-w-0 shrink truncate font-medium text-foreground">{urlParts.host}</span>
+                  {urlParts.rest ? (
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground">{urlParts.rest}</span>
+                  ) : null}
                 </div>
               )}
               <input
@@ -579,6 +600,7 @@ export function EnvironmentAddressBar({
                   void window.envApi.closePopover('address-suggest');
                 }}
                 onKeyDown={(event) => {
+                  if (isImeEvent(event)) return;
                   if (event.key === 'ArrowDown' && suggestionsVisible) {
                     event.preventDefault();
                     setHighlighted((index) => (index + 1) % history.length);
@@ -605,7 +627,7 @@ export function EnvironmentAddressBar({
                   }
                 }}
                 className={cn(
-                  'min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:font-sans placeholder:text-muted-foreground read-only:cursor-default',
+                  'w-full min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:font-sans placeholder:text-muted-foreground read-only:cursor-default',
                   urlParts ? 'text-transparent caret-foreground' : 'text-foreground',
                 )}
               />
@@ -614,10 +636,10 @@ export function EnvironmentAddressBar({
             {!editing && envId && (
               <span
                 data-slot="address-egress-label"
-                title={`当前出口：${egressLabel(resolvedProxy)}`}
-                className="max-w-[140px] shrink-0 truncate rounded-full bg-surface-fog px-2 py-0.5 font-mono text-[length:var(--font-size-micro)] leading-4 text-muted-foreground"
+                title={`当前出口：${safeEgress}`}
+                className="min-w-0 max-w-[120px] shrink truncate rounded-full bg-surface-fog px-2 py-0.5 font-mono text-[length:var(--font-size-micro)] leading-4 text-muted-foreground"
               >
-                {egressLabel(resolvedProxy)}
+                {safeEgress}
               </span>
             )}
             {!loading && !editing && url.length > 0 && (
@@ -642,40 +664,42 @@ export function EnvironmentAddressBar({
         </div>
       </div>
 
-      <AddressBarRightControls
-        envId={envId}
-        spaceId={spaceId}
-        url={url}
-        running={running}
-        editable={editable}
-        zoomPercent={zoomPercent}
-        presetLabel={presetLabel}
-        hasActiveDownload={hasActiveDownload}
-        inspectorOpen={inspectorOpen}
-        devToolsOpen={devToolsOpen}
-        pinnedPopovers={pinnedPopovers}
-        standaloneBadges={standaloneBadges}
-        statusBadgeByPlugin={statusBadgeByPlugin}
-        pluginInspectorTabs={pluginInspectorTabs}
-        pluginRailPages={pluginRailPages}
-        activePluginPopoverKey={activePluginPopoverKey}
-        viewportBtnRef={viewportBtnRef}
-        downloadBtnRef={downloadBtnRef}
-        pageToolsBtnRef={pageToolsBtnRef}
-        title={title}
-        onResetZoom={onResetZoom}
-        onOpenViewportPopover={openViewportPopover}
-        onOpenDownloadsPopover={openDownloadsPopover}
-        onOpenPluginPopover={onOpenPluginPopover}
-        onOpenPluginPage={onOpenPluginPage}
-        onOpenPluginSurface={onOpenPluginSurface}
-        registerPluginAnchor={registerPluginAnchor}
-        onOpenQuickSlotContextMenu={(event, pluginId) => void openQuickSlotContextMenu(event, pluginId)}
-        onOpenPageToolsMenu={(event) => void openPageToolsMenu(event)}
-        onToggleDevTools={onToggleDevTools}
-        onOpenDevToolsMenu={(event) => void openDevToolsMenu(event)}
-        onToggleInspector={onToggleInspector}
-      />
+      <div className="flex shrink-0 items-center gap-1">
+        <AddressBarRightControls
+          envId={envId}
+          spaceId={spaceId}
+          url={url}
+          running={running}
+          editable={editable}
+          zoomPercent={zoomPercent}
+          presetLabel={presetLabel}
+          hasActiveDownload={hasActiveDownload}
+          inspectorOpen={inspectorOpen}
+          devToolsOpen={devToolsOpen}
+          pinnedPopovers={pinnedPopovers}
+          standaloneBadges={standaloneBadges}
+          statusBadgeByPlugin={statusBadgeByPlugin}
+          pluginInspectorTabs={pluginInspectorTabs}
+          pluginRailPages={pluginRailPages}
+          activePluginPopoverKey={activePluginPopoverKey}
+          viewportBtnRef={viewportBtnRef}
+          downloadBtnRef={downloadBtnRef}
+          pageToolsBtnRef={pageToolsBtnRef}
+          title={title}
+          onResetZoom={onResetZoom}
+          onOpenViewportPopover={openViewportPopover}
+          onOpenDownloadsPopover={openDownloadsPopover}
+          onOpenPluginPopover={onOpenPluginPopover}
+          onOpenPluginPage={onOpenPluginPage}
+          onOpenPluginSurface={onOpenPluginSurface}
+          registerPluginAnchor={registerPluginAnchor}
+          onOpenQuickSlotContextMenu={(event, pluginId) => void openQuickSlotContextMenu(event, pluginId)}
+          onOpenPageToolsMenu={(event) => void openPageToolsMenu(event)}
+          onToggleDevTools={onToggleDevTools}
+          onOpenDevToolsMenu={(event) => void openDevToolsMenu(event)}
+          onToggleInspector={onToggleInspector}
+        />
+      </div>
     </div>
   );
 }

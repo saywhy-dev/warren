@@ -33,6 +33,8 @@ export function createProxyPageViews(ctx, tabs) {
     activeIntentGroups,
     envStatusMeta,
     loopbackPortOf,
+    createDirtyGuard,
+    DirtyGuardDialog,
     newInstanceFormRequest,
     notifyError,
     notifySuccess,
@@ -42,7 +44,7 @@ export function createProxyPageViews(ctx, tabs) {
     ConfirmDialog,
     NewInstanceFormButton,
   } = ctx;
-  const { useState } = React;
+  const { useCallback, useRef, useState } = React;
   const { RulesTab, ValuesTab, PresetsTab, TrafficTab, DoctorTab } = tabs;
 
   // ── 5. 全屏代理工作台 railPage ────────────────────────────────────────────
@@ -55,7 +57,39 @@ export function createProxyPageViews(ctx, tabs) {
     const [selectedStorage, setSelectedStorage] = useState('');
     const [activeTab, setActiveTab] = useState('rules');
     const [deleteTarget, setDeleteTarget] = useState(null);
+    const [confirmClearIntents, setConfirmClearIntents] = useState(false);
     const [creatingInstance, setCreatingInstance] = useState(false);
+    const dirtyTabsRef = useRef({ rules: false, values: false, presets: false });
+    const [dirtyGuard] = useState(() =>
+      createDirtyGuard('当前标签页存在未保存的规则或参数草稿，切换后草稿将被丢弃，确定继续吗？'),
+    );
+
+    const setTabDirty = useCallback(
+      (tabKey, dirty) => {
+        dirtyTabsRef.current = { ...dirtyTabsRef.current, [tabKey]: Boolean(dirty) };
+        dirtyGuard.setDirty(Object.values(dirtyTabsRef.current).some(Boolean));
+      },
+      [dirtyGuard],
+    );
+    const handleRulesDirty = useCallback((d) => setTabDirty('rules', d), [setTabDirty]);
+    const handleValuesDirty = useCallback((d) => setTabDirty('values', d), [setTabDirty]);
+    const handlePresetsDirty = useCallback((d) => setTabDirty('presets', d), [setTabDirty]);
+
+    const selectInstance = (storage) => {
+      if (storage === (instances.find((item) => item.storage === selectedStorage) ?? instances[0])?.storage) return;
+      dirtyGuard.run(() => {
+        dirtyTabsRef.current = { rules: false, values: false, presets: false };
+        setSelectedStorage(storage);
+      }, '当前实例存在未保存的规则或数据草稿，切换实例将丢弃草稿，确定继续吗？');
+    };
+
+    const selectTab = (nextTab) => {
+      if (nextTab === activeTab) return;
+      dirtyGuard.run(() => {
+        dirtyTabsRef.current = { rules: false, values: false, presets: false };
+        setActiveTab(nextTab);
+      });
+    };
 
     const current = instances.find((item) => item.storage === selectedStorage) ?? instances[0] ?? null;
     const { httpsEnabled, rulesEnabled, toggling, toggleHttps, toggleAllRules, refreshStatus } = useAgentControls(
@@ -230,7 +264,7 @@ export function createProxyPageViews(ctx, tabs) {
                         'data-slot': 'whistle-instance',
                         'data-storage': inst.storage,
                         'data-alive': String(inst.alive),
-                        onClick: () => setSelectedStorage(inst.storage),
+                        onClick: () => selectInstance(inst.storage),
                       },
                       h(StatusDot, { tone: inst.alive ? 'success' : 'warning' }),
                       h(
@@ -384,12 +418,7 @@ export function createProxyPageViews(ctx, tabs) {
                   size: 'sm',
                   variant: 'destructive',
                   disabled: busy,
-                  onClick: () =>
-                    void run(
-                      () => rpc.call('clearIntents', { storage: current.storage, removeValues: true }),
-                      '清空临时调试规则失败',
-                      '已清空临时调试规则',
-                    ),
+                  onClick: () => setConfirmClearIntents(true),
                 },
                 h(Icon, { name: 'Trash', className: 'size-3.5' }),
                 `清空调试 (${activeIntents.length})`,
@@ -407,7 +436,7 @@ export function createProxyPageViews(ctx, tabs) {
                       variant: 'outline',
                       disabled: busy,
                       title: '重启当前 Whistle 代理实例',
-                      onClick: () => void handleRestartCurrent(),
+                      onClick: () => dirtyGuard.run(() => void handleRestartCurrent()),
                     },
                     h(Icon, { name: 'RotateClockwise', className: 'size-3.5' }),
                     '重启',
@@ -420,10 +449,13 @@ export function createProxyPageViews(ctx, tabs) {
                       disabled: busy,
                       title: '停止当前 Whistle 代理实例',
                       onClick: () =>
-                        void run(
-                          () => rpc.call('stop', { storage: current.storage }),
-                          '停止实例失败',
-                          `实例 ${current.storage} 已停止`,
+                        dirtyGuard.run(
+                          () =>
+                            void run(
+                              () => rpc.call('stop', { storage: current.storage }),
+                              '停止实例失败',
+                              `实例 ${current.storage} 已停止`,
+                            ),
                         ),
                     },
                     h(Icon, { name: 'Stop', className: 'size-3.5' }),
@@ -535,7 +567,7 @@ export function createProxyPageViews(ctx, tabs) {
               Tabs,
               {
                 value: activeTab,
-                onValueChange: setActiveTab,
+                onValueChange: selectTab,
                 className: 'flex min-h-0 flex-1 flex-col gap-0 overflow-hidden',
               },
               // 5 大结构化子 Tab 导航栏
@@ -599,18 +631,33 @@ export function createProxyPageViews(ctx, tabs) {
                   rulesEnabled,
                   toggleAllRules,
                   toggling,
-                  onOpenPresets: () => setActiveTab('presets'),
+                  onOpenPresets: () => selectTab('presets'),
+                  onDirtyChange: handleRulesDirty,
                 }),
               ),
               h(
                 TabsContent,
                 { value: 'values', className: 'min-h-0 flex-1 overflow-hidden' },
-                h(ValuesTab, { key: current.storage, instance: current, busy, run, signalTick: combinedTick }),
+                h(ValuesTab, {
+                  key: current.storage,
+                  instance: current,
+                  busy,
+                  run,
+                  signalTick: combinedTick,
+                  onDirtyChange: handleValuesDirty,
+                }),
               ),
               h(
                 TabsContent,
                 { value: 'presets', className: 'min-h-0 flex-1 overflow-hidden' },
-                h(PresetsTab, { key: current.storage, instance: current, busy, run, signalTick: combinedTick }),
+                h(PresetsTab, {
+                  key: current.storage,
+                  instance: current,
+                  busy,
+                  run,
+                  signalTick: combinedTick,
+                  onDirtyChange: handlePresetsDirty,
+                }),
               ),
               h(
                 TabsContent,
@@ -744,6 +791,25 @@ export function createProxyPageViews(ctx, tabs) {
                 ),
           )
         : null,
+
+      h(DirtyGuardDialog, { guard: dirtyGuard }),
+
+      h(ConfirmDialog, {
+        open: confirmClearIntents,
+        onOpenChange: setConfirmClearIntents,
+        title: '清空临时调试规则？',
+        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控调试组及关联的 Mock Value。',
+        confirmLabel: '确认清空',
+        busy,
+        onConfirm: async () => {
+          if (!current?.storage) return;
+          await run(
+            () => rpc.call('clearIntents', { storage: current.storage, removeValues: true }),
+            '清空临时调试规则失败',
+            '已清空临时调试规则',
+          );
+        },
+      }),
 
       h(ConfirmDialog, {
         open: Boolean(deleteTarget),

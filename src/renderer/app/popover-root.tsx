@@ -11,9 +11,10 @@ import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { formatBytes, formatMemoryKb } from '@/lib/format';
 import { useStandaloneThemeSync } from '@/lib/theme';
-import { cn } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
 import { usePluginState } from '@/state/plugin-store';
 import { elevatedMenuSurfaceClass, menuItemInteractiveClass } from '@/theme/surface';
+import { redactUrl } from '@shared/redact';
 import {
   ADDRESS_SUGGEST_MAX_HEIGHT,
   ADDRESS_SUGGEST_MIN_HEIGHT,
@@ -116,7 +117,7 @@ export function AddressSuggestView({ props }: { props: PopoverPropsMap['address-
               )}
             >
               <Icon name="Globe" className="shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.url}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs">{redactUrl(entry.url)}</span>
               <span className="shrink-0 text-[length:var(--font-size-micro)] text-muted-foreground">
                 {entry.visitCount} 次
               </span>
@@ -191,6 +192,7 @@ function FindInPageView({ props }: { props: PopoverPropsMap['find-in-page'] }) {
           if (!event.target.value) setResult(null);
         }}
         onKeyDown={(event) => {
+          if (isImeEvent(event)) return;
           if (event.key === 'Enter') {
             event.preventDefault();
             step(!event.shiftKey);
@@ -636,6 +638,7 @@ export function PopoverRoot() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && state) {
+        if (event.defaultPrevented || isImeEvent(event)) return;
         event.preventDefault();
         void window.envApi.closePopover(state.id);
       }

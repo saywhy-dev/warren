@@ -4,10 +4,10 @@
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Creator, Environment, EnvironmentConfig, Group } from '../../shared/types';
+import { validateEnvironmentName, validateProxyUrl } from '../../shared/validation.ts';
 import { tx } from '../db.ts';
 import {
   assertEnvironmentId,
-  clampEnvironmentName,
   createEnvironmentConfig,
   safeEnvKey,
   toEnvironment,
@@ -97,7 +97,7 @@ export class EnvironmentRepository {
   create(input: {
     id: string;
     name?: string;
-    proxy?: string;
+    proxy?: string | null;
     startUrl?: string;
     headed?: boolean;
     groupId?: string;
@@ -130,8 +130,8 @@ export class EnvironmentRepository {
     if (!config) throw Object.assign(new Error(`unknown environment ${id}`), { code: 'ENV_NOT_FOUND' });
     const next: EnvironmentConfig = {
       ...config,
-      ...(patch.name === undefined ? {} : { name: clampEnvironmentName(patch.name) }),
-      ...(patch.proxy === undefined ? {} : { proxy: patch.proxy ?? undefined }),
+      ...(patch.name === undefined ? {} : { name: validateEnvironmentName(patch.name) }),
+      ...(patch.proxy === undefined ? {} : { proxy: validateProxyUrl(patch.proxy) ?? undefined }),
       ...(patch.trustedCa === undefined ? {} : { trustedCa: patch.trustedCa ?? undefined }),
       ...(patch.approval === undefined ? {} : { approval: patch.approval ?? undefined }),
       ...(patch.startUrl === undefined ? {} : { startUrl: patch.startUrl }),
@@ -150,6 +150,28 @@ export class EnvironmentRepository {
       db.prepare('DELETE FROM running_state WHERE env_id = ?').run(id);
       db.prepare('DELETE FROM env_tabs WHERE env_id = ?').run(id);
       db.prepare('DELETE FROM domain_prefs WHERE env_id = ?').run(id);
+      const pinnedRow = db.prepare("SELECT value FROM app_settings WHERE key = 'pinnedEnvIds'").get() as
+        { value?: string } | undefined;
+      if (pinnedRow && typeof pinnedRow.value === 'string') {
+        try {
+          const parsed: unknown = JSON.parse(pinnedRow.value);
+          if (Array.isArray(parsed) && parsed.includes(id)) {
+            const cleaned = [
+              ...new Set(
+                parsed.filter(
+                  (item): item is string => typeof item === 'string' && item.trim().length > 0 && item !== id,
+                ),
+              ),
+            ];
+            db.prepare("UPDATE app_settings SET value = ?, updated_at = ? WHERE key = 'pinnedEnvIds'").run(
+              JSON.stringify(cleaned),
+              new Date().toISOString(),
+            );
+          }
+        } catch (error) {
+          warnStore('remove:prunePinnedEnvIds', error);
+        }
+      }
     });
   }
 

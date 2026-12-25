@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
+import { formatUiError } from '@/lib/labels';
 import type { Environment, EventRecord, Group, NavigationAction, SpaceId, TabRef } from '@shared/types';
 
 export interface EnvironmentSnapshot {
@@ -8,6 +9,8 @@ export interface EnvironmentSnapshot {
   events: EventRecord[];
   selected?: string;
   ready: boolean;
+  /** 首屏或列表拉取失败时的用户可读错误，成功刷新后自动清空。 */
+  error?: string;
 }
 
 let state: EnvironmentSnapshot = {
@@ -16,6 +19,7 @@ let state: EnvironmentSnapshot = {
   events: [],
   selected: undefined,
   ready: false,
+  error: undefined,
 };
 
 let started = false;
@@ -54,10 +58,17 @@ export async function refreshEnvironments(): Promise<void> {
       events,
       selected: nextSelected,
       ready: true,
+      error: undefined,
     };
     emit();
   } catch (error) {
     console.error('[environment-store] 刷新环境列表失败:', error);
+    state = {
+      ...state,
+      ready: true,
+      error: formatUiError(error, '无法加载环境列表，请稍后重试'),
+    };
+    emit();
   } finally {
     refreshing = false;
     if (pendingRefresh) {
@@ -65,6 +76,17 @@ export async function refreshEnvironments(): Promise<void> {
       void refreshEnvironments();
     }
   }
+}
+
+/** 清除首屏加载错误并重新拉取环境列表。 */
+export async function retryLoadEnvironments(): Promise<void> {
+  state = {
+    ...state,
+    ready: false,
+    error: undefined,
+  };
+  emit();
+  await refreshEnvironments();
 }
 
 export function ensureEnvironmentStoreStarted(): void {
@@ -91,12 +113,13 @@ async function runAction(action: () => Promise<unknown>, failureMessage: string)
     await action();
   } catch (error) {
     toast.error(failureMessage, {
-      description: error instanceof Error ? error.message : String(error),
+      description: formatUiError(error, failureMessage),
     });
   }
 }
 
 export const environmentActions = {
+  retryLoad: () => retryLoadEnvironments(),
   select: (id: string) => runAction(() => window.envApi.select(id), '切换环境失败'),
   selectSpace: (id: string, space: SpaceId) => runAction(() => window.envApi.spaceSelect(id, space), '切换空间失败'),
   start: (id: string) => runAction(() => window.envApi.start(id), '启动失败'),

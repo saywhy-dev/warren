@@ -12,17 +12,10 @@ import type {
   UrlHistoryEntry,
   ViewportPresetId,
 } from '../../shared/types';
+import { URL_HISTORY_LIMIT } from '../../shared/validation.ts';
 import { tx } from '../db.ts';
-import { toAppSettings } from '../domain/approval.ts';
-import {
-  assertNoteSafe,
-  normalizeSiteKey,
-  optionalText,
-  rowToUrlHistory,
-  URL_HISTORY_LIMIT,
-  warnStore,
-  type Row,
-} from './common.ts';
+import { sanitizeAppSettingsPatch, toAppSettings } from '../domain/approval.ts';
+import { assertNoteSafe, normalizeSiteKey, optionalText, rowToUrlHistory, warnStore, type Row } from './common.ts';
 
 const URL_HISTORY_PRUNE_EVERY = 50;
 
@@ -45,11 +38,14 @@ export class SiteMemoryRepository {
   }
 
   setAppSettings(patch: Partial<AppSettings>): AppSettings {
+    const sanitized = sanitizeAppSettingsPatch(patch);
+    const entries = Object.entries(sanitized);
+    if (entries.length === 0) return this.appSettings();
     const db = this.#db();
     const now = new Date().toISOString();
     tx(db, () => {
       const statement = db.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)');
-      for (const [key, value] of Object.entries(patch)) {
+      for (const [key, value] of entries) {
         if (value === undefined) continue;
         statement.run(key, typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value), now);
       }

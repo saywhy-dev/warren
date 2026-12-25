@@ -1,4 +1,7 @@
 import type { EnvironmentConfig, Group } from '../../shared/types';
+import { GROUP_NAME_MAX, validateGroupName } from '../../shared/validation.ts';
+
+export { GROUP_NAME_MAX, validateGroupName };
 
 /**
  * 分组的纯领域逻辑。
@@ -6,8 +9,6 @@ import type { EnvironmentConfig, Group } from '../../shared/types';
  * 分组只决定侧栏里怎么组织，**不影响运行时**——环境与代理的隔离关系
  * 不因分组改变。所以这里没有权限、没有 lease、没有生命周期。
  */
-
-export const GROUP_NAME_MAX = 40;
 
 /** 分组 ID 由名字派生：小写、连字符。中文名保留原样（用于 ID 会不合法，故回退到随机串） */
 export function groupIdFromName(name: string): string {
@@ -17,13 +18,6 @@ export function groupIdFromName(name: string): string {
     .replace(/\s+/g, '-')
     .replace(/[^a-z0-9\-_]/g, '');
   return slug || `g-${crypto.randomUUID().slice(0, 8)}`;
-}
-
-export function validateGroupName(name: string): string | undefined {
-  const trimmed = name.trim();
-  if (!trimmed) return '分组名不能为空';
-  if (trimmed.length > GROUP_NAME_MAX) return `分组名不能超过 ${GROUP_NAME_MAX} 个字符`;
-  return undefined;
 }
 
 export function createGroup(input: { id?: string; name: string; order?: number; now?: string }): Group {

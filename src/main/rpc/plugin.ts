@@ -58,11 +58,13 @@ export const pluginRpcEndpoints: RpcDomainTable = {
   },
   'plugin.uninstall': {
     kind: 'change',
-    summary: '卸载插件',
-    params: ['id'],
+    summary: '卸载插件（默认保留插件数据，传 purgeData=true 一并清空）',
+    params: ['id', 'purgeData?'],
     gate: 'none',
     handler: async (ctx) => {
-      await ctx.deps.plugins.uninstall(ctx.str('id'));
+      await ctx.deps.plugins.uninstall(ctx.str('id'), {
+        purgeData: ctx.params.purgeData === true,
+      });
       return { ok: true };
     },
   },

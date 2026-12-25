@@ -163,6 +163,7 @@ export const BOOLEAN_FLAGS = new Set([
   'clear',
   'links',
   'idle',
+  'purge-data',
 ]);
 
 /** 各组 `default:` 的用法提示，从 SUBS 生成，格式统一成 `[a|b|c]`。 */
@@ -256,7 +257,8 @@ const GROUP_DETAIL_LINES = {
     'warren plugin commands',
     'warren plugin create <id> [--dir=路径] [--name=显示名]',
     'warren plugin install <path:|npm:|git:>',
-    'warren plugin update|enable|disable|uninstall|reload <id>',
+    'warren plugin update|enable|disable|reload <id>',
+    'warren plugin uninstall <id> [--purge-data]',
     'warren plugin status [id]',
     'warren plugin logs <id> [--n=50]',
     'warren plugin config <id> [set <key> <value>]',

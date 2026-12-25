@@ -79,9 +79,10 @@ export type OverlayFormField =
       required?: boolean;
     }
   | { type: 'select'; key: string; label: string; initial?: string; options: OverlayFormOption[] }
-  | { type: 'switch'; key: string; label: string; description?: string; initial?: boolean };
+  | { type: 'switch'; key: string; label: string; description?: string; initial?: boolean }
+  | { type: 'checkbox'; key: string; label: string; description?: string; initial?: boolean };
 
-/** text / textarea / select 给字符串，number 给数字（空且非必填时为空串），switch 给布尔。 */
+/** text / textarea / select 给字符串，number 给数字（空且非必填时为空串），switch / checkbox 给布尔。 */
 export type OverlayFormValues = Record<string, string | number | boolean>;
 
 export interface OverlayFormRequest {
@@ -111,6 +112,18 @@ export interface OverlayTooltipRequest {
   label: string;
   description?: string;
   shortcut?: string;
+}
+
+/** 原生顶层左下角链接悬停预览胶囊状态（与网页视口坐标系一致，免受 WebContentsView 遮挡）。 */
+export interface TargetUrlPreviewState {
+  url: string;
+  viewport: ViewportRect;
+}
+
+/** TooltipHost 双独立槽广播载荷：悬停提示与链接预览彼此独立生命周期，任一非空即保持子窗可见。 */
+export interface TooltipLayerState {
+  tooltip: OverlayTooltipRequest | null;
+  targetUrl: TargetUrlPreviewState | null;
 }
 
 export type OverlayRequest =

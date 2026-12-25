@@ -32,3 +32,27 @@ export function formatLimitMb(mb: number): string {
   if (mb <= 0) return '不限制';
   return mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB` : `${mb} MB`;
 }
+
+function toValidDate(input: Date | number | string | null | undefined): Date | null {
+  if (input === null || input === undefined || input === '') return null;
+  const date = input instanceof Date ? input : new Date(input);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** 按本机时区格式化为 `HH:MM:SS`（严禁使用 UTC `toISOString().slice(...)`）。 */
+export function formatLocalTime(input: Date | number | string | null | undefined): string {
+  const date = toValidDate(input);
+  if (!date) return '';
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+/** 按本机时区格式化为 `YYYY-MM-DD HH:MM:SS`（严禁使用 UTC `toISOString().slice(...)`）。 */
+export function formatLocalDateTime(input: Date | number | string | null | undefined): string {
+  const date = toValidDate(input);
+  if (!date) return '';
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${formatLocalTime(date)}`;
+}

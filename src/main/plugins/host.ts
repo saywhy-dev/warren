@@ -189,8 +189,8 @@ export class PluginHost {
     return this.#installer.update(id, options);
   }
 
-  async uninstall(id: string): Promise<void> {
-    return this.#installer.uninstall(id);
+  async uninstall(id: string, options?: { purgeData?: boolean }): Promise<void> {
+    return this.#installer.uninstall(id, options);
   }
 
   async enable(id: string): Promise<InstalledPlugin> {

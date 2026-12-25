@@ -82,6 +82,22 @@ export interface RpcResponse {
 // preload 暴露给渲染层的 IPC 面
 // ---------------------------------------------------------------------------
 
+export interface SettingsEnvOverride {
+  /** 被环境变量接管的 AppSettings 字段名。 */
+  setting: 'maxRunning' | 'idleHibernateMinutes' | 'leaseTtlMs';
+  /** 接管该字段的环境变量名。 */
+  envVar: 'WARREN_MAX_RUNNING' | 'WARREN_IDLE_MS' | 'WARREN_LEASE_TTL_MS';
+  /** 环境变量原始字符串值。 */
+  rawValue: string;
+  /** 实际生效值（与对应 AppSettings 字段单位一致）。 */
+  effectiveValue: number;
+}
+
+export interface PluginUninstallOptions {
+  /** 为 true 时一并删除插件数据目录、KV/设置表与插件日志；默认 false 仅卸载代码并撤销密钥与授权。 */
+  purgeData?: boolean;
+}
+
 export interface EnvApi {
   /**
    * 宿主平台。渲染层用它决定要不要给 macOS 红绿灯留位——窗口是
@@ -113,7 +129,7 @@ export interface EnvApi {
     id: string,
     patch: {
       name?: string;
-      proxy?: string;
+      proxy?: string | null;
       startUrl?: string;
       headed?: boolean;
       /** `null` = 恢复「跟随全局」。**只有这条 IPC 能带它**（计划 §3.4）。 */
@@ -123,6 +139,8 @@ export interface EnvApi {
   /** 审批策略。读谁都行；写只有这条 IPC —— RPC 那边没有写通道。 */
   settings(): Promise<AppSettings>;
   setSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  /** 读取当前被 `WARREN_*` 环境变量接管的设置字段元信息（只读）。 */
+  settingsEnvOverrides?(): Promise<SettingsEnvOverride[]>;
   moveToGroup(id: string, groupId?: string): Promise<Environment>;
   groups(): Promise<Group[]>;
   groupCreate(name: string): Promise<Group>;
@@ -231,7 +249,7 @@ export interface EnvApi {
   plugins(): Promise<InstalledPlugin[]>;
   pluginEnable(id: string): Promise<InstalledPlugin>;
   pluginDisable(id: string): Promise<void>;
-  pluginUninstall(id: string): Promise<void>;
+  pluginUninstall(id: string, options?: PluginUninstallOptions): Promise<void>;
   pluginGrant(id: string, permissions: string[]): Promise<InstalledPlugin>;
   pluginInstall(source?: string): Promise<{ cancelled: boolean; plugin?: InstalledPlugin }>;
   pluginReload(id: string): Promise<InstalledPlugin>;

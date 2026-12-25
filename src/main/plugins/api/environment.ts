@@ -2,6 +2,7 @@
  * 插件环境域 host API。
  */
 import type { Environment } from '../../../shared/types.ts';
+import { validateProxyUrl } from '../../../shared/validation.ts';
 import type { CapabilitySpec } from './types.ts';
 
 /**
@@ -36,16 +37,17 @@ export const environmentCapabilities: Record<string, CapabilitySpec> = {
   'environment.update': {
     permission: 'environment.write',
     validate: ({ text }, [input]) => {
-      const patch = (input ?? {}) as { id?: unknown };
+      const patch = (input ?? {}) as { id?: unknown; proxy?: unknown };
       if (!text(patch.id)) throw Object.assign(new Error('environment.update 需要 id'), { code: 'BAD_REQUEST' });
+      if (patch.proxy !== undefined) validateProxyUrl(patch.proxy as string | null);
     },
     handler: async ({ deps, text }, input) => {
       const patch = (input ?? {}) as { id?: unknown; proxy?: unknown; trustedCa?: unknown };
       const id = text(patch.id);
+      const normalizedProxy = patch.proxy === undefined ? undefined : validateProxyUrl(patch.proxy as string | null);
       const updated = await deps.manager.update(id, {
-        // null / '' 都是「清掉」：解绑代理要能表达
-        ...(patch.proxy === null || patch.proxy === '' ? { proxy: null } : {}),
-        ...(typeof patch.proxy === 'string' && patch.proxy ? { proxy: patch.proxy } : {}),
+        // null / '' / 'none' 均由 validateProxyUrl 归一为 null（解绑代理回直连）
+        ...(normalizedProxy === undefined ? {} : { proxy: normalizedProxy }),
         ...(patch.trustedCa === null || patch.trustedCa === '' ? { trustedCa: null } : {}),
         ...(typeof patch.trustedCa === 'string' && patch.trustedCa ? { trustedCa: patch.trustedCa } : {}),
       });

@@ -93,6 +93,13 @@ export async function skillStatus(
   // 源文件缺失是配置错误（打包漏了 extraResource），早报比装出空文件好
   const bundle = await composeSkill(sourceDir, plugins, { mode: 'index' });
   const expectedMainSha = sha256Text(bundle.markdown);
+  // 始终以当前实际启用且暴露 Skill 的插件集合为准，绝不把磁盘旧 .warren-skill 戳里的历史插件数误报成当前生效数
+  const currentEnabledPlugins = bundle.enabledPlugins.map((p) => ({
+    id: p.id,
+    name: p.name,
+    version: p.version,
+    skillSha: p.skillSha,
+  }));
 
   const out: AgentSkillStatus[] = [];
   for (const target of AGENT_TARGETS) {
@@ -110,7 +117,9 @@ export async function skillStatus(
       }
     }
     const stampMatches =
-      stamp?.composedSha !== undefined ? stamp.composedSha === bundle.composedSha : bundle.enabledPlugins.length === 0;
+      stamp?.composedSha !== undefined
+        ? stamp.composedSha === bundle.composedSha
+        : bundle.enabledPlugins.length === 0 && (stamp?.enabledPlugins?.length ?? 0) === 0;
     const upToDate = installed && installedSha === expectedMainSha && stampMatches;
     out.push({
       id: target.id,
@@ -119,15 +128,7 @@ export async function skillStatus(
       installed,
       upToDate,
       ...(installedSha ? { sha256: installedSha } : {}),
-      enabledPlugins:
-        installed && stamp?.enabledPlugins
-          ? stamp.enabledPlugins
-          : bundle.enabledPlugins.map((p) => ({
-              id: p.id,
-              name: p.name,
-              version: p.version,
-              skillSha: p.skillSha,
-            })),
+      enabledPlugins: currentEnabledPlugins,
     });
   }
   return out;

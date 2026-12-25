@@ -8,6 +8,7 @@ export interface OverlayHostOptions {
   layers: WindowLayerManager;
   preloadPath: string;
   loadUrl: (surface: 'overlay') => { devUrl?: string; filePath?: string };
+  onBeforeOpen?: () => void;
   onResolved?: () => void;
 }
 
@@ -25,9 +26,11 @@ export class OverlayHost {
   #view?: WebContentsView;
   #ready?: Promise<void>;
   #open = false;
+  #seq = 0;
   #lastUsedAt = Date.now();
   #currentRequest: OverlayRequest | null = null;
   #pendingResolve?: (value: unknown) => void;
+  #onBeforeOpen?: () => void;
   #onResolved?: () => void;
 
   constructor(options: OverlayHostOptions) {
@@ -35,6 +38,7 @@ export class OverlayHost {
     this.#layers = options.layers;
     this.#preloadPath = options.preloadPath;
     this.#loadUrl = options.loadUrl;
+    this.#onBeforeOpen = options.onBeforeOpen;
     this.#onResolved = options.onResolved;
   }
 
@@ -81,7 +85,9 @@ export class OverlayHost {
           search: 'surface=overlay',
         });
     this.#view = view;
-    this.#ready = loaded.catch(() => {});
+    this.#ready = loaded.catch((err) => {
+      console.warn('[overlay-host] load surface failed:', err instanceof Error ? err.message : String(err));
+    });
     this.#layers.setSlot('overlay', view, {
       visible: false,
       bounds: this.#fullBounds(),
@@ -107,9 +113,18 @@ export class OverlayHost {
   }
 
   async open<T = unknown>(request: OverlayRequest): Promise<T | null> {
+    const seq = ++this.#seq;
     this.#lastUsedAt = Date.now();
+    if (this.#window.isDestroyed()) return null;
+    // 仅在首次打开（尚未接管焦点）时采集原焦点归属，避免二次覆盖打开时误记成 overlay 自身。
+    if (!this.#open) {
+      this.#onBeforeOpen?.();
+    }
     const view = this.#ensureView();
     await this.#ready;
+    if (seq !== this.#seq || this.#window.isDestroyed() || view.webContents.isDestroyed()) {
+      return null;
+    }
     if (this.#pendingResolve) {
       this.#pendingResolve(null);
       this.#pendingResolve = undefined;
@@ -130,6 +145,8 @@ export class OverlayHost {
   }
 
   resolve(result: unknown): void {
+    this.#seq += 1;
+    const wasOpen = this.#open;
     const done = this.#pendingResolve;
     this.#pendingResolve = undefined;
     this.#open = false;
@@ -140,10 +157,14 @@ export class OverlayHost {
       this.#view.webContents.send('overlay:state', null);
     }
     done?.(result ?? null);
-    this.#onResolved?.();
+    if (wasOpen || done) {
+      this.#onResolved?.();
+    }
   }
 
   destroy(): void {
+    this.#seq += 1;
+    this.#open = false;
     if (this.#pendingResolve) {
       this.#pendingResolve(null);
       this.#pendingResolve = undefined;
@@ -156,8 +177,7 @@ export class OverlayHost {
   }
 
   #fullBounds() {
-    const [, height] = this.#window.getContentSize();
-    const [width] = this.#window.getContentSize();
+    const [width, height] = this.#window.getContentSize();
     return { x: 0, y: 0, width: Math.max(1, width), height: Math.max(1, height) };
   }
 }

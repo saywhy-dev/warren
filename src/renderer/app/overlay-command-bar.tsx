@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, type IconName } from '@/components/icons';
 import { EnvIdentityAvatar, PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Kbd } from '@/components/ui/kbd';
-import { cn } from '@/lib/utils';
+import { formatUiError } from '@/lib/labels';
+import { cn, isImeEvent } from '@/lib/utils';
 import { elevatedDialogSurfaceClass, menuItemInteractiveClass } from '@/theme/surface';
+import { redactProxyUrl, redactUrl } from '@shared/redact';
 import type { Environment, Group, InstalledPlugin } from '@shared/types';
 
 interface CommandItem {
@@ -54,7 +56,7 @@ const SETTINGS_COMMANDS: Array<{ section: string; title: string; subtitle: strin
     {
       section: 'agent',
       title: '设置 · Agent 与审批',
-      subtitle: 'CLI / Skill / 控制权审批 / Lease TTL / 胶囊',
+      subtitle: 'Agent 接入 / Skill / 审批策略 / 托管时长 / 状态条',
       icon: 'Robot',
       keywords: 'agent cli skill approval control lease ttl shenpi',
     },
@@ -68,7 +70,7 @@ const SETTINGS_COMMANDS: Array<{ section: string; title: string; subtitle: strin
     {
       section: 'diagnostics',
       title: '设置 · 诊断与关于',
-      subtitle: '系统自检 Doctor / 清理历史 / 版本信息',
+      subtitle: '运行自检 / 清理历史 / 版本信息',
       icon: 'Activity',
       keywords: 'diagnostics doctor sqlite rpc version about zhenduan',
     },
@@ -139,16 +141,22 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
       );
     }
     for (const env of envs) {
+      const safeProxy = redactProxyUrl(env.proxy);
+      const safeUrl = env.currentUrl ? redactUrl(env.currentUrl) : '';
       const envSubtitle =
         env.status === 'running'
-          ? env.currentUrl || '运行中'
+          ? safeUrl || (safeProxy ? `运行中 · ${safeProxy}` : '运行中')
           : env.status === 'dormant'
-            ? '已休眠 · 保留登录态'
+            ? safeProxy
+              ? `已休眠 · ${safeProxy}`
+              : '已休眠 · 保留登录态'
             : env.status === 'starting'
               ? '启动中…'
               : env.status === 'error'
                 ? `异常：${env.error || '启动失败'}`
-                : '未启动';
+                : safeProxy
+                  ? `未启动 · ${safeProxy}`
+                  : '未启动';
       list.push({
         id: `select:${env.id}`,
         group: '环境',
@@ -156,7 +164,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         envChip: { id: env.id, name: env.name, status: env.status, error: env.error },
         title: env.name,
         subtitle: envSubtitle,
-        keywords: `${env.id} ${env.name} ${env.proxy ?? ''} switch select 切换 环境`,
+        keywords: `${env.id} ${env.name} ${safeProxy} switch select 切换 环境`,
         run: async () => {
           if (env.status !== 'running') await window.envApi.start(env.id);
           await window.envApi.select(env.id);
@@ -434,7 +442,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
     try {
       await item.run();
     } catch (error) {
-      setRunError(error instanceof Error ? error.message : String(error));
+      setRunError(formatUiError(error, '命令执行失败'));
     }
   };
 
@@ -459,6 +467,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
             setHighlighted(0);
           }}
           onKeyDown={(event) => {
+            if (isImeEvent(event)) return;
             if (event.key === 'ArrowDown' && filtered.length > 0) {
               event.preventDefault();
               setHighlighted((idx) => (idx + 1) % filtered.length);

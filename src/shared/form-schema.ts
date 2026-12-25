@@ -125,10 +125,11 @@ function normalizeField(raw: unknown, index: number, keys: Set<string>): Overlay
       return { key, label, type: 'select', options, ...(initial === undefined ? {} : { initial }) };
     }
     case 'switch':
+    case 'checkbox':
       return {
         key,
         label,
-        type: 'switch',
+        type: field.type,
         ...(field.description === undefined
           ? {}
           : {

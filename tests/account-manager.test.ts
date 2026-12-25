@@ -902,3 +902,14 @@ test('generatePassword、importAccounts（JSON + Chrome CSV + 去重）、回收
     assert.equal(afterPurge.accounts.length, 2);
   });
 });
+
+test('UI 纯 ESM 拆分入口 detail-editor.js 与安全警示契约完整保留', async () => {
+  const detailEditorSrc = await readFile(path.join(PLUGIN_DIR, 'ui', 'detail-editor.js'), 'utf8');
+  assert.match(detailEditorSrc, /export function createDetailEditorViews\b/);
+  assert.match(detailEditorSrc, /from '\.\/account-detail\.js'/);
+  assert.match(detailEditorSrc, /from '\.\/account-editor\.js'/);
+
+  const popoverSrc = await readFile(path.join(PLUGIN_DIR, 'ui', 'popover.js'), 'utf8');
+  const warningOccurrences = [...popoverSrc.matchAll(/h\(\s*PlaintextWarning\b/g)].length;
+  assert.ok(warningOccurrences >= 2, 'QuickAutofillPopover 与 QuickCreateInPopover 均必须常驻渲染 PlaintextWarning');
+});

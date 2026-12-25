@@ -21,11 +21,18 @@ const api: EnvApi = {
   remove: (id) => ipcRenderer.invoke('env:remove', id),
   update: (
     id,
-    patch: { name?: string; proxy?: string; startUrl?: string; headed?: boolean; approval?: ApprovalMode | null },
+    patch: {
+      name?: string;
+      proxy?: string | null;
+      startUrl?: string;
+      headed?: boolean;
+      approval?: ApprovalMode | null;
+    },
   ) => ipcRenderer.invoke('env:update', id, patch),
   // 审批策略：写只有这一条（界面的）。RPC 那边只有 settings.get。
   settings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  settingsEnvOverrides: () => ipcRenderer.invoke('settings:envOverrides'),
   moveToGroup: (id, groupId) => ipcRenderer.invoke('env:moveToGroup', id, groupId),
   groups: () => ipcRenderer.invoke('group:list'),
   groupCreate: (name) => ipcRenderer.invoke('group:create', name),
@@ -112,7 +119,7 @@ const api: EnvApi = {
   plugins: () => ipcRenderer.invoke('plugin:list'),
   pluginEnable: (id) => ipcRenderer.invoke('plugin:enable', id),
   pluginDisable: (id) => ipcRenderer.invoke('plugin:disable', id),
-  pluginUninstall: (id) => ipcRenderer.invoke('plugin:uninstall', id),
+  pluginUninstall: (id, options) => ipcRenderer.invoke('plugin:uninstall', id, options),
   pluginGrant: (id, permissions) => ipcRenderer.invoke('plugin:grant', id, permissions),
   pluginInstall: (source) =>
     source ? ipcRenderer.invoke('plugin:installSource', source) : ipcRenderer.invoke('plugin:installFromDialog'),

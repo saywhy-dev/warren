@@ -20,6 +20,7 @@ export function createInspectorViews(ctx) {
     SelectTrigger,
     SelectValue,
     Separator,
+    Spinner,
     cardSurfaceClass,
     cn,
     REASON_LABELS,
@@ -45,6 +46,7 @@ export function createInspectorViews(ctx) {
     const [saveBusy, setSaveBusy] = useState(false);
     const [targetAccountId, setTargetAccountId] = useState('');
     const [highlightedKey, setHighlightedKey] = useState('');
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [tick, setTick] = useState(0);
 
@@ -62,7 +64,9 @@ export function createInspectorViews(ctx) {
         .then((info) => {
           if (!cancelled && info?.url) setPageUrl(info.url);
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn('[account-manager] inspector browser.info failed', err);
+        });
       return () => {
         cancelled = true;
       };
@@ -78,7 +82,7 @@ export function createInspectorViews(ctx) {
               ...(environmentId ? { environmentId } : {}),
               ...(space ? { space } : {}),
               includeUnmatched: false,
-              limit: 12,
+              limit: 100,
             }),
             rpc.call('list', {}),
           ]);
@@ -97,6 +101,8 @@ export function createInspectorViews(ctx) {
           setError('');
         } catch (err) {
           if (!cancelled) setError(String((err && err.message) || err));
+        } finally {
+          if (!cancelled) setLoading(false);
         }
       };
       void load();
@@ -225,160 +231,172 @@ export function createInspectorViews(ctx) {
             )
           : null,
       ),
-      displayList.length === 0
+      loading && displayList.length === 0 && !error
         ? h(
             'div',
-            { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3 text-muted-foreground') },
-            h('span', { className: 'font-medium text-foreground' }, '当前站点暂无匹配账号'),
-            h(
-              'p',
-              { className: 'text-[11px] leading-relaxed' },
-              '可在地址栏快捷入口（⇧⌘L）新建，或打开全屏「账号管理」工作台维护。',
-            ),
+            { className: cn(cardSurfaceClass, 'flex items-center justify-center gap-2 py-8 text-muted-foreground') },
+            h(Spinner),
+            '正在加载当前页账号…',
           )
-        : h(
-            'div',
-            { className: 'flex flex-col gap-2' },
-            ...displayList.slice(0, 10).map((item) => {
-              const account = item.account;
-              const reasons = Array.isArray(item.reasons) ? item.reasons : [];
-              const isSelectedTarget = String(account.id) === targetAccountId;
-              const showCrossConfirm = crossOriginCandidate && crossOriginCandidate.accountId === account.id;
-              return h(
+        : error && displayList.length === 0
+          ? null
+          : displayList.length === 0
+            ? h(
                 'div',
-                {
-                  key: account.id,
-                  className: cn(
-                    cardSurfaceClass,
-                    'flex flex-col gap-2 p-2.5',
-                    isSelectedTarget && 'border-focus/60 dark:border-focus/60',
-                  ),
-                },
+                { className: cn(cardSurfaceClass, 'flex flex-col gap-1.5 p-3 text-muted-foreground') },
+                h('span', { className: 'font-medium text-foreground' }, '当前站点暂无匹配账号'),
                 h(
-                  'div',
-                  { className: 'flex items-center gap-2' },
-                  h(SiteMonogram, { account, size: 'xs' }),
-                  h(
-                    'div',
-                    { className: 'flex min-w-0 flex-1 items-center gap-1.5' },
-                    account.pinned ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-warning' }) : null,
-                    h('span', { className: 'min-w-0 flex-1 truncate font-medium text-foreground' }, account.name),
-                  ),
-                  reasons[0]
-                    ? h(
-                        Badge,
-                        { variant: 'secondary', className: 'h-4 shrink-0 px-1.5 text-[length:var(--font-size-micro)]' },
-                        REASON_LABELS[reasons[0]] || reasons[0],
-                      )
-                    : null,
+                  'p',
+                  { className: 'text-[11px] leading-relaxed' },
+                  '可在地址栏快捷入口（⇧⌘L）新建，或打开全屏「账号管理」工作台维护。',
                 ),
-                h(
-                  'div',
-                  { className: 'flex items-center justify-between gap-1.5' },
-                  h(
-                    'span',
-                    { className: 'min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground' },
-                    account.username || account.usernameHint || '—',
-                  ),
-                  h(
+              )
+            : h(
+                'div',
+                { className: 'flex flex-col gap-2' },
+                ...displayList.map((item) => {
+                  const account = item.account;
+                  const reasons = Array.isArray(item.reasons) ? item.reasons : [];
+                  const isSelectedTarget = String(account.id) === targetAccountId;
+                  const showCrossConfirm = crossOriginCandidate && crossOriginCandidate.accountId === account.id;
+                  return h(
                     'div',
-                    { className: 'flex shrink-0 items-center gap-0.5' },
-                    account.username
-                      ? h(
-                          IconButton,
-                          {
-                            size: 'icon-xs',
-                            title: '复制账号',
-                            'aria-label': '复制账号',
-                            onClick: () => void copyText(account.username, '账号'),
-                          },
-                          h(Icon, { name: 'Copy' }),
-                        )
-                      : null,
-                    account.hasPassword
-                      ? h(
-                          IconButton,
-                          {
-                            size: 'icon-xs',
-                            title: '复制密码',
-                            'aria-label': '复制密码',
-                            onClick: () => void copyPassword(account),
-                          },
-                          h(Icon, { name: 'Lock' }),
-                        )
-                      : null,
-                  ),
-                ),
-                account.hasTotp ? h(TotpLiveBar, { accountId: account.id, compact: true }) : null,
-                showCrossConfirm
-                  ? h(
+                    {
+                      key: account.id,
+                      className: cn(
+                        cardSurfaceClass,
+                        'flex flex-col gap-2 p-2.5',
+                        isSelectedTarget && 'border-focus/60 dark:border-focus/60',
+                      ),
+                    },
+                    h(
                       'div',
-                      {
-                        className:
-                          'flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-warning/30 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text',
-                      },
-                      h('span', null, '跨站拦截'),
+                      { className: 'flex items-center gap-2' },
+                      h(SiteMonogram, { account, size: 'xs' }),
+                      h(
+                        'div',
+                        { className: 'flex min-w-0 flex-1 items-center gap-1.5' },
+                        account.pinned ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-warning' }) : null,
+                        h('span', { className: 'min-w-0 flex-1 truncate font-medium text-foreground' }, account.name),
+                      ),
+                      reasons[0]
+                        ? h(
+                            Badge,
+                            {
+                              variant: 'secondary',
+                              className: 'h-4 shrink-0 px-1.5 text-[length:var(--font-size-micro)]',
+                            },
+                            REASON_LABELS[reasons[0]] || reasons[0],
+                          )
+                        : null,
+                    ),
+                    h(
+                      'div',
+                      { className: 'flex items-center justify-between gap-1.5' },
+                      h(
+                        'span',
+                        { className: 'min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground' },
+                        account.username || account.usernameHint || '—',
+                      ),
+                      h(
+                        'div',
+                        { className: 'flex shrink-0 items-center gap-0.5' },
+                        account.username
+                          ? h(
+                              IconButton,
+                              {
+                                size: 'icon-xs',
+                                title: '复制账号',
+                                'aria-label': '复制账号',
+                                onClick: () => void copyText(account.username, '账号'),
+                              },
+                              h(Icon, { name: 'Copy' }),
+                            )
+                          : null,
+                        account.hasPassword
+                          ? h(
+                              IconButton,
+                              {
+                                size: 'icon-xs',
+                                title: '复制密码',
+                                'aria-label': '复制密码',
+                                onClick: () => void copyPassword(account),
+                              },
+                              h(Icon, { name: 'Lock' }),
+                            )
+                          : null,
+                      ),
+                    ),
+                    account.hasTotp ? h(TotpLiveBar, { accountId: account.id, compact: true }) : null,
+                    showCrossConfirm
+                      ? h(
+                          'div',
+                          {
+                            className:
+                              'flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-warning/30 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text',
+                          },
+                          h('span', null, '跨站拦截'),
+                          h(
+                            Button,
+                            {
+                              size: 'xs',
+                              variant: 'outline',
+                              onClick: () =>
+                                void runFill(account, {
+                                  submit: crossOriginCandidate.submit,
+                                  allowCrossOrigin: true,
+                                }),
+                            },
+                            '允许跨站填充',
+                          ),
+                        )
+                      : null,
+                    h(
+                      'div',
+                      { className: 'flex flex-wrap items-center gap-1.5' },
+                      h(
+                        Button,
+                        {
+                          size: 'xs',
+                          variant: isSelectedTarget ? 'default' : 'secondary',
+                          disabled: !environmentId || Boolean(busyKey),
+                          onClick: () => void runFill(account, { submit: false }),
+                        },
+                        busyKey === `${account.id}:fill` ? '填充中…' : '一键填充',
+                      ),
                       h(
                         Button,
                         {
                           size: 'xs',
                           variant: 'outline',
-                          onClick: () =>
-                            void runFill(account, {
-                              submit: crossOriginCandidate.submit,
-                              allowCrossOrigin: true,
-                            }),
+                          disabled: !environmentId || Boolean(busyKey),
+                          onClick: () => void runFill(account, { submit: true }),
                         },
-                        '允许跨站填充',
+                        busyKey === `${account.id}:submit` ? '登录中…' : '填充并登录',
                       ),
-                    )
-                  : null,
-                h(
-                  'div',
-                  { className: 'flex flex-wrap items-center gap-1.5' },
-                  h(
-                    Button,
-                    {
-                      size: 'xs',
-                      variant: isSelectedTarget ? 'default' : 'secondary',
-                      disabled: !environmentId || Boolean(busyKey),
-                      onClick: () => void runFill(account, { submit: false }),
-                    },
-                    busyKey === `${account.id}:fill` ? '填充中…' : '一键填充',
-                  ),
-                  h(
-                    Button,
-                    {
-                      size: 'xs',
-                      variant: 'outline',
-                      disabled: !environmentId || Boolean(busyKey),
-                      onClick: () => void runFill(account, { submit: true }),
-                    },
-                    busyKey === `${account.id}:submit` ? '登录中…' : '填充并登录',
-                  ),
-                  isSelectedTarget
-                    ? h(
-                        Badge,
-                        {
-                          variant: 'primary-light',
-                          className: 'ml-auto h-5 px-1.5 text-[length:var(--font-size-micro)]',
-                        },
-                        '绑定目标',
-                      )
-                    : h(
-                        Button,
-                        {
-                          size: 'xs',
-                          variant: 'ghost',
-                          className: 'ml-auto',
-                          onClick: () => setTargetAccountId(String(account.id)),
-                        },
-                        '设为绑定目标',
-                      ),
-                ),
-              );
-            }),
-          ),
+                      isSelectedTarget
+                        ? h(
+                            Badge,
+                            {
+                              variant: 'primary-light',
+                              className: 'ml-auto h-5 px-1.5 text-[length:var(--font-size-micro)]',
+                            },
+                            '绑定目标',
+                          )
+                        : h(
+                            Button,
+                            {
+                              size: 'xs',
+                              variant: 'ghost',
+                              className: 'ml-auto',
+                              onClick: () => setTargetAccountId(String(account.id)),
+                            },
+                            '设为绑定目标',
+                          ),
+                    ),
+                  );
+                }),
+              ),
     );
 
     const detectSection = h(
@@ -582,7 +600,30 @@ export function createInspectorViews(ctx) {
           h(Icon, { name: 'ExternalLink', className: 'size-3' }),
         ),
       ),
-      error ? h('p', { className: 'text-xs text-danger-text' }, error) : null,
+      error
+        ? h(
+            'div',
+            {
+              'data-slot': 'account-inspector-error',
+              className:
+                'flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-danger-border/40 bg-danger-soft px-3 py-2 text-xs text-danger-text',
+            },
+            h('span', { className: 'min-w-0 flex-1' }, `加载账号失败：${error}`),
+            h(
+              Button,
+              {
+                size: 'xs',
+                variant: 'outline',
+                onClick: () => {
+                  setError('');
+                  setLoading(true);
+                  setTick((n) => n + 1);
+                },
+              },
+              '重试',
+            ),
+          )
+        : null,
       h(
         'div',
         { className: 'grid grid-cols-1 gap-3 @2xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] @2xl:gap-4' },

@@ -15,6 +15,7 @@ import type {
   NavigationAction,
   OverlayRequest,
   OverlayTooltipRequest,
+  PluginUninstallOptions,
   PopoverActionEvent,
   PopoverId,
   PopoverOpenOptions,
@@ -28,6 +29,7 @@ import type {
   ViewportRect,
 } from '../shared/types.ts';
 import { installSkill, refreshSkills, skillStatus } from './agent-integration.ts';
+import { activeSettingsEnvOverrides, sanitizeAppSettingsPatch } from './domain/approval.ts';
 import { makeEvent } from './domain/environment.ts';
 import type { EnvironmentManager } from './environments.ts';
 import type { MemoryMonitor } from './memory-monitor.ts';
@@ -54,6 +56,7 @@ export interface IpcRoutesDeps {
   homeDir: string;
   coreDir: string;
   skillSourceDir: () => string;
+  rescheduleUpdateTimer?: () => void;
   broadcastEnvDelta: (reason?: string) => void;
   broadcastPluginChanged: (reason?: string) => void;
 }
@@ -125,17 +128,29 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     'env:update',
     (
       id: string,
-      patch: { name?: string; proxy?: string; startUrl?: string; headed?: boolean; approval?: ApprovalMode | null },
+      patch: {
+        name?: string;
+        proxy?: string | null;
+        startUrl?: string;
+        headed?: boolean;
+        approval?: ApprovalMode | null;
+      },
     ) => deps.getManager().update(id, patch),
   );
 
   // 审批策略只有界面 IPC 能写；RPC 侧故意只暴露只读 settings.get
   handleShell('settings:get', () => deps.store.appSettings());
+  handleShell('settings:envOverrides', () => activeSettingsEnvOverrides());
   handle('settings:set', (patch: Partial<AppSettings>) => {
-    const next = deps.store.setAppSettings(patch);
+    const prev = deps.store.appSettings();
+    const sanitized = sanitizeAppSettingsPatch(patch);
+    const next = Object.keys(sanitized).length > 0 ? deps.store.setAppSettings(sanitized) : prev;
     const mgr = deps.getManager();
     mgr.applySettings(next);
     deps.getMemoryMonitor?.()?.configure({ softLimitMb: next.memorySoftLimitMb });
+    if (sanitized.updateInterval !== undefined && sanitized.updateInterval !== prev.updateInterval) {
+      deps.rescheduleUpdateTimer?.();
+    }
     nativeTheme.themeSource = next.theme ?? 'dark';
     const scheme: 'dark' | 'light' =
       next.theme === 'light'
@@ -151,7 +166,7 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
       const frameBg = resolveSkinPalette(next.skin ?? DEFAULT_SKIN_ID, scheme, next.skinOverrides).frame;
       mainWin.setBackgroundColor(frameBg);
     }
-    deps.store.record(makeEvent('settings.updated', `应用设置更新: ${JSON.stringify(patch)}`, 'human'));
+    deps.store.record(makeEvent('settings.updated', `应用设置更新: ${JSON.stringify(sanitized)}`, 'human'));
     deps.broadcastEnvDelta('settings');
     deps.broadcastPluginChanged('settings');
     return next;
@@ -394,7 +409,9 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   );
   handle('plugin:enable', (id: string) => pluginsChanged(() => deps.getPlugins().enable(id)));
   handle('plugin:disable', (id: string) => pluginsChanged(() => deps.getPlugins().disable(id)));
-  handle('plugin:uninstall', (id: string) => pluginsChanged(() => deps.getPlugins().uninstall(id)));
+  handle('plugin:uninstall', (id: string, options?: PluginUninstallOptions) =>
+    pluginsChanged(() => deps.getPlugins().uninstall(id, options)),
+  );
   handle('plugin:reload', (id: string) => pluginsChanged(() => deps.getPlugins().reload(id)));
   handle('plugin:grant', (id: string, permissions: Permission[]) => deps.getPlugins().grant(id, permissions));
   handle('plugin:logs', (id: string, limit?: number) => deps.getPlugins().logs(id, limit));

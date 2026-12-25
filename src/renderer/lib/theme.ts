@@ -18,6 +18,7 @@ export interface ApplyThemeOptions {
 }
 
 let appliedSkinVarNames: string[] = [];
+let sweepSeq = 0;
 
 function getDocumentTheme(): ResolvedTheme {
   if (typeof document === 'undefined') return 'dark';
@@ -88,14 +89,16 @@ function commitWithOptionalSweep(
 ): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  const seq = ++sweepSeq;
   const startViewTransition = (
     document as Document & {
-      startViewTransition?: (cb: () => void) => { finished?: Promise<void> };
+      startViewTransition?: (cb: () => void) => { ready?: Promise<void>; finished?: Promise<void> };
     }
   ).startViewTransition;
 
   const isMainSurface = !root.dataset.surface || root.dataset.surface === 'main';
   if (!options?.animate || !isMainSurface || prefersReducedMotion() || typeof startViewTransition !== 'function') {
+    delete root.dataset.themeSweep;
     commitDocumentThemeAndSkin(isDark, skinId, overrides);
     return;
   }
@@ -115,17 +118,30 @@ function commitWithOptionalSweep(
     const transition = startViewTransition.call(document, () => {
       commitDocumentThemeAndSkin(isDark, skinId, overrides);
     });
-    void transition?.finished?.finally(() => {
+    // 连续快速换肤会中止前一次 ViewTransition（抛 AbortError），必须双捕 ready 与 finished，且仅最新序号清理标记。
+    void transition?.ready?.catch(() => undefined);
+    if (transition?.finished) {
+      void transition.finished
+        .catch(() => undefined)
+        .finally(() => {
+          if (seq === sweepSeq) {
+            delete root.dataset.themeSweep;
+          }
+        });
+    } else if (seq === sweepSeq) {
       delete root.dataset.themeSweep;
-    });
-  } catch {
-    delete root.dataset.themeSweep;
+    }
+  } catch (err) {
+    console.debug('[theme] startViewTransition fallback:', err);
+    if (seq === sweepSeq) {
+      delete root.dataset.themeSweep;
+    }
     commitDocumentThemeAndSkin(isDark, skinId, overrides);
   }
 }
 
 /**
- * 将明暗主题 + 配色皮肤应用到当前渲染表面（`main` / `overlay` / `popover`）。
+ * 将明暗主题 + 配色皮肤应用到当前渲染表面（`main` / `overlay` / `popover` / `tooltip`）。
  * 皮肤仅覆盖配色变量，基础结构 Token 锁定在 CSS Foundation 层。
  * 当选择 `system` 时自动监听系统浅/深色切换，返回清理函数。
  */
@@ -146,8 +162,32 @@ export function applyTheme(
 }
 
 /**
- * 在独立渲染表面（Overlay / Popover）中监听设置变更并自动同步主题与配色皮肤。
- * 仅响应显式 settings 变更广播，不绑定全局 `state:changed` 或重复挂载完整 plugin-store。
+ * 应用明暗主题偏好，透传 `{ animate?: boolean }` 控制是否跳过 ViewTransition 波纹动画。
+ */
+export function applyThemePreference(preference?: ThemePreference, options?: ApplyThemeOptions): () => void;
+export function applyThemePreference(
+  preference: ThemePreference,
+  skinId: string,
+  overrides?: SkinColorOverrides,
+  options?: ApplyThemeOptions,
+): () => void;
+export function applyThemePreference(
+  preference: ThemePreference = 'dark',
+  skinOrOptions?: string | ApplyThemeOptions,
+  overrides?: SkinColorOverrides,
+  options?: ApplyThemeOptions,
+): () => void {
+  if (typeof skinOrOptions === 'object' && skinOrOptions !== null) {
+    const currentSkin =
+      typeof document !== 'undefined' ? document.documentElement.dataset.skin || DEFAULT_SKIN_ID : DEFAULT_SKIN_ID;
+    return applyTheme(preference, currentSkin, undefined, skinOrOptions);
+  }
+  return applyTheme(preference, skinOrOptions ?? DEFAULT_SKIN_ID, overrides, options);
+}
+
+/**
+ * 在独立渲染表面（Overlay / Popover / Tooltip）中监听设置变更并自动同步主题与配色皮肤。
+ * 仅响应 `onEnvDelta`（`reason === 'settings'` 或合并后的空 reason），避免与 `onPluginChanged` 双重重复拉取。
  */
 export function useStandaloneThemeSync(enabled = true): void {
   useEffect(() => {
@@ -156,26 +196,29 @@ export function useStandaloneThemeSync(enabled = true): void {
     let disposed = false;
 
     const pull = () => {
-      void window.envApi.settings().then((settings) => {
-        if (disposed) return;
-        cleanup();
-        cleanup = applyTheme(settings.theme ?? 'dark', settings.skin ?? DEFAULT_SKIN_ID, settings.skinOverrides);
-      });
+      void window.envApi
+        .settings()
+        .then((settings) => {
+          if (disposed || !settings) return;
+          cleanup();
+          cleanup = applyTheme(settings.theme ?? 'dark', settings.skin ?? DEFAULT_SKIN_ID, settings.skinOverrides, {
+            animate: false,
+          });
+        })
+        .catch((err) => {
+          console.warn('[theme] standalone sync failed:', err instanceof Error ? err.message : String(err));
+        });
     };
 
     pull();
     const unsubDelta = window.envApi.onEnvDelta((payload) => {
-      if (payload?.reason === 'settings') pull();
-    });
-    const unsubPlugin = window.envApi.onPluginChanged((payload) => {
-      if (payload?.reason === 'settings') pull();
+      if (!payload?.reason || payload.reason === 'settings') pull();
     });
 
     return () => {
       disposed = true;
       cleanup();
       unsubDelta();
-      unsubPlugin();
     };
   }, [enabled]);
 }

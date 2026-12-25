@@ -9,6 +9,7 @@ import {
   protocol,
   session,
   Tray,
+  webContents,
 } from 'electron';
 import { mkdirSync } from 'node:fs';
 import os from 'node:os';
@@ -140,17 +141,52 @@ let updateTimer: ReturnType<typeof setTimeout> | undefined;
 let tray: Tray | undefined;
 let quitting = false;
 let suspensionBlocker: number | undefined;
+let restoreOverlayFocusToPage = false;
+
+function safeSend(wc: Electron.WebContents | undefined, channel: string, payload?: unknown): void {
+  if (!wc || wc.isDestroyed()) return;
+  if (payload === undefined) wc.send(channel);
+  else wc.send(channel, payload);
+}
 
 function broadcast(channel: string, payload?: unknown): void {
+  if (window && !window.isDestroyed()) {
+    safeSend(window.webContents, channel, payload);
+  }
+  const overlayWc = overlayHost?.webContents;
+  if (overlayWc && !overlayWc.isDestroyed()) {
+    safeSend(overlayWc, channel, payload);
+  }
+  const tooltipWc = tooltipHost?.webContents;
+  if (tooltipWc && !tooltipWc.isDestroyed()) {
+    safeSend(tooltipWc, channel, payload);
+  }
   if (payload === undefined) {
-    window?.webContents.send(channel);
-    overlayHost?.webContents?.send(channel);
     popoverHost?.broadcast(channel);
   } else {
-    window?.webContents.send(channel, payload);
-    overlayHost?.webContents?.send(channel, payload);
     popoverHost?.broadcast(channel, payload);
   }
+}
+
+/** 按当前设置重新调度应用与插件自动更新定时器（待 coordinator 在 registerIpcRoutes 接入 rescheduleUpdateTimer）。 */
+function rescheduleUpdateTimer(): void {
+  if (updateTimer) {
+    clearTimeout(updateTimer);
+    updateTimer = undefined;
+  }
+  const interval = UPDATE_INTERVALS_MS[store.appSettings().updateInterval ?? '24h'];
+  if (!app.isPackaged || interval <= 0) return;
+  updateTimer = setTimeout(() => {
+    updateTimer = undefined;
+    void appUpdate?.check().catch((err) => {
+      logger.warn('update', '自动检查应用更新失败', err);
+    });
+    void plugins?.checkUpdates().catch((err) => {
+      logger.warn('update', '自动检查插件更新失败', err);
+    });
+    rescheduleUpdateTimer();
+  }, interval);
+  updateTimer.unref();
 }
 
 let envDeltaTimer: ReturnType<typeof setTimeout> | undefined;
@@ -267,6 +303,8 @@ function createMainWindow(initialSettings: AppSettings): BrowserWindow {
     if (quitting) return;
     event.preventDefault();
     popoverHost?.close(undefined, 'host');
+    tooltipHost?.hide();
+    void tooltipHost?.setTargetUrl('', null);
     manager?.hideWindow();
   });
 
@@ -418,8 +456,28 @@ app.whenReady().then(async () => {
     layers,
     preloadPath: path.join(__dirname, 'preload.cjs'),
     loadUrl: surfaceLoadUrl,
+    onBeforeOpen: () => {
+      const focusedWc = webContents.getFocusedWebContents();
+      const layout = manager?.layout();
+      restoreOverlayFocusToPage = Boolean(
+        layout?.viewVisible &&
+        focusedWc &&
+        !focusedWc.isDestroyed() &&
+        focusedWc !== window?.webContents &&
+        focusedWc !== overlayHost?.webContents &&
+        !popoverHost?.isOwnedWebContents(focusedWc) &&
+        focusedWc !== tooltipHost?.webContents,
+      );
+    },
     onResolved: () => {
-      if (window && !window.isDestroyed()) manager?.focusDisplayedPage();
+      const shouldFocusPage = restoreOverlayFocusToPage;
+      restoreOverlayFocusToPage = false;
+      if (!window || window.isDestroyed()) return;
+      if (shouldFocusPage && layers?.viewVisible()) {
+        manager?.focusDisplayedPage();
+      } else if (!window.webContents.isDestroyed()) {
+        window.webContents.focus();
+      }
     },
   });
   popoverHost = new PopoverHost({
@@ -427,10 +485,14 @@ app.whenReady().then(async () => {
     preloadPath: path.join(__dirname, 'preload.cjs'),
     loadUrl: surfaceLoadUrl,
     onAction: (event) => {
-      window?.webContents.send('popover:action', event);
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('popover:action', event);
+      }
     },
     onDismissed: (payload) => {
-      window?.webContents.send('popover:dismissed', payload);
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('popover:dismissed', payload);
+      }
     },
   });
   tooltipHost = new TooltipHost({
@@ -450,9 +512,18 @@ app.whenReady().then(async () => {
     },
     {
       layers,
-      onTargetUrl: (payload) => window?.webContents.send('browser:targetUrl', payload),
+      onTargetUrl: (payload) => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('browser:targetUrl', payload);
+        }
+        const layout = manager?.layout();
+        const viewport = layout?.viewVisible ? layout.viewport : null;
+        void tooltipHost?.setTargetUrl(payload.url, viewport);
+      },
       onFindResult: (result) => {
-        window?.webContents.send('browser:findResult', result);
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('browser:findResult', result);
+        }
         popoverHost?.broadcast('browser:findResult', result);
       },
       onDownloadsChanged: () => {
@@ -538,6 +609,7 @@ app.whenReady().then(async () => {
     skillSourceDir,
     broadcastEnvDelta,
     broadcastPluginChanged,
+    rescheduleUpdateTimer,
   });
   syncPowerSaveBlocker();
 
@@ -561,21 +633,14 @@ app.whenReady().then(async () => {
     currentVersion: app.getVersion(),
     updatesDir: path.join(paths.home, 'updates'),
   });
-  const scheduleUpdateChecks = (): void => {
-    if (updateTimer) clearTimeout(updateTimer);
-    const interval = UPDATE_INTERVALS_MS[store.appSettings().updateInterval ?? '24h'];
-    if (!app.isPackaged || interval <= 0) return;
-    updateTimer = setTimeout(() => {
-      void appUpdate?.check().catch(() => undefined);
-      void plugins?.checkUpdates().catch(() => undefined);
-      scheduleUpdateChecks();
-    }, interval);
-    updateTimer.unref();
-  };
-  scheduleUpdateChecks();
+  rescheduleUpdateTimer();
   if (app.isPackaged && (store.appSettings().updateInterval ?? '24h') !== 'off') {
-    void appUpdate.check().catch(() => undefined);
-    void plugins.checkUpdates().catch(() => undefined);
+    void appUpdate.check().catch((err) => {
+      logger.warn('update', '启动检查应用更新失败', err);
+    });
+    void plugins.checkUpdates().catch((err) => {
+      logger.warn('update', '启动检查插件更新失败', err);
+    });
   }
 
   // 第二阶段：后台有界并发激活已启用插件，期间任何 plugin:rpc / run 均通过 waitReady 透明衔接
@@ -618,6 +683,10 @@ async function gracefulShutdown(): Promise<void> {
   if (envDeltaTimer) {
     clearTimeout(envDeltaTimer);
     envDeltaTimer = undefined;
+  }
+  if (updateTimer) {
+    clearTimeout(updateTimer);
+    updateTimer = undefined;
   }
   envDeltaHasPending = false;
   pendingEnvDeltaReason = undefined;

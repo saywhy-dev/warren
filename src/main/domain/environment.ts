@@ -7,9 +7,9 @@ import type {
   EventRecord,
   LeaseDenialReason,
 } from '../../shared/types';
+import { ENVIRONMENT_NAME_MAX, validateEnvironmentName, validateProxyUrl } from '../../shared/validation.ts';
 
-/** 和 GROUP_NAME_MAX 一致。名字会进侧栏 DOM 和 CLI 输出，不封顶会撑破布局。 */
-export const ENVIRONMENT_NAME_MAX = 40;
+export { ENVIRONMENT_NAME_MAX, validateEnvironmentName, validateProxyUrl };
 
 /**
  * 环境 id 会进 `sessions/<id>`、`warren-downloads/<id>` 这些路径。
@@ -34,23 +34,11 @@ export function safeEnvKey(id: string): string {
   return isEnvironmentId(id) ? id : createHash('sha256').update(id).digest('hex');
 }
 
-/**
- * 截断而不是报错。
- *
- * 环境创建是 CLI 脚本驱动的（`warren env create`），一个超长名字不该中断整批脚本；
- * 分组名可以报错是因为它只从 UI 来。超长部分用省略号收尾，让用户看得出被截了。
- */
-export function clampEnvironmentName(name: string): string {
-  const trimmed = name.trim() || '未命名';
-  if (trimmed.length <= ENVIRONMENT_NAME_MAX) return trimmed;
-  return `${trimmed.slice(0, ENVIRONMENT_NAME_MAX - 1)}…`;
-}
-
 export function createEnvironmentConfig(input: {
   id: string;
   name?: string;
   storagePath: string;
-  proxy?: string;
+  proxy?: string | null;
   trustedCa?: string;
   createdBy?: Creator;
   approval?: ApprovalMode;
@@ -61,11 +49,12 @@ export function createEnvironmentConfig(input: {
   now?: string;
 }): EnvironmentConfig {
   const now = input.now ?? new Date().toISOString();
+  const proxy = input.proxy === undefined ? undefined : (validateProxyUrl(input.proxy) ?? undefined);
   return {
     id: input.id,
-    name: clampEnvironmentName(input.name ?? input.id),
+    name: validateEnvironmentName(input.name, { fallbackToId: true, id: input.id }),
     storagePath: input.storagePath,
-    proxy: input.proxy,
+    proxy,
     trustedCa: input.trustedCa,
     // 老库里没有这一列：读回来是 null，一律当人建的（更保守的那一侧）
     createdBy: input.createdBy ?? 'human',

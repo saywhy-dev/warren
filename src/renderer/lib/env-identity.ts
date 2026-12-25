@@ -27,10 +27,23 @@ export function envIdentityHue(envId: string): number {
   return ENV_IDENTITY_HUES[index] ?? ENV_IDENTITY_HUES[0];
 }
 
+const graphemeSegmenter: Intl.Segmenter | null =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+/** 使用字素簇切分取首字（支持 Emoji / ZWJ 序列 / 国旗，避免多码点图标被劈裂成乱码）。 */
 export function envIdentityInitial(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return '?';
-  const first = Array.from(trimmed)[0] ?? '?';
+  let first = '';
+  if (graphemeSegmenter) {
+    const iter = graphemeSegmenter.segment(trimmed)[Symbol.iterator]();
+    first = iter.next().value?.segment ?? '';
+  }
+  if (!first) {
+    first = Array.from(trimmed)[0] ?? '?';
+  }
   return /^[a-z]$/i.test(first) ? first.toUpperCase() : first;
 }
 

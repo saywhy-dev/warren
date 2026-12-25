@@ -4,9 +4,11 @@ import { Kbd } from '@/components/ui/kbd';
 import { useStandaloneThemeSync } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { elevatedTooltipSurfaceClass } from '@/theme/surface';
-import type { OverlayTooltipRequest } from '@shared/types';
+import { redactUrl } from '@shared/redact';
+import type { OverlayTooltipRequest, TargetUrlPreviewState, TooltipLayerState, ViewportRect } from '@shared/types';
 
 const GAP = 8;
+const TARGET_URL_INSET = 6;
 
 /**
  * 把主窗里的锚点矩形换算成浮层内部坐标（纯函数，便于单测）。
@@ -30,6 +32,18 @@ export function tooltipPlacement({ anchor, side }: Pick<OverlayTooltipRequest, '
 }
 
 /**
+ * 将网页视口矩形换算为原生顶层左下角链接预览胶囊的坐标（纯函数，便于单测）。
+ */
+export function targetUrlPlacement(viewport: ViewportRect): CSSProperties {
+  return {
+    left: Math.max(0, Math.round(viewport.x + TARGET_URL_INSET)),
+    top: Math.max(0, Math.round(viewport.y + viewport.height - TARGET_URL_INSET)),
+    maxWidth: Math.max(120, Math.round(viewport.width * 0.65)),
+    transform: 'translateY(-100%)',
+  };
+}
+
+/**
  * 贴着窗口边缘时把浮层推回可视区（纯函数，便于单测）。
  *
  * 浮层窗口就是内容区大小，越界部分会被窗口裁掉。
@@ -46,8 +60,40 @@ export function clampShift(
   };
 }
 
-/** 原生 tooltip 窗口的渲染入口：只画，不接事件（窗口整体 ignoreMouseEvents）。 */
-export function NativeTooltip({ request }: { request: OverlayTooltipRequest | null }) {
+/**
+ * 兼容规范化 `tooltip:state` 载荷：同时接受新双槽形态 `{ tooltip, targetUrl }` 与旧单槽 `OverlayTooltipRequest`。
+ */
+export function normalizeTooltipLayerState(
+  raw: TooltipLayerState | OverlayTooltipRequest | null | undefined,
+): TooltipLayerState {
+  if (!raw || typeof raw !== 'object') {
+    return { tooltip: null, targetUrl: null };
+  }
+  if ('tooltip' in raw || 'targetUrl' in raw) {
+    const candidate = raw as Partial<TooltipLayerState>;
+    const targetUrl =
+      candidate.targetUrl && typeof candidate.targetUrl.url === 'string' && candidate.targetUrl.url.trim()
+        ? candidate.targetUrl
+        : null;
+    return {
+      tooltip: candidate.tooltip ?? null,
+      targetUrl,
+    };
+  }
+  if ('anchor' in raw && 'label' in raw) {
+    return { tooltip: raw as OverlayTooltipRequest, targetUrl: null };
+  }
+  return { tooltip: null, targetUrl: null };
+}
+
+/** 原生 tooltip 与链接预览窗口的渲染入口：只画，不接事件（窗口整体 ignoreMouseEvents）。 */
+export function NativeTooltip({
+  request,
+  targetUrl = null,
+}: {
+  request: OverlayTooltipRequest | null;
+  targetUrl?: TargetUrlPreviewState | null;
+}) {
   const boxRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -58,37 +104,61 @@ export function NativeTooltip({ request }: { request: OverlayTooltipRequest | nu
     if (dx || dy) el.style.translate = `${dx}px ${dy}px`;
   }, [request]);
 
-  if (!request) return null;
+  const safeTargetUrl = targetUrl?.url ? redactUrl(targetUrl.url) : '';
+  if (!request && !safeTargetUrl) return null;
+
   return (
     <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden>
-      <div
-        ref={boxRef}
-        data-slot="native-tooltip"
-        style={tooltipPlacement(request)}
-        className={cn(
-          elevatedTooltipSurfaceClass,
-          'absolute inline-flex w-max max-w-xs items-center gap-2 px-2.5 py-1.5 text-[12px] leading-[16px] font-normal text-tooltip-foreground select-none',
-          request.description ? 'flex-col items-start gap-0.5' : null,
-        )}
-      >
-        <span className="inline-flex items-center gap-2 font-medium">
-          <span>{request.label}</span>
-          {request.shortcut ? <Kbd>{request.shortcut}</Kbd> : null}
-        </span>
-        {request.description ? <span className="text-[11px] opacity-75">{request.description}</span> : null}
-      </div>
+      {request ? (
+        <div
+          ref={boxRef}
+          data-slot="native-tooltip"
+          style={tooltipPlacement(request)}
+          className={cn(
+            elevatedTooltipSurfaceClass,
+            'absolute inline-flex w-max max-w-xs items-center gap-2 px-2.5 py-1.5 text-[12px] leading-[16px] font-normal text-tooltip-foreground select-none',
+            request.description ? 'flex-col items-start gap-0.5' : null,
+          )}
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <span>{request.label}</span>
+            {request.shortcut ? <Kbd>{request.shortcut}</Kbd> : null}
+          </span>
+          {request.description ? <span className="text-[11px] opacity-75">{request.description}</span> : null}
+        </div>
+      ) : null}
+      {safeTargetUrl && targetUrl ? (
+        <div
+          data-slot="target-url-preview"
+          style={targetUrlPlacement(targetUrl.viewport)}
+          className={cn(
+            elevatedTooltipSurfaceClass,
+            'pointer-events-none absolute truncate rounded-[var(--radius-sm)] border border-border-heavy px-2 py-0.5 font-mono text-[length:var(--font-size-micro)] leading-4 text-tooltip-foreground select-none',
+          )}
+        >
+          {safeTargetUrl}
+        </div>
+      ) : null}
     </div>
   );
 }
 
 export function TooltipRoot() {
   useStandaloneThemeSync();
-  const [request, setRequest] = useState<OverlayTooltipRequest | null>(null);
+  const [layerState, setLayerState] = useState<TooltipLayerState>({ tooltip: null, targetUrl: null });
 
   useEffect(() => {
-    void window.envApi.getTooltipState().then(setRequest);
-    return window.envApi.onTooltipState(setRequest);
+    const apply = (raw: unknown) => {
+      setLayerState(normalizeTooltipLayerState(raw as TooltipLayerState | OverlayTooltipRequest | null));
+    };
+    void window.envApi
+      .getTooltipState()
+      .then(apply)
+      .catch((err) => {
+        console.warn('[tooltip-root] getTooltipState failed:', err instanceof Error ? err.message : String(err));
+      });
+    return window.envApi.onTooltipState((raw) => apply(raw));
   }, []);
 
-  return <NativeTooltip request={request} />;
+  return <NativeTooltip request={layerState.tooltip} targetUrl={layerState.targetUrl} />;
 }

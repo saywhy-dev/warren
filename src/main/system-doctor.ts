@@ -18,7 +18,9 @@ export interface CollectSystemDiagnosticsInput {
   db: DatabaseSync;
   store: Pick<Store, 'list' | 'listGroups' | 'events'>;
   manager: Pick<EnvironmentManager, 'list' | 'maxRunning' | 'hasActiveAgentLease'>;
-  plugins: Pick<PluginHost, 'list'>;
+  plugins: Pick<PluginHost, 'list'> & Partial<Pick<PluginHost, 'skillEntries'>>;
+  /** 可选：覆盖用户 home 目录（供单测隔离外部环境）。 */
+  homeDir?: string;
 }
 
 async function fileSize(filePath: string): Promise<number | null> {
@@ -85,8 +87,21 @@ export async function collectSystemDiagnostics(input: CollectSystemDiagnosticsIn
     detail: `共 ${envs.length} 个环境 · 运行中 ${running} / 休眠 ${dormant}（上限 ${input.manager.maxRunning || '不限'}）${input.manager.hasActiveAgentLease() ? ' · Agent 持权中' : ''}`,
   });
 
-  // 4. 内置 Skill 同步状态
-  const skills = await skillStatus(os.homedir(), input.skillSourceDir).catch(() => []);
+  // 4. 内置 Skill 同步状态（补传当前已启用插件 Skill 列表，与 agent:skills 保持同一口径）
+  const pluginSkillEntries = input.plugins.skillEntries
+    ? await input.plugins.skillEntries().catch((error) => {
+        console.warn('[system-doctor] 读取插件 Skill 列表失败:', error instanceof Error ? error.message : error);
+        return [];
+      })
+    : [];
+  const skills = await skillStatus(input.homeDir ?? os.homedir(), input.skillSourceDir, pluginSkillEntries).catch(
+    (error) => {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        console.warn('[system-doctor] 检测 Skill 状态失败:', error instanceof Error ? error.message : error);
+      }
+      return [];
+    },
+  );
   const installedCount = skills.filter((item) => item.installed).length;
   const outdatedCount = skills.filter((item) => item.installed && item.upToDate === false).length;
   checks.push({
@@ -99,8 +114,11 @@ export async function collectSystemDiagnostics(input: CollectSystemDiagnosticsIn
         : `${installedCount}/${skills.length} 个 Agent 目录已安装${outdatedCount > 0 ? `（${outdatedCount} 处待更新）` : ''}`,
   });
 
-  // 6. 插件宿主与运行时边界
-  const plugins = await input.plugins.list().catch(() => []);
+  // 5. 插件宿主与运行时边界
+  const plugins = await input.plugins.list().catch((error) => {
+    console.warn('[system-doctor] 读取插件列表失败:', error instanceof Error ? error.message : error);
+    return [];
+  });
   const enabledPlugins = plugins.filter((item) => item.enabled).length;
   const erroredPlugins = plugins.filter((item) => item.status === 'error').length;
   const hostPlugins = plugins.filter((item) => item.enabled && item.runtime === 'host').length;

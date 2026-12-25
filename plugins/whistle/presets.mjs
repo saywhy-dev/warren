@@ -660,10 +660,12 @@ export function importRulesText(text, options = {}) {
   const id = String(options.id || 'imported')
     .replace(/[^a-z0-9._-]/gi, '-')
     .toLowerCase();
+  const now = new Date();
+  const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const draft = {
     schemaVersion: PRESET_SCHEMA_VERSION,
     id,
-    name: String(options.name || `导入的规则 ${new Date().toISOString().slice(0, 10)}`),
+    name: String(options.name || `导入的规则 ${localDate}`),
     category: String(options.category || '导入'),
     description: String(options.description || ''),
     builtin: false,

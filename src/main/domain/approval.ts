@@ -16,6 +16,7 @@ import type {
   DevToolsDockMode,
   LruEvictAction,
   PluginPolicy,
+  SettingsEnvOverride,
   ThemePreference,
   ViewportPresetId,
 } from '../../shared/types';
@@ -166,4 +167,132 @@ export function controlModeFor(input: {
  */
 export function pluginAutoApproves(settings: AppSettings): boolean {
   return settings.pluginPolicy === 'auto';
+}
+
+function clampInt(value: unknown, min: number, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+/**
+ * 清洗并按白名单校验 `settings:set` 传入的部分设置补丁：
+ * - 丢弃任何未知键与非法枚举/类型值，防止脏键污染 `app_settings` 表；
+ * - 数值字段按与 `toAppSettings` 一致的上下界夹紧；
+ * - `updateInterval` 严格校验 `'off' | '6h' | '24h' | '7d'`。
+ */
+export function sanitizeAppSettingsPatch(raw: unknown): Partial<AppSettings> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const input = raw as Record<string, unknown>;
+  const out: Partial<AppSettings> = {};
+
+  if (isControlPolicy(input.controlPolicy)) out.controlPolicy = input.controlPolicy;
+  if (isPluginPolicy(input.pluginPolicy)) out.pluginPolicy = input.pluginPolicy;
+  if (typeof input.theme === 'string' && (THEMES as readonly string[]).includes(input.theme)) {
+    out.theme = input.theme as ThemePreference;
+  }
+  if (isSkinId(input.skin)) out.skin = input.skin;
+  if (
+    input.skinOverrides !== undefined &&
+    input.skinOverrides !== null &&
+    typeof input.skinOverrides === 'object' &&
+    !Array.isArray(input.skinOverrides)
+  ) {
+    out.skinOverrides = sanitizeSkinOverrides(input.skinOverrides);
+  }
+  if (typeof input.compactTopbar === 'boolean') out.compactTopbar = input.compactTopbar;
+  if (typeof input.pageBorderRadius === 'boolean') out.pageBorderRadius = input.pageBorderRadius;
+  if (
+    typeof input.devtoolsDefaultDock === 'string' &&
+    (DOCKS as readonly string[]).includes(input.devtoolsDefaultDock)
+  ) {
+    out.devtoolsDefaultDock = input.devtoolsDefaultDock as DevToolsDockMode;
+  }
+  if (
+    typeof input.devtoolsDefaultViewport === 'string' &&
+    (VIEWPORTS as readonly string[]).includes(input.devtoolsDefaultViewport)
+  ) {
+    out.devtoolsDefaultViewport = input.devtoolsDefaultViewport as ViewportPresetId;
+  }
+
+  const devtoolsRightSize = clampInt(input.devtoolsRightSize, DEVTOOLS_RIGHT_SIZE.min, DEVTOOLS_RIGHT_SIZE.maxConfig);
+  if (devtoolsRightSize !== undefined) out.devtoolsRightSize = devtoolsRightSize;
+  const devtoolsBottomSize = clampInt(
+    input.devtoolsBottomSize,
+    DEVTOOLS_BOTTOM_SIZE.min,
+    DEVTOOLS_BOTTOM_SIZE.maxConfig,
+  );
+  if (devtoolsBottomSize !== undefined) out.devtoolsBottomSize = devtoolsBottomSize;
+  const maxRunning = clampInt(input.maxRunning, 0, 32);
+  if (maxRunning !== undefined) out.maxRunning = maxRunning;
+  const idleHibernateMinutes = clampInt(input.idleHibernateMinutes, 0, 240);
+  if (idleHibernateMinutes !== undefined) out.idleHibernateMinutes = idleHibernateMinutes;
+  const memorySoftLimitMb = clampInt(input.memorySoftLimitMb, 0, 65_536);
+  if (memorySoftLimitMb !== undefined) out.memorySoftLimitMb = memorySoftLimitMb;
+  const tabSleepMinutes = clampInt(input.tabSleepMinutes, 0, 240);
+  if (tabSleepMinutes !== undefined) out.tabSleepMinutes = tabSleepMinutes;
+  if (typeof input.lazyRestoreTabs === 'boolean') out.lazyRestoreTabs = input.lazyRestoreTabs;
+  if (typeof input.throttleBackgroundTabs === 'boolean') out.throttleBackgroundTabs = input.throttleBackgroundTabs;
+  if (typeof input.lruEvictAction === 'string' && (LRU_ACTIONS as readonly string[]).includes(input.lruEvictAction)) {
+    out.lruEvictAction = input.lruEvictAction as LruEvictAction;
+  }
+  if (Array.isArray(input.pinnedEnvIds)) {
+    out.pinnedEnvIds = [
+      ...new Set(
+        input.pinnedEnvIds
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
+    ];
+  }
+  const leaseTtlMs = clampInt(input.leaseTtlMs, 30_000, 600_000);
+  if (leaseTtlMs !== undefined) out.leaseTtlMs = leaseTtlMs;
+  if (typeof input.showControlPill === 'boolean') out.showControlPill = input.showControlPill;
+  if (isUpdateInterval(input.updateInterval)) out.updateInterval = input.updateInterval;
+
+  return out;
+}
+
+/**
+ * 列出当前被 `WARREN_*` 环境变量启动接管的设置字段与生效值。
+ * 与 `EnvironmentManager.applySettings({ respectEnvOverrides: true })` 保持同源语义。
+ */
+export function activeSettingsEnvOverrides(env: NodeJS.ProcessEnv = process.env): SettingsEnvOverride[] {
+  const overrides: SettingsEnvOverride[] = [];
+  if (env.WARREN_MAX_RUNNING !== undefined) {
+    const parsed = Number(env.WARREN_MAX_RUNNING);
+    const effectiveValue =
+      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_APP_SETTINGS.maxRunning;
+    overrides.push({
+      setting: 'maxRunning',
+      envVar: 'WARREN_MAX_RUNNING',
+      rawValue: env.WARREN_MAX_RUNNING,
+      effectiveValue,
+    });
+  }
+  if (env.WARREN_IDLE_MS !== undefined) {
+    const parsed = Number(env.WARREN_IDLE_MS);
+    const ms =
+      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_APP_SETTINGS.idleHibernateMinutes * 60_000;
+    overrides.push({
+      setting: 'idleHibernateMinutes',
+      envVar: 'WARREN_IDLE_MS',
+      rawValue: env.WARREN_IDLE_MS,
+      effectiveValue: Math.round(ms / 60_000),
+    });
+  }
+  if (env.WARREN_LEASE_TTL_MS !== undefined) {
+    const parsed = Number(env.WARREN_LEASE_TTL_MS);
+    const effectiveValue =
+      Number.isFinite(parsed) && parsed >= 30_000
+        ? Math.min(Math.floor(parsed), 600_000)
+        : DEFAULT_APP_SETTINGS.leaseTtlMs;
+    overrides.push({
+      setting: 'leaseTtlMs',
+      envVar: 'WARREN_LEASE_TTL_MS',
+      rawValue: env.WARREN_LEASE_TTL_MS,
+      effectiveValue,
+    });
+  }
+  return overrides;
 }

@@ -337,6 +337,8 @@ export class EnvLifecycle {
     const config = this.#deps.store.configFor(id);
     this.stop(id);
     this.#dormant.delete(id);
+    this.#pinned.delete(id);
+    this.#lastActive.delete(id);
     this.#deps.clearSelectedIf(id);
     this.#deps.dropNet(id);
     this.#deps.clearTelemetry?.(id);

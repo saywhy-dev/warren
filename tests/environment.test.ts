@@ -1,5 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { Session } from 'electron';
+import { closeDatabases } from '../src/main/db.ts';
+import { activeSettingsEnvOverrides, sanitizeAppSettingsPatch } from '../src/main/domain/approval.ts';
 import {
   acquireLease,
   assertEnvironmentId,
@@ -16,6 +22,17 @@ import {
   safeEnvKey,
   toEnvironment,
 } from '../src/main/domain/environment.ts';
+import { EnvLifecycle } from '../src/main/env/lifecycle.ts';
+import { environmentCapabilities } from '../src/main/plugins/api/environment.ts';
+import { dispatchRpc } from '../src/main/rpc/registry.ts';
+import { Store } from '../src/main/store.ts';
+import {
+  GROUP_NAME_MAX,
+  redactProxyUrl,
+  URL_HISTORY_LIMIT,
+  validateEnvironmentName,
+  validateProxyUrl,
+} from '../src/shared/validation.ts';
 
 test('environment starts stopped and unowned', () => {
   const config = createEnvironmentConfig({
@@ -45,17 +62,254 @@ test('expired lease can be replaced and old lease cannot release it', () => {
   assert.equal(releaseLease(second, 'lease-2', 1012).owner, 'none');
 });
 
-test('environment name is clamped instead of rejected', () => {
-  // CLI 脚本批量建环境时，一个超长名字不该中断整批
-  const long = 'x'.repeat(200);
-  const config = createEnvironmentConfig({ id: 'a', name: long, storagePath: '/tmp/a' });
-  assert.equal(config.name!.length, ENVIRONMENT_NAME_MAX);
-  assert.ok(config.name!.endsWith('…'), '超长要能看出被截了');
+test('环境名超过 40 字直接报 BAD_REQUEST，不再静默截断', () => {
+  const exact = 'x'.repeat(ENVIRONMENT_NAME_MAX);
+  const ok = createEnvironmentConfig({ id: 'a', name: `  ${exact}  `, storagePath: '/tmp/a' });
+  assert.equal(ok.name, exact);
+
+  const tooLong = 'x'.repeat(ENVIRONMENT_NAME_MAX + 1);
+  assert.throws(
+    () => createEnvironmentConfig({ id: 'a', name: tooLong, storagePath: '/tmp/a' }),
+    (error: Error & { code?: string }) => error.code === 'BAD_REQUEST' && /不能超过 40/.test(error.message),
+  );
+  assert.throws(
+    () => validateEnvironmentName(tooLong),
+    (error: Error & { code?: string }) => error.code === 'BAD_REQUEST' && /不能超过 40/.test(error.message),
+  );
 });
 
-test('a blank environment name falls back instead of rendering empty', () => {
-  const config = createEnvironmentConfig({ id: 'a', name: '   ', storagePath: '/tmp/a' });
-  assert.equal(config.name, '未命名');
+test('空环境名在 fallbackToId 时回退到 id，编辑态（无 fallbackToId）报错', () => {
+  const config = createEnvironmentConfig({ id: 'alpha', name: '   ', storagePath: '/tmp/alpha' });
+  assert.equal(config.name, 'alpha');
+  assert.equal(validateEnvironmentName(undefined, { fallbackToId: true, id: 'beta' }), 'beta');
+  assert.throws(
+    () => validateEnvironmentName('   '),
+    (error: Error & { code?: string }) => error.code === 'BAD_REQUEST' && /不能为空/.test(error.message),
+  );
+});
+
+test('validateProxyUrl：白名单协议、默认端口 :80/:443、socks5h 报错与直连归一化', () => {
+  assert.equal(GROUP_NAME_MAX, 40);
+  assert.equal(URL_HISTORY_LIMIT, 5000);
+  assert.equal(redactProxyUrl('http://alice:pw@proxy.test:8080'), 'proxy.test:8080');
+
+  // 清空 / 直连归一化
+  for (const empty of [undefined, null, '', '   ', 'none', 'NONE']) {
+    assert.equal(validateProxyUrl(empty), null);
+  }
+
+  // 合法协议与端口（含 :80 / :443 被 new URL() 置空端口的合法代理）
+  assert.equal(validateProxyUrl('http://127.0.0.1:8899'), 'http://127.0.0.1:8899');
+  assert.equal(validateProxyUrl('HTTP://127.0.0.1:8899/'), 'http://127.0.0.1:8899');
+  assert.equal(validateProxyUrl('http://proxy.corp:80'), 'http://proxy.corp:80');
+  assert.equal(validateProxyUrl('https://proxy.corp:443'), 'https://proxy.corp:443');
+  assert.equal(validateProxyUrl('http://proxy.corp'), 'http://proxy.corp');
+  assert.equal(validateProxyUrl('https://proxy.corp'), 'https://proxy.corp');
+  assert.equal(validateProxyUrl('http://user:pass@proxy.corp:8080'), 'http://user:pass@proxy.corp:8080');
+  assert.equal(validateProxyUrl('http://[::1]:8899'), 'http://[::1]:8899');
+  assert.equal(validateProxyUrl('socks4://127.0.0.1:1080'), 'socks4://127.0.0.1:1080');
+  assert.equal(validateProxyUrl('socks5://127.0.0.1:1080'), 'socks5://127.0.0.1:1080');
+  assert.equal(validateProxyUrl('socks5://user:pass@127.0.0.1:1080'), 'socks5://user:pass@127.0.0.1:1080');
+
+  // socks5h 显式中文报错
+  assert.throws(
+    () => validateProxyUrl('socks5h://127.0.0.1:1080'),
+    (error: Error & { code?: string }) =>
+      error.code === 'BAD_REQUEST' && error.message.includes('Chromium 不支持 socks5h://'),
+  );
+
+  // 无协议缩写提示补全 http://
+  for (const bare of ['127.0.0.1:8899', 'localhost:7890', 'proxy.corp:8080']) {
+    assert.throws(
+      () => validateProxyUrl(bare),
+      (error: Error & { code?: string }) => error.code === 'BAD_REQUEST' && error.message.includes('http://'),
+      `${bare} 应提示补全 http://`,
+    );
+  }
+
+  // 非白名单协议、非法端口、socks 缺端口、注入字符与路径均报错
+  for (const invalid of [
+    'ftp://127.0.0.1:21',
+    'http://127.0.0.1:0',
+    'http://127.0.0.1:65536',
+    'socks4://127.0.0.1',
+    'socks5://127.0.0.1',
+    'socks5://127.0.0.1:0',
+    'http://127.0.0.1:8899/path',
+    'http://foo;bar:8899',
+    'http://127.0.0.1:8899?k=v',
+    'http://127.0.0.1:8899\nhttps://evil:1',
+  ]) {
+    assert.throws(
+      () => validateProxyUrl(invalid),
+      (error: Error & { code?: string }) => error.code === 'BAD_REQUEST',
+      `${invalid} 必须被拒绝`,
+    );
+  }
+});
+
+test('Store / EnvLifecycle：写路径代理与名称校验、旧库长名可读、删除环境同步清理幽灵 pinnedEnvIds', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'warren-env-val-'));
+  try {
+    const store = new Store(dir);
+    await store.load();
+
+    // 非法代理在 create 与 update 均被拒绝
+    assert.throws(() => store.create({ id: 'bad-proxy', proxy: 'socks5h://127.0.0.1:1080' }), {
+      code: 'BAD_REQUEST',
+    });
+    assert.throws(() => store.create({ id: 'bad-name', name: '超'.repeat(41) }), { code: 'BAD_REQUEST' });
+
+    const created = store.create({ id: 'alpha', name: 'Alpha', proxy: 'http://127.0.0.1:8899' });
+    assert.equal(created.proxy, 'http://127.0.0.1:8899');
+    assert.throws(() => store.update('alpha', { proxy: '127.0.0.1:8899' }), { code: 'BAD_REQUEST' });
+    assert.throws(() => store.update('alpha', { name: '超'.repeat(41) }), { code: 'BAD_REQUEST' });
+    assert.throws(() => store.update('alpha', { name: '   ' }), { code: 'BAD_REQUEST' });
+
+    // 空串 / none / null 均可清空代理回直连
+    assert.equal(store.update('alpha', { proxy: '' }).proxy, undefined);
+    assert.equal(store.update('alpha', { proxy: 'http://proxy.corp:80' }).proxy, 'http://proxy.corp:80');
+    assert.equal(store.update('alpha', { proxy: 'none' }).proxy, undefined);
+    assert.equal(store.update('alpha', { proxy: 'https://proxy.corp:443' }).proxy, 'https://proxy.corp:443');
+    assert.equal(store.update('alpha', { proxy: null }).proxy, undefined);
+
+    // 旧库中已存超长名读取时不拒载，原样展示
+    const legacyLongName = '旧'.repeat(55);
+    store.database.prepare('UPDATE environments SET name = ? WHERE id = ?').run(legacyLongName, 'alpha');
+    assert.equal(store.get('alpha')?.name, legacyLongName);
+
+    // 删除环境同步清理 SQLite app_settings.pinnedEnvIds 与 EnvLifecycle 内存 #pinned
+    store.create({ id: 'beta', name: 'Beta' });
+    store.setAppSettings({ pinnedEnvIds: ['alpha', 'beta'] });
+    assert.deepEqual(store.appSettings().pinnedEnvIds, ['alpha', 'beta']);
+
+    const lifecycle = new EnvLifecycle({
+      store,
+      prepareSession: async () => ({ session: {} as Session, trustedCa: undefined }),
+      prepareWakeSession: () => ({ session: {} as Session, trustedCa: undefined }),
+      clearStorageData: async () => {},
+      dropNet: () => {},
+      removeDirectory: async () => {},
+      wireDownloads: () => {},
+      attachSessionTelemetry: () => {},
+      detachNet: () => {},
+      detachTelemetry: () => {},
+      isNetBusy: () => false,
+      createSpaceManager: () => {
+        throw new Error('unused');
+      },
+      newTabUrl: () => 'warren://newtab',
+      decorate: (env) => env,
+      selectEnv: () => {},
+      clearSelectedIf: () => {},
+      getSelectedId: () => undefined,
+      hasLiveLease: () => false,
+      clearLeaseAndShield: () => {},
+      closeEnvDevTools: () => {},
+      destroyAllDevTools: () => {},
+      onChange: () => {},
+      emitBusEvent: () => {},
+      pinnedEnvIds: ['alpha', 'beta'],
+      idleMs: 0,
+    });
+
+    assert.equal(lifecycle.isPinned('alpha'), true);
+    await lifecycle.remove('alpha');
+    assert.equal(lifecycle.isPinned('alpha'), false);
+    assert.equal(lifecycle.isPinned('beta'), true);
+    assert.deepEqual(store.appSettings().pinnedEnvIds, ['beta']);
+
+    // RPC env.create / env.update 同样拒绝非法代理与超长名
+    const fakeDeps = {
+      manager: {
+        create: (input: unknown) => input,
+        update: (id: string, patch: unknown) => ({ id, patch }),
+      } as never,
+      store: store as never,
+      plugins: {} as never,
+      isPackaged: false,
+      quit: () => {},
+    };
+    await assert.rejects(
+      () => dispatchRpc(fakeDeps, 'env.create', { id: 'gamma', proxy: 'socks5h://127.0.0.1:1080' }),
+      {
+        code: 'BAD_REQUEST',
+      },
+    );
+    await assert.rejects(() => dispatchRpc(fakeDeps, 'env.update', { id: 'beta', proxy: '127.0.0.1:8899' }), {
+      code: 'BAD_REQUEST',
+    });
+    await assert.rejects(() => dispatchRpc(fakeDeps, 'env.update', { id: 'beta', name: 'x'.repeat(41) }), {
+      code: 'BAD_REQUEST',
+    });
+
+    // Plugin API environment.update 同样校验代理与直连归一化
+    const envUpdateSpec = environmentCapabilities['environment.update']!;
+    const pluginPatches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+    const capCtx = {
+      deps: {
+        manager: {
+          update: async (id: string, patch: Record<string, unknown>) => {
+            pluginPatches.push({ id, patch });
+            return toEnvironment(createEnvironmentConfig({ id, storagePath: `/tmp/${id}` }));
+          },
+        },
+      },
+      text: (v: unknown) => (typeof v === 'string' ? v.trim() : ''),
+    } as never;
+    assert.throws(() => envUpdateSpec.validate?.(capCtx, [{ id: 'beta', proxy: 'socks5h://127.0.0.1:1080' }]), {
+      code: 'BAD_REQUEST',
+    });
+    assert.throws(() => envUpdateSpec.validate?.(capCtx, [{ id: 'beta', proxy: '127.0.0.1:8899' }]), {
+      code: 'BAD_REQUEST',
+    });
+    await envUpdateSpec.handler(capCtx, { id: 'beta', proxy: 'none' });
+    await envUpdateSpec.handler(capCtx, { id: 'beta', proxy: 'http://proxy.corp:80' });
+    assert.deepEqual(pluginPatches, [
+      { id: 'beta', patch: { proxy: null } },
+      { id: 'beta', patch: { proxy: 'http://proxy.corp:80' } },
+    ]);
+
+    lifecycle.shutdown();
+    closeDatabases();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('sanitizeAppSettingsPatch 与 activeSettingsEnvOverrides 白名单校验与环境变量元信息', () => {
+  const sanitized = sanitizeAppSettingsPatch({
+    updateInterval: '6h',
+    autoCheckUpdates: true,
+    unknownKey: 'drop-me',
+    controlPolicy: 'evil',
+    theme: 'light',
+    maxRunning: 999,
+    memorySoftLimitMb: -50,
+    pinnedEnvIds: [' a ', 'b', 'a', '', 123],
+    compactTopbar: 'yes',
+  });
+  assert.deepEqual(sanitized, {
+    updateInterval: '6h',
+    theme: 'light',
+    maxRunning: 32,
+    memorySoftLimitMb: 0,
+    pinnedEnvIds: ['a', 'b'],
+  });
+  assert.deepEqual(sanitizeAppSettingsPatch({ updateInterval: 'invalid' }), {});
+  assert.deepEqual(sanitizeAppSettingsPatch(null), {});
+
+  const overrides = activeSettingsEnvOverrides({
+    WARREN_MAX_RUNNING: '4',
+    WARREN_IDLE_MS: '300000',
+    WARREN_LEASE_TTL_MS: '120000',
+  });
+  assert.deepEqual(overrides, [
+    { setting: 'maxRunning', envVar: 'WARREN_MAX_RUNNING', rawValue: '4', effectiveValue: 4 },
+    { setting: 'idleHibernateMinutes', envVar: 'WARREN_IDLE_MS', rawValue: '300000', effectiveValue: 5 },
+    { setting: 'leaseTtlMs', envVar: 'WARREN_LEASE_TTL_MS', rawValue: '120000', effectiveValue: 120_000 },
+  ]);
+  assert.deepEqual(activeSettingsEnvOverrides({}), []);
 });
 
 test('environment id validation rejects path traversal and keeps safe path keys', () => {

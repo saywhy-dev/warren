@@ -1,6 +1,11 @@
 import { BrowserWindow, type WebContents } from 'electron';
 import path from 'node:path';
-import type { OverlayTooltipRequest } from '../../shared/types.ts';
+import type {
+  OverlayTooltipRequest,
+  TargetUrlPreviewState,
+  TooltipLayerState,
+  ViewportRect,
+} from '../../shared/types.ts';
 
 export interface TooltipHostOptions {
   mainWindow: BrowserWindow;
@@ -9,14 +14,15 @@ export interface TooltipHostOptions {
 }
 
 /**
- * 原生 tooltip 层（一个透明、不可聚焦、不吃鼠标事件的子窗口）。
+ * 原生 tooltip 与链接预览层（一个透明、不可聚焦、不吃鼠标事件的子窗口）。
  *
  * 为什么不是 DOM 也不是 `WebContentsView`：
- * - 主窗 DOM 永远在原生网页视图下方，tooltip 一进网页区域就消失（紧凑侧栏最明显）；
+ * - 主窗 DOM 永远在原生网页视图下方，tooltip 与左下角链接预览胶囊一进网页区域就会被遮挡；
  * - `WebContentsView` 没有 `setIgnoreMouseEvents`，整窗盖住会把页面点击全吃掉。
  *
- * 子窗口与主窗内容区同尺寸同原点，所以主窗的 `getBoundingClientRect()` 可以直接当内部坐标用；
- * 窗口整体穿透，只有视觉留在最上层。
+ * 内部维护双独立槽（`#tooltip` 与 `#targetUrl`）：
+ * - 子窗可见性由 `Boolean(#tooltip || #targetUrl)` 决定；
+ * - `hide()` 仅清空 `#tooltip`，不影响链接预览；`setTargetUrl()` 独立维护左下角链接预览胶囊。
  */
 export class TooltipHost {
   #mainWindow: BrowserWindow;
@@ -25,18 +31,25 @@ export class TooltipHost {
   #win?: BrowserWindow;
   #ready?: Promise<void>;
   #visible = false;
-  #current: OverlayTooltipRequest | null = null;
+  #seq = 0;
+  #targetUrlSeq = 0;
+  #tooltip: OverlayTooltipRequest | null = null;
+  #targetUrl: TargetUrlPreviewState | null = null;
   #lastUsedAt = Date.now();
-  #onMainChanged = () => this.hide();
+  #onMainChanged = () => {
+    this.hide();
+    void this.setTargetUrl('', null);
+  };
 
   constructor(options: TooltipHostOptions) {
     this.#mainWindow = options.mainWindow;
     this.#preloadPath = options.preloadPath;
     this.#loadUrl = options.loadUrl;
-    // 锚点是主窗坐标：窗口一动/失焦就撤掉，避免浮层钉在旧位置。
+    // 锚点与视口均为当前主窗坐标：窗口一动/失焦/隐藏就撤掉，避免浮层钉在旧位置。
     this.#mainWindow.on('move', this.#onMainChanged);
     this.#mainWindow.on('resize', this.#onMainChanged);
     this.#mainWindow.on('blur', this.#onMainChanged);
+    this.#mainWindow.on('hide', this.#onMainChanged);
   }
 
   /** 回收空闲隐藏态的 tooltip 窗口，下次悬停时按需重建（与 Overlay/Popover 同一内存策略）。 */
@@ -47,8 +60,9 @@ export class TooltipHost {
     return 1;
   }
 
-  currentState(): OverlayTooltipRequest | null {
-    return this.#visible ? this.#current : null;
+  currentState(): TooltipLayerState | null {
+    if (!this.#visible || (!this.#tooltip && !this.#targetUrl)) return null;
+    return { tooltip: this.#tooltip, targetUrl: this.#targetUrl };
   }
 
   processInfos(): Array<{ pid: number; label: string }> {
@@ -65,10 +79,70 @@ export class TooltipHost {
   }
 
   async show(request: OverlayTooltipRequest): Promise<void> {
+    const seq = ++this.#seq;
     if (this.#mainWindow.isDestroyed()) return;
     const win = this.#ensureWindow();
     await this.#ready;
-    if (win.isDestroyed()) return;
+    if (seq !== this.#seq || this.#mainWindow.isDestroyed() || win.isDestroyed()) return;
+    this.#tooltip = request;
+    this.#syncSurface(win);
+  }
+
+  hide(): void {
+    this.#seq += 1;
+    if (!this.#tooltip && !this.#visible) return;
+    if (!this.#tooltip) return;
+    this.#tooltip = null;
+    this.#syncSurface();
+  }
+
+  /** 独立更新左下角链接悬停预览胶囊；空串或无效视口立即清空该槽位而不干扰 tooltip 槽。 */
+  async setTargetUrl(url: string, viewport?: ViewportRect | null): Promise<void> {
+    const targetSeq = ++this.#targetUrlSeq;
+    const trimmed = url.trim();
+    if (!trimmed || !viewport || viewport.width <= 0 || viewport.height <= 0) {
+      if (!this.#targetUrl) return;
+      this.#targetUrl = null;
+      this.#syncSurface();
+      return;
+    }
+    if (this.#mainWindow.isDestroyed()) return;
+    const win = this.#ensureWindow();
+    await this.#ready;
+    if (targetSeq !== this.#targetUrlSeq || this.#mainWindow.isDestroyed() || win.isDestroyed()) return;
+    this.#targetUrl = { url: trimmed, viewport: { ...viewport } };
+    this.#syncSurface(win);
+  }
+
+  destroy(): void {
+    this.#seq += 1;
+    this.#targetUrlSeq += 1;
+    if (!this.#mainWindow.isDestroyed()) {
+      this.#mainWindow.off('move', this.#onMainChanged);
+      this.#mainWindow.off('resize', this.#onMainChanged);
+      this.#mainWindow.off('blur', this.#onMainChanged);
+      this.#mainWindow.off('hide', this.#onMainChanged);
+    }
+    this.#tooltip = null;
+    this.#targetUrl = null;
+    if (this.#win && !this.#win.isDestroyed()) this.#win.destroy();
+    this.#win = undefined;
+    this.#ready = undefined;
+    this.#visible = false;
+  }
+
+  #syncSurface(targetWin?: BrowserWindow): void {
+    const hasAny = Boolean(this.#tooltip || this.#targetUrl);
+    this.#lastUsedAt = Date.now();
+    const win = targetWin ?? this.#win;
+    if (!hasAny) {
+      this.#visible = false;
+      const wc = this.webContents;
+      if (wc) wc.send('tooltip:state', null);
+      if (win && !win.isDestroyed()) win.hide();
+      return;
+    }
+    if (!win || win.isDestroyed() || this.#mainWindow.isDestroyed()) return;
     const content = this.#mainWindow.getContentBounds();
     win.setBounds({
       x: Math.round(content.x),
@@ -76,33 +150,15 @@ export class TooltipHost {
       width: Math.max(1, content.width),
       height: Math.max(1, content.height),
     });
-    this.#current = request;
-    this.#lastUsedAt = Date.now();
-    win.webContents.send('tooltip:state', request);
+    const state: TooltipLayerState = {
+      tooltip: this.#tooltip,
+      targetUrl: this.#targetUrl,
+    };
+    if (!win.webContents.isDestroyed()) {
+      win.webContents.send('tooltip:state', state);
+    }
     this.#visible = true;
     win.showInactive();
-  }
-
-  hide(): void {
-    if (!this.#visible) return;
-    this.#visible = false;
-    this.#current = null;
-    this.#lastUsedAt = Date.now();
-    const wc = this.webContents;
-    if (wc) wc.send('tooltip:state', null);
-    if (this.#win && !this.#win.isDestroyed()) this.#win.hide();
-  }
-
-  destroy(): void {
-    if (!this.#mainWindow.isDestroyed()) {
-      this.#mainWindow.off('move', this.#onMainChanged);
-      this.#mainWindow.off('resize', this.#onMainChanged);
-      this.#mainWindow.off('blur', this.#onMainChanged);
-    }
-    if (this.#win && !this.#win.isDestroyed()) this.#win.destroy();
-    this.#win = undefined;
-    this.#ready = undefined;
-    this.#visible = false;
   }
 
   #ensureWindow(): BrowserWindow {
@@ -137,7 +193,9 @@ export class TooltipHost {
       source.devUrl
         ? win.webContents.loadURL(source.devUrl)
         : win.webContents.loadFile(source.filePath ?? path.resolve('index.html'), { search: 'surface=tooltip' })
-    ).catch(() => {});
+    ).catch((err) => {
+      console.warn('[tooltip-host] load surface failed:', err instanceof Error ? err.message : String(err));
+    });
     this.#win = win;
     return win;
   }

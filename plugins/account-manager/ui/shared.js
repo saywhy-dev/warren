@@ -234,6 +234,87 @@ export function createAccountUiContext(app) {
     }
   }
 
+  function formatLocalDate(input = new Date()) {
+    const d = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function formatLocalTime(input = new Date()) {
+    const d = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  }
+
+  function isImeEvent(e) {
+    if (typeof ui?.isImeEvent === 'function') return Boolean(ui.isImeEvent(e));
+    return Boolean(e?.nativeEvent?.isComposing || e?.isComposing || e?.keyCode === 229 || e?.key === 'Process');
+  }
+
+  /** 未保存草稿拦截守卫：切账号/切标签/关编辑前拦截确认，避免静默丢草稿。 */
+  function createDirtyGuard(defaultMessage = '当前存在未保存的修改，继续将丢弃草稿，确定离开吗？') {
+    let dirty = false;
+    let pending = null;
+    const listeners = new Set();
+    const emit = () => listeners.forEach((fn) => fn(pending));
+    return {
+      isDirty: () => dirty,
+      setDirty: (next) => {
+        dirty = Boolean(next);
+      },
+      getPending: () => pending,
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      run: (action, message = defaultMessage) => {
+        if (!dirty) {
+          action();
+          return true;
+        }
+        pending = { action, message };
+        emit();
+        return false;
+      },
+      confirm: () => {
+        const task = pending;
+        dirty = false;
+        pending = null;
+        emit();
+        task?.action();
+      },
+      cancel: () => {
+        pending = null;
+        emit();
+      },
+    };
+  }
+
+  function DirtyGuardDialog({ guard, title = '放弃未保存的修改？' }) {
+    const [pending, setPending] = useState(() => guard.getPending());
+    useEffect(() => guard.subscribe(setPending), [guard]);
+    return h(
+      AlertDialog,
+      { open: Boolean(pending), onOpenChange: (open) => !open && guard.cancel() },
+      h(
+        AlertDialogContent,
+        null,
+        h(
+          AlertDialogHeader,
+          null,
+          h(AlertDialogTitle, null, title),
+          h(AlertDialogDescription, null, pending?.message || '当前存在未保存的修改，继续将丢弃草稿。'),
+        ),
+        h(
+          AlertDialogFooter,
+          null,
+          h(AlertDialogCancel, { onClick: () => guard.cancel() }, '继续编辑'),
+          h(AlertDialogAction, { variant: 'destructive', onClick: () => guard.confirm() }, '放弃修改'),
+        ),
+      ),
+    );
+  }
+
   function formatTime(iso) {
     if (!iso) return '—';
     const d = new Date(iso);
@@ -246,7 +327,7 @@ export function createAccountUiContext(app) {
     if (d.getFullYear() === now.getFullYear()) {
       return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return formatLocalDate(d);
   }
 
   function formatTotpCode(code) {
@@ -392,8 +473,12 @@ export function createAccountUiContext(app) {
     if (totp.error) {
       return h(
         'div',
-        { className: 'rounded-[var(--radius-sm)] bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger-text' },
-        `TOTP 异常：${totp.error}`,
+        {
+          className:
+            'flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger-text',
+        },
+        h('span', { className: 'min-w-0 flex-1 truncate' }, `TOTP 异常：${totp.error}`),
+        h(Button, { type: 'button', size: 'xs', variant: 'ghost', onClick: () => void totp.refresh() }, '重试'),
       );
     }
 
@@ -779,8 +864,13 @@ export function createAccountUiContext(app) {
     tagsOf,
     splitListText,
     formatSelectorTarget,
+    formatLocalDate,
+    formatLocalTime,
     formatTime,
     formatTotpCode,
+    isImeEvent,
+    createDirtyGuard,
+    DirtyGuardDialog,
     isCrossOriginError,
     spaceLabel,
     copyText,

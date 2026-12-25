@@ -45,13 +45,16 @@ export function createTrafficDoctorTabs(ctx) {
     cn,
     TRAFFIC_TYPES,
     TRAFFIC_METHODS,
+    errorMessage,
     notifySuccess,
     notifyError,
     copyText,
+    isImeEvent,
     statusToneClass,
     formatMs,
     formatJsonSafe,
     shortUrlPath,
+    ConfirmDialog,
     ReplayDiffView,
     QuickMockForm,
     QuickFaultForm,
@@ -74,6 +77,7 @@ export function createTrafficDoctorTabs(ctx) {
     const [methodFilter, setMethodFilter] = useState('ALL');
     const [statusFilter, setStatusFilter] = useState('');
     const [entries, setEntries] = useState([]);
+    const [trafficError, setTrafficError] = useState('');
     const [selectedId, setSelectedId] = useState('');
     const [nonce, setNonce] = useState(0);
     const [detailTab, setDetailTab] = useState('inspect');
@@ -112,10 +116,15 @@ export function createTrafficDoctorTabs(ctx) {
               : {}),
         })
         .then((res) => {
-          if (!cancelled) setEntries(Array.isArray(res?.entries) ? [...res.entries].reverse() : []);
+          if (cancelled) return;
+          setEntries(Array.isArray(res?.entries) ? [...res.entries].reverse() : []);
+          setTrafficError('');
         })
-        .catch(() => {
-          if (!cancelled) setEntries([]);
+        .catch((err) => {
+          if (!cancelled) {
+            setEntries([]);
+            setTrafficError(errorMessage(err));
+          }
         });
       return () => {
         cancelled = true;
@@ -195,14 +204,15 @@ export function createTrafficDoctorTabs(ctx) {
             }
           }
         }
-        const bodyChanged = baseline ? replayBody !== baseline.body : replayBody !== '';
+        // 留空（空串或纯空白）时沿用原请求 Body，不传 body 字段避免误清空（D-06）
+        const hasBodyOverride = replayBody.trim().length > 0 && (baseline ? replayBody !== baseline.body : true);
         const res = await rpc.call('replay', {
           storage: instance.storage,
           reqId: selected.entryId,
           url: replayUrl.trim() || selected.url,
           method: replayMethod.trim() || selected.method,
           ...(headersDelta ? { headers: headersDelta } : {}),
-          ...(bodyChanged ? { body: replayBody } : {}),
+          ...(hasBodyOverride ? { body: replayBody } : {}),
           ...(replayRules.trim() ? { rules: replayRules.trim() } : {}),
           times: Math.max(1, Number(replayTimes) || 1),
           diff: true,
@@ -284,6 +294,16 @@ export function createTrafficDoctorTabs(ctx) {
         h(Input, {
           value: subUrl,
           onChange: (e) => setSubUrl(e.target.value),
+          onKeyDown: (e) => {
+            if (isImeEvent(e)) return;
+            if (e.key === 'Escape' && subUrl) {
+              e.preventDefault();
+              setSubUrl('');
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              setNonce((n) => n + 1);
+            }
+          },
           placeholder: '搜索 URL / 路径…',
           className: 'w-48 text-xs',
         }),
@@ -318,6 +338,16 @@ export function createTrafficDoctorTabs(ctx) {
         h(Input, {
           value: statusFilter,
           onChange: (e) => setStatusFilter(e.target.value),
+          onKeyDown: (e) => {
+            if (isImeEvent(e)) return;
+            if (e.key === 'Escape' && statusFilter) {
+              e.preventDefault();
+              setStatusFilter('');
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              setNonce((n) => n + 1);
+            }
+          },
           placeholder: '状态码 (如 500)',
           className: 'w-32 font-mono text-xs',
         }),
@@ -359,6 +389,30 @@ export function createTrafficDoctorTabs(ctx) {
           ),
         ),
       ),
+
+      trafficError
+        ? h(
+            'div',
+            {
+              'data-slot': 'whistle-traffic-error',
+              className:
+                'flex shrink-0 items-center justify-between gap-2 border-b border-danger-border/40 bg-danger-soft px-4 py-2 text-xs text-danger-text',
+            },
+            h('span', { className: 'min-w-0 flex-1 truncate' }, `读取抓包流失败：${trafficError}`),
+            h(
+              Button,
+              {
+                size: 'xs',
+                variant: 'outline',
+                onClick: () => {
+                  setTrafficError('');
+                  setNonce((n) => n + 1);
+                },
+              },
+              '重试',
+            ),
+          )
+        : null,
 
       // 主从抓包分栏
       h(
@@ -670,6 +724,7 @@ export function createTrafficDoctorTabs(ctx) {
                         h(Textarea, {
                           value: replayBody,
                           onChange: (e) => setReplayBody(e.target.value),
+                          placeholder: '留空沿用原请求体',
                           className: 'min-h-24 font-mono text-xs',
                         }),
                       ),
@@ -743,6 +798,13 @@ export function createTrafficDoctorTabs(ctx) {
             h(Input, {
               value: exportDir,
               onChange: (e) => setExportDir(e.target.value),
+              onKeyDown: (e) => {
+                if (isImeEvent(e)) return;
+                if (e.key === 'Enter' && !busy && exportDir.trim()) {
+                  e.preventDefault();
+                  void doExportHar();
+                }
+              },
               className: 'font-mono text-xs',
             }),
           ),
@@ -759,20 +821,27 @@ export function createTrafficDoctorTabs(ctx) {
 
   function DoctorTab({ instance, busy, run, signalTick }) {
     const [doctorRes, setDoctorRes] = useState(null);
+    const [doctorError, setDoctorError] = useState('');
     const [agentRes, setAgentRes] = useState(null);
     const [nonce, setNonce] = useState(0);
     const [removeValuesOnClear, setRemoveValuesOnClear] = useState(true);
+    const [confirmClearIntents, setConfirmClearIntents] = useState(false);
 
     useEffect(() => {
-      if (!instance?.storage) return;
+      if (!instance?.storage) return undefined;
       let cancelled = false;
       rpc
         .call('doctor', { storage: instance.storage })
         .then((res) => {
-          if (!cancelled) setDoctorRes(res);
+          if (cancelled) return;
+          setDoctorRes(res);
+          setDoctorError('');
         })
-        .catch(() => {
-          if (!cancelled) setDoctorRes(null);
+        .catch((err) => {
+          if (!cancelled) {
+            setDoctorRes(null);
+            setDoctorError(errorMessage(err));
+          }
         });
       if (instance.alive) {
         rpc
@@ -780,7 +849,8 @@ export function createTrafficDoctorTabs(ctx) {
           .then((res) => {
             if (!cancelled) setAgentRes(res);
           })
-          .catch(() => {
+          .catch((err) => {
+            console.warn('[whistle] doctor agentStatus failed', err);
             if (!cancelled) setAgentRes(null);
           });
       }
@@ -828,12 +898,7 @@ export function createTrafficDoctorTabs(ctx) {
                 size: 'xs',
                 variant: 'destructive',
                 disabled: busy || !instance.alive,
-                onClick: () =>
-                  void run(
-                    () => rpc.call('clearIntents', { storage: instance.storage, removeValues: removeValuesOnClear }),
-                    '清空临时调试规则失败',
-                    '已停用并清空临时调试组',
-                  ),
+                onClick: () => setConfirmClearIntents(true),
               },
               '一键清空临时调试组',
             ),
@@ -971,32 +1036,53 @@ export function createTrafficDoctorTabs(ctx) {
             ),
           ),
         ),
-        doctorRes
+        doctorError
           ? h(
               'div',
-              { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4' },
-              ...(doctorRes.checks || []).map((chk) =>
-                h(
-                  'div',
-                  {
-                    key: chk.name,
-                    className: cn(
-                      cardSurfaceClass,
-                      'flex items-center justify-between gap-2 px-3.5 py-2.5',
-                      !chk.ok && 'border-[var(--danger-border)]/45',
-                    ),
+              {
+                className:
+                  'flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-danger-border/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger-text',
+              },
+              h('span', { className: 'min-w-0 flex-1' }, `体检失败：${doctorError}`),
+              h(
+                Button,
+                {
+                  size: 'xs',
+                  variant: 'outline',
+                  onClick: () => {
+                    setDoctorError('');
+                    setNonce((n) => n + 1);
                   },
-                  h(
-                    'div',
-                    { className: 'flex min-w-0 items-center gap-2' },
-                    h(StatusDot, { tone: chk.ok ? 'success' : 'error' }),
-                    h('span', { className: 'truncate font-mono text-xs font-medium text-foreground' }, chk.name),
-                  ),
-                  h(Badge, { variant: chk.ok ? 'success' : 'destructive' }, chk.ok ? '正常' : '异常'),
-                ),
+                },
+                '重试',
               ),
             )
-          : h('p', { className: 'text-muted-foreground' }, '正在体检…'),
+          : doctorRes
+            ? h(
+                'div',
+                { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4' },
+                ...(doctorRes.checks || []).map((chk) =>
+                  h(
+                    'div',
+                    {
+                      key: chk.name,
+                      className: cn(
+                        cardSurfaceClass,
+                        'flex items-center justify-between gap-2 px-3.5 py-2.5',
+                        !chk.ok && 'border-[var(--danger-border)]/45',
+                      ),
+                    },
+                    h(
+                      'div',
+                      { className: 'flex min-w-0 items-center gap-2' },
+                      h(StatusDot, { tone: chk.ok ? 'success' : 'error' }),
+                      h('span', { className: 'truncate font-mono text-xs font-medium text-foreground' }, chk.name),
+                    ),
+                    h(Badge, { variant: chk.ok ? 'success' : 'destructive' }, chk.ok ? '正常' : '异常'),
+                  ),
+                ),
+              )
+            : h('p', { className: 'text-muted-foreground' }, '正在体检…'),
         liveAgentRes
           ? h(
               'div',
@@ -1052,6 +1138,23 @@ export function createTrafficDoctorTabs(ctx) {
             )
           : null,
       ),
+      h(ConfirmDialog, {
+        open: confirmClearIntents,
+        onOpenChange: setConfirmClearIntents,
+        title: '清空临时调试组？',
+        description: removeValuesOnClear
+          ? '将停用并清空 warren-mock / warren-fault / warren-local 受控调试组，并同步清理关联的 Mock Value。'
+          : '将停用并清空 warren-mock / warren-fault / warren-local 受控调试组（保留 Mock Value）。',
+        confirmLabel: '确认清空',
+        busy,
+        onConfirm: async () => {
+          await run(
+            () => rpc.call('clearIntents', { storage: instance.storage, removeValues: removeValuesOnClear }),
+            '清空临时调试规则失败',
+            '已停用并清空临时调试组',
+          );
+        },
+      }),
     );
   }
 

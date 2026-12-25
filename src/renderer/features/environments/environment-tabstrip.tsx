@@ -4,7 +4,7 @@ import { IconButton } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { SurfaceTab, SurfaceTabStrip } from '@/components/ui/surface-tab';
 import { TabShape } from '@/components/ui/tab-shape';
-import { cn } from '@/lib/utils';
+import { capturePointerDrag, cn, copyText } from '@/lib/utils';
 import { controlRingFocusClass } from '@/theme/surface';
 import type { NativeMenuItem, TabRef, TabState } from '@shared/types';
 
@@ -196,6 +196,7 @@ export function EnvironmentTabstrip({
       clientX: number;
       moving: boolean;
       frame: number;
+      stopCapture: (() => void) | null;
     };
 
     let hold: DragState | null = null;
@@ -263,18 +264,11 @@ export function EnvironmentTabstrip({
       current.frame = requestAnimationFrame(tickEdgeScroll);
     };
 
-    const detachWindow = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerEnd);
-      window.removeEventListener('pointercancel', onPointerEnd);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-
     const finishDrag = (commit: boolean) => {
       const current = hold;
       if (!current) return;
       hold = null;
-      detachWindow();
+      current.stopCapture?.();
       cancelAnimationFrame(current.frame);
       if (!current.moving) return;
 
@@ -319,11 +313,6 @@ export function EnvironmentTabstrip({
       follow(current);
     };
 
-    const onPointerEnd = (event: PointerEvent) => {
-      if (!hold || event.pointerId !== hold.pointerId) return;
-      finishDrag(event.type !== 'pointercancel');
-    };
-
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || !event.isPrimary || hold) return;
       const target = event.target instanceof Element ? event.target : null;
@@ -334,7 +323,7 @@ export function EnvironmentTabstrip({
       const fromIndex = tabsRef.current.findIndex((tab) => tab.id === tabId);
       if (fromIndex < 0) return;
 
-      hold = {
+      const state: DragState = {
         pointerId: event.pointerId,
         tabId,
         fromIndex,
@@ -345,11 +334,15 @@ export function EnvironmentTabstrip({
         clientX: event.clientX,
         moving: false,
         frame: 0,
+        stopCapture: null,
       };
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', onPointerEnd);
-      window.addEventListener('pointercancel', onPointerEnd);
-      window.addEventListener('keydown', onKeyDown);
+      hold = state;
+      state.stopCapture = capturePointerDrag(event, {
+        captureTarget: scroller,
+        onMove: onPointerMove,
+        onEnd: (_endEvent, cancelled) => finishDrag(!cancelled),
+        onKeyDown,
+      });
     };
 
     scroller.addEventListener('pointerdown', onPointerDown);
@@ -425,7 +418,7 @@ export function EnvironmentTabstrip({
 
     if (picked === 'reload') onReload(tab.id);
     else if (picked === 'hard-reload') (onHardReload ?? onReload)(tab.id);
-    else if (picked === 'copy' && tab.url) void navigator.clipboard.writeText(tab.url);
+    else if (picked === 'copy' && tab.url) void copyText(tab.url);
     else if (picked === 'mute') onToggleMute(tab.id, !tab.muted);
     else if (picked === 'sleep') onSleep?.(tab.id);
     else if (picked === 'close') onClose(tab.id);

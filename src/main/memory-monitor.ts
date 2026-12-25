@@ -4,9 +4,14 @@
  * 融合 `app.getAppMetrics()`、`webContents.getOSProcessId()` 与 `PluginHost.pidOf()`，
  * 交给纯函数 `aggregateMemorySnapshot` 完成按 PID 去重归因；并在启用软水位时低频巡检，
  * 超限自动休眠可回收的后台环境并回收超时隐藏浮层。
+ *
+ * 注意：对 `electron` 仅使用 type-only import（运行时懒加载 `app`），
+ * 以便 `node --test` 直接加载本模块做 macOS `vm_stat` 解析与压力边界单测。
  */
-import { app, type BrowserWindow } from 'electron';
+import { execFile } from 'node:child_process';
 import os from 'node:os';
+import { promisify } from 'node:util';
+import type { BrowserWindow, ProcessMetric } from 'electron';
 import type { MemorySnapshot } from '../shared/types.ts';
 import { makeEvent } from './domain/environment.ts';
 import {
@@ -23,10 +28,104 @@ import type { OverlayHost } from './ui/overlay-host.ts';
 import type { PopoverHost } from './ui/popover-host.ts';
 import type { TooltipHost } from './ui/tooltip-host.ts';
 
+const execFileAsync = promisify(execFile);
+
 const PRESSURE_SWEEP_MS = 30_000;
 const PRESSURE_COOLDOWN_MS = 60_000;
 const SHELL_IDLE_RECLAIM_MS = 3 * 60_000;
 const SNAPSHOT_CACHE_TTL_MS = 2_500;
+const VM_STAT_TIMEOUT_MS = 2_000;
+
+export interface SystemMemoryReading {
+  totalKb: number;
+  freeKb: number;
+  /** `freeKb` 是否来自可信的可用内存口径（macOS 上 `vm_stat` 失败退回 `os.freemem()` 时为 false）。 */
+  accurate?: boolean;
+}
+
+/**
+ * 解析 macOS `vm_stat` 输出，计算真实可回收/可用内存（KB）：
+ * `Pages free + Pages inactive + Pages speculative + Pages purgeable`。
+ * macOS 会把空余内存积极用作文件缓存（inactive/purgeable），`os.freemem()` 仅看 `Pages free`
+ * 往往只有 1%–5%，直接拿它判水位会在 `softLimitMb === 0` 时永久触发红警。
+ */
+export function parseDarwinVmStatAvailableKb(stdout: string, systemTotalKb?: number): number | null {
+  const pageSizeMatch = /page size of\s+(\d+)\s+bytes/i.exec(stdout);
+  if (!pageSizeMatch) return null;
+  const pageSize = Number(pageSizeMatch[1]);
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return null;
+
+  const readPages = (label: string): number | null => {
+    const match = new RegExp(`^${label}:\\s*(\\d+)`, 'im').exec(stdout);
+    if (!match) return null;
+    const count = Number(match[1]);
+    return Number.isFinite(count) && count >= 0 ? count : null;
+  };
+
+  const free = readPages('Pages free');
+  const inactive = readPages('Pages inactive');
+  if (free === null && inactive === null) return null;
+  const speculative = readPages('Pages speculative') ?? 0;
+  const purgeable = readPages('Pages purgeable') ?? 0;
+
+  const availableKb = Math.round(((free ?? 0) + (inactive ?? 0) + speculative + purgeable) * (pageSize / 1024));
+  if (systemTotalKb !== undefined && systemTotalKb > 0) {
+    return Math.max(0, Math.min(systemTotalKb, availableKb));
+  }
+  return Math.max(0, availableKb);
+}
+
+async function runDarwinVmStat(): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('/usr/bin/vm_stat', [], {
+      timeout: VM_STAT_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+    });
+    return String(stdout);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      const { stdout } = await execFileAsync('vm_stat', [], {
+        timeout: VM_STAT_TIMEOUT_MS,
+        maxBuffer: 64 * 1024,
+      });
+      return String(stdout);
+    }
+    throw error;
+  }
+}
+
+/** 异步读取宿主机总内存与可用内存（KB）；macOS 优先异步 `vm_stat`，不阻塞主线程。 */
+export async function readSystemMemoryKb(
+  options: {
+    platform?: NodeJS.Platform;
+    runVmStat?: () => Promise<string>;
+    totalmem?: () => number;
+    freemem?: () => number;
+  } = {},
+): Promise<SystemMemoryReading> {
+  const platform = options.platform ?? process.platform;
+  const totalKb = Math.max(0, Math.round((options.totalmem ?? os.totalmem)() / 1024));
+  const fallbackFreeKb = Math.max(0, Math.round((options.freemem ?? os.freemem)() / 1024));
+
+  if (platform !== 'darwin') {
+    return { totalKb, freeKb: fallbackFreeKb, accurate: true };
+  }
+
+  try {
+    const stdout = await (options.runVmStat ?? runDarwinVmStat)();
+    const availableKb = parseDarwinVmStatAvailableKb(stdout, totalKb);
+    if (availableKb !== null) {
+      return { totalKb, freeKb: availableKb, accurate: true };
+    }
+    console.warn('[memory-monitor] 无法解析 vm_stat 输出，退回 os.freemem()');
+  } catch (error) {
+    console.warn(
+      '[memory-monitor] 调用 vm_stat 失败，退回 os.freemem():',
+      error instanceof Error ? error.message : error,
+    );
+  }
+  return { totalKb, freeKb: fallbackFreeKb, accurate: false };
+}
 
 export interface MemoryMonitorDeps {
   getWindow: () => BrowserWindow | undefined;
@@ -36,6 +135,10 @@ export interface MemoryMonitorDeps {
   getManager: () => EnvironmentManager | undefined;
   getPlugins: () => PluginHost | undefined;
   store: Store;
+  /** 可选注入：替代 Electron `app.getAppMetrics()`（供无 Electron 单测使用）。 */
+  getAppMetrics?: () => ProcessMetric[] | Promise<ProcessMetric[]>;
+  /** 可选注入：替代宿主机内存采集（供无 Electron 单测使用）。 */
+  readSystemMemoryKb?: () => Promise<SystemMemoryReading>;
 }
 
 export class MemoryMonitor {
@@ -52,14 +155,20 @@ export class MemoryMonitor {
 
   configure(options: { softLimitMb?: number }): void {
     if (typeof options.softLimitMb === 'number' && Number.isFinite(options.softLimitMb)) {
-      this.#softLimitMb = Math.max(0, Math.min(65_536, Math.round(options.softLimitMb)));
+      const next = Math.max(0, Math.min(65_536, Math.round(options.softLimitMb)));
+      if (next !== this.#softLimitMb) {
+        this.#softLimitMb = next;
+        this.#cachedSnapshot = undefined;
+      }
     }
   }
 
   start(): void {
     if (this.#timer) return;
     this.#timer = setInterval(() => {
-      void this.sweepPressure().catch(() => undefined);
+      void this.sweepPressure().catch((error) => {
+        console.warn('[memory-monitor] 周期巡检异常:', error instanceof Error ? error.message : error);
+      });
     }, PRESSURE_SWEEP_MS);
     this.#timer.unref();
   }
@@ -98,8 +207,21 @@ export class MemoryMonitor {
     return task;
   }
 
+  async #readAppMetrics(): Promise<ProcessMetric[]> {
+    if (this.#deps.getAppMetrics) {
+      return await this.#deps.getAppMetrics();
+    }
+    const { app } = await import('electron');
+    return app.getAppMetrics();
+  }
+
   async #collectSnapshot(): Promise<MemorySnapshot> {
-    const rawMetrics: RawAppMetric[] = app.getAppMetrics().map((metric) => ({
+    const [appMetrics, sysMem] = await Promise.all([
+      this.#readAppMetrics(),
+      this.#deps.readSystemMemoryKb ? this.#deps.readSystemMemoryKb() : readSystemMemoryKb(),
+    ]);
+
+    const rawMetrics: RawAppMetric[] = appMetrics.map((metric) => ({
       pid: metric.pid,
       type: metric.type,
       name: metric.name,
@@ -123,7 +245,12 @@ export class MemoryMonitor {
     shellProcesses.push(...(this.#deps.getTooltipHost()?.processInfos() ?? []));
 
     const pluginHost = this.#deps.getPlugins();
-    const pluginList = pluginHost ? await pluginHost.list().catch(() => []) : [];
+    const pluginList = pluginHost
+      ? await pluginHost.list().catch((error) => {
+          console.warn('[memory-monitor] 读取插件列表失败:', error instanceof Error ? error.message : error);
+          return [];
+        })
+      : [];
     const plugins: RawPluginProcessInfo[] = pluginList.map((item) => ({
       id: item.id,
       name: item.name,
@@ -132,20 +259,28 @@ export class MemoryMonitor {
       pid: pluginHost?.pidOf(item.id),
     }));
 
-    return aggregateMemorySnapshot({
+    const snap = aggregateMemorySnapshot({
       softLimitMb: this.#softLimitMb,
-      systemTotalKb: Math.round(os.totalmem() / 1024),
-      systemFreeKb: Math.round(os.freemem() / 1024),
+      systemTotalKb: sysMem.totalKb,
+      systemFreeKb: sysMem.freeKb,
       metrics: rawMetrics,
       environments: envInputs.environments,
       plugins,
       shellProcesses,
     });
+
+    // 软顶为 0（不设软顶）时，若宿主机可用内存读数不可信（如 macOS vm_stat 失败退回 os.freemem()）
+    // 或 Warren 自身无进程占用，绝不因低估的 freeRatio 触发永久红警。
+    const accurate = sysMem.accurate !== false;
+    if (this.#softLimitMb === 0 && (!accurate || snap.totalMemoryKb === 0)) {
+      return { ...snap, pressure: 'normal' };
+    }
+    return snap;
   }
 
   /**
    * 周期性内存水位巡检：
-   * 1. 超过 10 分钟未用的隐藏 Overlay/Popover 自动回收；
+   * 1. 超过 3 分钟未用的隐藏 Overlay/Popover 自动回收；
    * 2. 总内存超软顶且度过冷却期时，先休眠闲置标签，再按迟滞目标（85%）休眠非保护后台环境。
    */
   async sweepPressure(): Promise<{ sleptTabs: number; hibernated: string[]; reclaimedShells: number }> {

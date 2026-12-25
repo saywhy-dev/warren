@@ -1,6 +1,7 @@
 /**
  * 环境、扩展、标签与分组域 RPC 端点。
  */
+import { validateEnvironmentName, validateProxyUrl } from '../../shared/validation.ts';
 import { actionTraceRing } from '../browser/ops/action-trace.ts';
 import { sessionContextTracker } from '../browser/ops/context-tracker.ts';
 import { actionLoopDetector } from '../browser/ops/loop-detector.ts';
@@ -34,16 +35,20 @@ export const envRpcEndpoints: RpcDomainTable = {
     summary: '创建新环境',
     params: ['id', 'name?', 'proxy?', 'startUrl?', 'headed?'],
     gate: 'none',
-    handler: (ctx) =>
-      ctx.deps.manager.create({
-        id: ctx.str('id'),
-        name: ctx.optStr('name'),
-        proxy: ctx.optStr('proxy'),
+    handler: (ctx) => {
+      const id = ctx.str('id');
+      const rawName = ctx.optStr('name');
+      const rawProxy = ctx.params.proxy;
+      return ctx.deps.manager.create({
+        id,
+        name: rawName === undefined ? undefined : validateEnvironmentName(rawName, { fallbackToId: true, id }),
+        proxy: rawProxy === undefined ? undefined : (validateProxyUrl(rawProxy as string | null) ?? undefined),
         startUrl: ctx.optStr('startUrl'),
         headed: typeof ctx.params.headed === 'boolean' ? ctx.params.headed : undefined,
         // 走 RPC 的一定是 agent（CLI）。人那条路是 main.ts 的 IPC。
         createdBy: 'agent',
-      }),
+      });
+    },
   },
   'env.remove': {
     kind: 'change',
@@ -73,9 +78,8 @@ export const envRpcEndpoints: RpcDomainTable = {
        * 就等于不存在。只有界面那条 IPC（`main.ts` 的 `env:update`）能带这个字段。
        * 见 docs/APPROVAL-EMBED-MEMORY-PLAN.md §3.4 —— 别顺手把它加进来。
        */
-      if (typeof params.name === 'string') patch.name = params.name;
-      if (params.proxy === null || params.proxy === 'none' || params.proxy === '') patch.proxy = null;
-      else if (typeof params.proxy === 'string') patch.proxy = params.proxy;
+      if (typeof params.name === 'string') patch.name = validateEnvironmentName(params.name);
+      if (params.proxy !== undefined) patch.proxy = validateProxyUrl(params.proxy as string | null);
       if (params.trustedCa === null || params.trustedCa === 'none' || params.trustedCa === '') patch.trustedCa = null;
       else if (typeof params.trustedCa === 'string') patch.trustedCa = params.trustedCa;
       if (typeof params.startUrl === 'string') patch.startUrl = params.startUrl;

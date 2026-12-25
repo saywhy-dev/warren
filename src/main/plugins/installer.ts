@@ -288,6 +288,27 @@ export class PluginInstaller {
     }
   }
 
+  /**
+   * 保留数据卸载前，若旧版插件代码目录仍残存未迁移的 `data.db`（含 `-wal`/`-shm`），
+   * 且独立数据目录尚未建立 `data.db`，则先安全迁移过去再删代码目录；
+   * 若目标 `data.db` 已存在，绝不拿旧 WAL/DB 覆盖活跃库。
+   */
+  async #migrateLegacyRuntimeFiles(fromDir: string, toDir: string): Promise<void> {
+    if (path.resolve(fromDir) === path.resolve(toDir)) return;
+    const legacyDb = path.join(fromDir, 'data.db');
+    const targetDb = path.join(toDir, 'data.db');
+    const hasLegacy = Boolean(await stat(legacyDb).catch(() => null));
+    if (!hasLegacy) return;
+    const hasTarget = Boolean(await stat(targetDb).catch(() => null));
+    if (hasTarget) return;
+    await mkdir(toDir, { recursive: true });
+    for (const name of RUNTIME_FILES) {
+      const src = path.join(fromDir, name);
+      if (!(await stat(src).catch(() => null))) continue;
+      await cp(src, path.join(toDir, name), { force: false, errorOnExist: false, recursive: false });
+    }
+  }
+
   async #installFromSource(
     source: string,
     options: { keepEnabled: boolean; expectedId?: string; displaySource?: string },
@@ -404,23 +425,51 @@ export class PluginInstaller {
     }
   }
 
-  async uninstall(id: string): Promise<void> {
-    await this.#deps.disable(id).catch(() => undefined);
+  async uninstall(id: string, options: { purgeData?: boolean } = {}): Promise<void> {
+    const purgeData = options.purgeData === true;
+    await this.#deps.disable(id).catch((error) => {
+      console.warn(`[plugins:uninstall] disable ${id} 失败，继续卸载:`, error instanceof Error ? error.message : error);
+    });
+
+    // 安全底线：无论 purgeData 真假，卸载必须撤销 secret 密钥与已授予权限
     try {
       const pkg = await this.readPackage(id);
       await (await this.settingsFor(id, pkg)).purge(pkg.contributes.settings);
-    } catch {
-      // pkg 坏了也要能卸载
+    } catch (error) {
+      console.warn(
+        `[plugins:uninstall] 读取 ${id} 清单失败，按兜底路径清理 secret:`,
+        error instanceof Error ? error.message : error,
+      );
+      try {
+        this.#deps.db.prepare("DELETE FROM plugin_values WHERE plugin_id = ? AND scope = 'secret'").run(id);
+      } catch (dbError) {
+        console.warn(
+          `[plugins:uninstall] 清理 ${id} secret 失败:`,
+          dbError instanceof Error ? dbError.message : dbError,
+        );
+      }
     }
-    await rm(this.dirFor(id), { recursive: true, force: true });
-    await rm(path.join(path.dirname(this.#deps.root), 'plugin-data', id), { recursive: true, force: true });
-    // 库里的行也要带走：卸载 = 删数据（kv / 设置 / 日志），不然重装会带着上一份状态复活
-    try {
-      this.#deps.db.prepare('DELETE FROM plugin_values WHERE plugin_id = ?').run(id);
-      this.#deps.db.prepare('DELETE FROM plugin_logs WHERE plugin_id = ?').run(id);
-    } catch {
-      // 清不掉不影响卸载本身
+
+    const pluginDir = this.dirFor(id);
+    const dataDir = path.join(path.dirname(this.#deps.root), 'plugin-data', id);
+
+    // 默认保留数据：删包目录前先抢救未迁移的旧版 data.db* 到独立 plugin-data 目录
+    if (!purgeData) {
+      await this.#migrateLegacyRuntimeFiles(pluginDir, dataDir);
     }
+
+    await rm(pluginDir, { recursive: true, force: true });
+
+    if (purgeData) {
+      await rm(dataDir, { recursive: true, force: true });
+      try {
+        this.#deps.db.prepare('DELETE FROM plugin_values WHERE plugin_id = ?').run(id);
+        this.#deps.db.prepare('DELETE FROM plugin_logs WHERE plugin_id = ?').run(id);
+      } catch (error) {
+        console.warn(`[plugins:uninstall] 清空 ${id} 数据库残留失败:`, error instanceof Error ? error.message : error);
+      }
+    }
+
     const state = this.#deps.getState();
     state.enabled = state.enabled.filter((entry) => entry !== id);
     delete state.granted[id];
@@ -434,7 +483,7 @@ export class PluginInstaller {
       id: crypto.randomUUID(),
       type: 'plugin.uninstalled',
       actor: 'human',
-      message: `plugin ${id} uninstalled`,
+      message: `plugin ${id} uninstalled${purgeData ? ' (purged data)' : ''}`,
       createdAt: new Date().toISOString(),
     });
   }

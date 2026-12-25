@@ -25,21 +25,33 @@ export function createPopoverViews(ctx) {
     cardSurfaceClass,
     cn,
     SCENARIO_LIST,
+    loopbackPortOf,
     controlledTag,
     activeIntentGroups,
     useSignalTick,
     useInstances,
     useAgentControls,
+    ConfirmDialog,
     NewInstanceDialog,
     QuickMockForm,
     QuickFaultForm,
   } = ctx;
   const { useEffect, useState } = React;
+
+  function resolveBoundInstance(instances, environments, environmentId) {
+    if (!environmentId) return null;
+    const currentEnv = environments.find((env) => env.id === environmentId) ?? null;
+    const boundPort = loopbackPortOf(currentEnv?.proxy);
+    if (boundPort) return instances.find((item) => item.port === boundPort) ?? null;
+    if (currentEnv) return null;
+    return instances.find((item) => item.environmentId === environmentId) ?? null;
+  }
+
   // ── 1. 地址栏微标 statusBadge（严禁放 <button>）────────────────────────────
   function ProxyStatusBadge({ environmentId }) {
     const signalTick = useSignalTick();
-    const { instances } = useInstances(signalTick);
-    const bound = environmentId ? instances.find((item) => item.environmentId === environmentId) : null;
+    const { instances, environments } = useInstances(signalTick);
+    const bound = resolveBoundInstance(instances, environments, environmentId);
 
     return h(
       'span',
@@ -82,14 +94,15 @@ export function createPopoverViews(ctx) {
   // ── 2. 地址栏快捷切换浮窗 popover ────────────────────────────────────────
   function QuickProxyPopover({ environmentId, url, closePopover, openPluginPage, openInspectorTab }) {
     const signalTick = useSignalTick();
-    const { instances, environments, busy, reload, run } = useInstances(signalTick);
+    const { instances, environments, error, busy, reload, run } = useInstances(signalTick);
     const [rulesView, setRulesView] = useState(null);
     const [presets, setPresets] = useState([]);
     const [profile, setProfile] = useState(null);
     const [debugOpen, setDebugOpen] = useState(false);
     const [debugTab, setDebugTab] = useState('mock');
+    const [confirmClearIntents, setConfirmClearIntents] = useState(false);
 
-    const bound = environmentId ? instances.find((item) => item.environmentId === environmentId) : null;
+    const bound = resolveBoundInstance(instances, environments, environmentId);
     const { httpsEnabled, rulesEnabled, toggling, toggleHttps, toggleAllRules } = useAgentControls(
       bound?.storage,
       Boolean(bound?.alive),
@@ -184,6 +197,17 @@ export function createPopoverViews(ctx) {
         className: 'flex h-full min-h-0 flex-col gap-2.5 overflow-y-auto p-3 text-xs',
         'data-slot': 'whistle-quick-popover',
       },
+      error
+        ? h(
+            'div',
+            {
+              className:
+                'flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-danger-border/40 bg-danger-soft px-2.5 py-2 text-xs text-danger-text',
+            },
+            h('span', { className: 'min-w-0 flex-1 break-words' }, `读取代理状态失败：${error}`),
+            h(Button, { size: 'xs', variant: 'outline', onClick: reload }, '重试'),
+          )
+        : null,
       !environmentId
         ? h(
             'div',
@@ -398,18 +422,11 @@ export function createPopoverViews(ctx) {
                               Button,
                               {
                                 size: 'xs',
-                                variant: 'outline',
-                                className:
-                                  'border-border bg-background/90 text-foreground hover:border-destructive hover:bg-destructive hover:text-destructive-foreground',
+                                variant: 'destructive',
                                 disabled: busy,
-                                onClick: () =>
-                                  void run(
-                                    () => rpc.call('clearIntents', { storage: bound.storage, removeValues: true }),
-                                    '清空临时调试规则失败',
-                                    '已清空所有临时调试规则',
-                                  ),
+                                onClick: () => setConfirmClearIntents(true),
                               },
-                              h(Icon, { name: 'Trash', className: 'size-3 text-destructive' }),
+                              h(Icon, { name: 'Trash', className: 'size-3' }),
                               '一键清空所有临时调试规则',
                             ),
                           ),
@@ -625,6 +642,23 @@ export function createPopoverViews(ctx) {
           '完整代理工作台',
         ),
       ),
+
+      h(ConfirmDialog, {
+        open: confirmClearIntents,
+        onOpenChange: setConfirmClearIntents,
+        title: '清空所有临时调试规则？',
+        description: '将停用并清空 warren-mock / warren-fault / warren-local 受控规则组及对应 Mock Value。',
+        confirmLabel: '确认清空',
+        busy,
+        onConfirm: async () => {
+          if (!bound?.storage) return;
+          await run(
+            () => rpc.call('clearIntents', { storage: bound.storage, removeValues: true }),
+            '清空临时调试规则失败',
+            '已清空所有临时调试规则',
+          );
+        },
+      }),
     );
   }
 

@@ -1,19 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { OverlayCard } from '@/app/overlay-dialogs';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { isImeEvent } from '@/lib/utils';
 import type { OverlayFormField, OverlayFormRequest, OverlayFormValues } from '@shared/types';
+
+function blockImeEnter(event: ReactKeyboardEvent<HTMLInputElement>): void {
+  if (event.key === 'Enter' && isImeEvent(event)) {
+    event.preventDefault();
+  }
+}
 
 type Draft = Record<string, string | boolean>;
 
 function initialDraft(fields: OverlayFormField[]): Draft {
   const draft: Draft = {};
   for (const field of fields) {
-    if (field.type === 'switch') draft[field.key] = field.initial ?? false;
+    if (field.type === 'switch' || field.type === 'checkbox') draft[field.key] = field.initial ?? false;
     else if (field.type === 'select') draft[field.key] = field.initial ?? field.options[0]?.value ?? '';
     else if (field.type === 'number') draft[field.key] = field.initial === undefined ? '' : String(field.initial);
     else draft[field.key] = field.initial ?? '';
@@ -24,7 +32,7 @@ function initialDraft(fields: OverlayFormField[]): Draft {
 /** 返回 [值, 错误]；错误为 null 表示这一项可以提交。 */
 function readField(field: OverlayFormField, draft: Draft): [string | number | boolean, string | null] {
   const raw = draft[field.key];
-  if (field.type === 'switch') return [raw === true, null];
+  if (field.type === 'switch' || field.type === 'checkbox') return [raw === true, null];
   const value = typeof raw === 'string' ? raw : '';
   if (field.type === 'select') return [value, null];
   if (field.type === 'number') {
@@ -40,9 +48,20 @@ function readField(field: OverlayFormField, draft: Draft): [string | number | bo
   return [value, null];
 }
 
-export function FormCard({ request }: { request: OverlayFormRequest }) {
-  const [draft, setDraft] = useState<Draft>(() => initialDraft(request.fields));
+export function FormCard({
+  request,
+  onDirtyChange,
+  onRequestClose,
+}: {
+  request: OverlayFormRequest;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRequestClose?: () => void;
+}) {
+  const baseline = useMemo(() => initialDraft(request.fields), [request.fields]);
+  const [draft, setDraft] = useState<Draft>(() => baseline);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const firstRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -50,9 +69,23 @@ export function FormCard({ request }: { request: OverlayFormRequest }) {
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  const cancel = () => void window.envApi.resolveOverlay(null);
+  const dirty = useMemo(
+    () => request.fields.some((field) => draft[field.key] !== baseline[field.key]),
+    [draft, baseline, request.fields],
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  const cancel = () => {
+    if (submittingRef.current) return;
+    if (onRequestClose) onRequestClose();
+    else void window.envApi.resolveOverlay(null);
+  };
 
   const submit = () => {
+    if (submittingRef.current) return;
     const values: OverlayFormValues = {};
     const nextErrors: Record<string, string> = {};
     for (const field of request.fields) {
@@ -62,23 +95,40 @@ export function FormCard({ request }: { request: OverlayFormRequest }) {
     }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
-    void window.envApi.resolveOverlay(values);
+    submittingRef.current = true;
+    setSubmitting(true);
+    void Promise.resolve(window.envApi.resolveOverlay(values)).finally(() => {
+      submittingRef.current = false;
+      setSubmitting(false);
+    });
   };
 
-  const firstFieldKey = request.fields.find((field) => field.type !== 'switch')?.key;
+  const firstFieldKey = request.fields.find((field) => field.type !== 'switch' && field.type !== 'checkbox')?.key;
   const setValue = (key: string, value: string | boolean) => setDraft((current) => ({ ...current, [key]: value }));
 
   const description = [request.description, request.source ? `来自 ${request.source}` : ''].filter(Boolean).join(' · ');
 
   return (
-    <OverlayCard title={request.title} description={description || undefined} onClose={cancel}>
-      <form
-        className="flex flex-col gap-4 py-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
+    <OverlayCard
+      title={request.title}
+      description={description || undefined}
+      onClose={cancel}
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={cancel} disabled={submitting}>
+            {request.cancelLabel ?? '取消'}
+          </Button>
+          <Button type="submit" variant={request.destructive ? 'destructive' : 'default'} disabled={submitting}>
+            {request.submitLabel ?? '确定'}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3.5 py-1">
         {request.fields.map((field) => {
           const error = errors[field.key];
           const ref =
@@ -102,6 +152,19 @@ export function FormCard({ request }: { request: OverlayFormRequest }) {
                     {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
                   </div>
                 </div>
+              ) : field.type === 'checkbox' ? (
+                <div className="flex items-start gap-2.5 py-0.5">
+                  <Checkbox
+                    id={`overlay-form-${field.key}`}
+                    checked={draft[field.key] === true}
+                    onCheckedChange={(checked) => setValue(field.key, Boolean(checked))}
+                    className="mt-0.5"
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <FieldLabel htmlFor={`overlay-form-${field.key}`}>{field.label}</FieldLabel>
+                    {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+                  </div>
+                </div>
               ) : (
                 <FieldLabel htmlFor={`overlay-form-${field.key}`}>{field.label}</FieldLabel>
               )}
@@ -112,6 +175,7 @@ export function FormCard({ request }: { request: OverlayFormRequest }) {
                   value={typeof draft[field.key] === 'string' ? (draft[field.key] as string) : ''}
                   placeholder={field.placeholder}
                   maxLength={field.maxLength}
+                  onKeyDown={blockImeEnter}
                   onChange={(event) => setValue(field.key, event.target.value)}
                 />
               )}
@@ -135,6 +199,7 @@ export function FormCard({ request }: { request: OverlayFormRequest }) {
                   min={field.min}
                   max={field.max}
                   step={field.step}
+                  onKeyDown={blockImeEnter}
                   onChange={(event) => setValue(field.key, event.target.value)}
                 />
               )}
@@ -161,14 +226,6 @@ export function FormCard({ request }: { request: OverlayFormRequest }) {
             </Field>
           );
         })}
-      </form>
-      <div className="flex justify-end gap-2 border-t border-border pt-3.5">
-        <Button variant="ghost" onClick={cancel}>
-          {request.cancelLabel ?? '取消'}
-        </Button>
-        <Button variant={request.destructive ? 'destructive' : 'default'} onClick={submit}>
-          {request.submitLabel ?? '确定'}
-        </Button>
       </div>
     </OverlayCard>
   );

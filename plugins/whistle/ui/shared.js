@@ -140,6 +140,98 @@ export function createWhistleUiContext(app) {
     }
   }
 
+  function findBoundInstance(instances, environments, environmentId) {
+    if (!environmentId) return null;
+    const currentEnv = Array.isArray(environments)
+      ? (environments.find((env) => env.id === environmentId) ?? null)
+      : null;
+    const boundPort = loopbackPortOf(currentEnv?.proxy);
+    if (boundPort) return instances.find((item) => item.port === boundPort) ?? null;
+    if (currentEnv) return null;
+    return instances.find((item) => item.environmentId === environmentId) ?? null;
+  }
+
+  function formatLocalDate(input = new Date()) {
+    const d = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function formatLocalTime(input = new Date()) {
+    const d = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  }
+
+  function isImeEvent(e) {
+    if (typeof ui?.isImeEvent === 'function') return Boolean(ui.isImeEvent(e));
+    return Boolean(e?.nativeEvent?.isComposing || e?.isComposing || e?.keyCode === 229 || e?.key === 'Process');
+  }
+
+  /** 未保存草稿拦截守卫：切实例/切标签/关编辑前拦截确认，避免静默丢草稿。 */
+  function createDirtyGuard(defaultMessage = '当前存在未保存的修改，继续将丢弃草稿，确定离开吗？') {
+    let dirty = false;
+    let pending = null;
+    const listeners = new Set();
+    const emit = () => listeners.forEach((fn) => fn(pending));
+    return {
+      isDirty: () => dirty,
+      setDirty: (next) => {
+        dirty = Boolean(next);
+      },
+      getPending: () => pending,
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      run: (action, message = defaultMessage) => {
+        if (!dirty) {
+          action();
+          return true;
+        }
+        pending = { action, message };
+        emit();
+        return false;
+      },
+      confirm: () => {
+        const task = pending;
+        dirty = false;
+        pending = null;
+        emit();
+        task?.action();
+      },
+      cancel: () => {
+        pending = null;
+        emit();
+      },
+    };
+  }
+
+  function DirtyGuardDialog({ guard, title = '放弃未保存的修改？' }) {
+    const [pending, setPending] = useState(() => guard.getPending());
+    useEffect(() => guard.subscribe(setPending), [guard]);
+    return h(
+      AlertDialog,
+      { open: Boolean(pending), onOpenChange: (open) => !open && guard.cancel() },
+      h(
+        AlertDialogContent,
+        null,
+        h(
+          AlertDialogHeader,
+          null,
+          h(AlertDialogTitle, null, title),
+          h(AlertDialogDescription, null, pending?.message || '当前存在未保存的修改，继续将丢弃草稿。'),
+        ),
+        h(
+          AlertDialogFooter,
+          null,
+          h(AlertDialogCancel, { onClick: () => guard.cancel() }, '继续编辑'),
+          h(AlertDialogAction, { variant: 'destructive', onClick: () => guard.confirm() }, '放弃修改'),
+        ),
+      ),
+    );
+  }
+
   function envStatusMeta(status) {
     if (status === 'running') return { label: '运行中', tone: 'success', running: true };
     if (status === 'starting') return { label: '启动中', tone: 'info', running: false };
@@ -377,6 +469,58 @@ export function createWhistleUiContext(app) {
     };
   }
 
+  async function computeSha256Hex(text) {
+    try {
+      const subtle = globalThis.crypto?.subtle;
+      if (!subtle || typeof TextEncoder === 'undefined') return undefined;
+      const digest = await subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(String(text ?? '').replace(/\r\n?/g, '\n')),
+      );
+      return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    } catch {
+      return undefined;
+    }
+  }
+
+  function StoppedInstanceEmpty({ icon, description }) {
+    return h(
+      'div',
+      { className: 'flex h-full items-center justify-center p-6' },
+      h(
+        'div',
+        { className: cn(cardSurfaceClass, 'max-w-md p-6') },
+        h(
+          Empty,
+          null,
+          h(
+            EmptyHeader,
+            null,
+            h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: icon })),
+            h(EmptyTitle, null, '实例已停止'),
+            h(EmptyDescription, null, description),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function ErrorBanner({ message, onRetry, dataSlot, className = '' }) {
+    if (!message) return null;
+    return h(
+      'div',
+      {
+        ...(dataSlot ? { 'data-slot': dataSlot } : {}),
+        className: cn(
+          'flex shrink-0 items-center justify-between gap-2 border-danger-border/40 bg-danger-soft text-xs text-danger-text',
+          className || 'border-b px-4 py-2',
+        ),
+      },
+      h('span', { className: 'min-w-0 flex-1 break-words' }, message),
+      onRetry ? h(Button, { size: 'xs', variant: 'outline', onClick: onRetry }, '重试') : null,
+    );
+  }
+
   function ConfirmDialog({
     open,
     onOpenChange,
@@ -466,6 +610,14 @@ export function createWhistleUiContext(app) {
       onCreated?.(created);
     };
 
+    const handleInputKeyDown = (event) => {
+      if (isImeEvent(event)) return;
+      if (event.key === 'Enter' && !busy) {
+        event.preventDefault();
+        void create();
+      }
+    };
+
     return h(
       React.Fragment,
       null,
@@ -501,6 +653,7 @@ export function createWhistleUiContext(app) {
                   id: 'whistle-storage',
                   value: storage,
                   onChange: (event) => setStorage(event.target.value),
+                  onKeyDown: handleInputKeyDown,
                   placeholder: '例如 feat-a（留空自动起名）',
                 }),
               ),
@@ -512,6 +665,7 @@ export function createWhistleUiContext(app) {
                   id: 'whistle-host',
                   value: hostPattern,
                   onChange: (event) => setHostPattern(event.target.value),
+                  onKeyDown: handleInputKeyDown,
                   placeholder: '例如 app.example.com/static/',
                 }),
               ),
@@ -523,6 +677,7 @@ export function createWhistleUiContext(app) {
                   id: 'whistle-port',
                   value: targetPort,
                   onChange: (event) => setTargetPort(event.target.value),
+                  onKeyDown: handleInputKeyDown,
                   placeholder: '例如 5173（搭配上方地址自动生成规则）',
                 }),
               ),
@@ -1312,6 +1467,15 @@ export function createWhistleUiContext(app) {
     RULE_TEMPLATES,
     BIND_NONE,
     loopbackPortOf,
+    findBoundInstance,
+    formatLocalDate,
+    formatLocalTime,
+    isImeEvent,
+    createDirtyGuard,
+    DirtyGuardDialog,
+    computeSha256Hex,
+    StoppedInstanceEmpty,
+    ErrorBanner,
     envStatusMeta,
     countRuleLines,
     newInstanceFormRequest,

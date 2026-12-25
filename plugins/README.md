@@ -45,6 +45,8 @@ warren plugin install path:plugins/account-manager
 warren plugin install npm:warren-plugin-account-manager@^0.1.0
 warren plugin install git:https://github.com/you/warren-plugin-account-manager.git#v0.1.0
 warren plugin update com.warren.accounts
+warren plugin uninstall com.warren.accounts                # 默认保留插件数据（自动撤销授权与 secret 密钥）
+warren plugin uninstall com.warren.accounts --purge-data   # 彻底清空 plugin-data、plugin_values 与日志
 ```
 
 安装流水线：
@@ -154,12 +156,14 @@ if (values) await doCreate(String(values.name));
 ## 数据与隔离边界
 
 ```text
-<WARREN_HOME>/core/plugins/<id>/       插件包 + node_modules + data.db
+<WARREN_HOME>/core/plugins/<id>/       插件代码包 + node_modules
+<WARREN_HOME>/core/plugin-data/<id>/   插件独立 SQLite 数据目录（data.db*，不被 warren-plugin:// 暴露）
 ```
 
 - `data.db` 是插件自己的 SQLite，迁移统一通过 `host.storage.sql.migrate([...])` 追加执行。
-- 卸载会删除整个插件目录、`plugin_values` 和 `plugin_logs`。
-- `secret` 设置存储在 Vault，前端只看到 `configured: boolean`。
+- **默认卸载（`purgeData: false`）**：停用插件、删除代码目录，并在删除前把旧版代码目录内残留的未迁移 `data.db*` 安全迁移到 `plugin-data/<id>`；**保留** `plugin-data/<id>`、非 secret 的 `plugin_values`（KV/设置）与 `plugin_logs`，但**总是撤销已授予权限（`granted`）并清除 `scope='secret'` 密钥**。
+- **彻底卸载（`--purge-data` / `{ purgeData: true }`）**：在默认卸载基础上，一并删除 `plugin-data/<id>`、`plugin_values` 与 `plugin_logs`。
+- `secret` 设置存储在 Vault/secret 作用域，前端只看到 `configured: boolean`。
 
 ### 账号管理插件产品例外
 

@@ -40,9 +40,10 @@ export type OverlayFormField =
       required?: boolean;
     }
   | { type: 'select'; key: string; label: string; initial?: string; options: OverlayFormOption[] }
-  | { type: 'switch'; key: string; label: string; description?: string; initial?: boolean };
+  | { type: 'switch'; key: string; label: string; description?: string; initial?: boolean }
+  | { type: 'checkbox'; key: string; label: string; description?: string; initial?: boolean };
 
-/** text / textarea / select 给字符串，number 给数字（空且非必填时为空串），switch 给布尔。 */
+/** text / textarea / select 给字符串，number 给数字（空且非必填时为空串），switch / checkbox 给布尔。 */
 export type OverlayFormValues = Record<string, string | number | boolean>;
 
 export interface OverlayFormRequest {
@@ -413,6 +414,7 @@ export interface PluginSettingsHook {
 /** 宿主注入的 `app.ui`（对应渲染层 `PLUGIN_UI`，以 React 组件与 Recipe 类名导出）。 */
 export interface PluginUi {
   cn(...inputs: unknown[]): string;
+  isImeEvent(event: unknown): boolean;
   toast: {
     success(message: string, options?: { description?: string }): unknown;
     error(message: string, options?: { description?: string }): unknown;
@@ -491,6 +493,7 @@ export interface PluginUi {
   DropdownMenu: import('react').ComponentType<Record<string, unknown>>;
   DropdownMenuTrigger: import('react').ComponentType<Record<string, unknown>>;
   DropdownMenuContent: import('react').ComponentType<Record<string, unknown>>;
+  DropdownMenuGroup: import('react').ComponentType<Record<string, unknown>>;
   DropdownMenuItem: import('react').ComponentType<Record<string, unknown>>;
   DropdownMenuLabel: import('react').ComponentType<Record<string, unknown>>;
   DropdownMenuSeparator: import('react').ComponentType<Record<string, unknown>>;

@@ -266,9 +266,11 @@ export async function runPluginCommand({ args, flags, asJson, call }) {
     case 'disable':
       print(await call('plugin.disable', { id: args[2] }), asJson);
       return 0;
-    case 'uninstall':
-      print(await call('plugin.uninstall', { id: args[2] }), asJson);
+    case 'uninstall': {
+      const purgeData = Boolean(flags['purge-data']);
+      print(await call('plugin.uninstall', purgeData ? { id: args[2], purgeData: true } : { id: args[2] }), asJson);
       return 0;
+    }
     case 'grant':
       print(await call('plugin.grant', { id: args[2], permissions: args.slice(3) }), asJson);
       return 0;

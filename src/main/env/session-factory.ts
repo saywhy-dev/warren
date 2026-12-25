@@ -22,6 +22,7 @@ import { redactUrl } from '../browser/redact.ts';
 import type { Store } from '../store.ts';
 import { Telemetry, type ConsoleEntry, type NetworkEntry } from '../telemetry.ts';
 import type { CookieSummary, EnvironmentConfig, PluginBusEventType } from '../../shared/types.ts';
+import { validateProxyUrl } from '../../shared/validation.ts';
 
 export interface SessionFactoryDeps {
   store: Store;
@@ -236,12 +237,14 @@ export class EnvSessionFactory {
     ses: Session | undefined = this.#sessions.get(id),
   ): Promise<ReturnType<typeof parseCa>> {
     if (!ses) return undefined;
+    // 复验代理配置：存量非法代理必须显式抛错阻断，绝不静默降级直连
+    const validatedProxy = config.proxy === undefined ? null : validateProxyUrl(config.proxy);
     /*
      * **清掉代理也要显式设一次**。Session 是缓存的（`#sessions`），只在有代理时调
      * `setProxy` 的话，解绑之后这个 session 会**继续用上一次的代理**——配置里写着「直连」，
      * 流量还在走旧代理。实测：`env update --proxy=none` 之后重启环境，页面照样失败。
      */
-    await ses.setProxy(config.proxy ? { proxyRules: config.proxy } : { mode: 'direct' });
+    await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
     // 证书钩子要早于第一次导航：结果会被网络服务缓存，晚装就对已经验过的域名不生效
     return this.applyTrustedCa(id, ses, config.trustedCa);
   }
@@ -251,6 +254,7 @@ export class EnvSessionFactory {
     id: string,
     config: EnvironmentConfig,
   ): Promise<{ session: Session; trustedCa: ReturnType<typeof parseCa> }> {
+    if (config.proxy !== undefined) validateProxyUrl(config.proxy);
     await mkdir(config.storagePath, { recursive: true });
     const ses = this.sessionFor(id, config.storagePath);
     const trustedCa = await this.syncSessionNetwork(id, config, ses);
@@ -266,6 +270,7 @@ export class EnvSessionFactory {
     id: string,
     config: EnvironmentConfig,
   ): { session: Session; trustedCa: ReturnType<typeof parseCa> } {
+    if (config.proxy !== undefined) validateProxyUrl(config.proxy);
     const ses = this.sessionFor(id, config.storagePath);
     const trustedCa = this.applyTrustedCa(id, ses, config.trustedCa);
     this.#netOps.for(id).attach(ses);

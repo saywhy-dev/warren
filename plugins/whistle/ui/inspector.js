@@ -29,11 +29,13 @@ export function createInspectorViews(ctx) {
     cardSurfaceClass,
     cn,
     TRAFFIC_TYPES,
+    errorMessage,
     notifySuccess,
     notifyError,
     notifyInfo,
     copyText,
     loopbackPortOf,
+    isImeEvent,
     statusToneClass,
     formatMs,
     shortUrlPath,
@@ -41,6 +43,7 @@ export function createInspectorViews(ctx) {
     useSignalTick,
     useInstances,
     useAgentControls,
+    ConfirmDialog,
     NewInstanceFormButton,
     RuleMatchResultView,
     ReplayDiffView,
@@ -75,12 +78,14 @@ export function createInspectorViews(ctx) {
     const [subUrl, setSubUrl] = useState('');
     const [trafficType, setTrafficType] = useState('ALL');
     const [entries, setEntries] = useState([]);
+    const [trafficError, setTrafficError] = useState('');
     const [trafficNonce, setTrafficNonce] = useState(0);
     const [expandedId, setExpandedId] = useState(null);
     const [replayMap, setReplayMap] = useState({});
     const [replayingId, setReplayingId] = useState(null);
     const [testUrl, setTestUrl] = useState('');
     const [testResult, setTestResult] = useState(null);
+    const [confirmClearIntents, setConfirmClearIntents] = useState(false);
 
     const currentEnv = environmentId ? (environments.find((env) => env.id === environmentId) ?? null) : null;
     const boundPort = loopbackPortOf(currentEnv?.proxy);
@@ -125,10 +130,15 @@ export function createInspectorViews(ctx) {
           ...(trafficType !== 'ALL' ? { type: trafficType } : {}),
         })
         .then((res) => {
-          if (!cancelled) setEntries(Array.isArray(res?.entries) ? [...res.entries].reverse() : []);
+          if (cancelled) return;
+          setEntries(Array.isArray(res?.entries) ? [...res.entries].reverse() : []);
+          setTrafficError('');
         })
-        .catch(() => {
-          if (!cancelled) setEntries([]);
+        .catch((err) => {
+          if (!cancelled) {
+            setEntries([]);
+            setTrafficError(errorMessage(err));
+          }
         });
       return () => {
         cancelled = true;
@@ -430,12 +440,7 @@ export function createInspectorViews(ctx) {
                 variant: 'destructive',
                 className: 'shrink-0',
                 disabled: busy,
-                onClick: () =>
-                  void run(
-                    () => rpc.call('clearIntents', { storage: bound.storage, removeValues: true }),
-                    '清空临时调试规则失败',
-                    '已清空临时调试规则',
-                  ),
+                onClick: () => setConfirmClearIntents(true),
               },
               '一键清空',
             ),
@@ -505,6 +510,13 @@ export function createInspectorViews(ctx) {
             h(Input, {
               value: testUrl,
               onChange: (e) => setTestUrl(e.target.value),
+              onKeyDown: (e) => {
+                if (isImeEvent(e)) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void doRuleTest();
+                }
+              },
               placeholder: url || 'https://api.example.com/v1/user',
               className: 'min-w-0 flex-1 font-mono text-xs',
             }),
@@ -557,6 +569,13 @@ export function createInspectorViews(ctx) {
             h(Input, {
               value: subUrl,
               onChange: (e) => setSubUrl(e.target.value),
+              onKeyDown: (e) => {
+                if (isImeEvent(e)) return;
+                if (e.key === 'Escape' && subUrl) {
+                  e.preventDefault();
+                  setSubUrl('');
+                }
+              },
               placeholder: '过滤 URL / 路径…',
               className: 'min-w-0 flex-1 text-xs',
             }),
@@ -575,6 +594,28 @@ export function createInspectorViews(ctx) {
               ),
             ),
           ),
+          trafficError
+            ? h(
+                'div',
+                {
+                  className:
+                    'flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-danger-border/40 bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger-text',
+                },
+                h('span', { className: 'min-w-0 flex-1 truncate' }, `读取抓包失败：${trafficError}`),
+                h(
+                  Button,
+                  {
+                    size: 'xs',
+                    variant: 'outline',
+                    onClick: () => {
+                      setTrafficError('');
+                      setTrafficNonce((n) => n + 1);
+                    },
+                  },
+                  '重试',
+                ),
+              )
+            : null,
           liveEntries.length === 0
             ? h(
                 'p',
@@ -712,6 +753,23 @@ export function createInspectorViews(ctx) {
         )
       : null;
 
+    const clearIntentsDialog = h(ConfirmDialog, {
+      open: confirmClearIntents,
+      onOpenChange: setConfirmClearIntents,
+      title: '清空临时调试规则？',
+      description: '将停用并清空 warren-mock / warren-fault / warren-local 受控规则组及对应 Mock Value。',
+      confirmLabel: '确认清空',
+      busy,
+      onConfirm: async () => {
+        if (!bound?.storage) return;
+        await run(
+          () => rpc.call('clearIntents', { storage: bound.storage, removeValues: true }),
+          '清空临时调试规则失败',
+          '已清空临时调试规则',
+        );
+      },
+    });
+
     if (isWide) {
       return h(
         'div',
@@ -723,6 +781,7 @@ export function createInspectorViews(ctx) {
         },
         h('div', { className: 'flex min-w-0 flex-col gap-2.5' }, statusCard, ruleTestCard, quickDebugCard),
         h('div', { className: 'min-w-0' }, trafficPanel),
+        clearIntentsDialog,
       );
     }
 
@@ -738,6 +797,7 @@ export function createInspectorViews(ctx) {
       quickDebugCard,
       trafficPanel,
       ruleTestCard,
+      clearIntentsDialog,
     );
   }
 

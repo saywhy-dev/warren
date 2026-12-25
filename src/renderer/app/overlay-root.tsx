@@ -1,10 +1,32 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CommandBarCard } from '@/app/overlay-command-bar';
 import { FormCard } from '@/app/overlay-form';
 import { ConfirmCard, CreateEnvCard, EditEnvCard } from '@/app/overlay-dialogs';
+import { Button } from '@/components/ui/button';
 import { useStandaloneThemeSync } from '@/lib/theme';
-import { cn } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
+import { elevatedMenuSurfaceClass } from '@/theme/surface';
 import type { OverlayRequest } from '@shared/types';
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function collectFocusableElements(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter((el) => {
+    if (el.tabIndex < 0) return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest('[inert], [hidden]')) return false;
+    return true;
+  });
+}
+
+function requestIdentity(request: OverlayRequest | null): string {
+  if (!request) return 'none';
+  if (request.kind === 'edit-env') return `edit-env:${request.environment.id}`;
+  if (request.kind === 'form') return `form:${request.title}:${request.fields.map((f) => f.key).join(',')}`;
+  if (request.kind === 'confirm') return `confirm:${request.title}`;
+  return request.kind;
+}
 
 /**
  * OverlayHost 的独立渲染入口（加载 `index.html?surface=overlay`）。
@@ -13,51 +35,160 @@ import type { OverlayRequest } from '@shared/types';
 export function OverlayRoot() {
   useStandaloneThemeSync();
   const [request, setRequest] = useState<OverlayRequest | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [prevRequest, setPrevRequest] = useState<OverlayRequest | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  if (request !== prevRequest) {
+    setPrevRequest(request);
+    setDirty(false);
+    setConfirmDiscard(false);
+  }
 
   useEffect(() => {
-    void window.envApi.getOverlayState().then(setRequest);
+    void window.envApi
+      .getOverlayState()
+      .then(setRequest)
+      .catch((err) => {
+        console.warn('[overlay-root] getOverlayState failed:', err instanceof Error ? err.message : String(err));
+      });
     return window.envApi.onOverlayState(setRequest);
   }, []);
 
+  const showDiscardPrompt = Boolean(dirty && confirmDiscard);
+
+  const forceClose = useCallback(() => {
+    setDirty(false);
+    setConfirmDiscard(false);
+    void window.envApi.resolveOverlay(null);
+  }, []);
+
+  const requestClose = useCallback(() => {
+    if (!dirty || confirmDiscard) {
+      forceClose();
+      return;
+    }
+    setConfirmDiscard(true);
+  }, [dirty, confirmDiscard, forceClose]);
+
   useEffect(() => {
+    if (!request) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && request) {
+      if (event.key === 'Escape') {
+        if (
+          event.defaultPrevented ||
+          isImeEvent(event) ||
+          Boolean(document.querySelector('[data-slot="select-content"][data-open], [role="listbox"]'))
+        ) {
+          return;
+        }
         event.preventDefault();
-        void window.envApi.resolveOverlay(null);
+        requestClose();
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        const container = containerRef.current;
+        if (!container) return;
+        const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        // 放行挂载在 document.body 的 portal（如 Select / DropdownMenu 弹层），避免破坏组件库内部键盘导航
+        if (
+          activeEl &&
+          !container.contains(activeEl) &&
+          activeEl !== document.body &&
+          activeEl !== document.documentElement
+        ) {
+          return;
+        }
+        const focusables = collectFocusableElements(container);
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (event.shiftKey) {
+          if (!activeEl || activeEl === first || !container.contains(activeEl)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!activeEl || activeEl === last || !container.contains(activeEl)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [request]);
+  }, [request, requestClose]);
 
   if (!request) return null;
 
+  const cardKey = requestIdentity(request);
+
   return (
     <div
+      ref={containerRef}
+      data-slot="overlay-root"
       className={cn(
-        'fixed inset-0 flex justify-center p-4',
-        request.kind === 'command-bar' ? 'items-start pt-[112px]' : 'items-center',
+        'fixed inset-0 flex flex-col items-center p-4',
+        request.kind === 'command-bar' ? 'justify-start pt-[112px]' : 'justify-center',
       )}
     >
       <button
         type="button"
         aria-label="关闭浮层"
         tabIndex={-1}
-        onClick={() => void window.envApi.resolveOverlay(null)}
+        onClick={requestClose}
         className="fixed inset-0 cursor-default bg-dialog-overlay backdrop-blur-[var(--blur-dialog)]"
       />
-      {request.kind === 'create-env' && <CreateEnvCard initialGroupId={request.initialGroupId} />}
-      {request.kind === 'edit-env' && <EditEnvCard environment={request.environment} />}
-      {request.kind === 'form' && <FormCard request={request} />}
+      {showDiscardPrompt && (
+        <div
+          role="alert"
+          data-slot="overlay-dirty-guard"
+          className={cn(
+            elevatedMenuSurfaceClass,
+            'relative z-20 mb-2.5 flex w-full max-w-[440px] items-center justify-between gap-3 border border-border-strong px-3.5 py-2.5 text-xs',
+          )}
+        >
+          <span className="text-foreground">表单有未保存更改，确认放弃并关闭？</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button type="button" size="xs" variant="ghost" onClick={() => setConfirmDiscard(false)}>
+              继续编辑
+            </Button>
+            <Button type="button" size="xs" variant="destructive" onClick={forceClose}>
+              放弃更改
+            </Button>
+          </div>
+        </div>
+      )}
+      {request.kind === 'create-env' && (
+        <CreateEnvCard
+          key={cardKey}
+          initialGroupId={request.initialGroupId}
+          onDirtyChange={setDirty}
+          onRequestClose={requestClose}
+        />
+      )}
+      {request.kind === 'edit-env' && (
+        <EditEnvCard
+          key={cardKey}
+          environment={request.environment}
+          onDirtyChange={setDirty}
+          onRequestClose={requestClose}
+        />
+      )}
+      {request.kind === 'form' && (
+        <FormCard key={cardKey} request={request} onDirtyChange={setDirty} onRequestClose={requestClose} />
+      )}
       {request.kind === 'confirm' && (
         <ConfirmCard
+          key={cardKey}
           title={request.title}
           description={request.description}
           confirmLabel={request.confirmLabel}
           destructive={request.destructive}
         />
       )}
-      {request.kind === 'command-bar' && <CommandBarCard initialQuery={request.initialQuery} />}
+      {request.kind === 'command-bar' && <CommandBarCard key={cardKey} initialQuery={request.initialQuery} />}
     </div>
   );
 }

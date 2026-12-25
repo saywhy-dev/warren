@@ -5,7 +5,8 @@ import { Kbd } from '@/components/ui/kbd';
 import { Spinner } from '@/components/ui/spinner';
 import { WarrenMark } from '@/components/warren-mark';
 import { cn } from '@/lib/utils';
-import { egressLabel } from './sidebar-env-row';
+import { retryLoadEnvironments, useEnvironmentState } from '@/state/environment-store';
+import { redactProxyUrl } from '@shared/redact';
 import type { Environment, SpaceId, ViewportRect } from '@shared/types';
 import { VIEWPORT_PRESET_SPECS, type SimulatedPageLayout } from '@shared/viewport-presets';
 
@@ -54,6 +55,8 @@ export function StageEmptyPlaceholder({
   running,
   locked,
   activeSpaceId,
+  loadError,
+  onRetryLoad,
   onStart,
   onTabCreate,
 }: {
@@ -61,9 +64,14 @@ export function StageEmptyPlaceholder({
   running: boolean;
   locked: boolean;
   activeSpaceId: SpaceId;
+  loadError?: string;
+  onRetryLoad?: () => void;
   onStart: (id: string) => void;
   onTabCreate: (id: string, space: SpaceId) => void;
 }) {
+  const { error: storeError } = useEnvironmentState();
+  const effectiveLoadError = !current ? (loadError ?? storeError) : undefined;
+  const handleRetryLoad = onRetryLoad ?? (() => void retryLoadEnvironments());
   const isStarting = current?.status === 'starting';
   const isDormant = current?.status === 'dormant';
   const isError = current?.status === 'error';
@@ -79,7 +87,9 @@ export function StageEmptyPlaceholder({
         </EmptyMedia>
         <EmptyTitle>
           {!current
-            ? '还没有选择环境'
+            ? effectiveLoadError
+              ? '环境列表加载失败'
+              : '还没有选择环境'
             : running
               ? '这个空间还没有标签'
               : isStarting
@@ -90,7 +100,18 @@ export function StageEmptyPlaceholder({
                     ? `环境「${current.name}」启动异常`
                     : `环境「${current.name}」未启动`}
         </EmptyTitle>
-        {!current || running ? (
+        {!current && effectiveLoadError ? (
+          <div className="mt-1 flex flex-col items-center gap-2">
+            <EmptyDescription>未能从主进程获取环境列表，请重试加载。</EmptyDescription>
+            <p
+              role="alert"
+              data-slot="stage-load-error"
+              className="max-w-[460px] rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
+            >
+              {effectiveLoadError}
+            </p>
+          </div>
+        ) : !current || running ? (
           <EmptyDescription>
             {!current
               ? '新建或从左侧选择一个隔离环境，页面会在这里显示。'
@@ -109,7 +130,7 @@ export function StageEmptyPlaceholder({
             <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
                 <span>网络出口</span>
-                <span className="font-mono font-medium text-foreground">{egressLabel(current.proxy)}</span>
+                <span className="font-mono font-medium text-foreground">{redactProxyUrl(current.proxy) || '直连'}</span>
               </span>
               {current.startUrl && (
                 <span className="inline-flex max-w-[420px] items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
@@ -121,7 +142,22 @@ export function StageEmptyPlaceholder({
           </div>
         )}
       </EmptyHeader>
-      {!current ? (
+      {!current && effectiveLoadError ? (
+        <div className="flex items-center gap-2">
+          <Button data-slot="stage-retry-load-button" onClick={handleRetryLoad}>
+            <Icon name="Refresh" />
+            重试加载
+          </Button>
+          <Button
+            variant="outline"
+            data-slot="stage-create-env-button"
+            onClick={() => void window.envApi.openOverlay({ kind: 'create-env' })}
+          >
+            <Icon name="Plus" />
+            新建环境
+          </Button>
+        </div>
+      ) : !current ? (
         <Button
           data-slot="stage-create-env-button"
           onClick={() => void window.envApi.openOverlay({ kind: 'create-env' })}
@@ -249,13 +285,10 @@ export function SimulatedViewportBackdrop({
   );
 }
 
-export function TargetUrlPreviewPill({ url }: { url: string }) {
-  return (
-    <div
-      data-slot="target-url-preview"
-      className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 max-w-[65%] truncate rounded-[var(--radius-sm)] border border-border-heavy bg-popover/95 px-2 py-0.5 font-mono text-[length:var(--font-size-micro)] text-popover-foreground [box-shadow:var(--elevation-popover)] animate-in fade-in-0 duration-120 motion-reduce:animate-none"
-    >
-      {url}
-    </div>
-  );
+/**
+ * 链接悬停预览胶囊已提升至 `TooltipHost` 原生顶层窗口（`tooltip-root.tsx`）统一渲染并脱敏，
+ * 避免被原生 `WebContentsView` 遮挡，此处保留空实现以免主窗 DOM 重复绘制。
+ */
+export function TargetUrlPreviewPill(_props: { url: string }) {
+  return null;
 }
