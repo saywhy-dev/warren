@@ -1,6 +1,17 @@
 import { controlModeFor } from '../domain/approval.ts';
 import { acquireLease, diagnoseLease, leaseDenialError, releaseLease, renewLease } from '../domain/environment.ts';
-import type { InputShield, ShieldMode, ShieldPhase, ShieldTheme, ShieldVisualAction } from '../input-shield.ts';
+import type {
+  InputShield,
+  ShieldDockAnchor,
+  ShieldMode,
+  ShieldPhase,
+  ShieldSessionSnapshot,
+  ShieldStepItem,
+  ShieldStepTone,
+  ShieldTheme,
+  ShieldVisualAction,
+} from '../input-shield.ts';
+import { normalizeDockAnchor, normalizeShieldSteps, redactShieldText } from '../ui/input-shield-view.ts';
 import type { TabManager } from '../tabs.ts';
 import type {
   AgentSessionState,
@@ -49,13 +60,8 @@ export type ShieldLike = Pick<InputShield, 'attached' | 'setCallerLabel' | 'setV
   setShowControlPill?: (show: boolean) => void;
   setMode?: (mode: ShieldMode) => void;
   setTheme?: (theme: ShieldTheme) => void;
-  setSession?: (session: {
-    phase: ShieldPhase;
-    startedAt: number;
-    lastActivityAt: number;
-    lastAction?: string;
-    actionCount: number;
-  }) => void;
+  setDockAnchor?: (anchor: ShieldDockAnchor) => void;
+  setSession?: (session: ShieldSessionSnapshot) => void;
   showAction?: (action: ShieldVisualAction) => void;
   osProcessId?: number;
 };
@@ -76,7 +82,8 @@ export interface LeaseCoordinatorDeps {
   recordEvent: (type: string, message: string, actor: 'system' | 'agent' | 'human', envId?: string) => void;
   onChange: () => void;
   emitBusEvent: (type: PluginBusEventType, environmentId: string, payload: Record<string, unknown>) => void;
-  createShield: (id: string, onTakeover: () => void, onFinish?: () => void) => ShieldLike;
+  createShield: (id: string, onTakeover: () => void, onFinish?: () => void, onOpenInspector?: () => void) => ShieldLike;
+  onOpenInspector?: (id: string, tab: 'events') => void;
   attachAndRaiseShield: (shield: ShieldLike, bounds: ViewportRect) => void;
   detachShield: (shield: ShieldLike) => void;
   focusForInput?: (id: string, space: SpaceId) => Promise<void>;
@@ -101,6 +108,8 @@ export class LeaseCoordinator {
   #leases = new Map<string, LeaseHandle>();
   /** 上层 Agent 空间托管会话态（与底层瞬时写锁解耦，AI 首次写入进入，仅显式结束或人工干预退出）。 */
   #agentSessions = new Map<string, AgentSessionState>();
+  /** 每个环境当前 Agent 托管会话的最近 5 条操作步骤（脱敏后推送给原生灵动岛）。 */
+  #recentSteps = new Map<string, ShieldStepItem[]>();
   /** 全局单实例透明护盾，同一时刻仅挂载到当前可见的 Agent Space，消除多环境 N 份 WebGL 视图内存开销。 */
   #sharedShield?: ShieldLike;
   #shieldOwnerEnvId?: string;
@@ -108,6 +117,7 @@ export class LeaseCoordinator {
   #ttlOverrideMs?: number;
   #showControlPill = true;
   #shieldTheme: ShieldTheme = 'dark';
+  #shieldDockAnchor: ShieldDockAnchor = 'bottom-center';
 
   constructor(deps: LeaseCoordinatorDeps) {
     this.#deps = deps;
@@ -129,6 +139,16 @@ export class LeaseCoordinator {
   setShieldTheme(theme: ShieldTheme): void {
     this.#shieldTheme = theme;
     this.#sharedShield?.setTheme?.(theme);
+  }
+
+  setShieldDockAnchor(anchor: ShieldDockAnchor): void {
+    const next = normalizeDockAnchor(anchor);
+    this.#shieldDockAnchor = next;
+    this.#sharedShield?.setDockAnchor?.(next);
+  }
+
+  recentSteps(id: string): ShieldStepItem[] {
+    return [...(this.#recentSteps.get(id) ?? [])];
   }
 
   rawLease(id: string): LeaseHandle | undefined {
@@ -153,26 +173,40 @@ export class LeaseCoordinator {
     return this.isAgentControlling(id) || Boolean(this.#agentSessions.get(id)?.active);
   }
 
+  /** 记录 Agent 托管会话内的动作/状态步骤（脱敏并保留最近 5 条），同步推送至灵动岛。 */
+  recordAgentActivity(id: string, label: string, options: { detail?: string; tone?: ShieldStepTone } = {}): void {
+    const safeLabel = redactShieldText(label, 56);
+    if (!safeLabel) return;
+    const now = this.#now();
+    const session = this.#agentSessions.get(id);
+    if (session?.active) {
+      session.lastActivityAt = now;
+      session.lastAction = safeLabel;
+    }
+    this.#appendStep(id, safeLabel, options.tone ?? 'info', options.detail, now);
+    this.#pushSession(id);
+  }
+
   /** 刷新已激活的 Agent 托管会话活跃时间（只读观测如 snapshot/read 时保活，不创建新会话）。 */
   touchAgentSession(id: string, actionText?: string): void {
     const session = this.#agentSessions.get(id);
     if (!session?.active) return;
-    session.lastActivityAt = this.#now();
-    if (actionText) session.lastAction = actionText;
-    if (this.#shieldOwnerEnvId === id && this.#sharedShield) {
-      this.#sharedShield.setSession?.({
-        phase: session.phase,
-        startedAt: session.startedAt,
-        lastActivityAt: session.lastActivityAt,
-        lastAction: session.lastAction,
-        actionCount: session.actionCount,
-      });
+    const now = this.#now();
+    session.lastActivityAt = now;
+    if (actionText) {
+      const safeAction = redactShieldText(actionText, 56);
+      if (safeAction) {
+        session.lastAction = safeAction;
+        this.#appendStep(id, safeAction, 'info', undefined, now);
+      }
     }
+    this.#pushSession(id);
   }
 
   /** 显式结束 Agent 空间托管会话态（AI 调 `env.finish` 或人点「结束」），同时清理残留 Agent 写锁并撤除蒙层。 */
   finishAgentSession(id: string, actor: 'agent' | 'human' = 'agent'): { finished: boolean } {
     const hadSession = this.#agentSessions.delete(id);
+    this.#recentSteps.delete(id);
     const current = this.#leases.get(id);
     let releasedAgentLease = false;
     if (current && current.space === 'agent' && current.owner === 'agent') {
@@ -300,6 +334,7 @@ export class LeaseCoordinator {
   clearEnv(id: string): void {
     this.#leases.delete(id);
     this.#agentSessions.delete(id);
+    this.#recentSteps.delete(id);
     this.#deps.onLeaseStateChanged?.(id, false);
     if (this.#sharedShield && this.#shieldOwnerEnvId === id) {
       this.#deps.detachShield(this.#sharedShield);
@@ -365,8 +400,11 @@ export class LeaseCoordinator {
           if (!ownerId) return;
           try {
             this.takeover(ownerId, 'human', 'agent');
-          } catch {
-            // ignore
+          } catch (err) {
+            console.warn(
+              '[lease-coordinator] shield takeover failed:',
+              err instanceof Error ? err.message : String(err),
+            );
           }
         },
         () => {
@@ -374,9 +412,14 @@ export class LeaseCoordinator {
           if (!ownerId) return;
           try {
             this.finishAgentSession(ownerId, 'human');
-          } catch {
-            // ignore
+          } catch (err) {
+            console.warn('[lease-coordinator] shield finish failed:', err instanceof Error ? err.message : String(err));
           }
+        },
+        () => {
+          const ownerId = this.#shieldOwnerEnvId;
+          if (!ownerId) return;
+          this.#deps.onOpenInspector?.(ownerId, 'events');
         },
       );
     }
@@ -385,32 +428,34 @@ export class LeaseCoordinator {
     this.#shieldDetachedAt = 0;
     this.#sharedShield.setShowControlPill?.(this.#showControlPill);
     this.#sharedShield.setTheme?.(this.#shieldTheme);
+    this.#sharedShield.setDockAnchor?.(this.#shieldDockAnchor);
     this.#sharedShield.setMode?.('agent');
     this.#sharedShield.setCallerLabel(lease?.label ?? session?.label);
-    const now = this.#now();
-    this.#sharedShield.setSession?.({
-      phase: agentControlling ? 'acting' : (session?.phase ?? 'thinking'),
-      startedAt: session?.startedAt ?? now,
-      lastActivityAt: session?.lastActivityAt ?? now,
-      lastAction: session?.lastAction,
-      actionCount: session?.actionCount ?? 1,
-    });
+    this.#pushSession(id, agentControlling ? 'acting' : (session?.phase ?? 'thinking'));
     this.#sharedShield.setVisible(this.#deps.getViewVisible());
     this.#deps.attachAndRaiseShield(this.#sharedShield, this.#deps.getPageBounds());
   }
 
-  /** 将 AI 正在执行的视口坐标/控件矩形同步给当前可见的透明遮罩层绘制轨迹动画。 */
+  /** 将 AI 正在执行的视口坐标/控件矩形同步给当前可见的透明遮罩层绘制轨迹动画，并记录最近步骤。 */
   showVisualAction(id: string, action: ShieldVisualAction): void {
+    const safeLabel = action.label ? redactShieldText(action.label, 48) : undefined;
+    const safeAction: ShieldVisualAction = safeLabel !== undefined ? { ...action, label: safeLabel } : action;
     const session = this.#agentSessions.get(id);
     if (session?.active) {
-      session.lastActivityAt = this.#now();
-      if (action.label) session.lastAction = action.label;
+      const now = this.#now();
+      session.lastActivityAt = now;
+      const stepLabel = this.#formatVisualStepLabel(safeAction);
+      if (safeLabel) session.lastAction = safeLabel;
+      if (stepLabel) {
+        this.#appendStep(id, stepLabel, 'info', undefined, now);
+      }
+      this.#pushSession(id);
     }
     if (this.#deps.getSelectedId() !== id) return;
     if (this.#deps.getActiveSpace(id) !== 'agent') return;
     if (!this.#deps.getViewVisible() || !this.isAgentOperating(id)) return;
     if (this.#shieldOwnerEnvId !== id) return;
-    this.#sharedShield?.showAction?.(action);
+    this.#sharedShield?.showAction?.(safeAction);
   }
 
   acquire(
@@ -476,27 +521,32 @@ export class LeaseCoordinator {
     this.#leases.set(id, lease);
     if (owner === 'agent') {
       const existingSession = this.#agentSessions.get(id);
+      const safeLabel = label ? redactShieldText(label, 56) : undefined;
       if (existingSession?.active) {
         existingSession.phase = 'acting';
         existingSession.lastActivityAt = now;
         existingSession.actionCount += 1;
-        if (label) {
-          existingSession.label = label;
-          existingSession.lastAction = label;
+        if (safeLabel) {
+          existingSession.label = safeLabel;
+          existingSession.lastAction = safeLabel;
+          this.#appendStep(id, safeLabel, 'info', undefined, now);
         }
       } else {
+        this.#recentSteps.delete(id);
         this.#agentSessions.set(id, {
           active: true,
           phase: 'acting',
-          label: label?.trim() || 'Agent',
+          label: safeLabel || 'Agent',
           startedAt: now,
           lastActivityAt: now,
-          lastAction: label?.trim() || undefined,
+          lastAction: safeLabel || undefined,
           actionCount: 1,
         });
+        this.#appendStep(id, safeLabel ? `开始托管 · ${safeLabel}` : '开始托管', 'info', undefined, now);
       }
     } else {
       this.#agentSessions.delete(id);
+      this.#recentSteps.delete(id);
     }
     this.#deps.onLeaseStateChanged?.(id, owner === 'agent');
     this.#deps.recordEvent('control.acquired', `${owner} acquired ${id}${label ? ` (${label})` : ''}`, owner, id);
@@ -552,6 +602,7 @@ export class LeaseCoordinator {
       session.lastActivityAt = now;
     } else {
       this.#agentSessions.delete(id);
+      this.#recentSteps.delete(id);
     }
     this.#deps.onLeaseStateChanged?.(id, Boolean(keepSession && session?.active));
     this.#deps.recordEvent('control.released', `${actor} released ${id}`, actor, id);
@@ -568,6 +619,7 @@ export class LeaseCoordinator {
       throw Object.assign(new Error('只有 Agent Space 需要接管'), { code: 'BAD_REQUEST' });
     }
     const hadSession = this.#agentSessions.delete(id);
+    this.#recentSteps.delete(id);
     const current = this.#leases.get(id);
     if (current || hadSession) {
       if (current) this.#leases.delete(id);
@@ -781,6 +833,37 @@ export class LeaseCoordinator {
       if (emulatedViewport) await this.clearBackgroundInput(id, space);
       if (temporary) this.detachOperable(id, space);
     }
+  }
+
+  #appendStep(id: string, label: string, tone: ShieldStepTone, detail: string | undefined, at: number): void {
+    const existing = this.#recentSteps.get(id) ?? [];
+    const next = normalizeShieldSteps([...existing, { label, ...(detail ? { detail } : {}), at, tone }]);
+    this.#recentSteps.set(id, next);
+  }
+
+  #pushSession(id: string, phaseOverride?: ShieldPhase): void {
+    if (this.#shieldOwnerEnvId !== id || !this.#sharedShield) return;
+    const session = this.#agentSessions.get(id);
+    const now = this.#now();
+    this.#sharedShield.setSession?.({
+      phase: phaseOverride ?? session?.phase ?? 'thinking',
+      startedAt: session?.startedAt ?? now,
+      lastActivityAt: session?.lastActivityAt ?? now,
+      lastAction: session?.lastAction,
+      actionCount: session?.actionCount ?? 1,
+      recentSteps: [...(this.#recentSteps.get(id) ?? [])],
+    });
+  }
+
+  #formatVisualStepLabel(action: ShieldVisualAction): string | undefined {
+    if (action.label) {
+      if (/^(click|fill|hover|move|点击|输入|悬停)\b/i.test(action.label)) return action.label;
+      return `${action.kind}("${action.label}")`;
+    }
+    if (action.kind === 'move') return undefined;
+    if (action.kind === 'click') return '点击页面';
+    if (action.kind === 'fill') return '输入内容';
+    return '悬停元素';
   }
 
   /** 这个环境此刻的控制权策略（环境级 > 全局）。判定是纯函数，见 domain/approval.ts。 */

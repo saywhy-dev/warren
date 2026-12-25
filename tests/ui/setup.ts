@@ -8,6 +8,7 @@ import type {
   InstalledPlugin,
   MemorySnapshot,
   NavigationState,
+  OpenInspectorPayload,
   PopoverActionEvent,
   SystemDiagnosticsReport,
   TabState,
@@ -24,7 +25,9 @@ export interface MockEnvApiControls {
   openOverlay: ReturnType<typeof vi.fn>;
   showTooltip: ReturnType<typeof vi.fn>;
   hideTooltip: ReturnType<typeof vi.fn>;
+  setShieldDockAnchor: ReturnType<typeof vi.fn>;
   emitPopoverAction: (event: PopoverActionEvent) => void;
+  emitOpenInspector: (payload: OpenInspectorPayload) => void;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -161,6 +164,7 @@ const noopUnsub = () => () => {};
  */
 export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiControls {
   const popoverActionListeners = new Set<(event: PopoverActionEvent) => void>();
+  const openInspectorListeners = new Set<(payload: OpenInspectorPayload) => void>();
 
   const openPopover = vi.fn(async () => {});
   const updatePopover = vi.fn(async () => {});
@@ -171,6 +175,7 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
   const openOverlay = vi.fn(async () => null);
   const showTooltip = vi.fn(async () => {});
   const hideTooltip = vi.fn(async () => {});
+  const setShieldDockAnchor = vi.fn(async () => {});
 
   const base = {
     platform: 'darwin',
@@ -307,6 +312,11 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     onPluginSignal: vi.fn(noopUnsub),
     setViewport: vi.fn(async () => {}),
     setViewVisible: vi.fn(async () => {}),
+    setShieldDockAnchor,
+    onOpenInspector: vi.fn((cb: (payload: OpenInspectorPayload) => void) => {
+      openInspectorListeners.add(cb);
+      return () => openInspectorListeners.delete(cb);
+    }),
     onEnvDelta: vi.fn(noopUnsub),
     onPluginChanged: vi.fn(noopUnsub),
     ...overrides,
@@ -329,8 +339,12 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     openOverlay,
     showTooltip,
     hideTooltip,
+    setShieldDockAnchor,
     emitPopoverAction: (event) => {
       for (const listener of popoverActionListeners) listener(event);
+    },
+    emitOpenInspector: (payload) => {
+      for (const listener of openInspectorListeners) listener(payload);
     },
   };
 }

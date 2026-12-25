@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
 import { PanelResizer } from '@/components/ui/panel-resizer';
+import { Icon } from '@/components/icons';
 import { cn } from '@/lib/utils';
 import { DevToolsResizeHandle } from './devtools-resize-handle';
 import { EnvironmentAddressBar } from './environment-address-bar';
@@ -49,6 +51,7 @@ import type {
   NetworkEntry,
   NetHit,
   NetRule,
+  ShieldDockAnchor,
   SnapshotResult,
   SpaceId,
   TabRef,
@@ -78,6 +81,7 @@ interface Props {
   onTabClose: (id: string, space: SpaceId, ref: TabRef) => void;
   onTabCreate: (id: string, space: SpaceId) => void;
   onTabReopen: (id: string, space: SpaceId) => void;
+  onRelease?: (id: string) => void;
   nav?: NavigationState | null;
   onNavigate: (action: NavigationAction) => void;
   pluginTabs?: PluginInspectorTab[];
@@ -145,6 +149,7 @@ export function EnvironmentStage({
   onTabClose,
   onTabCreate,
   onTabReopen,
+  onRelease,
   nav,
   onNavigate,
   pluginTabs = [],
@@ -155,6 +160,8 @@ export function EnvironmentStage({
   const running = current?.status === 'running';
   const activeSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
   const activeSpace = (current?.spaces ?? []).find((space) => space.id === activeSpaceId);
+  const agentSpace = (current?.spaces ?? []).find((space) => space.id === 'agent');
+  const humanTakenOver = Boolean(running && activeSpaceId === 'agent' && agentSpace?.owner === 'human');
   const tabs = activeSpace?.tabs ?? current?.tabs ?? [];
   const activeTabId = activeSpace?.activeTabId ?? current?.activeTabId;
   const locked =
@@ -264,6 +271,15 @@ export function EnvironmentStage({
     stageContainerHeight > 0
       ? Math.min(Math.max(INSPECTOR_HEIGHT.min, inspectorHeight), computeInspectorMaxHeight(stageContainerHeight))
       : Math.max(INSPECTOR_HEIGHT.min, inspectorHeight);
+
+  const shieldDockAnchor: ShieldDockAnchor =
+    inspectorOpen && isBottomDock && !inspectorMaximized ? 'top-right-compact' : 'bottom-center';
+
+  useEffect(() => {
+    void window.envApi.setShieldDockAnchor(shieldDockAnchor).catch((err) => {
+      console.warn('[warren] sync shield dock anchor failed:', err instanceof Error ? err.message : String(err));
+    });
+  }, [shieldDockAnchor]);
 
   useEffect(() => {
     onInspectorMaximizedChange?.(inspectorOpen && inspectorMaximized);
@@ -879,6 +895,32 @@ export function EnvironmentStage({
         onOpenPluginSurface={openPluginSurface}
         registerPluginAnchor={registerPluginAnchor}
       />
+
+      {humanTakenOver && current && (
+        <div
+          data-slot="human-takeover-bar"
+          className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-success/30 bg-success-soft/60 px-3 text-xs text-foreground"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <span className="size-1.5 shrink-0 rounded-full bg-[var(--success)]" aria-hidden />
+            <span className="truncate font-medium">你正在接管 Agent 空间</span>
+            <span className="hidden truncate text-muted-foreground sm:inline">· 可直接操作当前页面</span>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            data-slot="human-takeover-release"
+            className="h-5 shrink-0 rounded-full border-success/40 bg-background/80 px-2.5 text-[11px] whitespace-nowrap hover:bg-background"
+            onClick={() => {
+              if (onRelease) onRelease(current.id);
+              else void window.envApi.release(current.id, 'agent');
+            }}
+          >
+            <Icon name="Release" className="size-3" />
+            交还给 Agent
+          </Button>
+        </div>
+      )}
 
       {exclusivityNotice && running && inspectorDock === 'right' && (
         <PanelExclusivityNoticeBar

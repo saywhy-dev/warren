@@ -251,8 +251,6 @@ describe('OpenBot 设计体系迁移与可配置配色皮肤回归测试', () =>
           onTabCloseRight={vi.fn()}
           onTabReorder={vi.fn()}
           onTabToggleMute={vi.fn()}
-          onTakeover={vi.fn()}
-          onRelease={vi.fn()}
         />
       </TooltipProvider>,
     );
@@ -379,7 +377,7 @@ describe('OpenBot 设计体系迁移与可配置配色皮肤回归测试', () =>
     expect(layeredSvg.getAttribute('class')).not.toContain('kubai-duotone');
   });
 
-  it('AppTitlebar 在 Agent 思考托管常驻态下展示脉冲胶囊与「接管 / 结束」双按钮', () => {
+  it('AppTitlebar 在 Agent 思考托管常驻态下不再渲染重复 control-pill，空间切换器保留脉冲指示', () => {
     const env = makeEnv();
     env.agentSession = {
       active: true,
@@ -393,8 +391,6 @@ describe('OpenBot 设计体系迁移与可配置配色皮肤回归测试', () =>
       { id: 'person', label: '我的', owner: 'human', tabs: [makeTab('t1', '首页')] },
       { id: 'agent', label: 'Agent', owner: 'none', tabs: [makeTab('t2', '任务')], agentSession: env.agentSession },
     ];
-    const onTakeover = vi.fn();
-    const onFinishAgentSession = vi.fn();
 
     render(
       <TooltipProvider>
@@ -416,22 +412,13 @@ describe('OpenBot 设计体系迁移与可配置配色皮肤回归测试', () =>
           onTabCloseRight={vi.fn()}
           onTabReorder={vi.fn()}
           onTabToggleMute={vi.fn()}
-          onTakeover={onTakeover}
-          onRelease={vi.fn()}
-          onFinishAgentSession={onFinishAgentSession}
         />
       </TooltipProvider>,
     );
 
-    const pill = document.querySelector<HTMLElement>('[data-slot="control-pill"]')!;
-    expect(pill.dataset.owner).toBe('agent');
-    expect(pill.dataset.phase).toBe('thinking');
-    expect(pill.textContent).toContain('Codex 思考中');
-
-    fireEvent.click(screen.getByRole('button', { name: '结束' }));
-    expect(onFinishAgentSession).toHaveBeenCalledWith(env.id);
-
-    fireEvent.click(screen.getByRole('button', { name: '接管' }));
-    expect(onTakeover).toHaveBeenCalledWith(env.id);
+    expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
+    const agentSwitch = document.querySelector<HTMLElement>('[data-space="agent"]')!;
+    expect(agentSwitch.title).toContain('Codex 思考中');
+    expect(agentSwitch.querySelector('[data-slot="status-dot"]')?.className).toContain('animate-pulse');
   });
 });

@@ -24,6 +24,7 @@ import type {
   DownloadItemInfo,
   FindInPageResult,
   NativeMenuItem,
+  OpenInspectorPayload,
   OverlayRequest,
   OverlayTooltipRequest,
   PopoverActionEvent,
@@ -31,6 +32,7 @@ import type {
   PopoverOpenOptions,
   PopoverState,
   PopoverUpdateOptions,
+  ShieldDockAnchor,
 } from './ui.ts';
 
 export interface RpcRequest {
@@ -259,6 +261,10 @@ export interface EnvApi {
    * 渲染层检测到重叠时调这里藏起来，关掉再放回去。
    */
   setViewVisible(visible: boolean): Promise<void>;
+  /** 同步原生 Agent 灵动岛避让锚点（底部检查器展开时切至右上紧凑条）。 */
+  setShieldDockAnchor(anchor: ShieldDockAnchor): Promise<void>;
+  /** 订阅原生灵动岛发出的打开环境检查器事件。 */
+  onOpenInspector(callback: (payload: OpenInspectorPayload) => void): () => void;
   onEnvDelta(cb: (payload: { reason?: string }) => void): () => void;
   onPluginChanged(cb: (payload: { reason?: string }) => void): () => void;
 }

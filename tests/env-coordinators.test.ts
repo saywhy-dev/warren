@@ -37,20 +37,24 @@ function makeTabState(id: string, space: SpaceId, url: string, over: Partial<Tab
 function makeFakeShield(): ShieldLike & {
   label?: string;
   mode?: 'agent' | 'idle';
+  dockAnchor?: 'bottom-center' | 'top-right-compact';
   session?: {
     phase: 'acting' | 'thinking';
     startedAt: number;
     lastActivityAt: number;
     lastAction?: string;
     actionCount: number;
+    recentSteps?: Array<{ label: string; detail?: string; at: number; tone?: string }>;
   };
   actions: Array<{ kind: string; x: number; y: number }>;
+  actionLabels: Array<string | undefined>;
   visible: boolean;
   showPill: boolean;
   bounds?: { x: number; y: number; width: number; height: number };
   destroyed: boolean;
   onTakeover?: () => void;
   onFinish?: () => void;
+  onOpenInspector?: () => void;
 } {
   return {
     attached: false,
@@ -58,17 +62,25 @@ function makeFakeShield(): ShieldLike & {
     showPill: true,
     destroyed: false,
     actions: [],
+    actionLabels: [],
     setCallerLabel(label?: string) {
       this.label = label;
     },
     setMode(mode: 'agent' | 'idle') {
       this.mode = mode;
     },
-    setSession(session) {
-      this.session = { ...session };
+    setDockAnchor(anchor) {
+      this.dockAnchor = anchor;
     },
-    showAction(action: { kind: string; x: number; y: number }) {
+    setSession(session) {
+      this.session = {
+        ...session,
+        recentSteps: session.recentSteps ? [...session.recentSteps] : undefined,
+      };
+    },
+    showAction(action: { kind: string; x: number; y: number; label?: string }) {
       this.actions.push({ kind: action.kind, x: action.x, y: action.y });
+      this.actionLabels.push(action.label);
     },
     setVisible(visible: boolean) {
       this.visible = visible;
@@ -991,4 +1003,104 @@ test('LeaseCoordinator：在 Person Space 完成首条 AI 命令进入 thinking 
   assert.equal(getShield()?.attached, true);
   assert.equal(getShield()?.mode, 'agent');
   assert.equal(getShield()?.session?.phase, 'thinking');
+});
+
+test('LeaseCoordinator：灵动岛避让锚点、recentSteps 脱敏/截断/保留/清空及打开检查器回调', () => {
+  const configs = new Map<string, EnvironmentConfig>([
+    ['alpha', createEnvironmentConfig({ id: 'alpha', storagePath: '/tmp/alpha', createdBy: 'human' })],
+  ]);
+  let shield: ReturnType<typeof makeFakeShield> | undefined;
+  let now = 300_000;
+  const openedInspector: Array<{ id: string; tab: string }> = [];
+  const coordinator = new LeaseCoordinator({
+    getEnvironment: (id) => {
+      const cfg = configs.get(id);
+      return cfg ? toEnvironment(cfg, { owner: 'none' }) : undefined;
+    },
+    getConfig: (id) => configs.get(id),
+    getControlPolicy: () => 'ask',
+    getSpaceManager: () => makeFakeTabManager('agent', { showing: true }),
+    getSelectedId: () => 'alpha',
+    getActiveSpace: () => 'agent',
+    getViewVisible: () => true,
+    getPageBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
+    getViewportSize: () => ({ width: 800, height: 600 }),
+    selectSpaceView: () => {},
+    restoreDisplayedFocus: () => {},
+    touch: () => {},
+    recordEvent: () => {},
+    onChange: () => {},
+    emitBusEvent: () => {},
+    createShield: (_id, onTakeover, onFinish, onOpenInspector) => {
+      shield = makeFakeShield();
+      shield.onTakeover = onTakeover;
+      shield.onFinish = onFinish;
+      shield.onOpenInspector = onOpenInspector;
+      return shield;
+    },
+    onOpenInspector: (id, tab) => openedInspector.push({ id, tab }),
+    attachAndRaiseShield: (s) => {
+      (s as { attached: boolean }).attached = true;
+    },
+    detachShield: (s) => {
+      (s as { attached: boolean }).attached = false;
+    },
+    now: () => now,
+  });
+
+  // 挂载前预设锚点应在护盾创建时自动同步
+  coordinator.setShieldDockAnchor('top-right-compact');
+  const lease = coordinator.acquire('alpha', 'agent', 'Claude', 'agent');
+  assert.equal(shield?.dockAnchor, 'top-right-compact');
+
+  coordinator.setShieldDockAnchor('bottom-center');
+  assert.equal(shield?.dockAnchor, 'bottom-center');
+
+  // 敏感字段在 recordAgentActivity 和 showVisualAction 中均须脱敏，且仅保留最新 5 条
+  now += 1_000;
+  coordinator.recordAgentActivity('alpha', '打开登录页', {
+    detail: 'https://example.com/auth?token=super-secret',
+    tone: 'info',
+  });
+  now += 1_000;
+  coordinator.showVisualAction('alpha', {
+    kind: 'fill',
+    x: 100,
+    y: 120,
+    label: 'fill("密码", "raw-secret-123")',
+  });
+  assert.equal(shield?.actionLabels.at(-1), 'fill("密码", "[REDACTED]")');
+
+  for (let i = 1; i <= 5; i += 1) {
+    now += 500;
+    coordinator.recordAgentActivity('alpha', `步骤 ${i}`, { tone: i === 5 ? 'success' : 'info' });
+  }
+  const steps = coordinator.recentSteps('alpha');
+  assert.equal(steps.length, 5);
+  assert.deepEqual(
+    steps.map((s) => s.label),
+    ['步骤 1', '步骤 2', '步骤 3', '步骤 4', '步骤 5'],
+  );
+  assert.equal(steps[4]?.tone, 'success');
+  assert.equal(shield?.session?.recentSteps?.length, 5);
+
+  // keepSession 释放瞬时锁进入 thinking 时保留最近步骤供用户展开查看
+  coordinator.release('alpha', lease.leaseId, 'agent', { keepSession: true });
+  assert.equal(coordinator.recentSteps('alpha').length, 5);
+  assert.equal(shield?.session?.recentSteps?.length, 5);
+
+  // 触发打开检查器回调
+  shield?.onOpenInspector?.();
+  assert.deepEqual(openedInspector, [{ id: 'alpha', tab: 'events' }]);
+
+  // 结束托管会话后清空最近步骤
+  coordinator.finishAgentSession('alpha', 'human');
+  assert.equal(coordinator.recentSteps('alpha').length, 0);
+
+  // 重新托管并触发人工接管，同样清空最近步骤
+  coordinator.acquire('alpha', 'agent', 'Claude', 'agent');
+  coordinator.recordAgentActivity('alpha', 'click("提交")');
+  assert.ok(coordinator.recentSteps('alpha').length >= 1);
+  coordinator.takeover('alpha', 'human', 'agent');
+  assert.equal(coordinator.recentSteps('alpha').length, 0);
 });

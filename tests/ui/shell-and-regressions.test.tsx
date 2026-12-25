@@ -117,7 +117,7 @@ describe('图一：Tooltip 浅色/深色对比度与 reduced-transparency 契约
 });
 
 describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨壳层', () => {
-  it('多标签与 Agent 控制胶囊同时出现时顶栏具备防溢出约束，移除旧红绿灯 84px 留白与冗余入口', () => {
+  it('多标签出现时顶栏具备防溢出约束，移除旧红绿灯 84px 留白、重复控制条与冗余入口', () => {
     const env = makeEnv({ activeSpaceId: 'agent' });
     const tabs = makeTabs(6);
     const { rerender } = render(
@@ -140,8 +140,6 @@ describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨�
           onTabCloseRight={vi.fn()}
           onTabReorder={vi.fn()}
           onTabToggleMute={vi.fn()}
-          onTakeover={vi.fn()}
-          onRelease={vi.fn()}
         />
       </TooltipProvider>,
     );
@@ -166,7 +164,7 @@ describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨�
     expect(document.querySelector('[data-slot="global-plugins-trigger"]')).toBeNull();
     expect(document.querySelector('[data-slot="settings-trigger"]')).toBeNull();
     expect(document.querySelector('[data-slot="command-bar-trigger"]')).toBeNull();
-    expect(document.querySelector('[data-slot="control-pill"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
     expect(document.querySelectorAll('[data-slot="surface-tab"]').length).toBe(6);
 
     rerender(
@@ -190,8 +188,6 @@ describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨�
           onTabCloseRight={vi.fn()}
           onTabReorder={vi.fn()}
           onTabToggleMute={vi.fn()}
-          onTakeover={vi.fn()}
-          onRelease={vi.fn()}
         />
       </TooltipProvider>,
     );

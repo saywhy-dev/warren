@@ -1,6 +1,20 @@
+import type { ShieldDockAnchor } from '../../shared/types/ui.ts';
+import { redactUrl } from '../browser/redact.ts';
+
+export type { ShieldDockAnchor };
 export type ShieldMode = 'agent' | 'idle';
 export type ShieldTheme = 'dark' | 'light';
 export type ShieldPhase = 'acting' | 'thinking';
+export type ShieldStepTone = 'info' | 'success' | 'warning' | 'danger';
+
+export const MAX_SHIELD_STEPS = 5;
+
+export interface ShieldStepItem {
+  label: string;
+  detail?: string;
+  at: number;
+  tone?: ShieldStepTone;
+}
 
 export interface ShieldSessionSnapshot {
   phase: ShieldPhase;
@@ -8,6 +22,7 @@ export interface ShieldSessionSnapshot {
   lastActivityAt: number;
   lastAction?: string;
   actionCount: number;
+  recentSteps?: ShieldStepItem[];
 }
 
 export interface ShieldVisualAction {
@@ -26,18 +41,80 @@ export interface ShieldAnimationInput {
   hidden?: boolean;
 }
 
+const VALID_STEP_TONES = new Set<ShieldStepTone>(['info', 'success', 'warning', 'danger']);
+const URL_RE = /https?:\/\/[^\s"'<>)]+/gi;
+const SENSITIVE_FILL_CALL_RE =
+  /(fill\s*\(\s*["'][^"']*(?:password|passwd|pwd|secret|token|api[_-]?key|cookie|密码|口令|验证码|密钥|令牌)[^"']*["']\s*,\s*)(?:"[^"]*"|'[^']*'|[^)]+)/gi;
+const SENSITIVE_KV_RE =
+  /(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|auth[_-]?token|cookie|set-cookie|session[_-]?id|authorization|credential|密码|口令|验证码|密钥|令牌)(\s*(?:[:=：]|=>)\s*)(?:bearer\s+[^\s,;)&]+|"[^"]*"|'[^']*'|[^\s,;)&]+)/gi;
+const BEARER_RE = /\bbearer\s+[a-z0-9._~+/=-]{4,}/gi;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    out += code < 0x20 || code === 0x7f ? ' ' : raw[i]!;
+  }
+  return out;
+}
+
+/** 规范化灵动岛锚点，未知值一律回落为默认 `'bottom-center'`。 */
+export function normalizeDockAnchor(anchor?: string): ShieldDockAnchor {
+  return anchor === 'top-right-compact' ? 'top-right-compact' : 'bottom-center';
+}
+
+/**
+ * 脱敏并裁剪灵动岛展示文本，确保 URL 凭据/敏感 query 与密码框等字段绝不明文暴露。
+ */
+export function redactShieldText(raw?: string, maxLen = 72): string {
+  if (typeof raw !== 'string') return '';
+  let text = stripControlChars(raw).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  text = text.replace(URL_RE, (match) => redactUrl(match));
+  text = text.replace(SENSITIVE_FILL_CALL_RE, '$1"[REDACTED]"');
+  text = text.replace(SENSITIVE_KV_RE, '$1$2[REDACTED]');
+  text = text.replace(BEARER_RE, 'Bearer [REDACTED]');
+  if (maxLen > 1 && text.length > maxLen) {
+    return `${text.slice(0, maxLen - 1)}…`;
+  }
+  return text.slice(0, Math.max(0, maxLen));
+}
+
+/**
+ * 校验、脱敏并截断最近操作轨迹，仅保留最新 `maxItems` 条（默认 5 条）。
+ */
+export function normalizeShieldSteps(steps?: readonly ShieldStepItem[], maxItems = MAX_SHIELD_STEPS): ShieldStepItem[] {
+  if (!Array.isArray(steps) || maxItems <= 0) return [];
+  const normalized: ShieldStepItem[] = [];
+  for (const item of steps) {
+    if (!item || typeof item !== 'object') continue;
+    const label = redactShieldText(item.label, 56);
+    if (!label) continue;
+    const detail = item.detail ? redactShieldText(item.detail, 80) : undefined;
+    const at = Number.isFinite(item.at) && item.at >= 0 ? Math.floor(item.at) : 0;
+    const tone = item.tone && VALID_STEP_TONES.has(item.tone) ? item.tone : undefined;
+    normalized.push({
+      label,
+      ...(detail ? { detail } : {}),
+      at,
+      ...(tone ? { tone } : {}),
+    });
+  }
+  return normalized.length > maxItems ? normalized.slice(normalized.length - maxItems) : normalized;
+}
+
 /** 仅当遮罩挂载、窗口/舞台可见、处于 Agent 托管操作态且系统未开启减弱动画时启用动态光效。 */
 export function shouldShieldAnimate(input: ShieldAnimationInput): boolean {
   return Boolean(input.attached && input.visible && input.mode === 'agent' && !input.reducedMotion && !input.hidden);
 }
 
 /**
- * 构建 Ardia `PowerUp + Halo` 慢流速物理光场透明护盾（WebGL2 空心四边裁剪 + 纯 CSS 自动降级）：
+ * 构建 Ardia `PowerUp + Halo` 慢流速物理光场透明护盾与可折叠液态玻璃灵动岛（运行于透明原生 `'shield'` 槽位）：
  * - 核心光场：Oklab 6 色光谱插值 + 3D Simplex Noise 调制宽幅半影 + 双对称追光弧 + 入场 PowerUp 光浪 + 点击阻尼爆发 + 三角抖动去色带；
- * - 极低 GPU 占用：全局单实例按需挂载；1.6s 入场光浪结束后自动切换「空心四边条带几何体」（中心网页区 0 片元着色开销），
- *   `acting` 节流至 ~45fps、`thinking` 慢流速节流至 ~24fps，隐藏/切走/空闲/减弱动态时彻底 `cancelAnimationFrame` 零耗电；
- * - 视觉交互：底部居中 macOS 液态玻璃 HUD 胶囊（Dia 光谱核 + 状态 + 计时器 +「接管 / 结束」双按钮）+ 渐变 AI 箭头光标与目标锁定框；
- * - 兜底保障：若环境不可用 WebGL2 自动无缝降级至纯 CSS 棱镜光环；关闭底部胶囊时误点仍弹出非阻塞提示。
+ * - 极低 GPU 占用：稳态切换「空心四边条带几何体」（中心网页区 0 片元着色开销），隐藏/切走/空闲/减弱动态时彻底 `cancelAnimationFrame` 零耗电；
+ * - 液态玻璃灵动岛：无论深浅色网页均维持高对比深炭玻璃材质；默认底部居中胶囊支持向上展开最近 5 步轨迹抽屉与查看完整轨迹/接管/结束，
+ *   底部检查器展开时自动切换至 `'top-right-compact'` 收起面板并避让至右上角紧凑条；
+ * - 安全约束：全部动态文本严格通过 `textContent` 写入，杜绝 XSS 注入，并同步做前端敏感字段兜底脱敏。
  */
 export function buildShieldHtml(): string {
   return `<!doctype html>
@@ -48,56 +125,50 @@ export function buildShieldHtml(): string {
     initial-value: 0deg;
   }
   :root {
-    --hud-bg: rgba(16, 19, 28, 0.80);
-    --hud-border: rgba(255, 255, 255, 0.16);
+    /* 高对比深液态玻璃质感：兼容深色与宣纸浅色网页背景 */
+    --hud-bg: rgba(15, 18, 26, 0.86);
+    --hud-panel-bg: rgba(14, 17, 25, 0.91);
+    --hud-border: rgba(255, 255, 255, 0.18);
     --hud-fg: #f8fafc;
-    --hud-muted: rgba(226, 232, 240, 0.68);
-    --hud-shadow: 0 12px 32px rgba(2, 6, 23, 0.42), 0 1px 0 rgba(255, 255, 255, 0.14) inset;
+    --hud-accent: #93c5fd;
+    --hud-muted: #cbd5e1;
+    --hud-dim: rgba(203, 213, 225, 0.72);
+    --hud-row-bg: rgba(255, 255, 255, 0.05);
+    --hud-row-border: rgba(255, 255, 255, 0.07);
+    --hud-row-hover: rgba(255, 255, 255, 0.09);
+    --hud-shadow: 0 18px 44px rgba(2, 6, 23, 0.56), 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 -1px 0 rgba(255, 255, 255, 0.05) inset;
     --orb-grad: conic-gradient(from 0deg, #0358f7, #5092c7, #c7bdfe, #ffc738, #fa3d1d, #fd14e0, #0358f7);
     --orb-core: #60a5fa;
-    --btn-takeover-bg: rgba(59, 130, 246, 0.22);
-    --btn-takeover-bg-hover: rgba(59, 130, 246, 0.34);
-    --btn-takeover-fg: #bfdbfe;
-    --btn-takeover-border: rgba(96, 165, 250, 0.44);
-    --btn-finish-bg: rgba(148, 163, 184, 0.15);
-    --btn-finish-bg-hover: rgba(248, 113, 113, 0.22);
-    --btn-finish-fg: #cbd5e1;
+    --btn-takeover-bg: rgba(59, 130, 246, 0.24);
+    --btn-takeover-bg-hover: rgba(59, 130, 246, 0.38);
+    --btn-takeover-fg: #dbeafe;
+    --btn-takeover-border: rgba(147, 197, 253, 0.48);
+    --btn-finish-bg: rgba(148, 163, 184, 0.16);
+    --btn-finish-bg-hover: rgba(248, 113, 113, 0.24);
+    --btn-finish-fg: #e2e8f0;
     --btn-finish-fg-hover: #fecaca;
-    --btn-finish-border: rgba(148, 163, 184, 0.26);
+    --btn-finish-border: rgba(203, 213, 225, 0.28);
+    --btn-trace-bg: rgba(255, 255, 255, 0.07);
+    --btn-trace-bg-hover: rgba(147, 197, 253, 0.18);
+    --btn-trace-fg: #93c5fd;
+    --btn-trace-border: rgba(147, 197, 253, 0.28);
   }
   body[data-theme="light"] {
-    --hud-bg: rgba(255, 255, 255, 0.84);
-    --hud-border: rgba(15, 23, 42, 0.13);
-    --hud-fg: #0f172a;
-    --hud-muted: rgba(71, 85, 105, 0.78);
-    --hud-shadow: 0 10px 28px rgba(15, 23, 42, 0.15), 0 1px 0 rgba(255, 255, 255, 0.94) inset;
-    --orb-core: #2563eb;
-    --btn-takeover-bg: rgba(37, 99, 235, 0.11);
-    --btn-takeover-bg-hover: rgba(37, 99, 235, 0.20);
-    --btn-takeover-fg: #1d4ed8;
-    --btn-takeover-border: rgba(37, 99, 235, 0.30);
-    --btn-finish-bg: rgba(15, 23, 42, 0.05);
-    --btn-finish-bg-hover: rgba(220, 38, 38, 0.12);
-    --btn-finish-fg: #475569;
-    --btn-finish-fg-hover: #b91c1c;
-    --btn-finish-border: rgba(15, 23, 42, 0.14);
+    /* 宣纸/白底网页上保持深液态玻璃，增强外轮廓投影确保锐利可读 */
+    --hud-bg: rgba(15, 18, 26, 0.88);
+    --hud-panel-bg: rgba(14, 17, 25, 0.92);
+    --hud-border: rgba(255, 255, 255, 0.22);
+    --hud-shadow: 0 16px 40px rgba(15, 23, 42, 0.32), 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 -1px 0 rgba(255, 255, 255, 0.06) inset;
   }
   body[data-stale="true"] {
-    --hud-border: rgba(245, 158, 11, 0.52);
+    --hud-border: rgba(245, 158, 11, 0.58);
     --orb-grad: conic-gradient(from 0deg, #f59e0b, #fbbf24, #f97316, #fef3c7, #f59e0b);
     --orb-core: #fbbf24;
-    --btn-finish-bg: rgba(245, 158, 11, 0.22);
-    --btn-finish-bg-hover: rgba(245, 158, 11, 0.36);
+    --btn-finish-bg: rgba(245, 158, 11, 0.24);
+    --btn-finish-bg-hover: rgba(245, 158, 11, 0.38);
     --btn-finish-fg: #fde68a;
     --btn-finish-fg-hover: #fef3c7;
-    --btn-finish-border: rgba(251, 191, 36, 0.55);
-  }
-  body[data-theme="light"][data-stale="true"] {
-    --btn-finish-bg: rgba(217, 119, 6, 0.14);
-    --btn-finish-bg-hover: rgba(217, 119, 6, 0.24);
-    --btn-finish-fg: #b45309;
-    --btn-finish-fg-hover: #92400e;
-    --btn-finish-border: rgba(217, 119, 6, 0.42);
+    --btn-finish-border: rgba(251, 191, 36, 0.58);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -166,7 +237,8 @@ export function buildShieldHtml(): string {
     100% { transform: translateY(400%); opacity: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
-    #prism-ring, #status-orb::before, #target-box::after { animation: none !important; }
+    #prism-ring, #status-orb::before, #drawer-orb::before, #target-box::after { animation: none !important; }
+    #island-wrap, #island-drawer, #status-chip, #chip-chevron { transition: none !important; }
   }
 
   /* 光学目标锁定框 */
@@ -186,11 +258,11 @@ export function buildShieldHtml(): string {
   #target-tag {
     position: fixed; z-index: 6; pointer-events: none; opacity: 0;
     padding: 2px 8px; border-radius: 6px;
-    background: rgba(15, 23, 42, 0.88); color: #f1f5f9;
-    border: 1px solid rgba(96, 165, 250, 0.42);
-    box-shadow: 0 4px 12px rgba(2, 6, 23, 0.34);
+    background: rgba(15, 23, 42, 0.90); color: #f8fafc;
+    border: 1px solid rgba(96, 165, 250, 0.44);
+    box-shadow: 0 4px 12px rgba(2, 6, 23, 0.38);
     font: 500 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
-    max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     transition: opacity 0.18s ease;
   }
 
@@ -231,68 +303,253 @@ export function buildShieldHtml(): string {
     100% { opacity: 0; transform: scale(2.35); }
   }
 
-  /* 底部居中 macOS 液态玻璃 HUD 胶囊 */
-  #status-chip {
+  /* 液态玻璃 Agent 灵动岛容器（支持底部居中展开 ↔ 右上角紧凑避让） */
+  #island-wrap {
     position: fixed; left: 50%; bottom: 16px; z-index: 8;
     transform: translateX(-50%);
+    pointer-events: none;
+    max-width: calc(100vw - 24px);
+    transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), top 0.22s ease, bottom 0.22s ease, left 0.22s ease, right 0.22s ease;
+  }
+  #island-wrap.hidden {
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 10px) scale(0.96);
+  }
+  #island-wrap.dodge-top {
+    bottom: auto;
+    top: 14px;
+  }
+  body[data-anchor="top-right-compact"] #island-wrap {
+    left: auto;
+    right: 14px;
+    top: 12px;
+    bottom: auto;
+    transform: none;
+    max-width: min(360px, calc(100vw - 28px));
+  }
+  body[data-anchor="top-right-compact"] #island-wrap.hidden {
+    transform: translateY(-8px) scale(0.96);
+  }
+
+  /* 向上展开步骤流抽屉面板 */
+  #island-drawer {
+    position: absolute; left: 50%; bottom: calc(100% + 10px);
+    width: min(388px, calc(100vw - 32px));
+    padding: 10px;
+    border-radius: 16px;
+    background: var(--hud-panel-bg);
+    color: var(--hud-fg);
+    border: 1px solid var(--hud-border);
+    box-shadow: var(--hud-shadow);
+    backdrop-filter: blur(26px) saturate(1.75);
+    -webkit-backdrop-filter: blur(26px) saturate(1.75);
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 10px) scale(0.97);
+    transform-origin: bottom center;
+    transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #island-drawer.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, 0) scale(1);
+  }
+  body[data-anchor="top-right-compact"] #island-drawer {
+    display: none;
+  }
+  .drawer-header {
     display: flex; align-items: center; gap: 8px;
-    height: 34px; padding: 0 6px 0 11px; border-radius: 999px;
+    padding: 2px 2px 8px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+  }
+  #drawer-caller {
+    font-size: 12px; font-weight: 600; color: var(--hud-fg);
+    white-space: nowrap; flex-shrink: 0;
+  }
+  #drawer-phase {
+    font-size: 11px; font-weight: 500; color: var(--hud-accent);
+    white-space: nowrap; flex-shrink: 0;
+  }
+  body[data-stale="true"] #drawer-phase { color: #fcd34d; }
+  #drawer-meta {
+    margin-left: auto;
+    font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+    color: var(--hud-muted);
+    white-space: nowrap; flex-shrink: 0;
+  }
+  #drawer-steps {
+    display: flex; flex-direction: column; gap: 5px;
+    padding: 8px 0;
+    max-height: 220px; overflow-y: auto;
+  }
+  .step-row {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    background: var(--hud-row-bg);
+    border: 1px solid var(--hud-row-border);
+  }
+  .step-dot {
+    width: 6px; height: 6px; border-radius: 999px;
+    margin-top: 5px; flex-shrink: 0;
+    background: var(--hud-accent);
+    box-shadow: 0 0 8px rgba(147, 197, 253, 0.45);
+  }
+  .step-dot[data-tone="success"] { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.42); }
+  .step-dot[data-tone="warning"] { background: #fbbf24; box-shadow: 0 0 8px rgba(251, 191, 36, 0.42); }
+  .step-dot[data-tone="danger"] { background: #f87171; box-shadow: 0 0 8px rgba(248, 113, 113, 0.42); }
+  .step-body {
+    display: flex; flex-direction: column; gap: 2px;
+    min-width: 0; flex: 1;
+  }
+  .step-label {
+    font-size: 11.5px; font-weight: 500; color: var(--hud-fg); line-height: 1.35;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .step-detail {
+    font: 400 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--hud-muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .step-time {
+    font: 500 10.5px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+    color: var(--hud-dim);
+    white-space: nowrap; flex-shrink: 0;
+  }
+  .drawer-empty {
+    padding: 10px 8px; border-radius: 10px;
+    background: var(--hud-row-bg);
+    color: var(--hud-muted); font-size: 11.5px; text-align: center;
+  }
+  .drawer-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+  }
+  .drawer-actions {
+    display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  }
+
+  /* 折叠态灵动岛胶囊 */
+  #status-chip {
+    pointer-events: auto;
+    display: flex; align-items: center; gap: 6px;
+    height: 36px; padding: 0 6px 0 8px; border-radius: 999px;
     background: var(--hud-bg); color: var(--hud-fg);
     border: 1px solid var(--hud-border);
     box-shadow: var(--hud-shadow);
-    backdrop-filter: blur(20px) saturate(1.65);
-    -webkit-backdrop-filter: blur(20px) saturate(1.65);
-    transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), top 0.22s ease, bottom 0.22s ease;
-    max-width: calc(100vw - 32px);
+    backdrop-filter: blur(24px) saturate(1.7);
+    -webkit-backdrop-filter: blur(24px) saturate(1.7);
+    max-width: 100%;
+    white-space: nowrap;
   }
-  #status-chip.hidden { opacity: 0; pointer-events: none; transform: translate(-50%, 8px) scale(0.96); }
-  #status-chip.dodge-top { bottom: auto; top: 14px; }
-  #status-orb {
-    position: relative; width: 14px; height: 14px; flex: none;
+  body[data-anchor="top-right-compact"] #status-chip {
+    height: 30px;
+    padding: 0 5px 0 8px;
+    gap: 6px;
+  }
+  #chip-toggle {
+    appearance: none; background: transparent; border: 0; padding: 0 4px 0 2px;
+    margin: 0; color: inherit; font: inherit;
+    display: inline-flex; align-items: center; gap: 7px;
+    min-width: 0; height: 26px; border-radius: 999px;
+    cursor: pointer; white-space: nowrap;
+    transition: background 0.14s ease;
+  }
+  #chip-toggle:hover { background: rgba(255, 255, 255, 0.08); }
+  #chip-toggle:focus-visible { outline: 1.5px solid var(--hud-accent); outline-offset: 1px; }
+  body[data-anchor="top-right-compact"] #chip-toggle {
+    cursor: default;
+    height: 22px;
+    padding: 0 2px 0 1px;
+  }
+  body[data-anchor="top-right-compact"] #chip-toggle:hover { background: transparent; }
+
+  #status-orb, #drawer-orb {
+    position: relative; width: 14px; height: 14px; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center;
   }
-  #status-orb::before {
+  #status-orb::before, #drawer-orb::before {
     content: ''; position: absolute; inset: 0; border-radius: 999px;
     background: var(--orb-grad);
     -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.2px), #000 calc(100% - 1.5px));
     mask: radial-gradient(farthest-side, transparent calc(100% - 2.2px), #000 calc(100% - 1.5px));
     animation: warren-orb-spin 4.2s linear infinite;
   }
-  body[data-phase="thinking"] #status-orb::before { animation-duration: 9s; opacity: 0.78; }
-  body[data-animate="false"] #status-orb::before { animation-play-state: paused; }
-  #status-dot {
+  body[data-phase="thinking"] #status-orb::before,
+  body[data-phase="thinking"] #drawer-orb::before { animation-duration: 9s; opacity: 0.82; }
+  body[data-animate="false"] #status-orb::before,
+  body[data-animate="false"] #drawer-orb::before { animation-play-state: paused; }
+  #status-dot, #drawer-dot {
     width: 5px; height: 5px; border-radius: 999px;
     background: var(--orb-core);
     box-shadow: 0 0 8px var(--orb-core);
   }
-  #status-label {
-    font-size: 12px; font-weight: 500; letter-spacing: -0.01em;
-    max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  #status-caller {
+    font-size: 12px; font-weight: 600; color: var(--hud-fg);
+    white-space: nowrap; flex-shrink: 0;
   }
-  #status-timer {
+  .chip-dot-sep {
+    color: var(--hud-dim); font-size: 11px; flex-shrink: 0; white-space: nowrap;
+  }
+  #status-label {
+    font-size: 12px; font-weight: 500; letter-spacing: -0.01em; color: var(--hud-accent);
+    max-width: 196px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  body[data-stale="true"] #status-label { color: #fcd34d; }
+  body[data-anchor="top-right-compact"] #status-label { max-width: 148px; font-size: 11.5px; }
+  #status-meta {
     font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
     font-variant-numeric: tabular-nums;
     color: var(--hud-muted);
-    flex: none;
+    white-space: nowrap; flex-shrink: 0;
   }
+  #chip-chevron {
+    width: 13px; height: 13px; flex-shrink: 0; color: var(--hud-muted);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #island-wrap[data-expanded="true"] #chip-chevron { transform: rotate(180deg); }
+  body[data-anchor="top-right-compact"] #status-meta,
+  body[data-anchor="top-right-compact"] #chip-chevron,
+  body[data-anchor="top-right-compact"] #chip-finish-btn { display: none; }
   .hud-sep {
-    width: 1px; height: 13px; background: currentColor; flex: none; opacity: 0.16;
+    width: 1px; height: 13px; background: rgba(255, 255, 255, 0.18); flex-shrink: 0;
   }
+  body[data-anchor="top-right-compact"] .hud-sep { display: none; }
+
   .hud-btn {
     display: inline-flex; align-items: center; justify-content: center;
-    height: 22px; padding: 0 9px; border-radius: 999px;
+    height: 23px; padding: 0 9px; border-radius: 999px;
     text-decoration: none; font-weight: 500; font-size: 11px; line-height: 1;
-    cursor: pointer; white-space: nowrap; flex: none;
+    cursor: pointer; white-space: nowrap; flex-shrink: 0;
+    border: 1px solid transparent; background: transparent; color: var(--hud-fg);
+    font-family: inherit;
     transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
   }
+  .hud-btn:focus-visible { outline: 1.5px solid var(--hud-accent); outline-offset: 1px; }
+  .collapse-btn {
+    height: 22px; padding: 0 8px;
+    background: rgba(255, 255, 255, 0.08); color: var(--hud-muted);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .collapse-btn:hover { background: rgba(255, 255, 255, 0.14); color: var(--hud-fg); }
+  .trace-btn {
+    background: var(--btn-trace-bg); color: var(--btn-trace-fg);
+    border-color: var(--btn-trace-border);
+  }
+  .trace-btn:hover { background: var(--btn-trace-bg-hover); }
   .takeover-btn {
     background: var(--btn-takeover-bg); color: var(--btn-takeover-fg);
-    border: 1px solid var(--btn-takeover-border);
+    border-color: var(--btn-takeover-border);
   }
   .takeover-btn:hover { background: var(--btn-takeover-bg-hover); }
+  body[data-anchor="top-right-compact"] .takeover-btn { height: 20px; padding: 0 8px; }
   .finish-btn {
     background: var(--btn-finish-bg); color: var(--btn-finish-fg);
-    border: 1px solid var(--btn-finish-border);
+    border-color: var(--btn-finish-border);
   }
   .finish-btn:hover {
     background: var(--btn-finish-bg-hover); color: var(--btn-finish-fg-hover);
@@ -306,15 +563,16 @@ export function buildShieldHtml(): string {
     background: var(--hud-bg); color: var(--hud-fg);
     border: 1px solid var(--hud-border);
     box-shadow: var(--hud-shadow);
-    backdrop-filter: blur(18px) saturate(1.5);
-    -webkit-backdrop-filter: blur(18px) saturate(1.5);
+    backdrop-filter: blur(20px) saturate(1.55);
+    -webkit-backdrop-filter: blur(20px) saturate(1.55);
     opacity: 0; pointer-events: none; transition: opacity 0.15s ease;
     white-space: nowrap;
   }
   #nudge.show { opacity: 1; pointer-events: auto; }
+  #nudge-text { white-space: nowrap; flex-shrink: 0; }
   .hidden { display: none !important; }
 </style></head>
-<body data-mode="agent" data-theme="dark" data-phase="acting" data-stale="false" data-animate="false" data-renderer="webgl2">
+<body data-mode="agent" data-theme="dark" data-phase="acting" data-anchor="bottom-center" data-stale="false" data-animate="false" data-renderer="webgl2">
   <div id="catch"></div>
   <canvas id="shield-canvas"></canvas>
   <div id="aura"></div>
@@ -336,13 +594,39 @@ export function buildShieldHtml(): string {
     </svg>
   </div>
   <div id="ripple"></div>
-  <div id="status-chip" class="hidden">
-    <span id="status-orb"><span id="status-dot"></span></span>
-    <span id="status-label">Agent 执行中</span>
-    <span id="status-timer">00:00</span>
-    <span class="hud-sep"></span>
-    <a class="hud-btn takeover-btn" href="warren-action://takeover" title="暂停 AI 写入并接管页面">接管</a>
-    <a class="hud-btn finish-btn" href="warren-action://finish" title="结束 AI 托管模式并关闭蒙层">结束</a>
+  <div id="island-wrap" class="hidden" data-expanded="false">
+    <div id="island-drawer" role="region" aria-label="Agent 操作轨迹">
+      <div class="drawer-header">
+        <span id="drawer-orb"><span id="drawer-dot"></span></span>
+        <span id="drawer-caller">Agent</span>
+        <span id="drawer-phase">执行中</span>
+        <span id="drawer-meta">00:00</span>
+        <button id="drawer-collapse-btn" type="button" class="hud-btn collapse-btn">收起</button>
+      </div>
+      <div id="drawer-steps"></div>
+      <div class="drawer-footer">
+        <a id="drawer-trace-btn" class="hud-btn trace-btn" href="warren-action://open-inspector" title="打开底部检查器 Agent 轨迹">查看完整轨迹</a>
+        <div class="drawer-actions">
+          <a class="hud-btn takeover-btn" href="warren-action://takeover" title="暂停 AI 写入并接管页面">接管</a>
+          <a class="hud-btn finish-btn" href="warren-action://finish" title="结束 AI 托管模式并关闭蒙层">结束</a>
+        </div>
+      </div>
+    </div>
+    <div id="status-chip">
+      <button id="chip-toggle" type="button" aria-expanded="false" title="展开查看最近步骤与完整轨迹">
+        <span id="status-orb"><span id="status-dot"></span></span>
+        <span id="status-caller">Agent</span>
+        <span class="chip-dot-sep" aria-hidden="true">·</span>
+        <span id="status-label">执行中</span>
+        <span id="status-meta">00:00</span>
+        <svg id="chip-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4 10L8 6L12 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <span class="hud-sep" aria-hidden="true"></span>
+      <a class="hud-btn takeover-btn" href="warren-action://takeover" title="暂停 AI 写入并接管页面">接管</a>
+      <a id="chip-finish-btn" class="hud-btn finish-btn" href="warren-action://finish" title="结束 AI 托管模式并关闭蒙层">结束</a>
+    </div>
   </div>
   <div id="nudge">
     <span id="nudge-text">Agent 正在托管操作</span>
@@ -353,24 +637,55 @@ export function buildShieldHtml(): string {
     (() => {
       const STALE_MS = 300000;
       const INTRO_FULLSCREEN_SEC = 1.65;
+      const MAX_STEPS = ${MAX_SHIELD_STEPS};
+      const SENSITIVE_FILL_RE = /(fill\\s*\\(\\s*["'][^"']*(?:password|passwd|pwd|secret|token|api[_-]?key|cookie|密码|口令|验证码|密钥|令牌)[^"']*["']\\s*,\\s*)(?:"[^"]*"|'[^']*'|[^)]+)/gi;
+      const SENSITIVE_KV_RE = /(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|auth[_-]?token|cookie|set-cookie|session[_-]?id|authorization|credential|密码|口令|验证码|密钥|令牌)(\\s*(?:[:=：]|=>)\\s*)(?:bearer\\s+[^\\s,;)&]+|"[^"]*"|'[^']*'|[^\\s,;)&]+)/gi;
+      const BEARER_RE = /\\bbearer\\s+[a-z0-9._~+/=-]{4,}/gi;
+
+      const sanitizeText = (raw, maxLen) => {
+        if (typeof raw !== 'string') return '';
+        let stripped = '';
+        for (let i = 0; i < raw.length; i += 1) {
+          const code = raw.charCodeAt(i);
+          stripped += code < 0x20 || code === 0x7f ? ' ' : raw[i];
+        }
+        let text = stripped.replace(/\\s+/g, ' ').trim();
+        if (!text) return '';
+        text = text.replace(SENSITIVE_FILL_RE, '$1"[REDACTED]"');
+        text = text.replace(SENSITIVE_KV_RE, '$1$2[REDACTED]');
+        text = text.replace(BEARER_RE, 'Bearer [REDACTED]');
+        if (maxLen && text.length > maxLen) return text.slice(0, maxLen - 1) + '…';
+        return text;
+      };
+
       const state = {
         caller: 'Agent',
         mode: 'idle',
         theme: 'dark',
         phase: 'acting',
+        dockAnchor: 'bottom-center',
         startedAt: 0,
         lastActivityAt: 0,
         lastAction: '',
         actionCount: 0,
+        recentSteps: [],
         showControlPill: true,
         attached: false,
         visible: false,
       };
       const catchEl = document.getElementById('catch');
       const canvas = document.getElementById('shield-canvas');
-      const statusChip = document.getElementById('status-chip');
+      const islandWrap = document.getElementById('island-wrap');
+      const islandDrawer = document.getElementById('island-drawer');
+      const drawerCaller = document.getElementById('drawer-caller');
+      const drawerPhase = document.getElementById('drawer-phase');
+      const drawerMeta = document.getElementById('drawer-meta');
+      const drawerSteps = document.getElementById('drawer-steps');
+      const drawerCollapseBtn = document.getElementById('drawer-collapse-btn');
+      const chipToggle = document.getElementById('chip-toggle');
+      const statusCaller = document.getElementById('status-caller');
       const statusLabel = document.getElementById('status-label');
-      const statusTimer = document.getElementById('status-timer');
+      const statusMeta = document.getElementById('status-meta');
       const targetBox = document.getElementById('target-box');
       const targetTag = document.getElementById('target-tag');
       const cursor = document.getElementById('cursor');
@@ -388,6 +703,7 @@ export function buildShieldHtml(): string {
       let tempActionText = '';
       let wasActive = false;
       let lastSessionStartedAt = 0;
+      let expanded = false;
 
       // -----------------------------------------------------------------------
       // Ardia PowerUp + Halo 慢流速物理光场（WebGL2 + 空心四边几何体裁剪）
@@ -508,14 +824,12 @@ export function buildShieldHtml(): string {
         float introP = clamp(uIntroElapsed / 1.05, 0.0, 1.0);
         float introEase = 1.0 - pow(2.0, -9.0 * introP);
 
-        // 慢流速呼吸：acting 柔和推进，thinking 从容深呼吸
         float tFlow = uTime * mix(0.22, 0.09, uThinking);
         float nz = haloNoise(vec3(np * 0.82, tFlow)) * 0.5 + 0.5;
         float nz2 = haloNoise(vec3(np * 1.85 + 4.2, tFlow * 0.65)) * 0.5 + 0.5;
 
         float dist = abs(sdRoundedRect(p, center, uCornerRadius));
 
-        // 双对称高光追光弧线（慢速从容环绕）
         float ang = atan(p.y / max(center.y, 1.0), p.x / max(center.x, 1.0));
         if (ang < 0.0) ang += TWO_PI;
         float perim = ang / TWO_PI;
@@ -524,12 +838,10 @@ export function buildShieldHtml(): string {
         float dArc2 = abs(fract(perim - sweepPos) - 0.5);
         float arc = smoothstep(0.28, 0.0, min(dArc1, dArc2));
 
-        // 物理半影宽光晕 + 锐利高光边缘
         float glowW = uGlowSize * mix(0.76, 1.50, nz) * mix(1.0, 0.72, uThinking) * (1.0 + 0.30 * burst);
         float rimLine = smoothstep(3.0, 0.75, dist) * (0.66 + 0.38 * arc) * mix(1.0, 0.82, uThinking);
         float softPenumbra = pow(smoothstep(glowW * 1.32, 0.0, dist), 2.15) * (0.38 + 0.36 * arc + 0.22 * nz2);
 
-        // 入场顶部柔和 PowerUp 光浪（1.6s 后自然退场并切换至空心四边几何体）
         float powerWash = 0.0;
         if (uIntroElapsed >= 0.0 && uIntroElapsed < 1.6) {
           float pw = uIntroElapsed / 1.6;
@@ -551,7 +863,6 @@ export function buildShieldHtml(): string {
         outColor = vec4(col * alpha, alpha);
       }\`;
 
-      /** 构建空心四边条带顶点（稳态跳过中心 ~80% 网页区域，零片元着色开销）。 */
       function buildHollowBorderGeometry(pixelW, pixelH, bandPx) {
         const tx = Math.min(bandPx / Math.max(pixelW, 1), 0.5);
         const ty = Math.min(bandPx / Math.max(pixelH, 1), 0.5);
@@ -635,7 +946,8 @@ export function buildShieldHtml(): string {
           ];
           for (const n of uNames) uniforms[n] = gl.getUniformLocation(prog, n);
           rendererKind = 'webgl2';
-        } catch {
+        } catch (err) {
+          console.warn('[input-shield] WebGL2 init failed, falling back to CSS:', err && err.message ? err.message : String(err));
           rendererKind = 'css';
         }
       }
@@ -729,10 +1041,77 @@ export function buildShieldHtml(): string {
         return m + ':' + s;
       };
 
+      const formatStepTime = (at) => {
+        if (!Number.isFinite(at) || at <= 0) return '';
+        const diffSec = Math.max(0, Math.floor((Date.now() - at) / 1000));
+        if (diffSec < 60) return diffSec <= 1 ? '刚刚' : diffSec + 's 前';
+        const d = new Date(at);
+        return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      };
+
       const isStale = () =>
         state.mode === 'agent' &&
         state.lastActivityAt > 0 &&
         Date.now() - state.lastActivityAt >= STALE_MS;
+
+      const setExpanded = (next) => {
+        const anchor = state.dockAnchor === 'top-right-compact' ? 'top-right-compact' : 'bottom-center';
+        expanded = Boolean(next) && anchor === 'bottom-center';
+        islandWrap.dataset.expanded = expanded ? 'true' : 'false';
+        islandDrawer.classList.toggle('open', expanded);
+        chipToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        if (expanded) islandWrap.classList.remove('dodge-top');
+      };
+
+      const renderSteps = () => {
+        while (drawerSteps.firstChild) drawerSteps.removeChild(drawerSteps.firstChild);
+        const list = Array.isArray(state.recentSteps) ? state.recentSteps.slice(-MAX_STEPS) : [];
+        if (list.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'drawer-empty';
+          const fallbackAction = sanitizeText(state.lastAction, 56);
+          empty.textContent = fallbackAction ? '当前活动：' + fallbackAction : '等待 Agent 下一步操作';
+          drawerSteps.appendChild(empty);
+          return;
+        }
+        for (const item of list.slice().reverse()) {
+          const row = document.createElement('div');
+          row.className = 'step-row';
+
+          const dot = document.createElement('span');
+          dot.className = 'step-dot';
+          if (item && (item.tone === 'success' || item.tone === 'warning' || item.tone === 'danger')) {
+            dot.dataset.tone = item.tone;
+          } else {
+            dot.dataset.tone = 'info';
+          }
+          row.appendChild(dot);
+
+          const body = document.createElement('div');
+          body.className = 'step-body';
+
+          const labelEl = document.createElement('div');
+          labelEl.className = 'step-label';
+          labelEl.textContent = sanitizeText(item && item.label, 56) || '操作步骤';
+          body.appendChild(labelEl);
+
+          const safeDetail = sanitizeText(item && item.detail, 80);
+          if (safeDetail) {
+            const detailEl = document.createElement('div');
+            detailEl.className = 'step-detail';
+            detailEl.textContent = safeDetail;
+            body.appendChild(detailEl);
+          }
+          row.appendChild(body);
+
+          const timeEl = document.createElement('span');
+          timeEl.className = 'step-time';
+          timeEl.textContent = formatStepTime(item && Number(item.at));
+          row.appendChild(timeEl);
+
+          drawerSteps.appendChild(row);
+        }
+      };
 
       const syncAnimate = () => {
         const reduced = Boolean(motionQuery && motionQuery.matches);
@@ -760,20 +1139,40 @@ export function buildShieldHtml(): string {
       const syncChip = () => {
         const active = state.attached && state.visible && state.mode === 'agent';
         const show = active && state.showControlPill;
-        statusChip.classList.toggle('hidden', !show);
+        const anchor = state.dockAnchor === 'top-right-compact' ? 'top-right-compact' : 'bottom-center';
+        document.body.dataset.anchor = anchor;
+        if (!show || anchor === 'top-right-compact') setExpanded(false);
+        if (anchor === 'top-right-compact') islandWrap.classList.remove('dodge-top');
+
+        islandWrap.classList.toggle('hidden', !show);
         const stale = isStale();
         document.body.dataset.stale = stale ? 'true' : 'false';
         document.body.dataset.phase = state.phase || 'acting';
-        if (stale) {
-          statusLabel.textContent = state.caller + ' · 暂无响应，点此结束';
-        } else if (tempActionText) {
-          statusLabel.textContent = state.caller + ' · ' + tempActionText;
-        } else if (state.phase === 'thinking') {
-          statusLabel.textContent = state.caller + ' 思考中 · 托管常驻';
-        } else {
-          statusLabel.textContent = state.caller + ' 执行中';
-        }
-        statusTimer.textContent = state.startedAt > 0 ? formatElapsed(Date.now() - state.startedAt) : '00:00';
+
+        const callerText = sanitizeText(state.caller, 24) || 'Agent';
+        const elapsedText = state.startedAt > 0 ? formatElapsed(Date.now() - state.startedAt) : '00:00';
+        const stepCount = Number.isFinite(state.actionCount) && state.actionCount > 0 ? Math.floor(state.actionCount) : 0;
+        const metaText = stepCount > 0 ? stepCount + '步 · ' + elapsedText : elapsedText;
+        const summaryText = stale
+          ? '暂无响应，点此结束'
+          : sanitizeText(tempActionText, 40) ||
+            sanitizeText(state.lastAction, 40) ||
+            (state.phase === 'thinking' ? '思考中' : '执行中');
+
+        statusCaller.textContent = callerText;
+        statusLabel.textContent = summaryText;
+        statusMeta.textContent = metaText;
+        chipToggle.title =
+          anchor === 'top-right-compact'
+            ? '底部检查器已展开 · 点击「接管」暂停 AI'
+            : expanded
+              ? '收起步骤流面板'
+              : '展开查看最近步骤与完整轨迹';
+
+        drawerCaller.textContent = callerText;
+        drawerPhase.textContent = stale ? '暂无响应' : state.phase === 'thinking' ? '思考中' : '执行中';
+        drawerMeta.textContent = metaText;
+        renderSteps();
       };
 
       const syncTicker = () => {
@@ -792,13 +1191,33 @@ export function buildShieldHtml(): string {
         targetTag.style.opacity = '0';
         nudge.classList.remove('show');
         tempActionText = '';
+        setExpanded(false);
       };
+
+      chipToggle.addEventListener('click', () => {
+        if (state.dockAnchor === 'top-right-compact') return;
+        setExpanded(!expanded);
+        syncChip();
+      });
+
+      drawerCollapseBtn.addEventListener('click', () => {
+        setExpanded(false);
+      });
+
+      window.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && expanded) {
+          setExpanded(false);
+        }
+      });
 
       window.__warrenShieldState = (next) => {
         Object.assign(state, next || {});
+        if (state.dockAnchor !== 'top-right-compact') state.dockAnchor = 'bottom-center';
+        if (!Array.isArray(state.recentSteps)) state.recentSteps = [];
         document.body.dataset.mode = state.mode;
         document.body.dataset.theme = state.theme;
         document.body.dataset.phase = state.phase || 'acting';
+        document.body.dataset.anchor = state.dockAnchor;
         const nowActive = Boolean(state.attached && state.visible && state.mode === 'agent');
         const newSession = state.startedAt > 0 && state.startedAt !== lastSessionStartedAt;
         if (nowActive && (!wasActive || newSession)) {
@@ -820,11 +1239,14 @@ export function buildShieldHtml(): string {
         state.lastActivityAt = Date.now();
         state.phase = 'acting';
         burstElapsed = 0;
-        const nearBottomCenter =
-          y > Math.max(120, window.innerHeight - 104) &&
-          Math.abs(x - window.innerWidth / 2) < 230;
-        statusChip.classList.toggle('dodge-top', nearBottomCenter);
-        tempActionText = act.label || act.kind;
+        if (state.dockAnchor === 'bottom-center' && !expanded) {
+          const nearBottomCenter =
+            y > Math.max(120, window.innerHeight - 104) &&
+            Math.abs(x - window.innerWidth / 2) < 230;
+          islandWrap.classList.toggle('dodge-top', nearBottomCenter);
+        }
+        const safeLabel = sanitizeText(act.label || act.kind, 48);
+        tempActionText = safeLabel || String(act.kind || 'action');
         syncChip();
         clearTimeout(chipTimer);
         chipTimer = setTimeout(() => {
@@ -854,7 +1276,7 @@ export function buildShieldHtml(): string {
           targetBox.style.width = (act.rect.width + 8) + 'px';
           targetBox.style.height = (act.rect.height + 8) + 'px';
           targetBox.style.opacity = '1';
-          targetTag.textContent = act.label || act.kind;
+          targetTag.textContent = safeLabel || String(act.kind || '');
           targetTag.style.left = Math.min(rx, Math.max(8, window.innerWidth - 200)) + 'px';
           targetTag.style.top = Math.max(6, ry - 25) + 'px';
           targetTag.style.opacity = '1';
@@ -879,6 +1301,9 @@ export function buildShieldHtml(): string {
         mode: state.mode,
         theme: state.theme,
         phase: state.phase,
+        dockAnchor: state.dockAnchor,
+        expanded,
+        stepCount: Array.isArray(state.recentSteps) ? state.recentSteps.length : 0,
         stale: document.body.dataset.stale === 'true',
         attached: state.attached,
         visible: state.visible,
@@ -901,18 +1326,18 @@ export function buildShieldHtml(): string {
         motionQuery.addEventListener('change', syncAnimate);
       }
 
-      // 即使关闭底部控制胶囊，误点遮罩仍给出明确的非阻塞提示，杜绝「静默吞点击」黑洞
+      // 即使关闭底部灵动岛胶囊，误点遮罩仍给出明确的非阻塞提示与接管/结束入口，杜绝「静默吞点击」黑洞
       catchEl.addEventListener('pointerdown', (event) => {
+        if (expanded) setExpanded(false);
+        const phaseLabel = state.phase === 'thinking' ? '思考中' : '执行中';
+        const callerText = sanitizeText(state.caller, 24) || 'Agent';
         if (state.showControlPill) {
-          const phaseLabel = state.phase === 'thinking' ? '思考中' : '执行中';
-          nudgeText.textContent = state.caller + ' 托管' + phaseLabel;
-          nudgeTakeover.classList.remove('hidden');
-          nudgeFinish.classList.remove('hidden');
+          nudgeText.textContent = callerText + ' 托管' + phaseLabel;
         } else {
-          nudgeText.textContent = state.caller + ' 正在操作 · 点击顶栏「接管」可暂停';
-          nudgeTakeover.classList.add('hidden');
-          nudgeFinish.classList.add('hidden');
+          nudgeText.textContent = callerText + ' 正在操作 · 点击「接管」可暂停';
         }
+        nudgeTakeover.classList.remove('hidden');
+        nudgeFinish.classList.remove('hidden');
         const left = Math.min(Math.max(event.clientX, 160), Math.max(160, window.innerWidth - 160));
         const top = Math.max(event.clientY, 48);
         nudge.style.left = left + 'px';

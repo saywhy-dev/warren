@@ -16,6 +16,8 @@ import {
   openSettings,
   requestPluginInspector,
   requestPluginPopover,
+  setInspectorOpen,
+  setInspectorTab,
   setSettingsSection,
   useNavigationState,
   type SettingsSection,
@@ -192,6 +194,18 @@ export function App() {
       }
     });
   }, []);
+
+  // 响应原生 Agent 灵动岛「查看完整轨迹」：切回环境工作台并打开底部检查器至对应 Tab
+  useEffect(() => {
+    return window.envApi.onOpenInspector((payload) => {
+      if (payload.envId && payload.envId !== selected) {
+        void environmentActions.select(payload.envId);
+      }
+      openEnvironments();
+      setInspectorTab(payload.tab || 'events');
+      setInspectorOpen(true);
+    });
+  }, [selected]);
 
   // ⌘B 切换 expanded ↔ compact；插件全屏页按 Esc 返回环境工作台
   useEffect(() => {
@@ -453,9 +467,6 @@ export function App() {
                 onTabReorder={(id, space, from, to) => void environmentActions.tabReorder(id, space, from, to)}
                 onTabToggleMute={(id, space, ref, muted) => void environmentActions.tabMute(id, space, ref, muted)}
                 onTabSleep={(id, space, ref) => void environmentActions.tabSleep(id, space, ref)}
-                onTakeover={(id) => void environmentActions.takeover(id)}
-                onRelease={(id) => void environmentActions.release(id)}
-                onFinishAgentSession={(id) => void environmentActions.finishAgentSession(id)}
               />
             )}
 
@@ -492,6 +503,7 @@ export function App() {
                   onTabClose={(id, space, ref) => void environmentActions.tabClose(id, space, ref)}
                   onTabCreate={(id, space) => void environmentActions.tabCreate(id, space)}
                   onTabReopen={(id, space) => void environmentActions.tabReopen(id, space)}
+                  onRelease={(id) => void environmentActions.release(id)}
                   nav={nav}
                   onNavigate={navigate}
                   pluginTabs={registry.inspectorTabs}

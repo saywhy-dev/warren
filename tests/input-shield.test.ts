@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildShieldHtml, shouldShieldAnimate } from '../src/main/ui/input-shield-view.ts';
+import {
+  buildShieldHtml,
+  MAX_SHIELD_STEPS,
+  normalizeDockAnchor,
+  normalizeShieldSteps,
+  redactShieldText,
+  shouldShieldAnimate,
+} from '../src/main/ui/input-shield-view.ts';
 
 test('shouldShieldAnimate：仅在挂载+可见+agent+未开启减弱动态时启用动态光效', () => {
   assert.equal(
@@ -17,8 +24,56 @@ test('shouldShieldAnimate：仅在挂载+可见+agent+未开启减弱动态时�
   );
 });
 
-test('buildShieldHtml：采用 Ardia PowerUp+Halo 空心四边 WebGL2 物理光场（带纯 CSS 降级与按需停帧），支持双节律与接管/结束双动作', () => {
+test('normalizeDockAnchor：仅接受 bottom-center 与 top-right-compact，未知值回落 bottom-center', () => {
+  assert.equal(normalizeDockAnchor('top-right-compact'), 'top-right-compact');
+  assert.equal(normalizeDockAnchor('bottom-center'), 'bottom-center');
+  assert.equal(normalizeDockAnchor('invalid-anchor'), 'bottom-center');
+  assert.equal(normalizeDockAnchor(undefined), 'bottom-center');
+});
+
+test('redactShieldText：脱敏密码框、Bearer、API Key、敏感 URL 参数并保留正常中文操作标签', () => {
+  assert.equal(redactShieldText('click("通过审核")'), 'click("通过审核")');
+  assert.equal(redactShieldText('fill("密码", "hunter2")'), 'fill("密码", "[REDACTED]")');
+  assert.equal(redactShieldText('password=mySecretValue'), 'password=[REDACTED]');
+  assert.equal(redactShieldText('密码：998877'), '密码：[REDACTED]');
+  assert.equal(redactShieldText('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret'), 'Authorization: [REDACTED]');
+  assert.equal(
+    redactShieldText('goto https://example.com/login?token=abc123&user=alice'),
+    'goto https://example.com/login?token=[REDACTED]&user=alice',
+  );
+  assert.equal(redactShieldText('api_key=sk-test-secret'), 'api_key=[REDACTED]');
+  assert.equal(redactShieldText('  hello\n\tworld  '), 'hello world');
+  const long = 'x'.repeat(100);
+  const truncated = redactShieldText(long, 20);
+  assert.equal(truncated.length, 20);
+  assert.ok(truncated.endsWith('…'));
+});
+
+test('normalizeShieldSteps：过滤非法条目、脱敏字段并仅保留最新 5 条', () => {
+  const input = [
+    { label: '   ', at: 1 },
+    { label: 'step-1', at: 10, tone: 'info' as const },
+    { label: 'step-2', detail: 'token=secret-2', at: 20, tone: 'success' as const },
+    { label: 'step-3', at: 30, tone: 'warning' as const },
+    { label: 'step-4', at: 40, tone: 'danger' as const },
+    { label: 'step-5', at: 50, tone: 'info' as const },
+    { label: 'step-6', detail: 'fill("密码", "raw-pass")', at: 60 },
+  ];
+  const steps = normalizeShieldSteps(input);
+  assert.equal(steps.length, MAX_SHIELD_STEPS);
+  assert.deepEqual(
+    steps.map((s) => s.label),
+    ['step-2', 'step-3', 'step-4', 'step-5', 'step-6'],
+  );
+  assert.equal(steps[0]?.detail, 'token=[REDACTED]');
+  assert.equal(steps[0]?.tone, 'success');
+  assert.equal(steps[4]?.detail, 'fill("密码", "[REDACTED]")');
+  assert.equal(steps[4]?.tone, undefined);
+});
+
+test('buildShieldHtml：采用 WebGL2 空心四边物理光场、高对比深液态玻璃双形态灵动岛、避让锚点与零 XSS 写入', () => {
   const html = buildShieldHtml();
+  // WebGL2 光场 + CSS 降级 + 停帧
   assert.ok(html.includes('id="shield-canvas"'));
   assert.ok(html.includes('webgl2'));
   assert.ok(html.includes('sampleDiaSpectrum'));
@@ -33,12 +88,37 @@ test('buildShieldHtml：采用 Ardia PowerUp+Halo 空心四边 WebGL2 物理光�
   assert.ok(html.includes('id="sweep"'));
   assert.ok(html.includes('id="target-box"'));
   assert.ok(html.includes('id="ripple"'));
-  assert.ok(html.includes('id="status-timer"'));
   assert.ok(html.includes('data-phase="acting"'));
   assert.ok(html.includes('data-stale="false"'));
   assert.ok(html.includes('prefers-reduced-motion: reduce'));
   assert.ok(html.includes('__warrenShieldStats'));
+
+  // 高对比深液态玻璃材质（兼容深/浅色网页）
+  assert.ok(html.includes('--hud-fg: #f8fafc;'));
+  assert.ok(html.includes('--hud-accent: #93c5fd;'));
+  assert.ok(html.includes('--hud-muted: #cbd5e1;'));
+  assert.ok(html.includes('body[data-theme="light"]'));
+  assert.ok(!html.includes('--hud-bg: rgba(255, 255, 255'));
+  assert.ok(html.includes('white-space: nowrap'));
+  assert.ok(html.includes('flex-shrink: 0'));
+
+  // 双形态灵动岛与底部检查器避让锚点
+  assert.ok(html.includes('id="island-wrap"'));
+  assert.ok(html.includes('id="island-drawer"'));
+  assert.ok(html.includes('id="chip-toggle"'));
+  assert.ok(html.includes('id="drawer-steps"'));
+  assert.ok(html.includes('id="drawer-collapse-btn"'));
+  assert.ok(html.includes('data-anchor="bottom-center"'));
+  assert.ok(html.includes('body[data-anchor="top-right-compact"]'));
+  assert.ok(html.includes('warren-action://open-inspector'));
   assert.ok(html.includes('warren-action://takeover'));
   assert.ok(html.includes('warren-action://finish'));
-  assert.ok(html.includes('点击顶栏「接管」可暂停'));
+  assert.ok(html.includes('点击「接管」可暂停'));
+  assert.ok(!html.includes('点击顶栏「接管」可暂停'));
+
+  // 安全铁律：杜绝 innerHTML / outerHTML / insertAdjacentHTML 动态注入
+  assert.ok(!html.includes('innerHTML'));
+  assert.ok(!html.includes('outerHTML'));
+  assert.ok(!html.includes('insertAdjacentHTML'));
+  assert.ok(html.includes('textContent'));
 });

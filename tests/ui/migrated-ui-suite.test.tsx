@@ -104,9 +104,8 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
     expect(document.querySelectorAll('[data-slot="list-row"]').length).toBe(1);
   });
 
-  it('7.3–7.8 精简顶栏无冗余全局入口、我的空间零接管噪音、Agent 空间控制胶囊与接管/交还流转', () => {
+  it('7.3–7.8 精简顶栏已移除重复 control-pill，空间切换器保留且人工接管态在舞台提供轻量「交还给 Agent」入口', () => {
     const env = makeEnvs(1)[0];
-    const onTakeover = vi.fn();
     const onRelease = vi.fn();
     const onSpaceSelect = vi.fn();
 
@@ -126,8 +125,6 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
       onTabCloseRight: vi.fn(),
       onTabReorder: vi.fn(),
       onTabToggleMute: vi.fn(),
-      onTakeover,
-      onRelease,
     };
 
     const { rerender } = render(
@@ -142,24 +139,23 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
     expect(document.querySelector('[data-slot="command-bar-trigger"]')).toBeNull();
     expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
 
-    // 切到 Agent Space（空闲时人工可自由操作，同时提供「暂停 AI」锁定按钮）
+    // 切到 Agent Space
     fireEvent.click(document.querySelector('[data-space="agent"]')!);
     expect(onSpaceSelect).toHaveBeenCalledWith('cap', 'agent');
 
+    // 无论空闲、Agent 托管还是人工接管，顶栏都不再渲染重复的 control-pill
     rerender(
       <TooltipProvider>
         <AppTitlebar {...baseProps} activeSpaceId="agent" locked={false} />
       </TooltipProvider>,
     );
-    expect(document.querySelector('[data-slot="control-pill"]')?.textContent).toContain('Agent 空闲 · 可自由操作');
-    fireEvent.click(screen.getByRole('button', { name: '暂停 AI' }));
-    expect(onTakeover).toHaveBeenCalledWith('cap');
+    expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
 
-    // Agent 正在控制时显示「操作中」与「接管」
     const agentEnv: Environment = {
       ...env,
       owner: 'agent',
       leaseLabel: 'Codex',
+      activeSpaceId: 'agent',
       spaces: env.spaces!.map((space) => (space.id === 'agent' ? { ...space, owner: 'agent' } : space)),
     };
     rerender(
@@ -167,23 +163,44 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
         <AppTitlebar {...baseProps} environment={agentEnv} activeSpaceId="agent" locked />
       </TooltipProvider>,
     );
-    expect(document.querySelector('[data-slot="control-pill"]')?.textContent).toContain('Codex 操作中');
-    fireEvent.click(screen.getByRole('button', { name: '接管' }));
-    expect(onTakeover).toHaveBeenCalledWith('cap');
+    expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
 
-    // 人接管后显示「你正在接管」与「交还」
+    // 人工接管态在舞台顶部展示极简「交还给 Agent」轻提示条
     const takenEnv: Environment = {
       ...env,
       owner: 'human',
+      activeSpaceId: 'agent',
       spaces: env.spaces!.map((space) => (space.id === 'agent' ? { ...space, owner: 'human' } : space)),
     };
     rerender(
       <TooltipProvider>
         <AppTitlebar {...baseProps} environment={takenEnv} activeSpaceId="agent" locked={false} />
+        <EnvironmentStage
+          current={takenEnv}
+          events={[]}
+          snapshotLoading={false}
+          onRefreshSnapshot={vi.fn()}
+          onReadCookies={vi.fn()}
+          consoleEntries={[]}
+          networkEntries={[]}
+          netRules={[]}
+          netHits={[]}
+          onNetRuleToggle={vi.fn()}
+          stageRef={{ current: null }}
+          onStart={vi.fn()}
+          onStartAndNavigate={vi.fn()}
+          onTabSelect={vi.fn()}
+          onTabClose={vi.fn()}
+          onTabCreate={vi.fn()}
+          onTabReopen={vi.fn()}
+          onRelease={onRelease}
+          onNavigate={vi.fn()}
+        />
       </TooltipProvider>,
     );
-    expect(document.querySelector('[data-slot="control-pill"]')?.textContent).toContain('你正在接管');
-    fireEvent.click(screen.getByRole('button', { name: '交还' }));
+    expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
+    expect(document.querySelector('[data-slot="human-takeover-bar"]')?.textContent).toContain('你正在接管 Agent 空间');
+    fireEvent.click(document.querySelector('[data-slot="human-takeover-release"]')!);
     expect(onRelease).toHaveBeenCalledWith('cap');
   });
 

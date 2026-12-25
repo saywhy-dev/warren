@@ -29,6 +29,7 @@ import type {
   PluginBusEvent,
   PluginBusEventType,
   AppSettings,
+  ShieldDockAnchor,
   SpaceId,
   TabRef,
   ViewportPresetId,
@@ -103,8 +104,13 @@ export class EnvironmentManager {
       recordEvent: (type, message, actor, envId) => this.#store.record(makeEvent(type, message, actor, envId)),
       onChange,
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
-      createShield: (_id, onTakeover, onFinish) =>
-        new InputShield({ layers: this.#views.layers, onTakeover, onFinish }),
+      createShield: (_id, onTakeover, onFinish, onOpenInspector) =>
+        new InputShield({ layers: this.#views.layers, onTakeover, onFinish, onOpenInspector }),
+      onOpenInspector: (envId, tab) => {
+        if (!this.#window.isDestroyed() && !this.#window.webContents.isDestroyed()) {
+          this.#window.webContents.send('shield:openInspector', { envId, tab });
+        }
+      },
       attachAndRaiseShield: (shield, bounds) => {
         const inputShield = shield as InputShield;
         inputShield.attach(this.#window, bounds);
@@ -560,6 +566,11 @@ export class EnvironmentManager {
   setShieldTheme(theme: ShieldTheme): void {
     this.#leases.setShieldTheme(theme);
     this.#views.setDevToolsTheme(theme);
+  }
+
+  /** 同步原生 Agent 灵动岛避让锚点（底部检查器展开时平移至右上角紧凑条）。 */
+  setShieldDockAnchor(anchor: ShieldDockAnchor): void {
+    this.#leases.setShieldDockAnchor(anchor);
   }
 
   /** 将最新应用级设置同步到各运行期协作者，使设置修改即刻生效。 */

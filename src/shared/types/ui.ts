@@ -185,3 +185,12 @@ export interface DownloadItemInfo {
   totalBytes: number;
   startedAt: string;
 }
+
+/** 悬浮液态玻璃 Agent 灵动岛的避让锚点。 */
+export type ShieldDockAnchor = 'bottom-center' | 'top-right-compact';
+
+/** 原生灵动岛触发打开环境检查器的事件载荷。 */
+export interface OpenInspectorPayload {
+  envId: string;
+  tab: 'events' | 'snapshot' | 'console' | 'network' | 'rules' | 'storage';
+}

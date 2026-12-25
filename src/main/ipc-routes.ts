@@ -19,6 +19,7 @@ import type {
   PopoverId,
   PopoverOpenOptions,
   PopoverUpdateOptions,
+  ShieldDockAnchor,
   SpaceId,
   TabRef,
   ViewportPresetId,
@@ -231,6 +232,10 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   });
   handle('layout:viewVisible', (visible: boolean) => {
     deps.getManager().setViewVisible(visible);
+  });
+  handle('shield:setDockAnchor', (anchor: ShieldDockAnchor) => {
+    const safeAnchor: ShieldDockAnchor = anchor === 'top-right-compact' ? 'top-right-compact' : 'bottom-center';
+    deps.getManager().setShieldDockAnchor(safeAnchor);
   });
   handleShell('browser:openDevTools', (id: string, space: SpaceId, dock?: DevToolsDockMode) =>
     deps.getManager().openDevTools(id, space, dock),
