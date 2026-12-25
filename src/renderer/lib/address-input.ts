@@ -18,7 +18,7 @@ const ALLOWED_INTERNAL_HOSTS = new Set(['newtab', 'demo']);
  */
 const EXPLICIT_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 const IPV4_PATTERN = /^\d{1,3}(\.\d{1,3}){3}$/;
-const HOSTNAME_PATTERN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+const HOSTNAME_PATTERN = /^[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+$/iu;
 
 function resolveWarrenInternalUrl(url: URL): string | null {
   const host = url.hostname.toLowerCase();
@@ -29,7 +29,7 @@ function resolveWarrenInternalUrl(url: URL): string | null {
 
 /** 本地回环走 http——本地 fixture 没有证书，补 https 只会打不开。 */
 function isLocalHost(host: string): boolean {
-  const bare = host.replace(/^\[|\]$/g, '');
+  const bare = host.replace(/^\[|\]$/g, '').toLowerCase();
   return bare === 'localhost' || bare.endsWith('.localhost') || bare === '127.0.0.1' || bare === '::1';
 }
 

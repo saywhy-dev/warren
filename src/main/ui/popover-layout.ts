@@ -97,12 +97,29 @@ export {
 /**
  * 将逻辑浮卡矩形向四周外扩透明阴影缓冲区，供无系统阴影的透明 Popover 子窗口承载 CSS 描边与柔光投影。
  */
-export function expandPopoverWindowBounds(cardBounds: ViewportRect, pad = POPOVER_WINDOW_PAD): ViewportRect {
-  return {
+export function expandPopoverWindowBounds(
+  cardBounds: ViewportRect,
+  pad = POPOVER_WINDOW_PAD,
+  workArea?: ViewportRect,
+): ViewportRect {
+  const expanded = {
     x: Math.round(cardBounds.x - pad),
     y: Math.round(cardBounds.y - pad),
     width: Math.round(cardBounds.width + pad * 2),
     height: Math.round(cardBounds.height + pad * 2),
+  };
+  if (!workArea) return expanded;
+  const minX = Math.round(workArea.x);
+  const minY = Math.round(workArea.y);
+  const maxRight = Math.round(workArea.x + workArea.width);
+  const maxBottom = Math.round(workArea.y + workArea.height);
+  const width = Math.min(expanded.width, Math.max(0, maxRight - minX));
+  const height = Math.min(expanded.height, Math.max(0, maxBottom - minY));
+  return {
+    x: clamp(expanded.x, minX, Math.max(minX, maxRight - width)),
+    y: clamp(expanded.y, minY, Math.max(minY, maxBottom - height)),
+    width,
+    height,
   };
 }
 

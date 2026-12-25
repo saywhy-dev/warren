@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -161,6 +162,8 @@ export function AgentConnectionDiagnosticsCard({
           setCopiedIndex((prev) => (prev === index ? null : prev));
           copiedTimerRef.current = 0;
         }, 1600);
+      } else {
+        toast.error('复制命令失败，请检查剪贴板权限');
       }
     });
   };
@@ -636,15 +639,22 @@ export function StageEmptyPlaceholder({
             </Alert>
           )}
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button data-slot="stage-start-button" disabled={isStarting} onClick={() => onStart(current.id)}>
-              {isStarting ? <Spinner className="size-3.5" /> : <Icon name="Play" />}
-              {isStarting
-                ? '启动中…'
-                : isDormant
-                  ? `唤醒「${current.name}」`
-                  : isError
-                    ? `重试启动「${current.name}」`
-                    : `启动「${current.name}」`}
+            <Button
+              data-slot="stage-start-button"
+              className="max-w-[320px]"
+              disabled={isStarting}
+              onClick={() => onStart(current.id)}
+            >
+              {isStarting ? <Spinner className="size-3.5 shrink-0" /> : <Icon name="Play" className="shrink-0" />}
+              <span className="max-w-[260px] truncate">
+                {isStarting
+                  ? '启动中…'
+                  : isDormant
+                    ? `唤醒「${current.name}」`
+                    : isError
+                      ? `重试启动「${current.name}」`
+                      : `启动「${current.name}」`}
+              </span>
             </Button>
             <Button
               variant="outline"

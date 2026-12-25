@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { IconButton } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -48,6 +49,19 @@ function swallowNextClick(): void {
   };
   window.addEventListener('click', swallow, { capture: true, once: true });
   requestAnimationFrame(() => window.removeEventListener('click', swallow, { capture: true }));
+}
+
+function formatTabUrlLabel(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.host) return rawUrl;
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments.length === 0) return parsed.host;
+    const tail = segments[segments.length - 1]!;
+    return segments.length === 1 ? `${parsed.host}/${tail}` : `${parsed.host}/…/${tail}`;
+  } catch {
+    return rawUrl;
+  }
 }
 
 function Favicon({ url }: { url: string }) {
@@ -420,10 +434,14 @@ export function EnvironmentTabstrip({
 
     if (picked === 'reload') onReload(tab.id);
     else if (picked === 'hard-reload') (onHardReload ?? onReload)(tab.id);
-    else if (picked === 'copy' && tab.url) void copyText(tab.url);
-    else if (picked === 'mute') onToggleMute(tab.id, !tab.muted);
+    else if (picked === 'copy' && tab.url) {
+      void copyText(tab.url).then((ok) => {
+        if (ok) toast.success('已复制链接', { duration: 1800 });
+        else toast.error('复制链接失败，请检查剪贴板权限');
+      });
+    } else if (picked === 'mute') onToggleMute(tab.id, !tab.muted);
     else if (picked === 'sleep') onSleep?.(tab.id);
-    else if (picked === 'close') onClose(tab.id);
+    else if (picked === 'close') handleCloseWithFreeze(tab.id, index);
     else if (picked === 'close-others') onCloseOthers(tab.id);
     else if (picked === 'close-right') onCloseRight(tab.id);
   };
@@ -449,7 +467,7 @@ export function EnvironmentTabstrip({
           className="warren-chrome-strip relative z-[1] h-full min-w-0 max-w-full flex-initial items-center [app-region:no-drag] [-webkit-app-region:no-drag]"
         >
           {tabs.map((tab, index) => {
-            const label = tab.title || (tab.url && tab.url !== 'about:blank' ? tab.url : '新标签页');
+            const label = tab.title || (tab.url && tab.url !== 'about:blank' ? formatTabUrlLabel(tab.url) : '新标签页');
             const isActive = tab.id === activeTabId;
             return (
               <div
@@ -489,6 +507,7 @@ export function EnvironmentTabstrip({
                         <button
                           type="button"
                           data-surface-tab-action=""
+                          data-surface-tab-mute=""
                           aria-label={tab.muted ? `取消静音 ${label}` : `静音 ${label}`}
                           title={tab.muted ? `取消静音 ${label}` : `静音 ${label}`}
                           className={cn(

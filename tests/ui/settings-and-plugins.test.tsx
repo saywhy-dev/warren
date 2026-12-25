@@ -599,8 +599,8 @@ describe('侧栏收口：脱敏搜索、自动展开命中组、原生按钮组�
     expect(dock.tagName).toBe('NAV');
     expect(dock.className).toContain('flex-wrap');
     const firstDockBtn = dock.querySelector<HTMLButtonElement>('[data-slot="dock-plugin-page"]')!;
-    expect(firstDockBtn.className).toContain('min-w-[68px]');
-    expect(firstDockBtn.className).not.toContain('flex-1');
+    expect(firstDockBtn.className).toContain('flex-1');
+    expect(firstDockBtn.className).toContain('basis-[calc(50%-2px)]');
 
     // 5) 新建分组与重命名分组表单 maxLength 均复用 GROUP_NAME_MAX (40)
     fireEvent.click(screen.getByRole('button', { name: '新建分组' }));

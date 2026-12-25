@@ -1,4 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Button } from '@/components/ui/button';
+import { copyText } from '@/lib/utils';
 
 interface Props {
   children: ReactNode;
@@ -7,6 +9,7 @@ interface Props {
 interface State {
   error?: Error;
   stack?: string;
+  copied?: boolean;
 }
 
 /**
@@ -32,8 +35,17 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({ stack: info.componentStack ?? undefined });
   }
 
-  render(): ReactNode {
+  handleCopyError = (): void => {
     const { error, stack } = this.state;
+    if (!error) return;
+    const detail = [error.message, error.stack, stack].filter(Boolean).join('\n\n');
+    void copyText(detail).then((ok) => {
+      if (ok) this.setState({ copied: true });
+    });
+  };
+
+  render(): ReactNode {
+    const { error, stack, copied } = this.state;
     if (!error) return this.props.children;
 
     return (
@@ -50,14 +62,17 @@ export class ErrorBoundary extends Component<Props, State> {
             {stack}
           </pre>
         )}
-        <div>
-          <button
+        <div className="flex items-center gap-2">
+          <Button
             type="button"
-            className="rounded-[var(--radius-md)] border px-3 py-1.5 text-xs hover:bg-accent"
-            onClick={() => this.setState({ error: undefined, stack: undefined })}
+            variant="default"
+            onClick={() => this.setState({ error: undefined, stack: undefined, copied: false })}
           >
             重试渲染
-          </button>
+          </Button>
+          <Button type="button" variant="outline" onClick={this.handleCopyError}>
+            {copied ? '已复制错误信息' : '复制错误信息'}
+          </Button>
         </div>
       </div>
     );

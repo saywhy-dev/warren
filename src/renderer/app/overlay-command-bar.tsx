@@ -439,14 +439,12 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
   }, [envs, groups, plugins, current, parsedUrl, query]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.keywords.toLowerCase().includes(q) ||
-        (item.subtitle?.toLowerCase().includes(q) ?? false),
-    );
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return items;
+    return items.filter((item) => {
+      const haystack = `${item.title} ${item.keywords} ${item.subtitle ?? ''}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
   }, [items, query]);
 
   const clampedIndex = filtered.length === 0 ? -1 : Math.min(highlighted, filtered.length - 1);
@@ -488,6 +486,11 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         <input
           ref={inputRef}
           type="text"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={filtered.length > 0}
+          aria-controls="command-bar-listbox"
+          aria-activedescendant={clampedIndex >= 0 ? `command-bar-option-${clampedIndex}` : undefined}
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
@@ -510,7 +513,14 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
         />
       </div>
-      <div className="max-h-[304px] overflow-y-auto px-2 py-1.5">
+      <div
+        id="command-bar-listbox"
+        data-inline-results="true"
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- 命令栏候选列表需与 combobox 键盘高亮联动
+        role="listbox"
+        aria-label="命令搜索结果"
+        className="max-h-[304px] overflow-y-auto px-2 py-1.5"
+      >
         {loadError && (
           <div
             role="alert"
@@ -543,6 +553,10 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
                   ref={(el) => {
                     itemRefs.current[idx] = el;
                   }}
+                  id={`command-bar-option-${idx}`}
+                  // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- listbox 选项按钮支持鼠标与 Enter 执行
+                  role="option"
+                  aria-selected={idx === clampedIndex}
                   type="button"
                   disabled={executingId !== null}
                   onMouseEnter={() => setHighlighted(idx)}
@@ -576,7 +590,10 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
                   )}
                   <span className="min-w-0 flex-1 truncate">{item.title}</span>
                   {item.subtitle && (
-                    <span className="max-w-[200px] shrink-0 truncate font-mono text-xs text-muted-foreground">
+                    <span
+                      title={item.subtitle}
+                      className="max-w-[200px] shrink-0 truncate font-mono text-xs text-muted-foreground"
+                    >
                       {item.subtitle}
                     </span>
                   )}

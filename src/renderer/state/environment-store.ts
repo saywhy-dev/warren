@@ -497,9 +497,11 @@ export const environmentActions = {
   wake: (id: string) => runAction(() => hostEnvApi.wake(id), '唤醒环境失败'),
   clearCache: (id: string) =>
     runAction(async () => {
+      const env = state.environments.find((item) => item.id === id);
+      const label = env?.name ?? id;
       const res = await hostEnvApi.clearEnvCache(id);
-      if (res.ok) toast.success(`已清理环境 ${id} 的 HTTP 缓存（登录态保留）`);
-      else toast.info(`环境 ${id} 尚未初始化缓存`);
+      if (res.ok) toast.success(`已清理环境「${label}」的 HTTP 缓存（登录态保留）`);
+      else toast.info(`环境「${label}」尚未初始化缓存`);
     }, '清理环境缓存失败'),
   clearAllCaches: () =>
     runAction(async () => {
@@ -664,7 +666,11 @@ export const environmentActions = {
       await hostEnvApi.start(id);
       try {
         await hostEnvApi.humanNavigate(id, space, { kind: 'goto', url });
-      } catch {
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const canFallbackToNewTab =
+          /no active tab|tab not found|no tab|not running|TAB_NOT_FOUND|ENV_NOT_RUNNING/i.test(message);
+        if (!canFallbackToNewTab) throw error;
         await hostEnvApi.tabCreate(id, space, url, true);
       }
     }, '启动并打开地址失败'),

@@ -492,8 +492,23 @@ describe('图五：侧栏环境行比例与 ListRowBody 紧凑排版', () => {
     expect(chip?.className).toContain('size-7');
     expect(row?.style.getPropertyValue('--list-row-body-gap')).toBe('1px');
     expect(row?.style.getPropertyValue('--list-row-gap')).toBe('0.625rem');
-    // 运行中/停机行操作按钮默认收起，仅 hover / focus-within 时显露
-    expect(actions?.hasAttribute('data-always-visible')).toBe(false);
+    // 选中行保持启停动作静息可见，未选中行默认收起仅 hover / focus-within 时显露 (A-26)
+    expect(actions?.hasAttribute('data-always-visible')).toBe(true);
+
+    rerender(
+      <ul>
+        <SidebarEnvRow
+          env={makeEnv()}
+          selected={false}
+          compact={false}
+          onSelect={onSelect}
+          onStart={vi.fn()}
+          onStop={onStop}
+          onContextMenu={vi.fn()}
+        />
+      </ul>,
+    );
+    expect(document.querySelector('[data-slot="list-row-actions"]')?.hasAttribute('data-always-visible')).toBe(false);
 
     fireEvent.click(document.querySelector('[data-slot="list-row-main"]')!);
     expect(onSelect).toHaveBeenCalledWith('cap');

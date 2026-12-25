@@ -142,6 +142,7 @@ export function FormCard({
         )}
         {request.fields.map((field) => {
           const error = errors[field.key];
+          const errorId = `overlay-form-error-${field.key}`;
           const ref =
             field.key === firstFieldKey
               ? (node: HTMLInputElement | HTMLTextAreaElement | null) => {
@@ -186,6 +187,8 @@ export function FormCard({
                   value={typeof draft[field.key] === 'string' ? (draft[field.key] as string) : ''}
                   placeholder={field.placeholder}
                   maxLength={field.maxLength}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? errorId : undefined}
                   onKeyDown={blockImeEnter}
                   onChange={(event) => setValue(field.key, event.target.value)}
                 />
@@ -197,6 +200,8 @@ export function FormCard({
                   value={typeof draft[field.key] === 'string' ? (draft[field.key] as string) : ''}
                   placeholder={field.placeholder}
                   maxLength={field.maxLength}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? errorId : undefined}
                   onChange={(event) => setValue(field.key, event.target.value)}
                 />
               )}
@@ -210,6 +215,8 @@ export function FormCard({
                   min={field.min}
                   max={field.max}
                   step={field.step}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? errorId : undefined}
                   onKeyDown={blockImeEnter}
                   onChange={(event) => setValue(field.key, event.target.value)}
                 />
@@ -219,7 +226,11 @@ export function FormCard({
                   value={typeof draft[field.key] === 'string' ? (draft[field.key] as string) : ''}
                   onValueChange={(value) => setValue(field.key, String(value ?? ''))}
                 >
-                  <SelectTrigger id={`overlay-form-${field.key}`}>
+                  <SelectTrigger
+                    id={`overlay-form-${field.key}`}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? errorId : undefined}
+                  >
                     <SelectValue>
                       {(value) => field.options.find((option) => option.value === value)?.label ?? ''}
                     </SelectValue>
@@ -233,7 +244,7 @@ export function FormCard({
                   </SelectContent>
                 </Select>
               )}
-              {error ? <FieldError>{error}</FieldError> : null}
+              {error ? <FieldError id={errorId}>{error}</FieldError> : null}
             </Field>
           );
         })}

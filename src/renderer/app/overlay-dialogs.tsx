@@ -622,8 +622,10 @@ export function EditEnvCard({
       title="编辑环境"
       description={
         <>
-          <code>{environment.id}</code>
-          {environment.status === 'running' && ' · 正在运行：代理、启动 URL 与「自动切换」下次启动才生效'}
+          <code className="rounded-[var(--radius-xs)] bg-surface-fog px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+            {environment.id}
+          </code>
+          {environment.status === 'running' && ' · 正在运行：代理修改立即生效；启动 URL 与「自动切换」下次启动生效'}
         </>
       }
       onClose={cancel}

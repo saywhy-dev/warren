@@ -6,10 +6,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { cn } from "@/lib/utils";
 import { Button, IconButton } from "@/components/ui/button";
 import { Icon } from "@/components/icons";
-
-/** OpenBot 风格实色对话框壳层（20px 圆角 + 1px dialog-ring + 零玻璃模糊）。 */
-const dialogSurfaceClass =
-  "rounded-[var(--radius-dialog)] bg-sheet text-foreground shadow-none [box-shadow:var(--elevation-dialog)]";
+import { elevatedDialogSurfaceClass } from "@/theme/surface";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -54,7 +51,7 @@ function DialogContent({
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          dialogSurfaceClass,
+          elevatedDialogSurfaceClass,
           "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-0 p-5 text-[13px] outline-none sm:max-w-[440px]",
           "warren-dialog-enter data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className,
@@ -71,7 +68,7 @@ function DialogContent({
             }
           >
             <Icon name="X" />
-            <span className="sr-only">Close</span>
+            <span className="sr-only">关闭</span>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Popup>
@@ -110,7 +107,7 @@ function DialogFooter({
     >
       {children}
       {showCloseButton && (
-        <DialogPrimitive.Close render={<Button variant="outline" />}>Close</DialogPrimitive.Close>
+        <DialogPrimitive.Close render={<Button variant="outline" />}>关闭</DialogPrimitive.Close>
       )}
     </div>
   );

@@ -37,9 +37,8 @@
 | `Switch` / `Checkbox` | `switch.tsx` / `checkbox.tsx` | 阻尼弹簧 Switch（`36×20` / `24×14`）与 `16px / 4px` 圆角 Checkbox |
 | `Tabs` | `tabs.tsx` | 3 变体严格隔离：`default`（`250ms` 滑动胶囊）、`pill`（独立 `8px` 圆角胶囊，用于检视器与设置侧栏）、`line`（纯下划线无盒底） |
 | `ListRow` | `list-row.tsx` | 左右对称 `8px` 留白、`24×24`（`icon-sm`）克制透明行内动作键、暗色无框 / 浅色纯白零阴影选中态 |
-| `SettingsSection` / `ItemGroup` | `item-group.tsx` | `12px` 圆角 `bg-surface` 分组卡 + `16px` 缩进发丝分隔线，内部承载 OpenBot `SettingsPictureChoice` 图文单选 |
+| `SettingsSection` / `ItemGroup` / `Item` | `item-group.tsx` | `14px` 圆角 `bg-surface` 分组卡与 `16px` 缩进发丝分隔线，内部承载 `SettingsPictureChoice` 图文单选 |
 | `TabShape` | `tab-shape.tsx` | 顶栏凹角无界标签滑块（前进边 0ms、尾随边 70ms 延迟） |
 | `PanelResizer` | `panel-resizer.tsx` | 16px 隐形热区 + 1px 渐隐发丝线 + 双击复位 + 迟滞吸附紧凑态 |
-| `SettingsSection` / `ItemGroup` / `Item` | `item-group.tsx` | `14px` 圆角分组列表与 `1px` 发丝分隔线 |
 | `Badge` | `badge.tsx` | 实心 / 柔色 / 描边语义徽章（`success`/`warning`/`destructive`/`primary-light` 等） |
 | `SurfaceTab` | `surface-tab.tsx` | `variant="chip"`（扁平芯片）与 `variant="chrome"`（顶栏凹角无界标签） |

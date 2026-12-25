@@ -97,16 +97,7 @@ export function SurfaceTab({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isSurfaceTabActionTarget(event.target)) {
-      return;
-    }
-    if (isChrome && canClose && (event.key === 'Delete' || event.key === 'Backspace')) {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose?.();
-      return;
-    }
-    if (!onSelect) {
+    if (isSurfaceTabActionTarget(event.target) || !onSelect) {
       return;
     }
     if (event.key !== 'Enter' && event.key !== ' ') {
@@ -134,17 +125,21 @@ export function SurfaceTab({
     onClose?.();
   };
 
+  const tabTriggerProps = {
+    role: 'tab' as const,
+    tabIndex: onSelect ? (active ? 0 : -1) : undefined,
+    'aria-selected': onSelect ? active : undefined,
+    'aria-label': iconOnly ? label : undefined,
+  };
+
   return (
     <div
-      role="tab"
-      tabIndex={onSelect ? 0 : undefined}
+      role="presentation"
       title={resolvedTitle}
       data-slot="surface-tab"
       data-variant={variant}
       data-state={active ? 'active' : 'idle'}
       data-preview={isPreview ? 'true' : undefined}
-      aria-selected={onSelect ? active : undefined}
-      aria-label={iconOnly ? label : undefined}
       className={cn(
         'group/surface-tab relative z-[1]',
         isChrome
@@ -155,7 +150,6 @@ export function SurfaceTab({
                 : onSelect
                   ? 'warren-chrome-tab-idle text-muted-foreground'
                   : 'text-muted-foreground',
-              controlRingFocusClass,
             )
           : cn(surfaceTabChipClass, active && surfaceTabChipActiveClass),
         iconOnly && surfaceTabChipIconOnlyClass,
@@ -184,21 +178,29 @@ export function SurfaceTab({
     >
       {isChrome ? (
         <>
-          {hasIcon ? (
-            <span
-              data-surface-tab-icon=""
-              className={cn(
-                'flex size-4 shrink-0 items-center justify-center transition-opacity duration-[var(--duration-fast)] [&_svg]:size-3.5',
-                active ? 'opacity-100' : 'opacity-80 group-hover/surface-tab:opacity-100',
-              )}
-              aria-hidden
-            >
-              {icon}
-            </span>
-          ) : null}
+          <div
+            {...tabTriggerProps}
+            className={cn(
+              controlRingFocusClass,
+              'flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-sm)]',
+            )}
+          >
+            {hasIcon ? (
+              <span
+                data-surface-tab-icon=""
+                className={cn(
+                  'flex size-4 shrink-0 items-center justify-center transition-opacity duration-[var(--duration-fast)] [&_svg]:size-3.5',
+                  active ? 'opacity-100' : 'opacity-80 group-hover/surface-tab:opacity-100',
+                )}
+                aria-hidden
+              >
+                {icon}
+              </span>
+            ) : null}
+            {iconOnly ? <span className="sr-only">{label}</span> : null}
+            {!iconOnly ? <ChromeTabLabel label={label} isPreview={isPreview} className={labelClassName} /> : null}
+          </div>
           {iconAction}
-          {iconOnly ? <span className="sr-only">{label}</span> : null}
-          {!iconOnly ? <ChromeTabLabel label={label} isPreview={isPreview} className={labelClassName} /> : null}
           {trailingAction || canClose ? (
             <span className="flex shrink-0 items-center">
               {trailingAction}
@@ -239,12 +241,17 @@ export function SurfaceTab({
             </span>
           ) : null}
           {iconAction}
-          {iconOnly ? <span className="sr-only">{label}</span> : null}
-          {!iconOnly ? (
-            <span className={cn('flex min-w-0 flex-1 items-center text-left', isPreview && 'italic', labelClassName)}>
-              <span className="truncate">{label}</span>
-            </span>
-          ) : null}
+          <div
+            {...tabTriggerProps}
+            className={cn(
+              controlRingFocusClass,
+              'flex min-w-0 flex-1 items-center rounded-[var(--radius-sm)] text-left',
+              isPreview && 'italic',
+              labelClassName,
+            )}
+          >
+            {iconOnly ? <span className="sr-only">{label}</span> : <span className="truncate">{label}</span>}
+          </div>
           {trailingAction}
           {canClose && !hasIcon ? (
             <SurfaceTabAction
@@ -376,6 +383,25 @@ export type SurfaceTabStripProps = Readonly<{
   onPointerLeave?: () => void;
 }>;
 
+function moveTabFocus(event: KeyboardEvent<HTMLDivElement>): void {
+  if (isSurfaceTabActionTarget(event.target)) return;
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+  if (tabs.length === 0) return;
+  const currentIdx = tabs.findIndex((el) => el === event.target || el.contains(event.target as Node));
+  if (currentIdx === -1) return;
+  const nextIdx =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? tabs.length - 1
+        : event.key === 'ArrowRight'
+          ? (currentIdx + 1) % tabs.length
+          : (currentIdx - 1 + tabs.length) % tabs.length;
+  event.preventDefault();
+  tabs[nextIdx]?.focus();
+}
+
 export function SurfaceTabStrip({
   children,
   className,
@@ -385,10 +411,12 @@ export function SurfaceTabStrip({
   return (
     <div
       role="tablist"
+      tabIndex={-1}
       aria-label={ariaLabel}
       data-slot="surface-tab-strip"
       className={cn(surfaceTabStripClass, className)}
       onPointerLeave={onPointerLeave}
+      onKeyDown={moveTabFocus}
     >
       {children}
     </div>

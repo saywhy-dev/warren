@@ -47,13 +47,11 @@ function MenuItem({ className, destructive = false, type = "button", ...props }:
   );
 }
 
-function MenuSeparator({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+function MenuSeparator({ className, ...props }: HTMLAttributes<HTMLHRElement>) {
   return (
-    <div
-      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- <hr> 带 UA 的 border/margin，会顶掉下面这行 h-px / bg-border/60
-      role="separator"
+    <hr
       data-slot="menu-separator"
-      className={cn("mx-1 my-1 h-px bg-border/60", className)}
+      className={cn("mx-1 my-1 h-px border-0 bg-border/60", className)}
       {...props}
     />
   );
@@ -64,7 +62,7 @@ function MenuLabel({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
     <div
       data-slot="menu-label"
       className={cn(
-        "px-[var(--control-pad-x-compact)] py-1 text-sm text-muted-foreground",
+        "px-[var(--control-pad-x-compact)] py-1 text-xs text-muted-foreground",
         className,
       )}
       {...props}

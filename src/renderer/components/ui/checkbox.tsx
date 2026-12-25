@@ -17,7 +17,6 @@ function Checkbox({ className, ...props }: CheckboxProps) {
       className={cn(
         controlFocusClass,
         "peer relative flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-border-strong bg-control shadow-none transition-none outline-none",
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
         "data-checked:border-accent-seed data-checked:bg-accent-seed data-checked:text-on-accent",
         "aria-invalid:border-danger aria-invalid:ring-0",
         "disabled:cursor-not-allowed disabled:opacity-[0.42]",

@@ -120,7 +120,9 @@ export function AddressSuggestView({ props }: { props: PopoverPropsMap['address-
               )}
             >
               <Icon name="Globe" className="shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{redactUrl(entry.url)}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={redactUrl(entry.url)}>
+                {redactUrl(entry.url)}
+              </span>
               <span className="shrink-0 text-[length:var(--font-size-micro)] text-muted-foreground">
                 {entry.visitCount} 次
               </span>
@@ -240,28 +242,35 @@ function FindInPageView({ props }: { props: PopoverPropsMap['find-in-page'] }) {
 function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
   const { envId } = props;
   const [items, setItems] = useState<DownloadItemInfo[]>([]);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let deltaVersion = 0;
     const pull = () => {
       const startVersion = deltaVersion;
-      void hostEnvApi.downloads(envId).then((list) => {
-        if (cancelled) return;
-        if (deltaVersion === startVersion) {
-          setItems(list);
-          return;
-        }
-        setItems((prev) => {
-          const prevById = new Map(prev.map((item) => [item.downloadId, item]));
-          const merged = list.map((item) => prevById.get(item.downloadId) ?? item);
-          const listIds = new Set(list.map((item) => item.downloadId));
-          for (const item of prev) {
-            if (!listIds.has(item.downloadId)) merged.unshift(item);
+      void hostEnvApi
+        .downloads(envId)
+        .then((list) => {
+          if (cancelled) return;
+          setError(null);
+          if (deltaVersion === startVersion) {
+            setItems(list);
+            return;
           }
-          return merged;
+          setItems((prev) => {
+            const prevById = new Map(prev.map((item) => [item.downloadId, item]));
+            const merged = list.map((item) => prevById.get(item.downloadId) ?? item);
+            const listIds = new Set(list.map((item) => item.downloadId));
+            for (const item of prev) {
+              if (!listIds.has(item.downloadId)) merged.unshift(item);
+            }
+            return merged;
+          });
+        })
+        .catch((err) => {
+          if (!cancelled) setError(formatUiError(err, '读取下载记录失败'));
         });
-      });
     };
     pull();
     const unsubDownload =
@@ -304,6 +313,14 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
         </IconButton>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {error && (
+          <p
+            role="alert"
+            className="mx-1 mb-1 rounded-[var(--radius-sm)] border border-danger-border/40 bg-danger-soft px-2 py-1.5 text-[11px] text-danger-text"
+          >
+            {error}
+          </p>
+        )}
         {items.length === 0 ? (
           <p className="px-2 py-8 text-center text-muted-foreground">当前没有下载记录</p>
         ) : (
@@ -333,7 +350,11 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
                     variant="ghost"
                     title="在 Finder 中显示"
                     aria-label="在 Finder 中显示"
-                    onClick={() => void hostEnvApi.revealDownload(item.downloadId)}
+                    onClick={() =>
+                      void hostEnvApi
+                        .revealDownload(item.downloadId)
+                        .catch((err) => setError(formatUiError(err, '无法打开下载文件所在位置')))
+                    }
                   >
                     <Icon name="FolderOpen" className="size-3.5" />
                   </IconButton>
@@ -354,6 +375,16 @@ const VIEWPORT_PRESETS: Array<{ id: ViewportPresetId; label: string; detail: str
 
 function ViewportView({ props }: { props: PopoverPropsMap['viewport'] }) {
   const { envId, space, preset: currentPreset } = props;
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    const activeIdx = Math.max(
+      0,
+      VIEWPORT_PRESETS.findIndex((preset) => preset.id === currentPreset),
+    );
+    items[activeIdx]?.focus();
+  }, [currentPreset]);
 
   const choose = async (preset: ViewportPresetId) => {
     if (!envId) return;
@@ -362,9 +393,29 @@ function ViewportView({ props }: { props: PopoverPropsMap['viewport'] }) {
     await hostEnvApi.closePopover('viewport');
   };
 
+  const handleMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIdx =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowDown'
+            ? (idx + 1) % items.length
+            : (idx - 1 + items.length) % items.length;
+    event.preventDefault();
+    items[nextIdx]?.focus();
+  };
+
   return (
     <div
+      ref={menuRef}
       role="menu"
+      tabIndex={-1}
+      onKeyDown={handleMenuKeyDown}
       className={cn(elevatedMenuSurfaceClass, 'flex h-full flex-col gap-0.5 rounded-[var(--radius-menu)] p-1 text-xs')}
     >
       <MenuLabel>模拟视口尺寸</MenuLabel>
@@ -571,7 +622,9 @@ export function MemoryQuickView() {
       .then((next) => {
         if (next) setSnapshot(next);
       })
-      .catch(() => undefined);
+      .catch((error) => {
+        setNotice({ tone: 'error', text: formatUiError(error, '刷新内存快照失败') });
+      });
   };
 
   useEffect(() => {

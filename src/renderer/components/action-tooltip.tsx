@@ -21,7 +21,10 @@ interface ActionTooltipProps {
  * `aria-describedby` 照常工作。
  */
 export function ActionTooltip({ label, description, shortcut, side = 'bottom', children }: ActionTooltipProps) {
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const assignTriggerRef = (node: HTMLElement | null) => {
+    triggerRef.current = node;
+  };
 
   // 触发元素被卸载（切 tab、关抽屉）时不留孤儿浮层。
   useEffect(() => () => void hostEnvApi.hideTooltip(), []);
@@ -40,7 +43,7 @@ export function ActionTooltip({ label, description, shortcut, side = 'bottom', c
 
   return (
     <Tooltip onOpenChange={(open) => (open ? show() : void hostEnvApi.hideTooltip())}>
-      <TooltipTrigger ref={triggerRef} render={children} />
+      <TooltipTrigger ref={assignTriggerRef} render={children} />
       <TooltipContent side={side} className="sr-only">
         <span className="inline-flex items-center gap-2 font-medium">
           <span>{label}</span>

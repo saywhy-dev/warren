@@ -97,3 +97,15 @@ test('expandPopoverWindowBounds 向四周外扩透明阴影缓冲区且不改变
     height: 312 + POPOVER_WINDOW_PAD * 2,
   });
 });
+
+void test('expandPopoverWindowBounds 传入 workArea 时将外扩窗口边界钳位在工作区内 (B-21)', () => {
+  const workArea = { x: 0, y: 25, width: 1280, height: 775 };
+  const nearEdge = { x: 4, y: 28, width: 340, height: 240 };
+  const expanded = expandPopoverWindowBounds(nearEdge, 16, workArea);
+  assert.equal(expanded.x, 0);
+  assert.equal(expanded.y, 25);
+  assert.equal(expanded.width, 372);
+  assert.equal(expanded.height, 272);
+  assert.ok(expanded.x + expanded.width <= workArea.x + workArea.width);
+  assert.ok(expanded.y + expanded.height <= workArea.y + workArea.height);
+});

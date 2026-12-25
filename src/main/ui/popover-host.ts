@@ -257,6 +257,15 @@ export class PopoverHost {
       if (!slot.win.webContents.isDestroyed()) {
         slot.win.webContents.send('popover:state', null);
       }
+      if (
+        slot.focusable &&
+        reason !== 'blur' &&
+        reason !== 'host' &&
+        !this.#mainWindow.isDestroyed() &&
+        this.#mainWindow.isVisible()
+      ) {
+        this.#mainWindow.focus();
+      }
     }
     this.#onDismissed({ id: closedId, reason });
   }
@@ -401,6 +410,6 @@ export class PopoverHost {
       beyondWindow: options.beyondWindow,
       workArea: display.workArea,
     });
-    return expandPopoverWindowBounds(cardBounds);
+    return expandPopoverWindowBounds(cardBounds, undefined, display.workArea);
   }
 }

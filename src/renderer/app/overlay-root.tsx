@@ -99,7 +99,11 @@ export function OverlayRoot() {
         if (
           event.defaultPrevented ||
           isImeEvent(event) ||
-          Boolean(document.querySelector('[data-slot="select-content"][data-open], [role="listbox"]'))
+          Boolean(
+            document.querySelector(
+              '[data-slot="select-content"][data-open], [role="listbox"]:not([data-inline-results="true"])',
+            ),
+          )
         ) {
           return;
         }

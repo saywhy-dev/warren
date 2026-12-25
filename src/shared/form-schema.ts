@@ -61,6 +61,27 @@ function normalizeOptions(raw: unknown, name: string): OverlayFormOption[] {
   });
 }
 
+function normalizeSelectField(
+  field: Record<string, unknown>,
+  key: string,
+  label: string,
+  at: string,
+): OverlayFormField {
+  const options = normalizeOptions(field.options, `${at}的 options`);
+  const initial = optionalText(field.initial, `${at}的 initial`, FORM_LIMITS.optionValue);
+  if (initial !== undefined && !options.some((option) => option.value === initial)) {
+    bad(`${at}的 initial 不在 options 里: ${initial}`);
+  }
+  return {
+    key,
+    label,
+    type: 'select',
+    options,
+    ...(initial === undefined ? {} : { initial }),
+    ...(optionalFlag(field.required, `${at}的 required`) ? { required: true } : {}),
+  };
+}
+
 function normalizeField(raw: unknown, index: number, keys: Set<string>): OverlayFormField {
   const at = `第 ${index + 1} 个字段`;
   if (!raw || typeof raw !== 'object') bad(`${at}不是对象`);
@@ -116,14 +137,8 @@ function normalizeField(raw: unknown, index: number, keys: Set<string>): Overlay
         ...(optionalFlag(field.required, `${at}的 required`) ? { required: true } : {}),
       };
     }
-    case 'select': {
-      const options = normalizeOptions(field.options, `${at}的 options`);
-      const initial = optionalText(field.initial, `${at}的 initial`, FORM_LIMITS.optionValue);
-      if (initial !== undefined && !options.some((option) => option.value === initial)) {
-        bad(`${at}的 initial 不在 options 里: ${initial}`);
-      }
-      return { key, label, type: 'select', options, ...(initial === undefined ? {} : { initial }) };
-    }
+    case 'select':
+      return normalizeSelectField(field, key, label, at);
     case 'switch':
     case 'checkbox':
       return {

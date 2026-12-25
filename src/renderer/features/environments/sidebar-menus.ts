@@ -60,25 +60,22 @@ export async function openEnvironmentContextMenu(
   }
 
   const isPinned = Boolean(env.isPinned);
+  const isRunning = env.status === 'running';
   const isHumanTakeover = env.controlSummary?.state === 'human-takeover' || env.owner === 'human';
   const items: NativeMenuItem[] = [
     { label: `${env.name} (${statusLabel[env.status] ?? env.status})`, enabled: false },
     { type: 'separator' },
-    env.status === 'running'
-      ? { id: 'stop', label: '停止' }
-      : { id: 'start', label: env.status === 'dormant' ? '唤醒' : '启动' },
-    ...(env.status === 'running' && actions.onHibernate
-      ? [{ id: 'hibernate', label: '休眠（保留登录状态，唤醒将重载）' }]
-      : []),
+    isRunning ? { id: 'stop', label: '停止' } : { id: 'start', label: env.status === 'dormant' ? '唤醒' : '启动' },
+    ...(isRunning && actions.onHibernate ? [{ id: 'hibernate', label: '休眠（保留登录状态，唤醒将重载）' }] : []),
     ...(actions.onTogglePin
       ? [{ id: 'toggle-pin', label: isPinned ? '取消固定（允许自动休眠）' : '固定环境（免自动休眠）' }]
       : []),
     ...(actions.onClearCache ? [{ id: 'clear-cache', label: '清理 HTTP 缓存' }] : []),
     { type: 'separator' },
-    { id: 'takeover', label: '接管 Agent Space', enabled: !isHumanTakeover },
-    { id: 'release', label: '交还 Agent Space', enabled: isHumanTakeover },
+    { id: 'takeover', label: '接管 AI 空间', enabled: isRunning && !isHumanTakeover },
+    { id: 'release', label: '交还给 AI', enabled: isRunning && isHumanTakeover },
     { type: 'separator' },
-    { id: 'copy:cli', label: '复制 CLI 寻址' },
+    { id: 'copy:cli', label: '复制命令行地址' },
     { id: 'copy:url', label: '复制当前 URL', enabled: Boolean(env.currentUrl) },
     { id: 'open:external', label: '在外部浏览器打开', enabled: Boolean(env.currentUrl) },
     { type: 'separator' },
@@ -103,7 +100,16 @@ export async function openEnvironmentContextMenu(
     y: Math.round(event.clientY),
   });
   if (!picked) return;
+  await dispatchEnvironmentMenuAction(picked, env, isPinned, pluginActions, actions);
+}
 
+async function dispatchEnvironmentMenuAction(
+  picked: string,
+  env: Environment,
+  isPinned: boolean,
+  pluginActions: PluginEnvAction[],
+  actions: EnvMenuActions,
+): Promise<void> {
   if (picked === 'start') actions.onStart(env.id);
   else if (picked === 'stop') actions.onStop(env.id);
   else if (picked === 'hibernate') actions.onHibernate?.(env.id);
@@ -111,7 +117,7 @@ export async function openEnvironmentContextMenu(
   else if (picked === 'clear-cache') actions.onClearCache?.(env.id);
   else if (picked === 'takeover') actions.onTakeover(env.id);
   else if (picked === 'release') actions.onRelease(env.id);
-  else if (picked === 'copy:cli') copyWithToast(`warren exec ${env.id}`, '已复制 CLI 寻址');
+  else if (picked === 'copy:cli') copyWithToast(`warren exec ${env.id}`, '已复制命令行地址');
   else if (picked === 'copy:url' && env.currentUrl) copyWithToast(env.currentUrl, '已复制当前 URL');
   else if (picked === 'open:external' && env.currentUrl) window.open(env.currentUrl, '_blank');
   else if (picked === 'edit') {
@@ -148,6 +154,9 @@ export async function openGroupContextMenu(
   event.preventDefault();
   event.stopPropagation();
 
+  const hasEnvs = groupEnvs.length > 0;
+  const hasStartable = groupEnvs.some((env) => env.status !== 'running' && env.status !== 'starting');
+  const hasStoppable = groupEnvs.some((env) => env.status === 'running' || env.status === 'starting');
   const items: NativeMenuItem[] = [
     { label: group.name, enabled: false },
     { type: 'separator' },
@@ -155,9 +164,9 @@ export async function openGroupContextMenu(
     { id: 'rename', label: '重命名分组…' },
     { id: 'toggle', label: group.collapsed ? '展开' : '折叠' },
     { type: 'separator' },
-    { id: 'start-all', label: '启动组内全部' },
-    { id: 'stop-all', label: '停止组内全部' },
-    { id: 'copy-cli', label: '复制组内 CLI 寻址' },
+    { id: 'start-all', label: '启动组内全部', enabled: hasStartable },
+    { id: 'stop-all', label: '停止组内全部', enabled: hasStoppable },
+    { id: 'copy-cli', label: '复制组内命令行地址', enabled: hasEnvs },
     { type: 'separator' },
     { id: 'remove', label: '删除分组（环境保留）' },
   ];
@@ -187,10 +196,10 @@ export async function openGroupContextMenu(
     groupEnvs.forEach((env) => actions.onStart(env.id));
   } else if (picked === 'stop-all') {
     groupEnvs.forEach((env) => actions.onStop(env.id));
-  } else if (picked === 'copy-cli') {
+  } else if (picked === 'copy-cli' && hasEnvs) {
     copyWithToast(
       groupEnvs.map((env) => `warren exec ${env.id}`).join('\n'),
-      `已复制 ${groupEnvs.length} 个环境的 CLI 寻址`,
+      `已复制 ${groupEnvs.length} 个环境的命令行地址`,
     );
   } else if (picked === 'remove') {
     const confirmed = await hostEnvApi.openOverlay<boolean>({

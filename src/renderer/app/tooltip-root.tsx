@@ -88,9 +88,23 @@ export function NativeTooltip({
 
   useLayoutEffect(() => {
     const el = boxRef.current;
-    if (!el) return;
+    if (!el || !request) return;
     el.style.translate = '';
-    const { dx, dy } = clampShift(el.getBoundingClientRect(), window.innerWidth, window.innerHeight);
+    const margin = 4;
+    const rect = el.getBoundingClientRect();
+    let adjustedSide = request.side;
+    if (request.side === 'top' && rect.top < margin) {
+      adjustedSide = 'bottom';
+    } else if (request.side === 'bottom' && rect.bottom > window.innerHeight - margin) {
+      adjustedSide = 'top';
+    }
+    if (adjustedSide !== request.side) {
+      const flipped = tooltipPlacement({ anchor: request.anchor, side: adjustedSide });
+      el.style.left = flipped.left !== undefined ? `${flipped.left}px` : '';
+      el.style.top = flipped.top !== undefined ? `${flipped.top}px` : '';
+      el.style.transform = flipped.transform ? String(flipped.transform) : '';
+    }
+    const { dx, dy } = clampShift(el.getBoundingClientRect(), window.innerWidth, window.innerHeight, margin);
     if (dx || dy) el.style.translate = `${dx}px ${dy}px`;
   }, [request]);
 

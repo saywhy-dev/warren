@@ -110,8 +110,8 @@ describe('OpenBot 风格 Chrome 标签栏 CSS 契约与边界行为', () => {
     expect(css).toContain('left: calc(-1 * var(--tab-shape-curve) - 1px);');
     expect(css).toContain('right: calc(-1 * var(--tab-shape-curve) - 1px);');
     expect(css).toContain('--chrome-tab-max: 180px;');
-    expect(css).toContain('--chrome-tab-min: 96px;');
-    expect(css).toContain('--chrome-tab-floor: 72px;');
+    expect(css).toContain('--chrome-tab-min: 100px;');
+    expect(css).toContain('--chrome-tab-floor: 84px;');
     expect(css).toContain(".warren-chrome-tab-label[data-overflow='true']");
     expect(css).toContain(".warren-tab-shape[data-clip-start='true']::before");
     expect(css).toContain(

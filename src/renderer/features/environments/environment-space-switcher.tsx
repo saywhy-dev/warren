@@ -77,44 +77,47 @@ export function EnvironmentSpaceSwitcher({
       className="relative flex h-[var(--control-height-icon)] shrink-0 items-center gap-[3px] rounded-[var(--control-radius)] bg-tabs-bar p-[3px] [box-shadow:inset_0_0_0_1px_var(--border)]"
     >
       <span ref={thumbRef} aria-hidden data-slot="space-switcher-thumb" className="warren-sliding-pill opacity-0" />
-      {spaces.map((space) => {
-        const active = !splitActive && space.id === activeSpaceId;
-        const agentRunning = space.id === 'agent' && isAgentSpaceOperating(space);
-        const agentCaller = space.agentSession?.label || leaseLabel || 'AI';
-        const agentThinking = space.owner !== 'agent' && space.agentSession?.phase === 'thinking';
-        const agentState =
-          space.id === 'agent'
-            ? agentRunning
-              ? `${agentCaller} ${agentThinking ? '思考中（托管常驻）' : '操作中'}${active ? '' : ' · 点击查看'}`
-              : space.owner === 'human'
-                ? '你接管中'
-                : 'Agent 空间空闲（可自由操作）'
-            : '';
-        return (
-          <Button
-            key={space.id}
-            size="xs"
-            variant="ghost"
-            className={cn(
-              'relative z-10 h-full gap-1 border-0 hover:bg-transparent active:scale-100',
-              active ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
-            )}
-            data-space={space.id}
-            data-active={active ? 'true' : undefined}
-            aria-pressed={active}
-            onClick={() => onSelect(space.id)}
-            title={agentState || space.label}
-          >
-            {space.id === 'agent' && (
-              <StatusDot tone={agentTone(agent)} className={cn(agentRunning && 'animate-pulse')} />
-            )}
-            {space.id === 'person' ? '我的' : 'Agent'}
-            <span className="font-mono text-[length:var(--font-size-micro)] text-muted-foreground">
-              {space.tabs.length}
-            </span>
-          </Button>
-        );
-      })}
+      <div role="tablist" aria-label="环境空间" className="flex h-full items-center gap-[3px]">
+        {spaces.map((space) => {
+          const active = !splitActive && space.id === activeSpaceId;
+          const agentRunning = space.id === 'agent' && isAgentSpaceOperating(space);
+          const agentCaller = space.agentSession?.label || leaseLabel || 'AI';
+          const agentThinking = space.owner !== 'agent' && space.agentSession?.phase === 'thinking';
+          const agentState =
+            space.id === 'agent'
+              ? agentRunning
+                ? `${agentCaller} ${agentThinking ? '思考中（托管常驻）' : '操作中'}${active ? '' : ' · 点击查看'}`
+                : space.owner === 'human'
+                  ? '你接管中'
+                  : 'Agent 空间空闲（可自由操作）'
+              : '';
+          return (
+            <Button
+              key={space.id}
+              role="tab"
+              size="xs"
+              variant="ghost"
+              className={cn(
+                'relative z-10 h-full gap-1 border-0 hover:bg-transparent active:scale-100',
+                active ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+              )}
+              data-space={space.id}
+              data-active={active ? 'true' : undefined}
+              aria-selected={active}
+              onClick={() => onSelect(space.id)}
+              title={agentState || space.label}
+            >
+              {space.id === 'agent' && (
+                <StatusDot tone={agentTone(agent)} className={cn(agentRunning && 'animate-pulse')} />
+              )}
+              {space.id === 'person' ? '我的' : 'Agent'}
+              <span className="font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums">
+                {space.tabs.length}
+              </span>
+            </Button>
+          );
+        })}
+      </div>
       {onToggleSplit && (
         <Button
           size="xs"

@@ -5,13 +5,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PanelResizer } from '@/components/ui/panel-resizer';
 import { Icon } from '@/components/icons';
-import { controlStateLabel, formatAgentRecoverHint, formatInactiveDuration } from '@/lib/labels';
+import { controlStateLabel, formatAgentRecoverHint, formatInactiveDuration, formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { DevToolsResizeHandle } from './devtools-resize-handle';
 import { EnvironmentAddressBar } from './environment-address-bar';
 import { EnvironmentInspector } from './environment-inspector';
 import { InspectorResizeHandle } from './inspector-resize-handle';
 import { SplitStagePane } from './split-stage-pane';
+import { executeStagePageAction, reportStageIpcError } from './stage-ipc-actions';
 import {
   AgentConnectionDiagnosticsCard,
   getAgentExpectedKey,
@@ -512,7 +513,11 @@ export function EnvironmentStage({
       hostEnvApi.getViewportPreset(envId, spaceId),
       hostEnvApi.getDevToolsState(),
       hostEnvApi.downloads(envId),
-    ]);
+    ]).catch((err) => {
+      console.warn('[stage] syncPagePrefs failed:', formatUiError(err));
+      return [] as const;
+    });
+    if (!z || !p || !d || !dl) return;
     setPagePrefs({
       envId,
       spaceId,
@@ -556,20 +561,24 @@ export function EnvironmentStage({
         hostEnvApi.getViewportPreset(currentId, activeSpaceId),
         hostEnvApi.getDevToolsState(),
         withDownloads ? hostEnvApi.downloads(currentId) : Promise.resolve(null),
-      ]).then(([z, p, d, dl]) => {
-        if (cancelled) return;
-        const nextActive = dl ? applyDownloadList(dl, startVersion) : undefined;
-        setPagePrefs((prev) => ({
-          envId: currentId,
-          spaceId: activeSpaceId,
-          zoom: z.factor,
-          preset: p.preset,
-          devTools: d,
-          hasActiveDownload:
-            nextActive ??
-            (prev && prev.envId === currentId && prev.spaceId === activeSpaceId ? prev.hasActiveDownload : false),
-        }));
-      });
+      ])
+        .then(([z, p, d, dl]) => {
+          if (cancelled) return;
+          const nextActive = dl ? applyDownloadList(dl, startVersion) : undefined;
+          setPagePrefs((prev) => ({
+            envId: currentId,
+            spaceId: activeSpaceId,
+            zoom: z.factor,
+            preset: p.preset,
+            devTools: d,
+            hasActiveDownload:
+              nextActive ??
+              (prev && prev.envId === currentId && prev.spaceId === activeSpaceId ? prev.hasActiveDownload : false),
+          }));
+        })
+        .catch((err) => {
+          if (!cancelled) console.warn('[stage] pullPrefs failed:', formatUiError(err));
+        });
     };
     pullPrefs(true);
     const unsubDownload =
@@ -711,7 +720,10 @@ export function EnvironmentStage({
     if (!current || !canNavigate) return;
     if (devToolsState.open) {
       dismissExclusivityNotice();
-      void hostEnvApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+      void hostEnvApi
+        .closeDevTools(current.id, activeSpaceId)
+        .then(() => void syncPagePrefs())
+        .catch(reportStageIpcError('关闭 DevTools 失败'));
     } else {
       // 独立窗口（detach）DevTools 不占用主窗停靠区域，不拆掉双面同屏
       if (splitActive && isDockedDevToolsMode(devToolsState.dock)) {
@@ -724,7 +736,10 @@ export function EnvironmentStage({
       } else {
         dismissExclusivityNotice();
       }
-      void hostEnvApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+      void hostEnvApi
+        .openDevTools(current.id, activeSpaceId)
+        .then(() => void syncPagePrefs())
+        .catch(reportStageIpcError('打开 DevTools 失败'));
     }
   }, [
     current,
@@ -754,7 +769,10 @@ export function EnvironmentStage({
       } else {
         dismissExclusivityNotice();
       }
-      void hostEnvApi.setDevToolsDock(dock).then(() => void syncPagePrefs());
+      void hostEnvApi
+        .setDevToolsDock(dock)
+        .then(() => void syncPagePrefs())
+        .catch(reportStageIpcError('切换 DevTools 停靠位置失败'));
     },
     [
       splitActive,
@@ -777,7 +795,10 @@ export function EnvironmentStage({
           ? { ...prev, devTools: { ...prev.devTools, dock, size: nextSize } }
           : prev,
       );
-      void hostEnvApi.setDevToolsDock(dock, nextSize).then(() => void syncPagePrefs());
+      void hostEnvApi
+        .setDevToolsDock(dock, nextSize)
+        .then(() => void syncPagePrefs())
+        .catch(reportStageIpcError('调整 DevTools 尺寸失败'));
     },
     [current, running, activeSpaceId, syncPagePrefs],
   );
@@ -795,7 +816,10 @@ export function EnvironmentStage({
     setPagePrefs((prev) =>
       prev && prev.envId === current.id && prev.spaceId === activeSpaceId ? { ...prev, preset: 'auto' } : prev,
     );
-    void hostEnvApi.setViewportPreset(current.id, activeSpaceId, 'auto').then(() => void syncPagePrefs());
+    void hostEnvApi
+      .setViewportPreset(current.id, activeSpaceId, 'auto')
+      .then(() => void syncPagePrefs())
+      .catch(reportStageIpcError('还原视口尺寸失败'));
   }, [current, running, activeSpaceId, syncPagePrefs]);
 
   const switchToBottomCoexist = useCallback(() => {
@@ -805,7 +829,10 @@ export function EnvironmentStage({
     setInspectorMaximized(false);
     setInspectorOpen(true);
     if (!devToolsState.open) {
-      void hostEnvApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+      void hostEnvApi
+        .openDevTools(current.id, activeSpaceId)
+        .then(() => void syncPagePrefs())
+        .catch(reportStageIpcError('打开 DevTools 失败'));
     }
   }, [
     current,
@@ -975,22 +1002,15 @@ export function EnvironmentStage({
         return;
       }
       if (shortcut === 'zoomIn' || shortcut === 'zoomOut' || shortcut === 'zoomReset') {
-        const mode = shortcut === 'zoomIn' ? 'in' : shortcut === 'zoomOut' ? 'out' : 'reset';
-        void hostEnvApi
-          .setZoom(current.id, activeSpaceId, mode)
-          .then(({ factor }) =>
-            setPagePrefs((prev) =>
-              prev && prev.envId === current.id && prev.spaceId === activeSpaceId ? { ...prev, zoom: factor } : prev,
-            ),
-          );
+        executeStagePageAction(current.id, activeSpaceId, shortcut, (factor) =>
+          setPagePrefs((prev) =>
+            prev && prev.envId === current.id && prev.spaceId === activeSpaceId ? { ...prev, zoom: factor } : prev,
+          ),
+        );
         return;
       }
-      if (shortcut === 'print') {
-        void hostEnvApi.printPage(current.id, activeSpaceId);
-        return;
-      }
-      if (shortcut === 'savePage') {
-        void hostEnvApi.savePage(current.id, activeSpaceId);
+      if (shortcut === 'print' || shortcut === 'savePage') {
+        executeStagePageAction(current.id, activeSpaceId, shortcut);
         return;
       }
       if (typeof shortcut === 'object' && 'selectTab' in shortcut) {
@@ -1279,17 +1299,13 @@ export function EnvironmentStage({
           onToggleInspector={toggleInspector}
           onToggleDevTools={toggleDevTools}
           onChangeDevToolsDock={changeDevToolsDock}
-          onResetZoom={() => {
-            void hostEnvApi
-              .setZoom(current.id, activeSpaceId, 'reset')
-              .then(({ factor }) =>
-                setPagePrefs((prev) =>
-                  prev && prev.envId === current.id && prev.spaceId === activeSpaceId
-                    ? { ...prev, zoom: factor }
-                    : prev,
-                ),
-              );
-          }}
+          onResetZoom={() =>
+            executeStagePageAction(current.id, activeSpaceId, 'zoomReset', (factor) =>
+              setPagePrefs((prev) =>
+                prev && prev.envId === current.id && prev.spaceId === activeSpaceId ? { ...prev, zoom: factor } : prev,
+              ),
+            )
+          }
           onOpenFind={openFindPopover}
           onViewportPresetChanged={(preset) =>
             setPagePrefs((prev) =>

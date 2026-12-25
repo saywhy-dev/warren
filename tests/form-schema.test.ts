@@ -87,6 +87,24 @@ test('拒绝越界的数字、不在 options 里的 select 初值与空 option v
   );
 });
 
+void test('select 字段保留 required 标记 (B-17)', () => {
+  const out = normalizeFormRequest({
+    kind: 'form',
+    title: '选择项必填',
+    fields: [
+      {
+        type: 'select',
+        key: 'env',
+        label: '目标环境',
+        required: true,
+        options: [{ value: 'a', label: 'A' }],
+      },
+    ],
+  });
+  assert.equal(out.fields[0]?.type, 'select');
+  assert.equal((out.fields[0] as { required?: boolean }).required, true);
+});
+
 test('拒绝不是表单请求的东西（kind 不对、非对象、超长标题）', () => {
   rejects({ kind: 'confirm' }, /kind 必须是 form/);
   rejects(null, /不是对象/);

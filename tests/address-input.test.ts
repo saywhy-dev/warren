@@ -7,6 +7,8 @@ test('裸主机名补 https，本地回环补 http', () => {
   assert.equal(resolveAddressInput('example.com/a?b=1#c'), 'https://example.com/a?b=1#c');
   assert.equal(resolveAddressInput('127.0.0.1:8899'), 'http://127.0.0.1:8899/');
   assert.equal(resolveAddressInput('localhost:8899/login'), 'http://localhost:8899/login');
+  assert.equal(resolveAddressInput('LOCALHOST:8899/login'), 'http://localhost:8899/login');
+  assert.equal(resolveAddressInput('例子.测试'), 'https://xn--fsqu00a.xn--0zwm56d/');
 });
 
 test('显式协议原样保留，仅放行 http/https 与只读内置页 warren://newtab、warren://demo', () => {

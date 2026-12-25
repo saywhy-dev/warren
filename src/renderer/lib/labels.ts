@@ -51,7 +51,7 @@ export const statusLabel: Record<string, string> = {
   stopped: '已停止',
   starting: '启动中',
   running: '运行中',
-  dormant: '休眠中',
+  dormant: '已休眠',
   error: '异常',
 };
 

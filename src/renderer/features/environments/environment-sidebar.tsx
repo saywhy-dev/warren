@@ -166,10 +166,11 @@ type SidebarLogicalRow =
       height: number;
     };
 
-function matchesSidebarQuery(env: Environment, lowerQuery: string): boolean {
+function matchesSidebarQuery(env: Environment, lowerQuery: string, groupName?: string): boolean {
   if (!lowerQuery) return true;
   if (env.id.toLowerCase().includes(lowerQuery)) return true;
   if (env.name.toLowerCase().includes(lowerQuery)) return true;
+  if (groupName && groupName.toLowerCase().includes(lowerQuery)) return true;
   if (env.title && env.title.toLowerCase().includes(lowerQuery)) return true;
   if (env.proxy && redactProxyUrl(env.proxy).toLowerCase().includes(lowerQuery)) return true;
   if (env.currentUrl && redactUrl(env.currentUrl).toLowerCase().includes(lowerQuery)) return true;
@@ -184,10 +185,12 @@ function buildBucketsSinglePass(
 ): { buckets: Bucket[]; runningTotal: number; matchedCount: number } {
   const lowerQuery = query.trim().toLowerCase();
   const hasQuery = lowerQuery.length > 0;
+  const groupNameById = new Map<string, string>();
   const filteredByGroup = new Map<string, Environment[]>();
   const allByGroup = new Map<string, Environment[]>();
   const runningByGroup = new Map<string, number>();
   for (const group of groups) {
+    groupNameById.set(group.id, group.name);
     filteredByGroup.set(group.id, []);
     allByGroup.set(group.id, []);
     runningByGroup.set(group.id, 0);
@@ -209,7 +212,8 @@ function buildBucketsSinglePass(
       allOrphans.push(env);
     }
 
-    if (!matchesSidebarQuery(env, lowerQuery)) continue;
+    const groupName = env.groupId ? groupNameById.get(env.groupId) : undefined;
+    if (!matchesSidebarQuery(env, lowerQuery, groupName)) continue;
     matchedCount += 1;
 
     const targetGroupId = env.groupId && filteredByGroup.has(env.groupId) ? env.groupId : undefined;
@@ -238,8 +242,7 @@ function buildBucketsSinglePass(
   }
 
   if (filteredOrphans.length > 1) filteredOrphans.sort((a, b) => a.order - b.order);
-  const showUngrouped = hasQuery ? filteredOrphans.length > 0 : filteredOrphans.length > 0 || groups.length > 0;
-  if (showUngrouped) {
+  if (filteredOrphans.length > 0) {
     buckets.push({
       key: UNGROUPED,
       environments: filteredOrphans,
@@ -288,7 +291,7 @@ function dockItemClass(active: boolean, wrap = false): string {
   return cn(
     controlRingFocusClass,
     'inline-flex h-[var(--control-height-icon)] items-center justify-center gap-1 rounded-[var(--control-radius)] border px-1.5 text-xs transition-none select-none',
-    wrap ? 'min-w-[68px] flex-grow' : 'min-w-0 flex-1',
+    wrap ? 'min-w-0 flex-1 basis-[calc(50%-2px)]' : 'min-w-0 flex-1 basis-0',
     active
       ? 'border-surface-selected-border bg-surface-selected font-medium text-foreground'
       : 'border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
@@ -868,7 +871,7 @@ export function EnvironmentSidebar({
           </div>
         ) : (
           <div className="flex w-full items-center gap-1.5">
-            <div className="relative min-w-0 flex-1">
+            <div className="@container relative min-w-0 flex-1">
               <Icon
                 name="Search"
                 className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -890,7 +893,7 @@ export function EnvironmentSidebar({
                 aria-label="搜索环境"
                 className={cn(
                   'h-[var(--control-size-md)] rounded-full border-0 bg-control pl-8 text-[13px] shadow-none hover:bg-control-active focus-visible:bg-control-active focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-grouped)]',
-                  query ? 'pr-7' : 'pr-12',
+                  query ? 'pr-7' : 'pr-3 @[146px]:pr-12',
                 )}
               />
               {query ? (
@@ -912,7 +915,7 @@ export function EnvironmentSidebar({
                       onClick={onOpenCommandBar}
                       className={cn(
                         controlRingFocusClass,
-                        'absolute top-1/2 right-1.5 inline-flex -translate-y-1/2 items-center rounded-full px-1 py-0.5 text-muted-foreground transition-none hover:bg-surface-hover hover:text-foreground',
+                        'absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center rounded-full px-1 py-0.5 text-muted-foreground transition-none hover:bg-surface-hover hover:text-foreground @[146px]:inline-flex',
                       )}
                     >
                       <Kbd>⌘K</Kbd>
@@ -973,7 +976,19 @@ export function EnvironmentSidebar({
           ))}
 
         {environments.length > 0 && matchedCount === 0 && !compact && (
-          <p className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配「{query}」的环境。</p>
+          <div className="flex flex-col items-center gap-2 px-3 py-6 text-center text-xs text-muted-foreground">
+            <span>没有匹配「{query}」的环境。</span>
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className={cn(
+                controlRingFocusClass,
+                'rounded-[var(--control-radius)] border border-border bg-control px-2.5 py-1 text-foreground hover:bg-control-hover',
+              )}
+            >
+              清空搜索
+            </button>
+          </div>
         )}
 
         {logicalRows.length > 0 && (

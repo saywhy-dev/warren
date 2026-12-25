@@ -91,11 +91,25 @@ export function registerPluginBadgeSurface(pluginId: string, generation: number,
   }
 }
 
+const GRAPHEME_SEGMENTER =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+function sliceGraphemes(text: string, max: number): string {
+  if (!text) return '';
+  if (!GRAPHEME_SEGMENTER) return Array.from(text).slice(0, max).join('');
+  const out: string[] = [];
+  for (const part of GRAPHEME_SEGMENTER.segment(text)) {
+    out.push(part.segment);
+    if (out.length >= max) break;
+  }
+  return out.join('');
+}
+
 function normalizeBadge(badge: PluginEnvBadge | null): PluginEnvBadge | null {
   if (!badge) return null;
-  const label = Array.from(String(badge.label ?? ''))
-    .slice(0, 3)
-    .join('');
+  const label = sliceGraphemes(String(badge.label ?? ''), 3);
   if (!label) return null;
   return {
     label,

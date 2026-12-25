@@ -319,8 +319,8 @@ html.panel-resizing * {
  * ============================================================================ */
 .warren-chrome-strip {
   --chrome-tab-max: 180px;
-  --chrome-tab-min: 96px;
-  --chrome-tab-floor: 72px;
+  --chrome-tab-min: 100px;
+  --chrome-tab-floor: 84px;
   --chrome-tab-gap: 4px;
   --chrome-tab-height: var(--control-height-compact);
   gap: var(--chrome-tab-gap);
@@ -342,6 +342,7 @@ html.panel-resizing * {
 .warren-chrome-tab-item {
   position: relative;
   display: flex;
+  container-type: inline-size;
   width: var(--chrome-tab-max);
   flex: 0 1 var(--chrome-tab-max);
   min-width: min(var(--chrome-tab-min), 100%);
@@ -351,6 +352,12 @@ html.panel-resizing * {
   transition:
     flex-basis var(--duration-normal) var(--ease-out),
     transform var(--duration-normal) var(--ease-out);
+}
+
+@container (max-width: 108px) {
+  .warren-chrome-tab-item:not([data-active='true']) [data-surface-tab-mute] {
+    display: none;
+  }
 }
 
 /* 顶栏未激活标签悬停：浅色下沉于外框、暗色介于外框与主画布之间，避免抢夺激活标签焦点 */
@@ -586,7 +593,11 @@ html[data-theme-sweep='active']::view-transition-old(root) {
   .warren-tab-shape,
   .warren-chrome-tab-item,
   .warren-chrome-tab-item + .warren-chrome-tab-item::before,
-  .warren-sliding-pill {
+  .warren-sliding-pill,
+  .animate-in,
+  .animate-out,
+  [data-open],
+  [data-closed] {
     animation: none !important;
     transition: none !important;
   }

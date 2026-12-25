@@ -170,7 +170,7 @@ export function SidebarEnvRow({
               </span>
             </ListRowLabel>
             <div className="flex min-w-0 items-center gap-1.5 text-[length:var(--font-size-micro)] leading-[14px] text-muted-foreground">
-              <span className="min-w-0 truncate font-mono" title={egressLabel(env.proxy)}>
+              <span className="min-w-[44px] flex-1 truncate font-mono" title={egressLabel(env.proxy)}>
                 {egressLabel(env.proxy)}
               </span>
               {env.status === 'dormant' && (
@@ -226,7 +226,7 @@ export function SidebarEnvRow({
             </div>
           </ListRowBody>
         </ListRowMain>
-        <ListRowActions alwaysVisible={env.status === 'starting'}>
+        <ListRowActions alwaysVisible={selected || env.status === 'starting'}>
           {env.status === 'starting' ? (
             <ListRowActionButton size="icon-sm" disabled title="启动中…" aria-label="启动中">
               <Spinner className="size-3.5" />

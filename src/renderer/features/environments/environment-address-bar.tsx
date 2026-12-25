@@ -374,10 +374,16 @@ export function EnvironmentAddressBar({
   const presetChangedRef = useRef(onViewportPresetChanged);
 
   const submit = (input = draft) => {
+    if (input.trim().length === 0) {
+      setHistoryOpen(false);
+      void hostEnvApi.closePopover('address-suggest');
+      inputRef.current?.blur();
+      return;
+    }
     const target = resolveAddressInput(input);
     if (target === null) {
       toast.error('这不是一个可访问的地址', {
-        description: '只接受 http/https 地址，例如 example.com 或 https://example.com/path',
+        description: '为保护环境出口隔离，地址栏不做搜索引擎兜底；请输入 http/https 网址（如 example.com）。',
       });
       return;
     }
@@ -684,9 +690,6 @@ export function EnvironmentAddressBar({
                 aria-autocomplete="list"
                 aria-controls={suggestionsVisible ? 'address-history' : undefined}
                 aria-expanded={suggestionsVisible}
-                aria-activedescendant={
-                  suggestionsVisible && highlighted >= 0 ? `address-history-${highlighted}` : undefined
-                }
                 aria-disabled={!inputEditable}
                 onChange={(event) => {
                   setDraft(event.target.value);
@@ -752,7 +755,7 @@ export function EnvironmentAddressBar({
                 {safeEgress}
               </span>
             )}
-            {!loading && !editing && url.length > 0 && (
+            {!editing && url.length > 0 && (
               <ActionTooltip label={copiedUrl ? '已复制当前 URL' : '复制当前 URL'} side="top">
                 <button
                   type="button"

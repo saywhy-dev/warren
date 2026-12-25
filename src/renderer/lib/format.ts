@@ -21,15 +21,16 @@ export function formatBytes(bytes: number): string {
 }
 
 export function formatIdleSeconds(seconds: number): string {
-  if (seconds < 60) return '刚刚活跃';
+  if (!Number.isFinite(seconds) || seconds < 60) return '刚刚活跃';
   const mins = Math.floor(seconds / 60);
   if (mins < 60) return `闲置 ${mins} 分钟`;
   const hours = Math.floor(mins / 60);
-  return `闲置 ${hours} 小时 ${mins % 60} 分`;
+  const remMins = mins % 60;
+  return remMins === 0 ? `闲置 ${hours} 小时` : `闲置 ${hours} 小时 ${remMins} 分`;
 }
 
 export function formatLimitMb(mb: number): string {
-  if (mb <= 0) return '不限制';
+  if (!Number.isFinite(mb) || mb <= 0) return '不限制';
   return mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB` : `${mb} MB`;
 }
 
