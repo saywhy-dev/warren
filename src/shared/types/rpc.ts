@@ -43,6 +43,8 @@ import type {
 import type {
   AgentSkillStatus,
   AppSettings,
+  AppUpdateApplyResult,
+  AppUpdateInstallPreflight,
   AppUpdateStatus,
   CliInstallResult,
   CliLauncherStatus,
@@ -319,6 +321,9 @@ export interface EnvApi {
   appCheckUpdate(): Promise<AppUpdateStatus>;
   appDownloadUpdate(): Promise<AppUpdateStatus>;
   appCancelUpdate(): Promise<AppUpdateStatus>;
+  appPrepareInstallUpdate(): Promise<AppUpdateInstallPreflight>;
+  appApplyDownloadedUpdate(options?: { confirmForceClose?: boolean }): Promise<AppUpdateApplyResult>;
+  appRevealDownloadedUpdate(): Promise<{ opened: boolean; path?: string; error?: string }>;
   cliLauncherStatus(targetPath?: string): Promise<CliLauncherStatus>;
   installCliLauncher(options?: { targetPath?: string; forceOverwriteWarren?: boolean }): Promise<CliInstallResult>;
   uninstallCliLauncher(targetPath?: string): Promise<CliInstallResult>;

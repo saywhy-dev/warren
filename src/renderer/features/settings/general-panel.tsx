@@ -14,7 +14,6 @@ import {
   SettingsSection,
 } from '@/components/ui/item-group';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { formatEnvOverrideEffective, formatSettingValue, formatUiError } from '@/lib/labels';
@@ -32,9 +31,10 @@ import {
   type SkinColorKey,
   type SkinColorOverrides,
 } from '@shared/skin';
+import { AppUpdateSection } from './app-update-section';
 import { SkinPresetThumb, ThemePreviewThumb } from './general-appearance-cards';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
-import type { AppSettings, AppUpdateStatus, SettingsEnvOverride, ThemePreference, UpdateInterval } from '@shared/types';
+import type { AppSettings, SettingsEnvOverride, ThemePreference, UpdateInterval } from '@shared/types';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 const THEME_META = getSettingMeta('general.theme');
@@ -44,17 +44,7 @@ const SKIN_JSON_META = getSettingMeta('general.skin-json');
 const COMPACT_TOPBAR_META = getSettingMeta('general.compact-topbar');
 const PAGE_RADIUS_META = getSettingMeta('general.page-radius');
 const ENV_OVERRIDES_META = getSettingMeta('general.env-overrides');
-const UPDATES_META = getSettingMeta('general.updates');
-const UPDATE_INTERVAL_META = getSettingMeta('general.update-interval');
-const UPDATE_VERSION_META = getSettingMeta('general.update-version');
 const DATA_DIR_META = getSettingMeta('general.data-dir');
-
-const UPDATE_INTERVALS: Array<{ value: UpdateInterval; label: string }> = [
-  { value: 'off', label: '关闭自动检查' },
-  { value: '6h', label: '每 6 小时' },
-  { value: '24h', label: '每天' },
-  { value: '7d', label: '每周' },
-];
 
 const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; hint: string }> = [
   { value: 'dark', label: '深色', hint: '低噪中性暗色工作台（默认）' },
@@ -70,13 +60,6 @@ const ENV_OVERRIDE_LABEL: Record<SettingsEnvOverride['setting'], string> = {
 
 const COLOR_DEBOUNCE_MS = 300;
 let cachedDataDir = '';
-
-function formatBytes(bytes: number): string {
-  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
-  if (safe < 1024) return `${Math.round(safe)} B`;
-  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
-  return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 interface GeneralPanelProps {
   /** 来自设置搜索直达「高级自定义色板（JSON）」的受控展开信号。 */
@@ -101,10 +84,6 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   const [jsonDraft, setJsonDraft] = useState('');
   const [previewOverrides, setPreviewOverrides] = useState<SkinColorOverrides | null>(null);
   const [envOverrides, setEnvOverrides] = useState<SettingsEnvOverride[]>([]);
-  const [update, setUpdate] = useState<AppUpdateStatus>();
-  const [checking, setChecking] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [cancellingUpdate, setCancellingUpdate] = useState(false);
 
   const lastOriginRef = useRef<{ x: number; y: number } | undefined>(undefined);
   const lastCommittedSettingsRef = useRef<AppSettings>(settings);
@@ -112,7 +91,6 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   const failedColorOverridesRef = useRef<SkinColorOverrides | null>(null);
   const commitTimerRef = useRef<number | null>(null);
   const colorSaveSeqRef = useRef(0);
-  const downloadSeqRef = useRef(0);
   const previewCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -127,18 +105,9 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   const currentPalette = resolvedScheme === 'light' ? lightPalette : darkPalette;
   const customized = hasSkinOverrides(effectiveOverrides);
 
-  // 挂载仅做轻量版本预热与只读环境变量接管检查，绝不在首屏跑重型 systemDoctor()
+  // 挂载仅做只读环境变量接管检查，绝不在首屏跑重型 systemDoctor()
   useEffect(() => {
     let cancelled = false;
-    void hostEnvApi
-      .appUpdateStatus()
-      .then((status) => {
-        if (!cancelled && status) setUpdate(status);
-      })
-      .catch((error) => {
-        console.warn('[general-panel] 读取应用版本失败:', formatUiError(error));
-      });
-
     const readEnvOverrides = hostEnvApi.settingsEnvOverrides;
     if (typeof readEnvOverrides === 'function') {
       void readEnvOverrides()
@@ -273,53 +242,6 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
     pendingOverridesRef.current = toRetry;
     await flushPendingColorOverrides();
   }, [flushPendingColorOverrides]);
-
-  const checkUpdate = async () => {
-    setChecking(true);
-    try {
-      setUpdate(await hostEnvApi.appCheckUpdate());
-      await hostEnvApi.pluginCheckUpdates();
-    } catch (error) {
-      toast.error('检查更新失败', { description: formatUiError(error) });
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const downloadUpdate = async () => {
-    const seq = ++downloadSeqRef.current;
-    setDownloading(true);
-    setUpdate((prev) => (prev ? { ...prev, downloading: true, cancelled: false, error: undefined } : prev));
-    try {
-      const next = await hostEnvApi.appDownloadUpdate();
-      if (seq !== downloadSeqRef.current) return;
-      setUpdate(next);
-      if (next.downloaded) toast.success('安装包已下载并校验', { description: next.downloaded.path });
-      else if (next.cancelled) toast.success('已取消下载');
-      else if (next.error) toast.error('下载更新失败', { description: next.error });
-    } catch (error) {
-      if (seq !== downloadSeqRef.current) return;
-      toast.error('下载更新失败', { description: formatUiError(error) });
-    } finally {
-      if (seq === downloadSeqRef.current) setDownloading(false);
-    }
-  };
-
-  const cancelUpdate = async () => {
-    if (cancellingUpdate) return;
-    downloadSeqRef.current += 1;
-    setCancellingUpdate(true);
-    try {
-      const next = await hostEnvApi.appCancelUpdate();
-      setUpdate(next);
-      setDownloading(false);
-      toast.success('已取消下载');
-    } catch (error) {
-      toast.error('取消下载失败', { description: formatUiError(error) });
-    } finally {
-      setCancellingUpdate(false);
-    }
-  };
 
   const loadDataDirOnDemand = async () => {
     if (cachedDataDir) {
@@ -747,124 +669,11 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
         </div>
       )}
 
-      <div data-setting-id={UPDATES_META.id} tabIndex={-1} className={settingTargetClass}>
-        <SettingsSection title={UPDATES_META.title} description={UPDATES_META.description}>
-          <ItemGroup>
-            <Item data-setting-id={UPDATE_INTERVAL_META.id} tabIndex={-1} className={settingTargetClass}>
-              <ItemContent>
-                <ItemTitle>{UPDATE_INTERVAL_META.title}</ItemTitle>
-                <ItemDescription>{UPDATE_INTERVAL_META.description}</ItemDescription>
-              </ItemContent>
-              <ItemActions>
-                <Select
-                  disabled={savingKey === 'updateInterval'}
-                  value={settings.updateInterval ?? '24h'}
-                  onValueChange={(value) => void patch('updateInterval', { updateInterval: value as UpdateInterval })}
-                >
-                  <SelectTrigger className="w-36">
-                    <SelectValue>
-                      {(value) => UPDATE_INTERVALS.find((item) => item.value === value)?.label ?? '每天'}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {UPDATE_INTERVALS.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </ItemActions>
-            </Item>
-            {(() => {
-              const isDownloading = downloading || Boolean(update?.downloading);
-              const progressBytes = update?.progressBytes ?? 0;
-              const totalBytes = update?.totalBytes;
-              const hasTotal = typeof totalBytes === 'number' && Number.isFinite(totalBytes) && totalBytes > 0;
-              const percent = hasTotal ? Math.min(100, Math.round((progressBytes / totalBytes) * 100)) : undefined;
-              return (
-                <Item data-setting-id={UPDATE_VERSION_META.id} tabIndex={-1} className={settingTargetClass}>
-                  <ItemContent>
-                    <ItemTitle>
-                      <span className="sr-only">{UPDATE_VERSION_META.title}</span>
-                      <span>Warren {update?.currentVersion ?? '—'}</span>
-                      {update?.channel === 'preview' && (
-                        <Badge variant="warning" data-slot="app-update-channel-badge">
-                          预览构建
-                        </Badge>
-                      )}
-                    </ItemTitle>
-                    <ItemDescription>
-                      {update?.error
-                        ? update.error
-                        : isDownloading
-                          ? '正在下载更新包…'
-                          : update?.available
-                            ? `可更新到 ${update.latest?.version}`
-                            : update?.checkedAt
-                              ? '已是最新'
-                              : '尚未检查更新'}
-                    </ItemDescription>
-                    {!isDownloading && update?.cancelled && (
-                      <ItemDescription data-slot="app-update-cancelled">
-                        已取消下载（临时文件已清理，可随时重新下载）
-                      </ItemDescription>
-                    )}
-                    {isDownloading && (
-                      <div data-slot="app-update-progress" className="mt-1.5 flex w-full max-w-sm flex-col gap-1">
-                        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
-                          <span>
-                            {hasTotal
-                              ? `${formatBytes(progressBytes)} / ${formatBytes(totalBytes)}`
-                              : `已下载 ${formatBytes(progressBytes)}`}
-                          </span>
-                          {percent !== undefined && <span>{percent}%</span>}
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-control">
-                          <div
-                            className={cn(
-                              'h-full rounded-full bg-accent-seed transition-all duration-150 motion-reduce:transition-none',
-                              !hasTotal && 'w-1/3 animate-pulse',
-                            )}
-                            style={hasTotal ? { width: `${percent}%` } : undefined}
-                          />
-                        </div>
-                      </div>
-                    )}
-                    {update?.downloaded && (
-                      <ItemDescription className="truncate font-mono">已下载 {update.downloaded.path}</ItemDescription>
-                    )}
-                  </ItemContent>
-                  <ItemActions>
-                    {isDownloading ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        data-slot="app-update-cancel"
-                        disabled={cancellingUpdate}
-                        onClick={() => void cancelUpdate()}
-                      >
-                        {cancellingUpdate ? '取消中…' : '取消下载'}
-                      </Button>
-                    ) : (
-                      <>
-                        {update?.available && (
-                          <Button size="sm" disabled={!update.latest?.sha256} onClick={() => void downloadUpdate()}>
-                            {update.downloaded ? '重新下载' : '下载'}
-                          </Button>
-                        )}
-                        <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkUpdate()}>
-                          <Icon name="Refresh" /> {checking ? '检查中…' : '检查更新'}
-                        </Button>
-                      </>
-                    )}
-                  </ItemActions>
-                </Item>
-              );
-            })()}
-          </ItemGroup>
-        </SettingsSection>
-      </div>
+      <AppUpdateSection
+        updateInterval={settings.updateInterval ?? '24h'}
+        savingInterval={savingKey === 'updateInterval'}
+        onChangeInterval={(value: UpdateInterval) => void patch('updateInterval', { updateInterval: value })}
+      />
 
       <div data-setting-id={DATA_DIR_META.id} tabIndex={-1} className={settingTargetClass}>
         <SettingsSection title={DATA_DIR_META.title}>

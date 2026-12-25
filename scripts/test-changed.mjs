@@ -123,10 +123,11 @@ const PATH_RULES = [
     ),
   },
   {
-    match: /^src\/main\/(evidence|artifacts|system-doctor|cli-launcher|startup-safety|updates)/,
+    match: /^src\/main\/(evidence|artifacts|system-doctor|cli-launcher|startup-safety|updates|ipc-update-routes)/,
     unit: allUnitTests.filter((t) =>
-      /evidence|artifact|doctor|diagnostics|cli-launcher|startup|update|w5-|wave0/.test(t),
+      /evidence|artifact|doctor|diagnostics|cli-launcher|startup|update|eco-w2|w5-|wave0/.test(t),
     ),
+    ui: allUiTests.filter((t) => /eco-w2|w5-plugins-and-release-ui/.test(t)),
   },
   {
     match: /^package\.json$|(^|\/)AGENTS\.md$|^scripts\/|^knip\.json$/,

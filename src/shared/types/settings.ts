@@ -145,6 +145,52 @@ export interface AppReleaseInfo {
   sha256?: string;
 }
 
+/** 重启后对上一次自动更新尝试的验真回执。 */
+export interface AppUpdateBootReceipt {
+  readonly status: 'updated' | 'failed';
+  readonly fromVersion: string;
+  readonly targetVersion: string;
+  readonly currentVersion: string;
+  readonly recordedAt: string;
+  readonly message: string;
+  readonly blockedVersion?: string;
+}
+
+/** 升级到目标版本后将进入不兼容态的已启用插件预警。 */
+export interface AppUpdateIncompatiblePluginWarning {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly engineRange?: string;
+  readonly reason: string;
+}
+
+/** 安装已下载更新包前的双重预检结果（运行态风险 + 插件兼容 + 自动替换可行性）。 */
+export interface AppUpdateInstallPreflight {
+  readonly ready: boolean;
+  readonly targetVersion?: string;
+  readonly downloadedPath?: string;
+  readonly canAutoReplaceApp: boolean;
+  readonly fallbackReason?: string;
+  readonly runningEnvironments: number;
+  readonly hasRunningEnvironments: boolean;
+  readonly hasActiveAgentLease: boolean;
+  readonly dirtyEnvironmentIds: string[];
+  readonly incompatiblePlugins: AppUpdateIncompatiblePluginWarning[];
+  readonly hasRisks: boolean;
+  readonly riskReasons: string[];
+  readonly error?: string;
+}
+
+/** 应用更新安装触发结果。 */
+export interface AppUpdateApplyResult {
+  readonly ok: boolean;
+  readonly mode: 'auto-replace' | 'manual-fallback' | 'blocked' | 'error';
+  readonly preflight: AppUpdateInstallPreflight;
+  readonly message: string;
+  readonly revealed?: boolean;
+}
+
 /** 应用更新检查的当前结果。下载只落到 WARREN_HOME/updates，不替换正在运行的应用。 */
 export interface AppUpdateStatus {
   currentVersion: string;
@@ -158,6 +204,8 @@ export interface AppUpdateStatus {
   cancelled?: boolean;
   downloaded?: { path: string; bytes: number; verifiedTeamId?: string };
   error?: string;
+  bootReceipt?: AppUpdateBootReceipt;
+  blockedVersion?: string;
 }
 
 export interface CliLauncherStatus {

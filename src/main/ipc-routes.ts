@@ -55,6 +55,7 @@ import type { EnvironmentManager } from './environments.ts';
 import type { MemoryMonitor } from './memory-monitor.ts';
 import type { PluginHost } from './plugins/host.ts';
 import type { AppUpdate } from './updates/app-update.ts';
+import { registerUpdateIpcRoutes } from './ipc-update-routes.ts';
 import { RUNTIME_FILE, SOCKET_PATH } from './rpc.ts';
 import type { Store } from './store.ts';
 import { collectSystemDiagnostics } from './system-doctor.ts';
@@ -78,6 +79,8 @@ export interface IpcRoutesDeps {
   coreDir: string;
   skillSourceDir: () => string;
   rescheduleUpdateTimer?: () => void;
+  getReleaseChannel?: () => 'stable' | 'preview';
+  prepareForUpdateRelaunch?: () => Promise<void> | void;
   getWorkspaceSnapshot: () => WorkspaceSnapshot;
   broadcastAppInvalidated: (event: AppInvalidationEvent) => void;
   broadcastPluginChanged: (reason?: string) => void;
@@ -670,28 +673,24 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     await requireUnofficialGovernanceConfirm(`更新插件 ${id}`);
     return pluginsChanged(() => deps.getPlugins().update(id, { adminCaller: 'trusted-ui' }));
   });
-  handle('app:updateStatus', () => deps.getAppUpdate?.()?.status() ?? { currentVersion: '0.0.0', available: false });
-  handle(
-    'app:checkUpdate',
-    () =>
-      deps.getAppUpdate?.()?.check() ??
-      Promise.resolve({ currentVersion: '0.0.0', available: false, error: '更新检查还没初始化' }),
-  );
-  handle(
-    'app:downloadUpdate',
-    () =>
-      deps.getAppUpdate?.()?.download() ??
-      Promise.resolve({ currentVersion: '0.0.0', available: false, error: '更新检查还没初始化' }),
-  );
-  handle(
-    'app:cancelUpdate',
-    () =>
-      deps.getAppUpdate?.()?.cancelDownload() ?? {
-        currentVersion: '0.0.0',
-        available: false,
-        error: '更新检查还没初始化',
-      },
-  );
+  registerUpdateIpcRoutes(handleShell, {
+    homeDir: deps.homeDir,
+    getAppUpdate: deps.getAppUpdate,
+    getCurrentVersion: () => app.getVersion(),
+    getChannel: deps.getReleaseChannel,
+    isPackaged: () => app.isPackaged,
+    execPath: process.execPath,
+    platform: process.platform,
+    listEnvironments: () => deps.getManager().list(),
+    hasRunningEnvironments: () => deps.getManager().hasRunningEnvironments(),
+    hasActiveAgentLease: () => deps.getManager().hasActiveAgentLease(),
+    listPlugins: () => deps.getPlugins().list(),
+    revealItemInFolder: async (filePath: string) => {
+      shell.showItemInFolder(filePath);
+      return true;
+    },
+    prepareForUpdateRelaunch: deps.prepareForUpdateRelaunch,
+  });
   handle('cli:launcherStatus', (targetPath?: string) => inspectCliLauncher(cliLauncherOptions(targetPath)));
   handle('cli:installLauncher', (options?: { targetPath?: string; forceOverwriteWarren?: boolean }) =>
     installCliLauncher({

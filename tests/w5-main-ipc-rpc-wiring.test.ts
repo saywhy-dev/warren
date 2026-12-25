@@ -473,16 +473,22 @@ test('validateSetPinnedInput：严格拒绝空串、空白串与非布尔值（�
 
 test('IPC 路由与 package.json 脚本接线完整性', () => {
   const ipcRoutes = readFileSync(path.join(REPO_ROOT, 'src', 'main', 'ipc-routes.ts'), 'utf8');
+  const ipcUpdateRoutes = readFileSync(path.join(REPO_ROOT, 'src', 'main', 'ipc-update-routes.ts'), 'utf8');
+  const combinedIpcRoutes = `${ipcRoutes}\n${ipcUpdateRoutes}`;
+  assert.ok(ipcRoutes.includes('registerUpdateIpcRoutes('), 'ipc-routes.ts 须接入 registerUpdateIpcRoutes');
   for (const channel of [
     'plugin:officialCatalog',
     'plugin:previewOfficial',
     'plugin:installOfficial',
     'app:cancelUpdate',
+    'app:prepareInstallUpdate',
+    'app:applyDownloadedUpdate',
+    'app:revealDownloadedUpdate',
     'cli:launcherStatus',
     'cli:installLauncher',
     'cli:uninstallLauncher',
   ]) {
-    assert.ok(ipcRoutes.includes(`'${channel}'`), `ipc-routes.ts 缺少通道 ${channel}`);
+    assert.ok(combinedIpcRoutes.includes(`'${channel}'`), `IPC 路由缺少通道 ${channel}`);
   }
   assert.ok(ipcRoutes.includes("broadcastPluginChanged('install')"));
 

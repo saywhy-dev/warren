@@ -48,7 +48,9 @@ import {
 } from './plugins/shortcut-registry.ts';
 import { RpcServer } from './rpc';
 import { Store } from './store';
+import { findAppBundlePath } from './updates/app-install-mac.ts';
 import { AppUpdate } from './updates/app-update.ts';
+import { reconcilePendingUpdateOnBoot } from './updates/boot-receipt.ts';
 import { isPreviewReleaseName, UPDATE_INTERVALS_MS, type ReleaseChannel } from './updates/compare.ts';
 import { WindowLayerManager } from './ui/layer-manager.ts';
 import { OverlayHost } from './ui/overlay-host.ts';
@@ -183,6 +185,23 @@ async function relaunchWithSafeMode(enable: boolean): Promise<{ ok: boolean }> {
   app.relaunch({ args: nextArgs });
   app.exit(0);
   return { ok: true };
+}
+
+async function prepareForUpdateRelaunch(): Promise<void> {
+  if (cleaningUp || cleanedUp) return;
+  cleaningUp = true;
+  bootStabilityTimer?.cancel();
+  bootStabilityTimer = undefined;
+  try {
+    await gracefulShutdown();
+  } finally {
+    cleanedUp = true;
+    app.releaseSingleInstanceLock();
+    const exitTimer = setTimeout(() => {
+      app.exit(0);
+    }, 80);
+    exitTimer.unref();
+  }
 }
 
 function safeSend(wc: Electron.WebContents | undefined, channel: string, payload?: unknown): void {
@@ -824,6 +843,19 @@ app.whenReady().then(async () => {
   memoryMonitor.configure({ softLimitMb: initialSettings.memorySoftLimitMb });
   memoryMonitor.start();
 
+  const appVersion = app.getVersion();
+  const releaseChannel: ReleaseChannel =
+    process.env.WARREN_RELEASE_CHANNEL === 'preview' || isPreviewReleaseName(appVersion) ? 'preview' : 'stable';
+
+  const bootUpdateResult = await reconcilePendingUpdateOnBoot({
+    homeDir: paths.home,
+    currentVersion: appVersion,
+    ...(app.isPackaged ? { currentAppBundlePath: findAppBundlePath(process.execPath) } : {}),
+  });
+  if (bootUpdateResult.cleanupError) {
+    logger.warn('update', '清理上一版本备份目录失败', bootUpdateResult.cleanupError);
+  }
+
   // IPC 路由必须在主窗口 loadURL/loadFile 之前注册，结构性消除冷启动 No handler registered 竞态
   registerIpcRoutes({
     getWindow: () => window,
@@ -843,6 +875,8 @@ app.whenReady().then(async () => {
     broadcastAppInvalidated,
     broadcastPluginChanged,
     rescheduleUpdateTimer,
+    getReleaseChannel: () => releaseChannel,
+    prepareForUpdateRelaunch,
     getSafeModeStatus: () => safeModeStatus,
     relaunchSafeMode: () => relaunchWithSafeMode(true),
     exitSafeModeAndRelaunch: () => relaunchWithSafeMode(false),
@@ -858,10 +892,6 @@ app.whenReady().then(async () => {
 
   // Overlay / Popover 改为首次触发按需懒创建，避免冷启动常驻 3 个空闲渲染进程占用 ~450MB 内存，
   // 且打开后在空闲 3 分钟由 MemoryMonitor 自动回收。
-
-  const appVersion = app.getVersion();
-  const releaseChannel: ReleaseChannel =
-    process.env.WARREN_RELEASE_CHANNEL === 'preview' || isPreviewReleaseName(appVersion) ? 'preview' : 'stable';
 
   rpc = new RpcServer(manager, store, {
     plugins,
