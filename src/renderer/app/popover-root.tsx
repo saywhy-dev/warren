@@ -240,11 +240,51 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
   const [items, setItems] = useState<DownloadItemInfo[]>([]);
 
   useEffect(() => {
-    const pull = () => void window.envApi.downloads(envId).then(setItems);
+    let cancelled = false;
+    let deltaVersion = 0;
+    const pull = () => {
+      const startVersion = deltaVersion;
+      void window.envApi.downloads(envId).then((list) => {
+        if (cancelled) return;
+        if (deltaVersion === startVersion) {
+          setItems(list);
+          return;
+        }
+        setItems((prev) => {
+          const prevById = new Map(prev.map((item) => [item.downloadId, item]));
+          const merged = list.map((item) => prevById.get(item.downloadId) ?? item);
+          const listIds = new Set(list.map((item) => item.downloadId));
+          for (const item of prev) {
+            if (!listIds.has(item.downloadId)) merged.unshift(item);
+          }
+          return merged;
+        });
+      });
+    };
     pull();
-    return window.envApi.onEnvDelta((payload) => {
+    const unsubDownload =
+      typeof window.envApi.onDownloadDelta === 'function'
+        ? window.envApi.onDownloadDelta((payload) => {
+            const download = payload?.download;
+            if (!download?.downloadId || download.envId !== envId) return;
+            deltaVersion += 1;
+            setItems((prev) => {
+              const idx = prev.findIndex((item) => item.downloadId === download.downloadId);
+              if (idx === -1) return [download, ...prev];
+              const next = [...prev];
+              next[idx] = download;
+              return next;
+            });
+          })
+        : undefined;
+    const unsubEnv = window.envApi.onEnvDelta((payload) => {
       if (!payload?.reason || payload.reason === 'downloads') pull();
     });
+    return () => {
+      cancelled = true;
+      unsubDownload?.();
+      unsubEnv();
+    };
   }, [envId]);
 
   return (

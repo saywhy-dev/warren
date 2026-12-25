@@ -220,6 +220,23 @@ export interface SplitViewportRects {
   secondary: ViewportRect;
 }
 
+/** 主进程向渲染层同步的原生窗口可见表面状态（含单调代际）。 */
+export interface WindowSurfaceState {
+  readonly visible: boolean;
+  readonly minimized: boolean;
+  readonly surfaceVisible: boolean;
+  readonly generation: number;
+}
+
+/** 缩略图抓拍请求模式：自动轮询受退避与可见集约束，手动刷新可跳过退避。 */
+export type PreviewCaptureMode = 'auto-poll' | 'user-manual-refresh';
+
+/** 独立下载进度增量事件（不污染工作台环境增量流）。 */
+export interface DownloadDeltaPayload {
+  readonly download: DownloadItemInfo;
+  readonly revision?: number;
+}
+
 /** 实时巡检墙按需缩略图抓拍结果。 */
 export interface EnvironmentThumbnailItem {
   envId: string;
@@ -234,6 +251,7 @@ export interface EnvironmentThumbnailItem {
   url?: string;
   purpose?: PreviewPurpose;
   targetAbsentReason?: TargetAbsentReason;
+  skippedReason?: 'WINDOW_HIDDEN' | 'BACKOFF' | 'SUPERSEDED';
   stale?: boolean;
   consecutiveFailures?: number;
 }

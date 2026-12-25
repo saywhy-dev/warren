@@ -1,4 +1,4 @@
-import type { DevToolsDockMode } from '../../shared/types.ts';
+import type { DevToolsDockMode } from '@shared/types';
 
 export const MIN_PAGE_WIDTH_FOR_DUAL_RIGHT = 520;
 export const COMPACT_STAGE_WIDTH_THRESHOLD = 1120;

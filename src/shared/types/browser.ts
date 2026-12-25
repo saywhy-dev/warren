@@ -102,6 +102,40 @@ export interface NetworkEntry {
   error?: string;
 }
 
+export interface TelemetryQuotaLimits {
+  readonly perQueryLimit: number;
+  readonly perActiveTabLimit: number;
+  readonly perEnvMaxRows: number;
+  readonly perEnvMaxBytes: number;
+  readonly retentionDays: number;
+}
+
+export interface TelemetryHealthState {
+  readonly droppedWrites: number;
+  readonly pruneFailures: number;
+  readonly lastErrorCode?: string;
+  readonly circuitOpen: boolean;
+  readonly retryable: boolean;
+}
+
+export interface TelemetryEnvStats {
+  readonly envId: string;
+  readonly rowCount: number;
+  readonly totalBytes: number;
+  readonly oldestAt: string | null;
+  readonly truncatedCount: number;
+  readonly lastPruneAt: string | null;
+  readonly backfillPending: boolean;
+  readonly limits: TelemetryQuotaLimits;
+  readonly health: TelemetryHealthState;
+}
+
+export interface TelemetryCursorPage<TEntry> {
+  readonly entries: TEntry[];
+  readonly historyTruncated: boolean;
+  readonly stats: TelemetryEnvStats;
+}
+
 /** 页面导航状态。工具栏据此决定前进/后退是否可用。 */
 export interface NavigationState {
   url: string;

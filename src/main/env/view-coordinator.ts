@@ -1,9 +1,7 @@
 import electron, { type BrowserWindow, type Session, type WebContents, type WebContentsView } from 'electron';
 import type { X509Certificate } from 'node:crypto';
 import path from 'node:path';
-import { buildPageContextMenu } from '../browser-context-menu.ts';
 import type { BrowserController } from '../browser/controller.ts';
-import { getDownloadPath, listDownloads } from '../browser/downloads.ts';
 import type { EnvPending } from '../browser/pending.ts';
 import { redactUrl } from '../browser/redact.ts';
 import { makeEvent } from '../domain/environment.ts';
@@ -37,6 +35,7 @@ import type {
   NavigationState,
   PageKey,
   PluginBusEventType,
+  PreviewCaptureMode,
   PreviewPurpose,
   PreviewRequest,
   SnapshotRequestOptions,
@@ -47,8 +46,17 @@ import type {
   VersionedSnapshotResult,
   ViewportPresetId,
   ViewportRect,
+  WindowSurfaceState,
 } from '../../shared/types.ts';
 import { computeSimulatedPageBounds, type SimulatedPageLayout } from '../../shared/viewport-presets.ts';
+import { PageOps } from './page-ops.ts';
+import {
+  PreviewCaptureQueue,
+  pageKeyId,
+  type PreviewCaptureContext,
+  type PreviewCaptureTask,
+  type WindowSurfaceTargetLike,
+} from './preview-capture-queue.ts';
 import type { EnvSessionFactory } from './session-factory.ts';
 import { SPACE_IDS, type EnvironmentSpaces, type EnvLifecycle } from './lifecycle.ts';
 import type { LeaseCoordinator, TabManagerLike } from './lease-coordinator.ts';
@@ -62,18 +70,6 @@ import {
 /** 双面分屏面板标题栏固定高度（与渲染层 SplitStagePane h-7 = 28px 对齐）。 */
 export const SPLIT_PANE_HEADER_HEIGHT = 28;
 const CAPTURE_THUMBNAIL_TIMEOUT_MS = 5_000;
-
-/** 为单次异步操作增加超时保护，并在结束时清理定时器避免句柄泄漏。 */
-export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
-    timer.unref?.();
-  });
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-  });
-}
 
 function getElectron(): typeof import('electron') | undefined {
   const raw: unknown = electron;
@@ -185,10 +181,12 @@ export interface ViewCoordinatorDeps {
     | 'shieldAttached'
   >;
   onChange: () => void;
+  onDomainPrefsChanged?: (envId: string) => void;
   onTargetUrl?: (payload: { envId: string; url: string }) => void;
   onFindResult?: (result: FindInPageResult) => void;
   onDevToolsSizeCommitted?: (mode: 'right' | 'bottom', size: number) => void;
   onSpaceLayoutModeChange?: (mode: SpaceLayoutMode) => void;
+  onSurfaceStateChange?: (state: WindowSurfaceState) => void;
   emitBusEvent: (type: PluginBusEventType, environmentId: string, payload: Record<string, unknown>) => void;
   /** 可选注入点：供无 Electron 单测直接驱动真实 EnvViewCoordinator 与 DevToolsHost。 */
   createDockView?: () => WebContentsView;
@@ -199,12 +197,14 @@ export interface ViewCoordinatorDeps {
   ) => BrowserController;
   popupNativeMenu?: (window: BrowserWindow, items: NativeMenuItem[]) => Promise<string | null>;
   captureThumbnailTimeoutMs?: number;
+  previewQueue?: PreviewCaptureQueue;
 }
 
 /**
- * 视图、标签、窗口与页面交互编排器：
- * 负责 `select` / `selectSpace`、标签创建/切换/关闭/导航、`WindowLayerManager` 槽位编排、
- * `DevToolsHost` 停靠/分割与视口同步、窗口显隐与后台常驻、页内查找/缩放/视口预设/下载/打印/另存为与网页右键原生菜单编排。
+ * 纯原生视图、槽位层序与焦点协调器：
+ * 负责 `select` / `selectSpace`、标签集合、`WindowLayerManager` 7 层槽位编排、
+ * `DevToolsHost` 停靠/分割与视口同步、窗口显隐与焦点仿真。
+ * 页面级操作委托 `PageOps`（`page-ops.ts`），缩略图抓拍委托 `PreviewCaptureQueue`（`preview-capture-queue.ts`）。
  */
 export class EnvViewCoordinator {
   #deps: ViewCoordinatorDeps;
@@ -212,11 +212,11 @@ export class EnvViewCoordinator {
   #layers: WindowLayerManager;
   #backgroundHost: BackgroundHostLike;
   #devtools: DevToolsHost;
+  #pageOps: PageOps;
+  #previewQueue: PreviewCaptureQueue;
   #selected?: string;
   #layoutMode: SpaceLayoutMode = 'single';
   #splitRects?: SplitViewportRects;
-  #presets = new Map<string, ViewportPresetId>();
-  #defaultViewport: ViewportPresetId = 'auto';
   #reconciling = false;
   #disposeWindowListeners?: () => void;
 
@@ -274,6 +274,70 @@ export class EnvViewCoordinator {
         },
       },
     );
+    this.#pageOps = new PageOps({
+      store: deps.store,
+      getSpaceManager: (id, space) => this.#deps.getLifecycle().spaceManager(id, space),
+      getActiveSpace: (id) => this.#deps.getLifecycle().activeSpaceOf(id),
+      getContainerRect: (id, space) => this.#spaceContainer(id, space),
+      onGeometryChanged: (id, space) => {
+        if (this.#selected === id && (this.isSpaceSplit(id) || this.#deps.getLifecycle().activeSpaceOf(id) === space)) {
+          this.#deps.getLeases().repositionShield(id, this.shieldBounds(id));
+        }
+      },
+      ensureController: (id, ref, space) => this.controllerFor(id, ref, space),
+      newTab: (id, url, options, space) => this.newTab(id, url, options, space),
+      inspectAt: (id, space, x, y) => this.inspectAt(id, space, x, y),
+      leases: {
+        assertHumanAgentWritable: (id) => this.#deps.getLeases().assertHumanAgentWritable(id),
+        canHumanNavigate: (id, space) => this.#deps.getLeases().canHumanNavigate(id, space),
+      },
+      onChange: () => this.#deps.onChange(),
+      onDomainPrefsChanged: deps.onDomainPrefsChanged,
+      onFindResult: deps.onFindResult,
+      platform: {
+        saveDialog: async (options) => {
+          const dialogApi = getElectron()?.dialog;
+          if (!dialogApi) return { canceled: true };
+          return dialogApi.showSaveDialog(this.#window, options);
+        },
+        writeClipboardText: (text) => {
+          getElectron()?.clipboard?.writeText(text);
+        },
+        showItemInFolder: (filePath) => {
+          getElectron()?.shell?.showItemInFolder(filePath);
+        },
+        popupNativeMenu: async (items) => {
+          const popup = this.#deps.popupNativeMenu ?? (await import('../ui/native-menu.ts')).popupNativeMenu;
+          return popup(this.#window, items);
+        },
+      },
+    });
+    const safeSurfaceTarget: WindowSurfaceTargetLike = {
+      isVisible: () => (typeof this.#window.isVisible === 'function' ? this.#window.isVisible() : true),
+      isMinimized: () => (typeof this.#window.isMinimized === 'function' ? this.#window.isMinimized() : false),
+      isDestroyed: () => (typeof this.#window.isDestroyed === 'function' ? this.#window.isDestroyed() : false),
+      on: (event, listener) => (this.#window as unknown as WindowSurfaceTargetLike).on?.(event, listener),
+      off: (event, listener) => {
+        const winLike = this.#window as unknown as WindowSurfaceTargetLike;
+        if (typeof winLike.off === 'function') winLike.off(event, listener);
+        else winLike.removeListener?.(event, listener);
+      },
+    };
+    this.#previewQueue =
+      deps.previewQueue ??
+      new PreviewCaptureQueue({
+        captureOne: (task, ctx) => this.#captureSingleThumbnail(task, ctx),
+        captureTimeoutMs: deps.captureThumbnailTimeoutMs ?? CAPTURE_THUMBNAIL_TIMEOUT_MS,
+        initialSurfaceState: {
+          visible: !safeSurfaceTarget.isDestroyed() && safeSurfaceTarget.isVisible(),
+          minimized: !safeSurfaceTarget.isDestroyed() && safeSurfaceTarget.isMinimized(),
+          destroyed: safeSurfaceTarget.isDestroyed(),
+        },
+        onSurfaceStateChange: (state) => this.#deps.onSurfaceStateChange?.(state),
+      });
+    if (!deps.previewQueue && typeof this.#window.on === 'function') {
+      this.#previewQueue.attachWindow(safeSurfaceTarget);
+    }
     const onSplitterMessage = (event: Electron.IpcMainEvent, raw: unknown) => {
       const splitterWc = this.#devtools.splitterWebContents();
       if (!splitterWc || event.sender !== splitterWc) return;
@@ -303,6 +367,22 @@ export class EnvViewCoordinator {
 
   get layers(): WindowLayerManager {
     return this.#layers;
+  }
+
+  get pageOps(): PageOps {
+    return this.#pageOps;
+  }
+
+  get previewQueue(): PreviewCaptureQueue {
+    return this.#previewQueue;
+  }
+
+  windowSurfaceState(): WindowSurfaceState {
+    return this.#previewQueue.surfaceState;
+  }
+
+  attachSurfaceWindow(win: WindowSurfaceTargetLike, options?: { startHidden?: boolean }): () => void {
+    return this.#previewQueue.attachWindow(win, options);
   }
 
   hasBackgroundHost(): boolean {
@@ -407,6 +487,7 @@ export class EnvViewCoordinator {
 
   /** 环境停止/休眠/删除时彻底摘除双 Space 并清空 `'pageSecondary'`，避免幽灵原生视图残留。 */
   onEnvironmentStopped(id: string): void {
+    this.#previewQueue.clearEnv(id);
     this.#detachBothSpaces(id);
     if (this.#selected === id) {
       this.#deps.onTargetUrl?.({ envId: id, url: '' });
@@ -679,18 +760,7 @@ export class EnvViewCoordinator {
   }
 
   navState(id: string, space: SpaceId = this.#deps.getLifecycle().activeSpaceOf(id)): NavigationState | undefined {
-    const tabs = this.#deps.getLifecycle().spaceManager(id, space);
-    if (!tabs) return undefined;
-    const controller = tabs.peekController();
-    if (controller) return controller.navigationState();
-    const state = tabs.activeState();
-    if (!state) return undefined;
-    return {
-      url: state.url,
-      canGoBack: false,
-      canGoForward: false,
-      loading: false,
-    };
+    return this.#pageOps.navState(id, space);
   }
 
   humanNavigate(
@@ -698,16 +768,7 @@ export class EnvViewCoordinator {
     action: NavigationAction,
     space: SpaceId = this.#deps.getLifecycle().activeSpaceOf(id),
   ): NavigationState {
-    if (space === 'agent') this.#deps.getLeases().assertHumanAgentWritable(id);
-    const controller = this.controllerFor(id, undefined, space);
-    if (action.kind === 'back') controller.goBack();
-    else if (action.kind === 'forward') controller.goForward();
-    else if (action.kind === 'goto') void controller.navigate(action.url);
-    else if (action.kind === 'hardReload') void controller.hardReload();
-    else void controller.reload();
-    const detail = action.kind === 'goto' ? `goto ${action.url}` : action.kind;
-    this.#deps.store.record(makeEvent('browser.navigated', `human ${detail} on ${id}`, 'human', id));
-    return controller.navigationState();
+    return this.#pageOps.humanNavigate(id, action, space);
   }
 
   // ── 视图切换、窗口与 DevTools ──────────────────────────────────────
@@ -907,207 +968,329 @@ export class EnvViewCoordinator {
   }
 
   /** 对指定标签直接执行刷新（校验存在性、文档代际与 Agent Space 控制权门控，绝不切换当前激活标签）。 */
-  async reloadTab(
+  reloadTab(
     id: string,
     space: SpaceId,
     ref: TabRef,
     options?: { hard?: boolean; expectedDocumentVersion?: number },
   ): Promise<TabListItem> {
-    if (space === 'agent') this.#deps.getLeases().assertHumanAgentWritable(id);
-    const tabs = this.#requireTabs(id, space);
-    const item = tabs.reload(ref, {
-      hard: options?.hard,
-      expectedDocumentVersion: options?.expectedDocumentVersion,
-    });
-    this.#deps.store.record(
-      makeEvent(
-        'browser.navigated',
-        `human ${options?.hard ? 'hardReload' : 'reload'} tab ${item.id} on ${id}`,
-        'human',
-        id,
-      ),
-    );
-    this.#deps.onChange();
-    return item;
+    return this.#pageOps.reloadTab(id, space, ref, options);
   }
 
-  /** 按需抓拍运行中环境缩略图（兼容旧 string[] 与新 PreviewRequest[]；严格按意图解析，零唤醒、零跨空间回退）。 */
-  async captureThumbnails(requests?: ReadonlyArray<string | PreviewRequest>): Promise<EnvironmentThumbnailItem[]> {
-    const lifecycle = this.#deps.getLifecycle();
-    const entries = lifecycle.allSpacesEntries();
-    const entryMap = new Map(entries);
+  /** 同步渲染层当前可见的缩略图 `PageKey` 集合，立即撤销滚出视口的排队/在途 `auto-poll` 抓图。 */
+  setVisiblePreviewKeys(keys: ReadonlyArray<PageKey>): void {
+    this.#previewQueue.setVisibleKeys(keys);
+  }
+
+  /** 清除可见订阅集覆盖（恢复接受所有显式传入的非空请求）。 */
+  clearVisiblePreviewKeys(): void {
+    this.#previewQueue.clearVisibleKeysFilter();
+  }
+
+  /**
+   * 按需抓拍运行中环境缩略图（委托 `PreviewCaptureQueue` 实施窗口可见性硬门控、单飞去重与全局并发 3）。
+   * 空请求列表严格返回 `[]` 且 0 次 `capturePage`（绝不回退抓全部运行环境）。
+   */
+  async captureThumbnails(
+    requests?: ReadonlyArray<string | PreviewRequest>,
+    options?: { mode?: PreviewCaptureMode },
+  ): Promise<EnvironmentThumbnailItem[]> {
+    const mode: PreviewCaptureMode = options?.mode ?? 'auto-poll';
+    if (!Array.isArray(requests) || requests.length === 0) {
+      if (mode === 'auto-poll') this.#previewQueue.setVisibleKeys([]);
+      return [];
+    }
     const normalized: PreviewRequest[] = [];
     const seen = new Set<string>();
 
-    if (Array.isArray(requests)) {
-      for (const raw of requests) {
-        const req: PreviewRequest =
-          typeof raw === 'string'
-            ? { envId: raw, purpose: 'workspace-current' }
-            : { ...raw, purpose: raw.purpose ?? 'workspace-current' };
-        const dedupeKey =
-          typeof raw === 'string'
-            ? req.envId
-            : `${req.envId}|${req.purpose}|${req.expectedSpace ?? ''}|${req.expectedKey?.tabId ?? ''}|${req.expectedKey?.documentVersion ?? ''}`;
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-        normalized.push(req);
-      }
-    } else {
-      for (const [envId] of entries) {
-        normalized.push({ envId, purpose: 'workspace-current' });
-      }
+    for (const raw of requests) {
+      const req: PreviewRequest =
+        typeof raw === 'string'
+          ? { envId: raw, purpose: 'workspace-current' }
+          : { ...raw, purpose: raw.purpose ?? 'workspace-current' };
+      const dedupeKey =
+        typeof raw === 'string'
+          ? req.envId
+          : `${req.envId}|${req.purpose}|${req.expectedSpace ?? ''}|${req.expectedKey?.tabId ?? ''}|${req.expectedKey?.documentVersion ?? ''}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      normalized.push(req);
     }
     if (normalized.length === 0) return [];
 
-    const results: EnvironmentThumbnailItem[] = [];
-    let cursor = 0;
-    const concurrency = Math.min(3, normalized.length);
-
-    const worker = async (): Promise<void> => {
-      while (cursor < normalized.length) {
-        const index = cursor;
-        cursor += 1;
-        const req = normalized[index]!;
+    // 原生窗口不可见硬拦截：绝不触达 webContents.capturePage
+    if (!this.#previewQueue.surfaceVisible) {
+      const now = Date.now();
+      return normalized.map((req) => {
         const purpose: PreviewPurpose = req.purpose ?? 'workspace-current';
-        const spaces = entryMap.get(req.envId);
-        if (!spaces) {
-          if (Array.isArray(requests)) {
-            results[index] = {
-              envId: req.envId,
-              space: purpose === 'agent-task' ? 'agent' : (req.expectedSpace ?? 'person'),
-              capturedAt: Date.now(),
-              error: 'environment not running',
-              purpose,
-              targetAbsentReason: 'env-stopped',
-            };
-          }
-          continue;
-        }
-        const beforeTarget = resolvePreviewTarget(this.#targetEnvSnapshot(req.envId, spaces), purpose, {
-          expectedSpace: req.expectedSpace,
-          expectedKey: req.expectedKey,
-        });
-        if (beforeTarget.status === 'absent') {
-          results[index] = {
-            envId: req.envId,
-            space: beforeTarget.spaceId ?? (purpose === 'agent-task' ? 'agent' : 'person'),
-            capturedAt: Date.now(),
-            purpose,
-            targetAbsentReason: beforeTarget.reason,
-            error: beforeTarget.reason,
-          };
-          continue;
-        }
-        const space = beforeTarget.key.spaceId;
-        if (req.expectedKey && !matchesExpectedPageKey(beforeTarget.key, req.expectedKey)) {
-          results[index] = {
-            envId: req.envId,
-            space,
-            tabId: beforeTarget.key.tabId,
-            documentVersion: beforeTarget.key.documentVersion,
-            actualKey: beforeTarget.key,
-            capturedAt: Date.now(),
-            purpose,
-            error: 'TARGET_CHANGED',
-          };
-          continue;
-        }
-        const mgr = spaces[space];
-        const tab =
-          typeof mgr.peekTab === 'function'
-            ? mgr.peekTab(beforeTarget.key.tabId)
-            : mgr.activeId === beforeTarget.key.tabId
-              ? mgr.peekActive()
-              : undefined;
-        const wc = tab?.webContents;
-        if (!wc || wc.isDestroyed()) {
-          results[index] = {
-            envId: req.envId,
-            space,
-            tabId: beforeTarget.key.tabId,
-            documentVersion: beforeTarget.key.documentVersion,
-            actualKey: beforeTarget.key,
-            capturedAt: Date.now(),
-            purpose,
-            targetAbsentReason: 'target-destroyed',
-            error: 'no active webContents',
-          };
-          continue;
-        }
-        try {
-          const timeoutMs = this.#deps.captureThumbnailTimeoutMs ?? CAPTURE_THUMBNAIL_TIMEOUT_MS;
-          const image = await withTimeout(
-            wc.capturePage(undefined, { stayHidden: true }),
-            timeoutMs,
-            'capture timeout',
-          );
-          const afterSpaces = this.#deps.getLifecycle().spacesFor(req.envId);
-          const afterTarget = resolvePreviewTarget(this.#targetEnvSnapshot(req.envId, afterSpaces), purpose, {
-            expectedSpace: req.expectedSpace,
-            expectedKey: req.expectedKey,
-          });
-          if (afterTarget.status !== 'present' || !isSamePageKey(beforeTarget.key, afterTarget.key)) {
-            results[index] = {
-              envId: req.envId,
-              space,
-              tabId: beforeTarget.key.tabId,
-              documentVersion: beforeTarget.key.documentVersion,
-              actualKey: afterTarget.status === 'present' ? afterTarget.key : beforeTarget.key,
-              capturedAt: Date.now(),
-              purpose,
-              error: 'TARGET_CHANGED',
-            };
-            continue;
-          }
-          if (image.isEmpty()) {
-            results[index] = {
-              envId: req.envId,
-              space,
-              tabId: beforeTarget.key.tabId,
-              documentVersion: beforeTarget.key.documentVersion,
-              actualKey: beforeTarget.key,
-              title: afterTarget.title || wc.getTitle(),
-              url: afterTarget.url || wc.getURL(),
-              capturedAt: Date.now(),
-              purpose,
-              error: 'empty capture',
-            };
-            continue;
-          }
-          const size = image.getSize();
-          const resized = size.width > 480 ? image.resize({ width: 480 }) : image;
-          results[index] = {
-            envId: req.envId,
-            space,
-            dataUrl: resized.toDataURL(),
-            capturedAt: Date.now(),
-            tabId: beforeTarget.key.tabId,
-            documentVersion: beforeTarget.key.documentVersion,
-            actualKey: beforeTarget.key,
-            title: afterTarget.title || wc.getTitle(),
-            url: afterTarget.url || wc.getURL(),
-            purpose,
-          };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          console.warn('[view-coordinator] captureThumbnail failed', req.envId, message);
-          results[index] = {
-            envId: req.envId,
-            space,
-            tabId: beforeTarget.key.tabId,
-            documentVersion: beforeTarget.key.documentVersion,
-            actualKey: beforeTarget.key,
-            capturedAt: Date.now(),
-            purpose,
-            error: message,
-          };
-        }
-      }
-    };
+        return {
+          envId: req.envId,
+          space: purpose === 'agent-task' ? 'agent' : (req.expectedSpace ?? 'person'),
+          capturedAt: now,
+          skippedReason: 'WINDOW_HIDDEN',
+          error: 'WINDOW_HIDDEN',
+          purpose,
+        };
+      });
+    }
 
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    return results.filter(Boolean);
+    const entries = this.#deps.getLifecycle().allSpacesEntries();
+    const entryMap = new Map(entries);
+    const results: Array<EnvironmentThumbnailItem | undefined> = [];
+    const queued: Array<{ index: number; task: PreviewCaptureTask }> = [];
+
+    for (let index = 0; index < normalized.length; index += 1) {
+      const req = normalized[index]!;
+      const purpose: PreviewPurpose = req.purpose ?? 'workspace-current';
+      const spaces = entryMap.get(req.envId);
+      if (!spaces) {
+        results[index] = {
+          envId: req.envId,
+          space: purpose === 'agent-task' ? 'agent' : (req.expectedSpace ?? 'person'),
+          capturedAt: Date.now(),
+          error: 'environment not running',
+          purpose,
+          targetAbsentReason: 'env-stopped',
+        };
+        continue;
+      }
+      const beforeTarget = resolvePreviewTarget(this.#targetEnvSnapshot(req.envId, spaces), purpose, {
+        expectedSpace: req.expectedSpace,
+        expectedKey: req.expectedKey,
+      });
+      if (beforeTarget.status === 'absent') {
+        results[index] = {
+          envId: req.envId,
+          space: beforeTarget.spaceId ?? (purpose === 'agent-task' ? 'agent' : 'person'),
+          capturedAt: Date.now(),
+          purpose,
+          targetAbsentReason: beforeTarget.reason,
+          error: beforeTarget.reason,
+        };
+        continue;
+      }
+      const space = beforeTarget.key.spaceId;
+      if (req.expectedKey && !matchesExpectedPageKey(beforeTarget.key, req.expectedKey)) {
+        results[index] = {
+          envId: req.envId,
+          space,
+          tabId: beforeTarget.key.tabId,
+          documentVersion: beforeTarget.key.documentVersion,
+          actualKey: beforeTarget.key,
+          capturedAt: Date.now(),
+          purpose,
+          error: 'TARGET_CHANGED',
+        };
+        continue;
+      }
+      const mgr = spaces[space];
+      const tab =
+        typeof mgr.peekTab === 'function'
+          ? mgr.peekTab(beforeTarget.key.tabId)
+          : mgr.activeId === beforeTarget.key.tabId
+            ? mgr.peekActive()
+            : undefined;
+      const wc = tab?.webContents;
+      if (!wc || wc.isDestroyed()) {
+        results[index] = {
+          envId: req.envId,
+          space,
+          tabId: beforeTarget.key.tabId,
+          documentVersion: beforeTarget.key.documentVersion,
+          actualKey: beforeTarget.key,
+          capturedAt: Date.now(),
+          purpose,
+          targetAbsentReason: 'target-destroyed',
+          error: 'no active webContents',
+        };
+        continue;
+      }
+      queued.push({
+        index,
+        task: {
+          key: beforeTarget.key,
+          purpose,
+          request: req,
+        },
+      });
+    }
+
+    if (queued.length > 0) {
+      const uniqueTasks: PreviewCaptureTask[] = [];
+      const seenPageKeys = new Set<string>();
+      for (const item of queued) {
+        const keyId = pageKeyId(item.task.key);
+        if (seenPageKeys.has(keyId)) continue;
+        seenPageKeys.add(keyId);
+        uniqueTasks.push(item.task);
+      }
+      if (mode === 'auto-poll') {
+        this.#previewQueue.setVisibleKeys(uniqueTasks.map((item) => item.key));
+      }
+      const captured = await this.#previewQueue.captureBatch(uniqueTasks, { mode });
+      const byKeyId = new Map<string, EnvironmentThumbnailItem>();
+      for (let i = 0; i < uniqueTasks.length; i += 1) {
+        const item = captured[i];
+        if (item) byKeyId.set(pageKeyId(uniqueTasks[i]!.key), item);
+      }
+      for (const entry of queued) {
+        const item = byKeyId.get(pageKeyId(entry.task.key));
+        if (item) results[entry.index] = item;
+      }
+    } else if (mode === 'auto-poll') {
+      this.#previewQueue.setVisibleKeys([]);
+    }
+
+    return results.filter((item): item is EnvironmentThumbnailItem => item !== undefined);
+  }
+
+  async #captureSingleThumbnail(
+    task: PreviewCaptureTask,
+    ctx: PreviewCaptureContext,
+  ): Promise<EnvironmentThumbnailItem> {
+    const req = task.request ?? { envId: task.key.envId, purpose: task.purpose ?? 'workspace-current' };
+    const purpose: PreviewPurpose = task.purpose ?? req.purpose ?? 'workspace-current';
+    const beforeKey = task.key;
+    const space = beforeKey.spaceId;
+
+    if (ctx.isAbandoned() || ctx.signal.aborted || !this.#previewQueue.surfaceVisible) {
+      return {
+        envId: beforeKey.envId,
+        space,
+        tabId: beforeKey.tabId,
+        documentVersion: beforeKey.documentVersion,
+        actualKey: beforeKey,
+        capturedAt: Date.now(),
+        purpose,
+        skippedReason: 'WINDOW_HIDDEN',
+        error: 'WINDOW_HIDDEN',
+      };
+    }
+
+    const spaces = this.#deps.getLifecycle().spacesFor(beforeKey.envId);
+    const beforeTarget = resolvePreviewTarget(this.#targetEnvSnapshot(beforeKey.envId, spaces), purpose, {
+      expectedSpace: req.expectedSpace,
+      expectedKey: req.expectedKey,
+    });
+    if (beforeTarget.status === 'absent') {
+      return {
+        envId: beforeKey.envId,
+        space: beforeTarget.spaceId ?? space,
+        capturedAt: Date.now(),
+        purpose,
+        targetAbsentReason: beforeTarget.reason,
+        error: beforeTarget.reason,
+      };
+    }
+    if (!isSamePageKey(beforeKey, beforeTarget.key)) {
+      return {
+        envId: beforeKey.envId,
+        space: beforeTarget.key.spaceId,
+        tabId: beforeTarget.key.tabId,
+        documentVersion: beforeTarget.key.documentVersion,
+        actualKey: beforeTarget.key,
+        capturedAt: Date.now(),
+        purpose,
+        error: 'TARGET_CHANGED',
+      };
+    }
+    const mgr = spaces?.[space];
+    const tab = mgr
+      ? typeof mgr.peekTab === 'function'
+        ? mgr.peekTab(beforeKey.tabId)
+        : mgr.activeId === beforeKey.tabId
+          ? mgr.peekActive()
+          : undefined
+      : undefined;
+    const wc = tab?.webContents;
+    if (!wc || wc.isDestroyed()) {
+      return {
+        envId: beforeKey.envId,
+        space,
+        tabId: beforeKey.tabId,
+        documentVersion: beforeKey.documentVersion,
+        actualKey: beforeKey,
+        capturedAt: Date.now(),
+        purpose,
+        targetAbsentReason: 'target-destroyed',
+        error: 'no active webContents',
+      };
+    }
+    if (ctx.isAbandoned() || ctx.signal.aborted || !this.#previewQueue.surfaceVisible) {
+      return {
+        envId: beforeKey.envId,
+        space,
+        tabId: beforeKey.tabId,
+        documentVersion: beforeKey.documentVersion,
+        actualKey: beforeKey,
+        capturedAt: Date.now(),
+        purpose,
+        skippedReason: 'WINDOW_HIDDEN',
+        error: 'WINDOW_HIDDEN',
+      };
+    }
+
+    try {
+      const image = await wc.capturePage(undefined, { stayHidden: true });
+      const afterSpaces = this.#deps.getLifecycle().spacesFor(beforeKey.envId);
+      const afterTarget = resolvePreviewTarget(this.#targetEnvSnapshot(beforeKey.envId, afterSpaces), purpose, {
+        expectedSpace: req.expectedSpace,
+        expectedKey: req.expectedKey,
+      });
+      if (afterTarget.status !== 'present' || !isSamePageKey(beforeKey, afterTarget.key)) {
+        return {
+          envId: beforeKey.envId,
+          space,
+          tabId: beforeKey.tabId,
+          documentVersion: beforeKey.documentVersion,
+          actualKey: afterTarget.status === 'present' ? afterTarget.key : beforeKey,
+          capturedAt: Date.now(),
+          purpose,
+          error: 'TARGET_CHANGED',
+        };
+      }
+      if (image.isEmpty()) {
+        return {
+          envId: beforeKey.envId,
+          space,
+          tabId: beforeKey.tabId,
+          documentVersion: beforeKey.documentVersion,
+          actualKey: beforeKey,
+          title: afterTarget.title || wc.getTitle(),
+          url: afterTarget.url || wc.getURL(),
+          capturedAt: Date.now(),
+          purpose,
+          error: 'empty capture',
+        };
+      }
+      const size = image.getSize();
+      const resized = size.width > 480 ? image.resize({ width: 480 }) : image;
+      return {
+        envId: beforeKey.envId,
+        space,
+        dataUrl: resized.toDataURL(),
+        capturedAt: Date.now(),
+        tabId: beforeKey.tabId,
+        documentVersion: beforeKey.documentVersion,
+        actualKey: beforeKey,
+        title: afterTarget.title || wc.getTitle(),
+        url: afterTarget.url || wc.getURL(),
+        purpose,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('[view-coordinator] captureThumbnail failed', beforeKey.envId, message);
+      return {
+        envId: beforeKey.envId,
+        space,
+        tabId: beforeKey.tabId,
+        documentVersion: beforeKey.documentVersion,
+        actualKey: beforeKey,
+        capturedAt: Date.now(),
+        purpose,
+        error: message,
+      };
+    }
   }
 
   #targetEnvSnapshot(envId: string, spaces: EnvironmentSpaces | undefined): TargetEnvSnapshot {
@@ -1217,6 +1400,7 @@ export class EnvViewCoordinator {
   }
 
   destroyAllDevTools(): void {
+    this.#previewQueue.dispose();
     this.#disposeWindowListeners?.();
     this.#disposeWindowListeners = undefined;
     this.#devtools.destroyAll();
@@ -1299,116 +1483,35 @@ export class EnvViewCoordinator {
   }
 
   findInPage(id: string, space: SpaceId, text: string, options: { forward?: boolean; findNext?: boolean } = {}): void {
-    const wc = this.#deps.getLifecycle().spaceManager(id, space)?.active()?.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    if (!text) {
-      wc.stopFindInPage('clearSelection');
-      this.#deps.onFindResult?.({ envId: id, requestId: 0, activeMatchOrdinal: 0, matches: 0, finalUpdate: true });
-      return;
-    }
-    wc.findInPage(text, {
-      forward: options.forward ?? true,
-      findNext: options.findNext ?? false,
-    });
+    this.#pageOps.findInPage(id, space, text, options);
   }
 
   stopFindInPage(id: string, space: SpaceId): void {
-    const wc = this.#deps.getLifecycle().spaceManager(id, space)?.peekActive()?.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    wc.stopFindInPage('clearSelection');
+    this.#pageOps.stopFindInPage(id, space);
   }
 
   setZoom(id: string, space: SpaceId, mode: 'in' | 'out' | 'reset' | number): { factor: number } {
-    const wc = this.#deps.getLifecycle().spaceManager(id, space)?.active()?.webContents;
-    if (!wc || wc.isDestroyed()) return { factor: 1 };
-    const current = wc.getZoomFactor() || 1;
-    let next = current;
-    if (mode === 'reset') next = 1;
-    else if (mode === 'in') next = Math.min(3, Math.round((current + 0.1) * 100) / 100);
-    else if (mode === 'out') next = Math.max(0.5, Math.round((current - 0.1) * 100) / 100);
-    else if (typeof mode === 'number' && Number.isFinite(mode)) {
-      next = Math.max(0.25, Math.min(5, Math.round(mode * 100) / 100));
-    }
-    wc.setZoomFactor(next);
-    const origin = this.#originOf(wc.getURL());
-    if (origin) this.#deps.store.setDomainPref(id, origin, { zoomFactor: next });
-    this.#deps.onChange();
-    return { factor: next };
+    return this.#pageOps.setZoom(id, space, mode);
   }
 
   getZoom(id: string, space: SpaceId): { factor: number } {
-    const wc = this.#deps.getLifecycle().spaceManager(id, space)?.peekActive()?.webContents;
-    if (!wc || wc.isDestroyed()) return { factor: 1 };
-    return { factor: Math.round((wc.getZoomFactor() || 1) * 100) / 100 };
+    return this.#pageOps.getZoom(id, space);
   }
 
   applyOriginZoom(id: string, tab: Tab, url: string): void {
-    const origin = this.#originOf(url);
-    const pref = origin ? this.#deps.store.domainPref(id, origin) : undefined;
-    const wc = tab.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    if (pref && Math.abs(pref.zoomFactor - 1) > 0.001) {
-      wc.setZoomFactor(pref.zoomFactor);
-    }
-    const targetPreset = pref?.viewportPreset ?? this.#presets.get(`${id}:${tab.space}`) ?? this.#defaultViewport;
-    const layout = computeSimulatedPageBounds(this.#spaceContainer(id, tab.space), targetPreset);
-    const tabs = this.#deps.getLifecycle().spaceManager(id, tab.space);
-    const controller = tabs?.controllerFor(tab.id);
-    if (controller) {
-      void controller.setViewportPreset(layout.preset, layout.scale).catch((err) => {
-        console.warn(
-          '[view-coordinator] setViewportPreset on zoom failed:',
-          err instanceof Error ? err.message : String(err),
-        );
-      });
-    }
-    if (tabs && tabs.activeId === tab.id) {
-      tabs.setViewport(layout.bounds);
-      if (
-        this.#selected === id &&
-        (this.isSpaceSplit(id) || this.#deps.getLifecycle().activeSpaceOf(id) === tab.space)
-      ) {
-        this.#deps.getLeases().repositionShield(id, this.shieldBounds(id));
-      }
-      this.#deps.onChange();
-    }
+    this.#pageOps.applyOriginZoom(id, tab, url);
   }
 
-  async setViewportPreset(id: string, space: SpaceId, preset: ViewportPresetId): Promise<{ preset: ViewportPresetId }> {
-    const tabs = this.#deps.getLifecycle().spaceManager(id, space);
-    const controller = tabs?.controller();
-    const wc = tabs?.active()?.webContents;
-    if (!tabs || !controller || !wc || wc.isDestroyed()) {
-      throw Object.assign(new Error(`environment ${id} active tab is not ready`), { code: 'ENV_NOT_RUNNING' });
-    }
-    const layout = computeSimulatedPageBounds(this.#spaceContainer(id, space), preset);
-    await controller.setViewportPreset(layout.preset, layout.scale);
-    this.#presets.set(`${id}:${space}`, preset);
-    const origin = this.#originOf(wc.getURL());
-    if (origin) this.#deps.store.setDomainPref(id, origin, { viewportPreset: preset === 'auto' ? null : preset });
-    tabs.setViewport(layout.bounds);
-    if (this.#selected === id && (this.isSpaceSplit(id) || this.#deps.getLifecycle().activeSpaceOf(id) === space)) {
-      this.#deps.getLeases().repositionShield(id, this.shieldBounds(id));
-    }
-    this.#deps.onChange();
-    return { preset };
+  setViewportPreset(id: string, space: SpaceId, preset: ViewportPresetId): Promise<{ preset: ViewportPresetId }> {
+    return this.#pageOps.setViewportPreset(id, space, preset);
   }
 
   clearEnvPresets(id: string): void {
-    this.#presets.delete(`${id}:person`);
-    this.#presets.delete(`${id}:agent`);
+    this.#pageOps.clearEnvPresets(id);
   }
 
   getViewportPreset(id: string, space: SpaceId): { preset: ViewportPresetId } {
-    const tabs = this.#deps.getLifecycle().spaceManager(id, space);
-    const liveWc = tabs?.peekActive()?.webContents;
-    const url = liveWc && !liveWc.isDestroyed() ? liveWc.getURL() : tabs?.activeState()?.url;
-    const origin = url ? this.#originOf(url) : undefined;
-    if (origin) {
-      const saved = this.#deps.store.domainPref(id, origin)?.viewportPreset;
-      if (saved) return { preset: saved };
-    }
-    return { preset: this.#presets.get(`${id}:${space}`) ?? this.#defaultViewport };
+    return this.#pageOps.getViewportPreset(id, space);
   }
 
   setDefaultPreferences(options: {
@@ -1423,7 +1526,7 @@ export class EnvViewCoordinator {
       this.#devtools.setDefaultSizes({ right: options.devtoolsRightSize, bottom: options.devtoolsBottomSize });
     }
     if (options.defaultViewport) {
-      this.#defaultViewport = options.defaultViewport;
+      this.#pageOps.setDefaultViewport(options.defaultViewport);
       if (this.#selected) this.reapplySplitBounds(this.#selected);
     }
     if (typeof options.pageBorderRadius === 'boolean') {
@@ -1432,126 +1535,23 @@ export class EnvViewCoordinator {
   }
 
   downloads(id?: string): DownloadItemInfo[] {
-    return listDownloads(id);
+    return this.#pageOps.downloads(id);
   }
 
   revealDownload(downloadId: string): void {
-    const target = getDownloadPath(downloadId);
-    if (target) getElectron()?.shell?.showItemInFolder(target);
+    this.#pageOps.revealDownload(downloadId);
   }
 
   printPage(id: string, space: SpaceId): void {
-    const wc = this.#deps.getLifecycle().spaceManager(id, space)?.active()?.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    wc.print();
+    this.#pageOps.printPage(id, space);
   }
 
-  async savePageAs(id: string, space: SpaceId): Promise<{ saved: boolean; path?: string }> {
-    const wc = this.#deps.getLifecycle().spaceManager(id, space)?.active()?.webContents;
-    const dialogApi = getElectron()?.dialog;
-    if (!wc || wc.isDestroyed() || !dialogApi) return { saved: false };
-    const title = (wc.getTitle() || 'page').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 64);
-    const result = await dialogApi.showSaveDialog(this.#window, {
-      title: '将页面另存为',
-      defaultPath: `${title}.html`,
-      filters: [{ name: 'Webpage, Complete', extensions: ['html', 'htm'] }],
-    });
-    if (result.canceled || !result.filePath) return { saved: false };
-    await wc.savePage(result.filePath, 'HTMLComplete');
-    return { saved: true, path: result.filePath };
+  savePageAs(id: string, space: SpaceId): Promise<{ saved: boolean; path?: string }> {
+    return this.#pageOps.savePageAs(id, space);
   }
 
   async handlePageContextMenu(id: string, space: SpaceId, tab: Tab, params: Electron.ContextMenuParams): Promise<void> {
-    const wc = tab.webContents;
-    if (!wc || wc.isDestroyed()) return;
-    const canNavigate = this.#deps.getLeases().canHumanNavigate(id, space);
-    const history = wc.navigationHistory;
-    const items = buildPageContextMenu({
-      x: params.x,
-      y: params.y,
-      pageURL: params.pageURL || wc.getURL(),
-      linkURL: params.linkURL,
-      srcURL: params.srcURL,
-      mediaType: params.mediaType,
-      selectionText: params.selectionText,
-      isEditable: params.isEditable,
-      canGoBack: history.canGoBack(),
-      canGoForward: history.canGoForward(),
-      canNavigate,
-      editFlags: params.editFlags,
-    });
-    const popup = this.#deps.popupNativeMenu ?? (await import('../ui/native-menu.ts')).popupNativeMenu;
-    const picked = await popup(this.#window, items);
-    if (!picked || wc.isDestroyed()) return;
-    const clipboardApi = getElectron()?.clipboard;
-    switch (picked) {
-      case 'link:openTab':
-        if (canNavigate && params.linkURL) this.newTab(id, params.linkURL, { activate: true }, space);
-        break;
-      case 'link:copy':
-        if (params.linkURL) clipboardApi?.writeText(params.linkURL);
-        break;
-      case 'image:openTab':
-        if (canNavigate && params.srcURL) this.newTab(id, params.srcURL, { activate: true }, space);
-        break;
-      case 'image:copy':
-        wc.copyImageAt(params.x, params.y);
-        break;
-      case 'image:copyUrl':
-        if (params.srcURL) clipboardApi?.writeText(params.srcURL);
-        break;
-      case 'image:saveAs':
-        if (params.srcURL) wc.downloadURL(params.srcURL);
-        break;
-      case 'edit:undo':
-        wc.undo();
-        break;
-      case 'edit:redo':
-        wc.redo();
-        break;
-      case 'edit:cut':
-        wc.cut();
-        break;
-      case 'edit:copy':
-        wc.copy();
-        break;
-      case 'edit:paste':
-        wc.paste();
-        break;
-      case 'edit:selectAll':
-        wc.selectAll();
-        break;
-      case 'nav:back':
-        if (canNavigate) this.humanNavigate(id, { kind: 'back' }, space);
-        break;
-      case 'nav:forward':
-        if (canNavigate) this.humanNavigate(id, { kind: 'forward' }, space);
-        break;
-      case 'nav:reload':
-        if (canNavigate) this.humanNavigate(id, { kind: 'reload' }, space);
-        break;
-      case 'nav:hardReload':
-        if (canNavigate) this.humanNavigate(id, { kind: 'hardReload' }, space);
-        break;
-      case 'page:saveAs':
-        await this.savePageAs(id, space);
-        break;
-      case 'page:print':
-        this.printPage(id, space);
-        break;
-      case 'page:viewSource': {
-        const url = params.pageURL || wc.getURL();
-        if (canNavigate && url && !url.startsWith('view-source:')) {
-          this.newTab(id, `view-source:${url}`, { activate: true }, space);
-        }
-        break;
-      }
-      case 'devtools:inspect':
-        if (canNavigate) this.inspectAt(id, space, params.x, params.y);
-        break;
-      default:
-        break;
-    }
+    await this.#pageOps.handlePageContextMenu(id, space, tab, params);
   }
 
   focusWindow(): { x: number; y: number; width: number; height: number } {
@@ -1560,6 +1560,7 @@ export class EnvViewCoordinator {
 
   hideWindow(): void {
     this.#window.hide();
+    this.#previewQueue.setSurfaceState({ visible: false });
     if (process.platform === 'darwin') getElectron()?.app?.dock?.hide();
     this.#syncHiddenFocus();
     this.#deps.onChange();
@@ -1576,6 +1577,13 @@ export class EnvViewCoordinator {
       this.#window.showInactive();
       this.#window.blur();
     }
+    this.#previewQueue.setSurfaceState({
+      visible: !this.#window.isDestroyed() && this.#window.isVisible(),
+      minimized:
+        !this.#window.isDestroyed() && typeof this.#window.isMinimized === 'function'
+          ? this.#window.isMinimized()
+          : false,
+    });
     this.#deps.onChange();
   }
 
@@ -2048,16 +2056,6 @@ export class EnvViewCoordinator {
     if (this.#window.isDestroyed() || !this.#selected) return;
     if (!this.#window.isVisible()) this.#syncHiddenFocus();
     else if (this.#window.isFocused()) this.#clearDisplayedEmulatedFocus();
-  }
-
-  #originOf(rawUrl: string): string | undefined {
-    try {
-      const u = new URL(rawUrl);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
-      return u.origin;
-    } catch {
-      return undefined;
-    }
   }
 }
 

@@ -572,6 +572,9 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
         onClose={vi.fn()}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     // 首次请求悬而未决期间，手动刷新与 8s 定时器都必须被防重入锁拦截
     expect(mocks.captureThumbnails).toHaveBeenCalledTimes(1);
@@ -778,6 +781,9 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
         onClose={vi.fn()}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     expect(mocks.captureThumbnails).toHaveBeenCalledTimes(1);
     expect(mocks.captureThumbnails).toHaveBeenNthCalledWith(1, ['run-a']);
@@ -1370,6 +1376,9 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
         onClose={vi.fn()}
       />,
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     // 首次抓拍成功拿到有效缩略图
     await act(async () => {

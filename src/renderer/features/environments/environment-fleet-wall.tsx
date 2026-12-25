@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FocusEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { Icon } from '@/components/icons';
 import { EnvIdentityAvatar } from '@/components/identity-glyphs';
 import { Badge } from '@/components/ui/badge';
@@ -18,6 +29,7 @@ import type {
   Environment,
   EnvironmentThumbnailItem,
   PageKey,
+  PreviewCaptureMode,
   PreviewRequest,
   SpaceId,
   TabState,
@@ -42,6 +54,96 @@ const FLEET_FILTERS: readonly FleetFilter[] = ['all', 'attention', 'agent', 'run
 const REFRESH_INTERVAL_MS = 8_000;
 const TRAILING_TOKEN_RE = /([-_\s#]+[A-Za-z0-9]{1,8})$/;
 const TRAILING_DIGITS_RE = /[-_\s#]*(\d{1,6})$/;
+const DEFAULT_FLEET_WIDTH = 1280;
+const DEFAULT_FLEET_HEIGHT = 690;
+const FLEET_PADDING_X = 32;
+const FLEET_PADDING_TOP = 16;
+const FLEET_PADDING_BOTTOM = 16;
+const FLEET_SECTION_HEADER_HEIGHT = 28;
+const FLEET_SECTION_HEADER_GAP = 8;
+const FLEET_SECTION_GAP = 20;
+const FLEET_PREVIEW_ROW_GAP = 12;
+const FLEET_COMPACT_ROW_HEIGHT = 52;
+const FLEET_COMPACT_ROW_GAP = 6;
+const FLEET_OVERSCAN_ROWS = 2;
+const INACTIVE_AUTO_COLLAPSE_THRESHOLD = 6;
+
+export interface EnvironmentFleetWallHandle {
+  scrollToEnv: (id: string) => void;
+}
+
+function computeFleetGridCols(tier: 'attention' | 'agent' | 'running', containerWidth: number): number {
+  if (tier === 'attention') {
+    if (containerWidth >= 1280) return 3;
+    if (containerWidth >= 768) return 2;
+    return 1;
+  }
+  if (containerWidth >= 1536) return 4;
+  if (containerWidth >= 1280) return 3;
+  if (containerWidth >= 768) return 2;
+  return 1;
+}
+
+function computePreviewCardHeight(containerWidth: number, cols: number): number {
+  const innerWidth = Math.max(240, containerWidth - FLEET_PADDING_X);
+  const colWidth = Math.max(180, (innerWidth - Math.max(0, cols - 1) * FLEET_PREVIEW_ROW_GAP) / Math.max(1, cols));
+  return Math.max(280, Math.round((colWidth * 10) / 16) + 128);
+}
+
+function estimateFleetRowHeight(
+  tier: 'attention' | 'agent' | 'running',
+  envs: readonly Environment[],
+  containerWidth: number,
+  cols: number,
+): number {
+  const innerWidth = Math.max(240, containerWidth - FLEET_PADDING_X);
+  const colWidth = Math.max(180, (innerWidth - Math.max(0, cols - 1) * FLEET_PREVIEW_ROW_GAP) / Math.max(1, cols));
+  const basePreview = computePreviewCardHeight(containerWidth, cols);
+  if (tier === 'attention') {
+    const hasRunning = envs.some((env) => env.status === 'running');
+    const maxReasons = envs.reduce((acc, env) => Math.max(acc, getAttentionReasons(env).length), 1);
+    const previewPart = hasRunning ? Math.round((colWidth * 10) / 16) : 40;
+    const footerWrapBuffer = colWidth < 380 || containerWidth < 640 ? 64 : 28;
+    return Math.max(hasRunning ? basePreview : 188, previewPart + 124 + maxReasons * 24 + footerWrapBuffer);
+  }
+  const hasControlDetail = envs.some((env) => Boolean(resolveControlPresentation(env).detail));
+  const narrowWrapBuffer = colWidth < 360 || containerWidth < 640 ? 44 : 0;
+  return basePreview + narrowWrapBuffer + (hasControlDetail ? 20 : 0);
+}
+
+function estimateCompactRowHeight(containerWidth: number): number {
+  return containerWidth < 640 ? 92 : FLEET_COMPACT_ROW_HEIGHT;
+}
+
+function hasWindowSurfaceStateApi(): boolean {
+  return typeof window !== 'undefined' && typeof window.envApi?.windowSurfaceState === 'function';
+}
+
+interface FleetVirtualRow {
+  key: string;
+  tier: BucketKey;
+  kind: 'grid' | 'compact';
+  top: number;
+  absTop: number;
+  height: number;
+  cols: number;
+  envs: Environment[];
+}
+
+interface FleetSectionLayout {
+  tier: BucketKey;
+  top: number;
+  bodyTop: number;
+  bodyHeight: number;
+  cols: number;
+  rows: FleetVirtualRow[];
+}
+
+interface FleetEnvLocation {
+  tier: BucketKey;
+  row: FleetVirtualRow;
+  colIndex: number;
+}
 
 interface Props {
   environments: Environment[];
@@ -63,6 +165,7 @@ interface Props {
   onEndSession?: (id: string) => void;
   initialViewState?: Partial<FleetWallViewState>;
   onViewStateChange?: (next: FleetWallViewState) => void;
+  controlRef?: RefObject<EnvironmentFleetWallHandle | null>;
   onClose: () => void;
 }
 
@@ -553,6 +656,7 @@ export function EnvironmentFleetWall({
   onEndSession,
   initialViewState,
   onViewStateChange,
+  controlRef,
   onClose,
 }: Props) {
   const { settings } = usePluginState();
@@ -561,9 +665,22 @@ export function EnvironmentFleetWall({
     isFleetFilter(initialViewState?.filter) ? initialViewState.filter : 'all',
   );
   const [query, setQueryState] = useState<string>(() => initialViewState?.query ?? '');
-  const [inactiveExpanded, setInactiveExpandedState] = useState<boolean>(
-    () => initialViewState?.inactiveExpanded ?? true,
+  const [inactiveExpandedPref, setInactiveExpandedPref] = useState<boolean | null>(() =>
+    initialViewState?.inactiveExpanded === undefined ? null : initialViewState.inactiveExpanded,
   );
+  const [scrollTop, setScrollTop] = useState<number>(() => initialViewState?.scrollTop ?? 0);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: DEFAULT_FLEET_WIDTH,
+    height: DEFAULT_FLEET_HEIGHT,
+  });
+  const [surfaceVisible, setSurfaceVisible] = useState<boolean>(() => !hasWindowSurfaceStateApi());
+  const [docHidden, setDocHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
+  const [ioHiddenIds, setIoHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [measuredRowHeights, setMeasuredRowHeights] = useState<Record<string, number>>({});
+  const [anchorEnvIdState, setAnchorEnvIdState] = useState<string | null>(initialViewState?.focusedEnvId ?? null);
+  const [pendingFocusVersion, setPendingFocusVersion] = useState(0);
   const [frozenOrder, setFrozenOrder] = useState<FrozenOrder | null>(null);
   const [thumbnails, setThumbnails] = useState<Record<string, EnvironmentThumbnailItem>>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -573,11 +690,21 @@ export function EnvironmentFleetWall({
   const rootRef = useRef<HTMLElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
+  const surfaceVisibleRef = useRef(!hasWindowSurfaceStateApi());
+  const surfaceInitializedRef = useRef(!hasWindowSurfaceStateApi());
+  const pendingRestoreCatchupRef = useRef(false);
   const inFlightRef = useRef(false);
   const requestSeqRef = useRef(0);
   const focusedEnvIdRef = useRef<string | null>(initialViewState?.focusedEnvId ?? null);
   const hoveredEnvIdRef = useRef<string | null>(null);
   const focusedCardEnvIdRef = useRef<string | null>(null);
+  const pendingFocusEnvIdRef = useRef<string | null>(null);
+  const pendingScrollTargetRef = useRef<{ envId: string; focusAfter: boolean } | null>(null);
+  const pendingRefreshRef = useRef<{
+    payload: ReadonlyArray<string | PreviewRequest>;
+    manual: boolean;
+    mode?: PreviewCaptureMode;
+  } | null>(null);
   const frozenOrderRef = useRef<FrozenOrder | null>(null);
   const currentBucketsRef = useRef<PriorityBuckets>({ attention: [], agent: [], running: [], inactive: [] });
   const prevVisibleIdsRef = useRef<string[]>([]);
@@ -589,7 +716,7 @@ export function EnvironmentFleetWall({
   const viewStateRef = useRef<FleetWallViewState>({
     filter: isFleetFilter(initialViewState?.filter) ? initialViewState.filter : 'all',
     query: initialViewState?.query ?? '',
-    inactiveExpanded: initialViewState?.inactiveExpanded ?? true,
+    inactiveExpanded: initialViewState?.inactiveExpanded ?? false,
     scrollTop: initialViewState?.scrollTop ?? 0,
     focusedEnvId: initialViewState?.focusedEnvId ?? null,
   });
@@ -597,6 +724,10 @@ export function EnvironmentFleetWall({
     const next: FleetWallViewState = { ...viewStateRef.current, ...patch };
     viewStateRef.current = next;
     onViewStateChangeRef.current?.(next);
+  }, []);
+  const syncAnchorEnvId = useCallback(() => {
+    const next = hoveredEnvIdRef.current ?? focusedCardEnvIdRef.current ?? focusedEnvIdRef.current;
+    setAnchorEnvIdState((prev) => (prev === next ? prev : next));
   }, []);
   const clearOrderLock = useCallback(() => {
     if (frozenOrderRef.current !== null) {
@@ -625,7 +756,9 @@ export function EnvironmentFleetWall({
     (next: FleetFilter) => {
       clearOrderLock();
       setFilterState(next);
-      emitViewState({ filter: next });
+      setScrollTop(0);
+      if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+      emitViewState({ filter: next, scrollTop: 0 });
     },
     [clearOrderLock, emitViewState],
   );
@@ -633,54 +766,58 @@ export function EnvironmentFleetWall({
     (next: string) => {
       clearOrderLock();
       setQueryState(next);
-      emitViewState({ query: next });
+      setScrollTop(0);
+      if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+      emitViewState({ query: next, scrollTop: 0 });
     },
     [clearOrderLock, emitViewState],
   );
-  const setInactiveExpanded = useCallback(
-    (updater: boolean | ((prev: boolean) => boolean)) => {
-      setInactiveExpandedState((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        emitViewState({ inactiveExpanded: next });
-        return next;
-      });
+  const handleToggleInactive = useCallback(
+    (currentExpanded: boolean) => {
+      const next = !currentExpanded;
+      setInactiveExpandedPref(next);
+      emitViewState({ inactiveExpanded: next });
     },
     [emitViewState],
   );
   const handleCardPointerEnter = useCallback(
     (envId: string) => {
       hoveredEnvIdRef.current = envId;
+      syncAnchorEnvId();
       lockOrderIfNeeded();
     },
-    [lockOrderIfNeeded],
+    [lockOrderIfNeeded, syncAnchorEnvId],
   );
   const handleCardPointerLeave = useCallback(
     (envId: string) => {
       if (hoveredEnvIdRef.current === envId) {
         hoveredEnvIdRef.current = null;
+        syncAnchorEnvId();
         unlockOrderIfIdle();
       }
     },
-    [unlockOrderIfIdle],
+    [unlockOrderIfIdle, syncAnchorEnvId],
   );
   const handleCardFocusCapture = useCallback(
     (envId: string) => {
       focusedEnvIdRef.current = envId;
       focusedCardEnvIdRef.current = envId;
+      syncAnchorEnvId();
       emitViewState({ focusedEnvId: envId });
       lockOrderIfNeeded();
     },
-    [emitViewState, lockOrderIfNeeded],
+    [emitViewState, lockOrderIfNeeded, syncAnchorEnvId],
   );
   const handleCardBlurCapture = useCallback(
     (envId: string, event: FocusEvent<HTMLElement>) => {
       if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
       if (focusedCardEnvIdRef.current === envId) {
         focusedCardEnvIdRef.current = null;
+        syncAnchorEnvId();
         unlockOrderIfIdle();
       }
     },
-    [unlockOrderIfIdle],
+    [unlockOrderIfIdle, syncAnchorEnvId],
   );
   const handleApproveControl = useCallback(
     (envId: string) => {
@@ -752,12 +889,365 @@ export function EnvironmentFleetWall({
   const agentActiveCount = useMemo(() => environments.filter(isAgentOperating).length, [environments]);
   const inactiveCount = useMemo(() => environments.filter(isInactive).length, [environments]);
 
+  // 订阅主进程原生窗口表面可见性（F15 五重门控之一）：首轮确认前不抢跑抓图 IPC，恢复可见时触发单轮补抓
+  useEffect(() => {
+    let active = true;
+    let receivedPush = false;
+    const applySurface = (nextSurfaceVisible: boolean) => {
+      if (!active) return;
+      const wasInitialized = surfaceInitializedRef.current;
+      const wasVisible = surfaceVisibleRef.current;
+      surfaceInitializedRef.current = true;
+      surfaceVisibleRef.current = nextSurfaceVisible;
+      setSurfaceVisible(nextSurfaceVisible);
+      if (!nextSurfaceVisible) {
+        pendingRefreshRef.current = null;
+        pendingRestoreCatchupRef.current = false;
+      } else if (wasInitialized && !wasVisible) {
+        pendingRestoreCatchupRef.current = true;
+      }
+    };
+
+    const unsub =
+      typeof window !== 'undefined' && typeof window.envApi?.onWindowSurfaceState === 'function'
+        ? window.envApi.onWindowSurfaceState((nextState) => {
+            receivedPush = true;
+            applySurface(Boolean(nextState.surfaceVisible));
+          })
+        : undefined;
+    if (hasWindowSurfaceStateApi()) {
+      void window.envApi
+        .windowSurfaceState()
+        .then((nextState) => {
+          if (receivedPush) return;
+          if (nextState) applySurface(Boolean(nextState.surfaceVisible));
+        })
+        .catch(() => {});
+    }
+    const onVisibility = () => {
+      const hidden = document.hidden;
+      setDocHidden(hidden);
+      if (hidden) {
+        pendingRefreshRef.current = null;
+      } else {
+        pendingRestoreCatchupRef.current = true;
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active = false;
+      unsub?.();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // 监听滚动容器尺寸（同时监听 ResizeObserver 与 window resize，覆盖 100% / 200% 缩放与分栏拖拽）
+  useEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const syncSize = () => {
+      const w = scroller.clientWidth > 0 ? scroller.clientWidth : DEFAULT_FLEET_WIDTH;
+      const h = scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_FLEET_HEIGHT;
+      setViewportSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    syncSize();
+    window.addEventListener('resize', syncSize);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
+    observer?.observe(scroller);
+    return () => {
+      window.removeEventListener('resize', syncSize);
+      observer?.disconnect();
+    };
+  }, [environments.length]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return environments.filter((env) => {
+      if (filter === 'attention' && !needsAttention(env)) return false;
+      if (filter === 'running' && env.status !== 'running') return false;
+      if (filter === 'agent' && !isAgentOperating(env)) return false;
+      if (filter === 'inactive' && !isInactive(env)) return false;
+      if (!q) return true;
+      const target = resolveCardTarget(env, filter);
+      const safeProxy = redactProxyUrl(env.proxy);
+      const safeUrl = target.url ? redactUrl(target.url) : '';
+      return [env.id, env.name, safeProxy, target.title, safeUrl]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(q));
+    });
+  }, [environments, filter, query]);
+
+  const rawBuckets = useMemo(() => partitionByPriority(filtered), [filtered]);
+  const buckets = useMemo(
+    () => (frozenOrder ? applyFrozenOrder(rawBuckets, frozenOrder) : rawBuckets),
+    [rawBuckets, frozenOrder],
+  );
+  useEffect(() => {
+    currentBucketsRef.current = buckets;
+  }, [buckets]);
+
+  const activeTierCount = buckets.attention.length + buckets.agent.length + buckets.running.length;
+  const hasSearchInInactive = Boolean(query.trim()) && buckets.inactive.length > 0;
+  const defaultInactiveExpanded = !(activeTierCount > 0 && buckets.inactive.length > INACTIVE_AUTO_COLLAPSE_THRESHOLD);
+  const showInactiveRows =
+    filter === 'inactive' || hasSearchInInactive || (inactiveExpandedPref ?? defaultInactiveExpanded);
+
+  const visibleEnvIds = useMemo(
+    () => [
+      ...buckets.attention.map((e) => e.id),
+      ...buckets.agent.map((e) => e.id),
+      ...buckets.running.map((e) => e.id),
+      ...(showInactiveRows ? buckets.inactive.map((e) => e.id) : []),
+    ],
+    [buckets, showInactiveRows],
+  );
+
+  // 行级网格虚拟布局：严格按当前容器宽度与视口高度计算偏移、真实可见集（不含 overscan）与挂载窗口
+  const virtualLayout = useMemo(() => {
+    const width = viewportSize.width > 0 ? viewportSize.width : DEFAULT_FLEET_WIDTH;
+    const height = viewportSize.height > 0 ? viewportSize.height : DEFAULT_FLEET_HEIGHT;
+    const sections: FleetSectionLayout[] = [];
+    const allRows: FleetVirtualRow[] = [];
+    const envLocationById = new Map<string, FleetEnvLocation>();
+    let cursorTop = FLEET_PADDING_TOP;
+
+    const pushPreviewSection = (tier: 'attention' | 'agent' | 'running', list: Environment[]) => {
+      if (list.length === 0) return;
+      if (sections.length > 0) cursorTop += FLEET_SECTION_GAP;
+      const sectionTop = cursorTop;
+      const bodyTop = sectionTop + FLEET_SECTION_HEADER_HEIGHT + FLEET_SECTION_HEADER_GAP;
+      const cols = computeFleetGridCols(tier, width);
+      const rows: FleetVirtualRow[] = [];
+      let relTop = 0;
+
+      for (let i = 0; i < list.length; i += cols) {
+        const chunk = list.slice(i, i + cols);
+        const rowKey = `${tier}:row:${i}`;
+        const estimatedHeight = estimateFleetRowHeight(tier, chunk, width, cols);
+        const measured = measuredRowHeights[rowKey];
+        const rowHeight = measured && measured > 0 ? Math.max(measured, estimatedHeight) : estimatedHeight;
+        const row: FleetVirtualRow = {
+          key: rowKey,
+          tier,
+          kind: 'grid',
+          top: relTop,
+          absTop: bodyTop + relTop,
+          height: rowHeight,
+          cols,
+          envs: chunk,
+        };
+        rows.push(row);
+        allRows.push(row);
+        for (let c = 0; c < chunk.length; c += 1) {
+          envLocationById.set(chunk[c]!.id, { tier, row, colIndex: c });
+        }
+        relTop += rowHeight;
+        if (i + cols < list.length) relTop += FLEET_PREVIEW_ROW_GAP;
+      }
+
+      sections.push({ tier, top: sectionTop, bodyTop, bodyHeight: relTop, cols, rows });
+      cursorTop = bodyTop + relTop;
+    };
+
+    pushPreviewSection('attention', buckets.attention);
+    pushPreviewSection('agent', buckets.agent);
+    pushPreviewSection('running', buckets.running);
+
+    if (buckets.inactive.length > 0) {
+      if (sections.length > 0) cursorTop += FLEET_SECTION_GAP;
+      const sectionTop = cursorTop;
+      const bodyTop = sectionTop + FLEET_SECTION_HEADER_HEIGHT + (showInactiveRows ? FLEET_SECTION_HEADER_GAP : 0);
+      const rows: FleetVirtualRow[] = [];
+      let relTop = 0;
+
+      if (showInactiveRows) {
+        const compactEstimate = estimateCompactRowHeight(width);
+        for (let i = 0; i < buckets.inactive.length; i += 1) {
+          const env = buckets.inactive[i]!;
+          const rowKey = `inactive:row:${env.id}`;
+          const measured = measuredRowHeights[rowKey];
+          const rowHeight = measured && measured > 0 ? Math.max(measured, compactEstimate) : compactEstimate;
+          const row: FleetVirtualRow = {
+            key: rowKey,
+            tier: 'inactive',
+            kind: 'compact',
+            top: relTop,
+            absTop: bodyTop + relTop,
+            height: rowHeight,
+            cols: 1,
+            envs: [env],
+          };
+          rows.push(row);
+          allRows.push(row);
+          envLocationById.set(env.id, { tier: 'inactive', row, colIndex: 0 });
+          relTop += rowHeight;
+          if (i + 1 < buckets.inactive.length) relTop += FLEET_COMPACT_ROW_GAP;
+        }
+      }
+
+      sections.push({ tier: 'inactive', top: sectionTop, bodyTop, bodyHeight: relTop, cols: 1, rows });
+      cursorTop = bodyTop + relTop;
+    }
+
+    const totalHeight = cursorTop + FLEET_PADDING_BOTTOM;
+    const maxScrollTop = Math.max(0, totalHeight - height);
+    const clampedScrollTop = Math.min(scrollTop, maxScrollTop);
+    const viewBottom = clampedScrollTop + height;
+
+    // 真实可见行（不含上下 overscan，用于 F15 抓图门控）
+    const nonOverscanVisibleIds = new Set<string>();
+    const mountedRowsBySection = new Map<BucketKey, FleetVirtualRow[]>();
+    const mountedEnvIds = new Set<string>();
+
+    let firstVis = allRows.length;
+    let lastVis = -1;
+    for (let i = 0; i < allRows.length; i += 1) {
+      const row = allRows[i]!;
+      const intersects = row.absTop + row.height > clampedScrollTop && row.absTop < viewBottom;
+      if (intersects) {
+        if (i < firstVis) firstVis = i;
+        lastVis = i;
+        for (const env of row.envs) nonOverscanVisibleIds.add(env.id);
+      }
+    }
+
+    if (firstVis <= lastVis) {
+      const startIdx = Math.max(0, firstVis - FLEET_OVERSCAN_ROWS);
+      const endIdx = Math.min(allRows.length - 1, lastVis + FLEET_OVERSCAN_ROWS);
+      for (let i = startIdx; i <= endIdx; i += 1) {
+        const row = allRows[i]!;
+        let bucketRows = mountedRowsBySection.get(row.tier);
+        if (!bucketRows) {
+          bucketRows = [];
+          mountedRowsBySection.set(row.tier, bucketRows);
+        }
+        bucketRows.push(row);
+        for (const env of row.envs) mountedEnvIds.add(env.id);
+      }
+    }
+
+    // 若焦点/悬停锚点卡片位于虚拟窗口外，仅单独多挂载该 1 张卡片（<= 1）
+    let anchorCard: { env: Environment; location: FleetEnvLocation } | null = null;
+    if (anchorEnvIdState && !mountedEnvIds.has(anchorEnvIdState)) {
+      const loc = envLocationById.get(anchorEnvIdState);
+      if (loc) {
+        const env = loc.row.envs[loc.colIndex];
+        if (env) {
+          anchorCard = { env, location: loc };
+          mountedEnvIds.add(env.id);
+        }
+      }
+    }
+
+    const defaultCols = computeFleetGridCols('running', width);
+    return {
+      sections,
+      mountedRowsBySection,
+      nonOverscanVisibleIds,
+      mountedEnvIds,
+      envLocationById,
+      anchorCard,
+      defaultCols,
+      clampedScrollTop,
+      viewportHeight: height,
+      viewportWidth: width,
+    };
+  }, [buckets, showInactiveRows, viewportSize, scrollTop, anchorEnvIdState, measuredRowHeights]);
+
+  const mountedCardKeysSig = useMemo(
+    () => Array.from(virtualLayout.mountedEnvIds).sort().join(','),
+    [virtualLayout.mountedEnvIds],
+  );
+
+  // 动态回填虚拟行真实渲染高度（防 attention 多原因 / 窄宽按钮折行裁切）
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const rowEls = [...scroller.querySelectorAll<HTMLElement>('[data-slot="fleet-virtual-row"][data-virtual-row-key]')];
+    if (rowEls.length === 0) return;
+    const measureRows = (targets: readonly Element[]) => {
+      const updates: Array<[string, number]> = [];
+      for (const target of targets) {
+        const el = target as HTMLElement;
+        const rowKey = el.dataset.virtualRowKey;
+        if (!rowKey) continue;
+        const measured = Math.ceil(el.offsetHeight || el.getBoundingClientRect().height);
+        if (measured > 0) updates.push([rowKey, measured]);
+      }
+      if (updates.length === 0) return;
+      setMeasuredRowHeights((prev) => {
+        let changed = false;
+        let next: Record<string, number> | null = null;
+        for (const [key, height] of updates) {
+          const existing = prev[key];
+          if (existing === undefined || Math.abs(existing - height) >= 2) {
+            if (!next) next = { ...prev };
+            next[key] = height;
+            changed = true;
+          }
+        }
+        return changed && next ? next : prev;
+      });
+    };
+    const observer = new ResizeObserver((entries) => {
+      measureRows(entries.map((entry) => entry.target));
+    });
+    for (const el of rowEls) observer.observe(el);
+    return () => observer.disconnect();
+  }, [mountedCardKeysSig, viewportSize.width]);
+
+  // 通过 IntersectionObserver 实时修正卡片几何可见性（overscan 行仍会被 nonOverscanVisibleIds 严格排除）
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const cardEls = [...scroller.querySelectorAll<HTMLElement>('[data-slot="fleet-card"][data-env-id]')];
+    if (cardEls.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setIoHiddenIds((prev) => {
+          let next: Set<string> | null = null;
+          for (const entry of entries) {
+            const envId = (entry.target as HTMLElement).dataset.envId;
+            if (!envId) continue;
+            const currentlyHidden = next ? next.has(envId) : prev.has(envId);
+            const shouldHide = !entry.isIntersecting;
+            if (shouldHide !== currentlyHidden) {
+              if (!next) next = new Set(prev);
+              if (shouldHide) next.add(envId);
+              else next.delete(envId);
+            }
+          }
+          return next ?? prev;
+        });
+      },
+      { root: scroller, threshold: 0 },
+    );
+    for (const el of cardEls) observer.observe(el);
+    return () => observer.disconnect();
+  }, [mountedCardKeysSig]);
+
+  // F15 五重交集可见抓图订阅集：surfaceVisible && 巡检页打开 && !docHidden && 筛选展开命中 && 视口真实可见（不含 overscan）
   const capturePlan = useMemo(() => {
+    if (!surfaceVisible || docHidden) {
+      return {
+        planKey: 'hidden',
+        payload: [] as ReadonlyArray<string | PreviewRequest>,
+        count: 0,
+        activeKeys: new Map<string, string>(),
+      };
+    }
+
+    const isEnvInTrueViewport = (envId: string) =>
+      virtualLayout.nonOverscanVisibleIds.has(envId) && !ioHiddenIds.has(envId);
+
     if (filter === 'agent') {
       const requests: PreviewRequest[] = [];
       const activeKeys = new Map<string, string>();
       for (const env of runningEnvs) {
-        if (!isAgentOperating(env)) continue;
+        if (!isAgentOperating(env) || !isEnvInTrueViewport(env.id)) continue;
         const target = resolveCardTarget(env, 'agent');
         if (target.absentReason || !target.tab) continue;
         activeKeys.set(thumbCacheKey(env.id, 'agent'), target.keySig);
@@ -785,9 +1275,10 @@ export function EnvironmentFleetWall({
       };
     }
 
-    const ids = runningEnvs.map((env) => env.id).sort();
+    const visibleRunning = runningEnvs.filter((env) => isEnvInTrueViewport(env.id));
+    const ids = visibleRunning.map((env) => env.id).sort();
     const activeKeys = new Map<string, string>();
-    for (const env of runningEnvs) {
+    for (const env of visibleRunning) {
       const target = resolveCardTarget(env, filter);
       if (!target.absentReason) {
         activeKeys.set(thumbCacheKey(env.id, target.space), target.keySig);
@@ -799,12 +1290,15 @@ export function EnvironmentFleetWall({
       count: ids.length,
       activeKeys,
     };
-  }, [filter, runningEnvs]);
+  }, [filter, runningEnvs, surfaceVisible, docHidden, virtualLayout.nonOverscanVisibleIds, ioHiddenIds]);
 
   const latestActiveKeysRef = useRef<Map<string, string>>(capturePlan.activeKeys);
-  const pendingRefreshRef = useRef<{ payload: ReadonlyArray<string | PreviewRequest>; manual: boolean } | null>(null);
+  const latestCapturePayloadRef = useRef<ReadonlyArray<string | PreviewRequest>>(capturePlan.payload);
   const captureOnceRef = useRef<
-    (payload: ReadonlyArray<string | PreviewRequest>, options?: { manual?: boolean }) => Promise<void>
+    (
+      payload: ReadonlyArray<string | PreviewRequest>,
+      options?: { manual?: boolean; mode?: PreviewCaptureMode },
+    ) => Promise<void>
   >(async () => {});
 
   // 运行中集合收缩或目标 PageKey 变化时立即裁剪过期缩略图缓存，避免错图与内存滞留
@@ -859,14 +1353,19 @@ export function EnvironmentFleetWall({
 
   useEffect(() => {
     latestActiveKeysRef.current = capturePlan.activeKeys;
+    latestCapturePayloadRef.current = capturePlan.payload;
     if (capturePlan.count === 0) {
       pendingRefreshRef.current = null;
+      if (surfaceInitializedRef.current && surfaceVisibleRef.current && !docHidden) {
+        pendingRestoreCatchupRef.current = true;
+      }
     }
-  }, [capturePlan]);
+  }, [capturePlan, docHidden]);
 
   const takePendingRefresh = useCallback((): {
     payload: ReadonlyArray<string | PreviewRequest>;
     manual: boolean;
+    mode?: PreviewCaptureMode;
   } | null => {
     const next = pendingRefreshRef.current;
     pendingRefreshRef.current = null;
@@ -874,12 +1373,17 @@ export function EnvironmentFleetWall({
   }, []);
 
   const captureOnce = useCallback(
-    async (payload: ReadonlyArray<string | PreviewRequest>, options?: { manual?: boolean }) => {
+    async (
+      payload: ReadonlyArray<string | PreviewRequest>,
+      options?: { manual?: boolean; mode?: PreviewCaptureMode },
+    ) => {
       if (payload.length === 0 || !mountedRef.current) return;
+      if (!options?.manual && (!surfaceVisibleRef.current || document.hidden)) return;
       if (inFlightRef.current) {
         pendingRefreshRef.current = {
           payload,
           manual: Boolean(options?.manual) || Boolean(pendingRefreshRef.current?.manual),
+          mode: options?.mode ?? pendingRefreshRef.current?.mode,
         };
         return;
       }
@@ -888,7 +1392,11 @@ export function EnvironmentFleetWall({
       const seq = ++requestSeqRef.current;
       if (options?.manual && mountedRef.current) setRefreshing(true);
       try {
-        const items = await window.envApi.captureThumbnails(payload);
+        const items = options?.manual
+          ? await window.envApi.captureThumbnails(payload, { mode: 'user-manual-refresh' })
+          : options?.mode
+            ? await window.envApi.captureThumbnails(payload, { mode: options.mode })
+            : await window.envApi.captureThumbnails(payload);
         if (!mountedRef.current || seq !== requestSeqRef.current || !Array.isArray(items)) return;
         const allowedKeys = latestActiveKeysRef.current;
         setThumbnails((prev) => {
@@ -901,6 +1409,13 @@ export function EnvironmentFleetWall({
             }
           }
           for (const item of items) {
+            if (
+              item.skippedReason === 'WINDOW_HIDDEN' ||
+              item.skippedReason === 'SUPERSEDED' ||
+              item.skippedReason === 'BACKOFF'
+            ) {
+              continue;
+            }
             const key = thumbCacheKey(item.envId, item.space);
             if (!allowedKeys.has(key)) continue;
             const expectedSig = allowedKeys.get(key) ?? '';
@@ -989,9 +1504,14 @@ export function EnvironmentFleetWall({
               return allowedKeys.has(thumbCacheKey(entry.envId, space));
             })
           : [];
-        if (mountedRef.current && pending && validPending.length > 0) {
+        if (
+          mountedRef.current &&
+          pending &&
+          validPending.length > 0 &&
+          (pending.manual || (surfaceVisibleRef.current && !document.hidden))
+        ) {
           if (options?.manual && !pending.manual) setRefreshing(false);
-          void captureOnceRef.current(validPending, { manual: pending.manual });
+          void captureOnceRef.current(validPending, { manual: pending.manual, mode: pending.mode });
         } else if (options?.manual && mountedRef.current) {
           setRefreshing(false);
         }
@@ -1004,28 +1524,31 @@ export function EnvironmentFleetWall({
     captureOnceRef.current = captureOnce;
   }, [captureOnce]);
 
+  const capturePlanKey = capturePlan.planKey;
+  const hasCaptureTargets = capturePlan.count > 0;
+
   useEffect(() => {
+    if (!surfaceVisible || docHidden || !hasCaptureTargets) return;
     let cancelled = false;
-    const pull = () => {
-      if (cancelled || document.hidden || capturePlan.count === 0) return;
-      void captureOnce(capturePlan.payload);
+    const isRestore = pendingRestoreCatchupRef.current;
+    pendingRestoreCatchupRef.current = false;
+
+    const pull = (explicitMode?: PreviewCaptureMode) => {
+      const payload = latestCapturePayloadRef.current;
+      if (cancelled || !surfaceVisibleRef.current || document.hidden || payload.length === 0) return;
+      void captureOnce(payload, explicitMode ? { mode: explicitMode } : undefined);
     };
 
-    pull();
-    const timer = window.setInterval(pull, REFRESH_INTERVAL_MS);
-    const onVisibility = () => {
-      if (!document.hidden) pull();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
+    pull(isRestore ? 'auto-poll' : undefined);
+    const timer = window.setInterval(() => pull(), REFRESH_INTERVAL_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [capturePlan, captureOnce]);
+  }, [capturePlanKey, hasCaptureTargets, captureOnce, surfaceVisible, docHidden]);
 
   const handleManualRefresh = useCallback(async () => {
-    await captureOnce(capturePlan.payload, { manual: true });
+    await captureOnce(capturePlan.payload, { manual: true, mode: 'user-manual-refresh' });
   }, [capturePlan, captureOnce]);
 
   const handleRetryCard = useCallback(
@@ -1046,11 +1569,11 @@ export function EnvironmentFleetWall({
               },
             },
           ],
-          { manual: true },
+          { manual: true, mode: 'user-manual-refresh' },
         );
         return;
       }
-      void captureOnce([env.id], { manual: true });
+      void captureOnce([env.id], { manual: true, mode: 'user-manual-refresh' });
     },
     [captureOnce],
   );
@@ -1069,43 +1592,67 @@ export function EnvironmentFleetWall({
     [onOpenEnvironment],
   );
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return environments.filter((env) => {
-      if (filter === 'attention' && !needsAttention(env)) return false;
-      if (filter === 'running' && env.status !== 'running') return false;
-      if (filter === 'agent' && !isAgentOperating(env)) return false;
-      if (filter === 'inactive' && !isInactive(env)) return false;
-      if (!q) return true;
-      const target = resolveCardTarget(env, filter);
-      const safeProxy = redactProxyUrl(env.proxy);
-      const safeUrl = target.url ? redactUrl(target.url) : '';
-      return [env.id, env.name, safeProxy, target.title, safeUrl]
-        .filter(Boolean)
-        .some((field) => String(field).toLowerCase().includes(q));
-    });
-  }, [environments, filter, query]);
-
-  const rawBuckets = useMemo(() => partitionByPriority(filtered), [filtered]);
-  const buckets = useMemo(
-    () => (frozenOrder ? applyFrozenOrder(rawBuckets, frozenOrder) : rawBuckets),
-    [rawBuckets, frozenOrder],
+  const scrollToEnv = useCallback(
+    (envId: string, focusAfter = false) => {
+      const inInactive = buckets.inactive.some((env) => env.id === envId);
+      const loc = virtualLayout.envLocationById.get(envId);
+      if (!loc) {
+        if (inInactive && !showInactiveRows) {
+          pendingScrollTargetRef.current = { envId, focusAfter };
+          setInactiveExpandedPref(true);
+          emitViewState({ inactiveExpanded: true });
+        }
+        return;
+      }
+      pendingScrollTargetRef.current = null;
+      let nextTop = virtualLayout.clampedScrollTop;
+      if (loc.row.absTop < virtualLayout.clampedScrollTop) {
+        nextTop = Math.max(0, loc.row.absTop - FLEET_PADDING_TOP);
+      } else if (loc.row.absTop + loc.row.height > virtualLayout.clampedScrollTop + virtualLayout.viewportHeight) {
+        nextTop = Math.max(0, loc.row.absTop + loc.row.height - virtualLayout.viewportHeight + FLEET_PADDING_BOTTOM);
+      }
+      if (scrollContainerRef.current && scrollContainerRef.current.scrollTop !== nextTop) {
+        scrollContainerRef.current.scrollTop = nextTop;
+      }
+      setScrollTop(nextTop);
+      emitViewState({ scrollTop: nextTop });
+      if (focusAfter) {
+        focusedEnvIdRef.current = envId;
+        pendingFocusEnvIdRef.current = envId;
+        emitViewState({ focusedEnvId: envId });
+        syncAnchorEnvId();
+        setPendingFocusVersion((v) => v + 1);
+      }
+    },
+    [buckets.inactive, showInactiveRows, virtualLayout, emitViewState, syncAnchorEnvId],
   );
+
+  useImperativeHandle(controlRef, () => ({ scrollToEnv: (id: string) => scrollToEnv(id, true) }), [scrollToEnv]);
+
   useEffect(() => {
-    currentBucketsRef.current = buckets;
-  }, [buckets]);
-  const hasSearchInInactive = Boolean(query.trim()) && buckets.inactive.length > 0;
-  const showInactiveRows = filter === 'inactive' || hasSearchInInactive || inactiveExpanded;
+    const pending = pendingScrollTargetRef.current;
+    if (!pending) return;
+    if (!virtualLayout.envLocationById.has(pending.envId)) {
+      if (!buckets.inactive.some((env) => env.id === pending.envId)) {
+        pendingScrollTargetRef.current = null;
+      }
+      return;
+    }
+    pendingScrollTargetRef.current = null;
+    scrollToEnv(pending.envId, pending.focusAfter);
+  }, [virtualLayout, buckets.inactive, scrollToEnv]);
 
-  const visibleEnvIds = useMemo(
-    () => [
-      ...buckets.attention.map((e) => e.id),
-      ...buckets.agent.map((e) => e.id),
-      ...buckets.running.map((e) => e.id),
-      ...(showInactiveRows ? buckets.inactive.map((e) => e.id) : []),
-    ],
-    [buckets, showInactiveRows],
-  );
+  useEffect(() => {
+    const targetId = pendingFocusEnvIdRef.current;
+    if (!targetId) return;
+    const preview = rootRef.current?.querySelector<HTMLElement>(
+      `[data-slot="fleet-card"][data-env-id="${CSS.escape(targetId)}"] [data-slot="fleet-card-preview"]`,
+    );
+    if (preview) {
+      pendingFocusEnvIdRef.current = null;
+      preview.focus({ preventScroll: true });
+    }
+  }, [pendingFocusVersion, mountedCardKeysSig]);
 
   // 挂载时恢复上次滚动偏移与焦点锚点（往返巡检墙 ↔ 舞台不丢定位）
   const restoredOnceRef = useRef(false);
@@ -1127,6 +1674,22 @@ export function EnvironmentFleetWall({
       }
     }
   }, [initialViewState]);
+
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (isImeEvent(event)) return;
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const cardEl = event.currentTarget.closest<HTMLElement>('[data-slot="fleet-card"][data-env-id]');
+    if (!cardEl?.dataset.envId) return;
+    const currentIdx = visibleEnvIds.indexOf(cardEl.dataset.envId);
+    if (currentIdx === -1) return;
+    const nextIdx =
+      event.key === 'ArrowDown' ? Math.min(visibleEnvIds.length - 1, currentIdx + 1) : Math.max(0, currentIdx - 1);
+    const nextId = visibleEnvIds[nextIdx];
+    if (nextId && nextId !== cardEl.dataset.envId) {
+      event.preventDefault();
+      scrollToEnv(nextId, true);
+    }
+  };
 
   // 若正悬停或聚焦的卡片已被移除，及时解除防跳位锁，避免永久冻结
   useEffect(() => {
@@ -1291,6 +1854,7 @@ export function EnvironmentFleetWall({
             data-slot="fleet-card-preview"
             aria-label={`进入环境 ${env.name}（${spaceDisplayName(cardTarget.space)}）`}
             onClick={() => void handleOpenCardTarget(env, cardTarget)}
+            onKeyDown={handleCardKeyDown}
             className="group relative aspect-[16/10] w-full cursor-pointer overflow-hidden border-b border-border bg-surface-recessed text-left outline-none focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-focus)]"
           >
             {thumb?.dataUrl ? (
@@ -1367,6 +1931,7 @@ export function EnvironmentFleetWall({
             data-slot="fleet-card-preview"
             aria-label={`进入排障环境 ${env.name}`}
             onClick={() => void handleOpenCardTarget(env, cardTarget)}
+            onKeyDown={handleCardKeyDown}
             className={cn(
               'flex w-full cursor-pointer items-center justify-between gap-2 border-b px-3 py-2 text-left outline-none focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-focus)]',
               hasSevereError ? 'border-danger/30 bg-danger-soft/50' : 'border-warning/30 bg-warning-soft/50',
@@ -1610,7 +2175,7 @@ export function EnvironmentFleetWall({
         onFocusCapture={() => handleCardFocusCapture(env.id)}
         onBlurCapture={(event) => handleCardBlurCapture(env.id, event)}
         className={cn(
-          'flex min-w-0 flex-wrap items-center gap-2 overflow-hidden rounded-[var(--radius-md)] border bg-sheet px-2.5 py-2 sm:flex-nowrap',
+          'flex min-h-[52px] min-w-0 flex-wrap items-center gap-2 rounded-[var(--radius-md)] border bg-sheet px-2.5 py-2 sm:flex-nowrap',
           isSelected ? 'border-surface-selected-border ring-1 ring-surface-selected-border' : 'border-border',
         )}
       >
@@ -1619,6 +2184,7 @@ export function EnvironmentFleetWall({
           data-slot="fleet-card-preview"
           aria-label={`进入环境 ${env.name}（${statusLabel[env.status] ?? env.status}）`}
           onClick={() => void handleOpenCardTarget(env, cardTarget)}
+          onKeyDown={handleCardKeyDown}
           className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--control-radius)] outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]"
         >
           <EnvIdentityAvatar
@@ -1813,7 +2379,11 @@ export function EnvironmentFleetWall({
 
       <div
         ref={scrollContainerRef}
-        onScroll={(event) => emitViewState({ scrollTop: event.currentTarget.scrollTop })}
+        onScroll={(event) => {
+          const nextTop = event.currentTarget.scrollTop;
+          setScrollTop(nextTop);
+          emitViewState({ scrollTop: nextTop });
+        }}
         className="min-h-0 flex-1 overflow-auto p-4"
       >
         {filtered.length === 0 ? (
@@ -1849,80 +2419,188 @@ export function EnvironmentFleetWall({
             )}
           </Empty>
         ) : (
-          <div data-slot="fleet-grid" className="flex flex-col gap-5">
-            {buckets.attention.length > 0 && (
-              <section data-slot="fleet-group-attention" aria-label="需人工处理" className="flex flex-col gap-2.5">
-                <div className="flex items-center gap-2">
-                  <Icon name="AlertTriangle" className="size-3.5 text-[var(--warning)]" />
-                  <h2 className="text-xs font-semibold text-foreground">需人工处理</h2>
-                  <Badge variant="warning" className="h-[18px] px-1.5 font-mono tabular-nums">
-                    {buckets.attention.length}
-                  </Badge>
-                </div>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {buckets.attention.map((env) => renderPreviewCard(env, 'attention'))}
-                </div>
-              </section>
-            )}
+          <div
+            data-slot="fleet-grid"
+            data-visible-cols={virtualLayout.defaultCols}
+            data-total-count={filtered.length}
+            className="flex flex-col gap-5"
+          >
+            {virtualLayout.sections.map((section) => {
+              const rows = virtualLayout.mountedRowsBySection.get(section.tier) ?? [];
+              const anchorForSection =
+                virtualLayout.anchorCard && virtualLayout.anchorCard.location.tier === section.tier
+                  ? virtualLayout.anchorCard
+                  : null;
+              const renderAnchorCard = () => {
+                if (!anchorForSection) return null;
+                const { env, location } = anchorForSection;
+                const innerW = Math.max(240, virtualLayout.viewportWidth - FLEET_PADDING_X);
+                const colGap = FLEET_PREVIEW_ROW_GAP;
+                const colW =
+                  location.row.kind === 'compact'
+                    ? innerW
+                    : (innerW - Math.max(0, location.row.cols - 1) * colGap) / Math.max(1, location.row.cols);
+                const left = location.row.kind === 'compact' ? 0 : location.colIndex * (colW + colGap);
+                return (
+                  <div
+                    key={`anchor:${env.id}`}
+                    data-slot="fleet-anchor-card"
+                    style={{
+                      position: 'absolute',
+                      top: location.row.top,
+                      left,
+                      width: location.row.kind === 'compact' ? '100%' : colW,
+                      minHeight: location.row.height,
+                    }}
+                    className={location.row.kind === 'grid' ? 'flex flex-col [&>*]:flex-1' : undefined}
+                  >
+                    {location.row.kind === 'compact'
+                      ? renderCompactInactiveRow(env)
+                      : renderPreviewCard(env, section.tier as 'attention' | 'agent' | 'running')}
+                  </div>
+                );
+              };
 
-            {buckets.agent.length > 0 && (
-              <section data-slot="fleet-group-agent" aria-label="Agent 任务与控制态" className="flex flex-col gap-2.5">
-                <div className="flex items-center gap-2">
-                  <Icon name="Robot" className="size-3.5 text-[var(--accent-text)]" />
-                  <h2 className="text-xs font-semibold text-foreground">Agent 任务与控制态</h2>
-                  <Badge variant="info" className="h-[18px] px-1.5 font-mono tabular-nums">
-                    {buckets.agent.length}
-                  </Badge>
-                </div>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                  {buckets.agent.map((env) => renderPreviewCard(env, 'agent'))}
-                </div>
-              </section>
-            )}
+              const renderRows = () =>
+                rows.map((row) =>
+                  row.kind === 'compact' ? (
+                    <div
+                      key={row.key}
+                      data-slot="fleet-virtual-row"
+                      data-virtual-row-key={row.key}
+                      data-row-kind="compact"
+                      style={{ position: 'absolute', top: row.top, left: 0, right: 0, minHeight: row.height }}
+                    >
+                      {renderCompactInactiveRow(row.envs[0]!)}
+                    </div>
+                  ) : (
+                    <div
+                      key={row.key}
+                      data-slot="fleet-virtual-row"
+                      data-virtual-row-key={row.key}
+                      data-row-kind="grid"
+                      style={{
+                        position: 'absolute',
+                        top: row.top,
+                        left: 0,
+                        right: 0,
+                        minHeight: row.height,
+                        display: 'grid',
+                        gridTemplateColumns: `repeat(${row.cols}, minmax(0, 1fr))`,
+                        gap: FLEET_PREVIEW_ROW_GAP,
+                      }}
+                    >
+                      {row.envs.map((env) => renderPreviewCard(env, row.tier as 'attention' | 'agent' | 'running'))}
+                    </div>
+                  ),
+                );
 
-            {buckets.running.length > 0 && (
-              <section data-slot="fleet-group-running" aria-label="运行中但空闲" className="flex flex-col gap-2.5">
-                <div className="flex items-center gap-2">
-                  <StatusDot tone="success" />
-                  <h2 className="text-xs font-semibold text-foreground">运行中 · 空闲</h2>
-                  <Badge variant="secondary" className="h-[18px] px-1.5 font-mono tabular-nums">
-                    {buckets.running.length}
-                  </Badge>
-                </div>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                  {buckets.running.map((env) => renderPreviewCard(env, 'running'))}
-                </div>
-              </section>
-            )}
+              if (section.tier === 'attention') {
+                return (
+                  <section
+                    key="attention"
+                    data-slot="fleet-group-attention"
+                    aria-label="需人工处理"
+                    className="flex flex-col gap-2"
+                  >
+                    <div className="flex h-[28px] items-center gap-2">
+                      <Icon name="AlertTriangle" className="size-3.5 text-[var(--warning)]" />
+                      <h2 className="text-xs font-semibold text-foreground">需人工处理</h2>
+                      <Badge variant="warning" className="h-[18px] px-1.5 font-mono tabular-nums">
+                        {buckets.attention.length}
+                      </Badge>
+                    </div>
+                    <div className="relative w-full" style={{ height: section.bodyHeight }}>
+                      {renderRows()}
+                      {renderAnchorCard()}
+                    </div>
+                  </section>
+                );
+              }
 
-            {buckets.inactive.length > 0 && (
-              <section data-slot="fleet-group-inactive" aria-label="已休眠与已停止" className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  data-slot="fleet-inactive-toggle"
-                  aria-expanded={showInactiveRows}
-                  onClick={() => setInactiveExpanded((prev) => !prev)}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--control-radius)] px-1 py-1 text-left outline-none hover:bg-surface-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]"
+              if (section.tier === 'agent') {
+                return (
+                  <section
+                    key="agent"
+                    data-slot="fleet-group-agent"
+                    aria-label="Agent 任务与控制态"
+                    className="flex flex-col gap-2"
+                  >
+                    <div className="flex h-[28px] items-center gap-2">
+                      <Icon name="Robot" className="size-3.5 text-[var(--accent-text)]" />
+                      <h2 className="text-xs font-semibold text-foreground">Agent 任务与控制态</h2>
+                      <Badge variant="info" className="h-[18px] px-1.5 font-mono tabular-nums">
+                        {buckets.agent.length}
+                      </Badge>
+                    </div>
+                    <div className="relative w-full" style={{ height: section.bodyHeight }}>
+                      {renderRows()}
+                      {renderAnchorCard()}
+                    </div>
+                  </section>
+                );
+              }
+
+              if (section.tier === 'running') {
+                return (
+                  <section
+                    key="running"
+                    data-slot="fleet-group-running"
+                    aria-label="运行中但空闲"
+                    className="flex flex-col gap-2"
+                  >
+                    <div className="flex h-[28px] items-center gap-2">
+                      <StatusDot tone="success" />
+                      <h2 className="text-xs font-semibold text-foreground">运行中 · 空闲</h2>
+                      <Badge variant="secondary" className="h-[18px] px-1.5 font-mono tabular-nums">
+                        {buckets.running.length}
+                      </Badge>
+                    </div>
+                    <div className="relative w-full" style={{ height: section.bodyHeight }}>
+                      {renderRows()}
+                      {renderAnchorCard()}
+                    </div>
+                  </section>
+                );
+              }
+
+              return (
+                <section
+                  key="inactive"
+                  data-slot="fleet-group-inactive"
+                  aria-label="已休眠与已停止"
+                  className="flex flex-col gap-2"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <Icon
-                      name={showInactiveRows ? 'ChevronDown' : 'ChevronRight'}
-                      className="size-3.5 text-muted-foreground"
-                    />
-                    <span className="text-xs font-semibold text-foreground">已休眠与已停止</span>
-                    <Badge variant="secondary" className="h-[18px] px-1.5 font-mono tabular-nums">
-                      {buckets.inactive.length}
-                    </Badge>
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">
-                    {showInactiveRows ? '紧凑列表 · 唤醒时页面重新加载' : '已折叠 · 点击展开'}
-                  </span>
-                </button>
-                {showInactiveRows && (
-                  <div className="flex flex-col gap-1.5">{buckets.inactive.map(renderCompactInactiveRow)}</div>
-                )}
-              </section>
-            )}
+                  <button
+                    type="button"
+                    data-slot="fleet-inactive-toggle"
+                    aria-expanded={showInactiveRows}
+                    onClick={() => handleToggleInactive(showInactiveRows)}
+                    className="flex h-[28px] w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--control-radius)] px-1 text-left outline-none hover:bg-surface-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Icon
+                        name={showInactiveRows ? 'ChevronDown' : 'ChevronRight'}
+                        className="size-3.5 text-muted-foreground"
+                      />
+                      <span className="text-xs font-semibold text-foreground">已休眠与已停止</span>
+                      <Badge variant="secondary" className="h-[18px] px-1.5 font-mono tabular-nums">
+                        {buckets.inactive.length}
+                      </Badge>
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {showInactiveRows ? '紧凑列表 · 唤醒时页面重新加载' : '已折叠 · 点击展开'}
+                    </span>
+                  </button>
+                  {showInactiveRows && (
+                    <div className="relative w-full" style={{ height: section.bodyHeight }}>
+                      {renderRows()}
+                      {renderAnchorCard()}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
           </div>
         )}
       </div>

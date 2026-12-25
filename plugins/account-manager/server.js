@@ -1,5 +1,6 @@
 /**
  * 账号管理插件后端（sandbox vm 运行时，零外部依赖）。
+ * 由 scripts/build-account-manager.mjs 从 plugins/account-manager/src/*.js 确定性生成，请勿直接手改。
  *
  * 按产品要求**明文存储**在插件自己的 data.db；不接 Vault。
  * 明文是存储层的产品例外，**不出这个边界**：
@@ -13,6 +14,7 @@
  */
 
 const RESERVED_FIELD_KEYS = new Set(['username', 'password', 'totp', 'submit', 'extra']);
+
 const TWO_PART_PUBLIC_SUFFIXES = new Set([
   'co.uk',
   'org.uk',
@@ -36,9 +38,8 @@ const TWO_PART_PUBLIC_SUFFIXES = new Set([
   'com.br',
 ]);
 
-function trustedCallerOf(ctx) {
-  return ctx && ctx.caller === 'ui' ? 'ui' : 'agent';
-}
+const IPV4_PART_RE = /^\d{1,3}$/;
+const DOMAIN_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 function accountError(code, message, extra) {
   const err = new Error(message);
@@ -55,159 +56,16 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function parseArray(value) {
-  try {
-    const parsed = JSON.parse(String(value || '[]'));
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseStringMap(value) {
-  try {
-    const parsed = JSON.parse(String(value || '{}'));
-    if (!isPlainObject(parsed)) return {};
-    const out = {};
-    for (const [key, item] of Object.entries(parsed)) {
-      if (typeof item === 'string') out[key] = item;
-      else if (item !== null && item !== undefined) out[key] = String(item);
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function parseSelectors(value) {
-  try {
-    const parsed = JSON.parse(String(value || '{}'));
-    if (!isPlainObject(parsed)) return {};
-    const out = {};
-    for (const [key, item] of Object.entries(parsed)) {
-      if (typeof item === 'string' && item.trim()) {
-        out[key] = item.trim();
-      } else if (isPlainObject(item)) {
-        out[key] = item;
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function localMaskHint(username) {
-  const value = typeof username === 'string' ? username : String(username ?? '');
-  if (!value) return '';
-  const atIndex = value.indexOf('@');
-  if (atIndex > 0) {
-    return `${value.slice(0, 1)}***@${value.slice(atIndex + 1)}`;
-  }
-  return `${value.slice(0, 1)}***`;
-}
-
-function resolveUsernameHint(host, username) {
-  if (host && host.vault && typeof host.vault.maskHint === 'function') {
-    const hint = host.vault.maskHint(username);
-    if (hint && typeof hint.then === 'function') {
-      throw accountError('ACCOUNT_HINT_UNAVAILABLE', 'host.vault.maskHint 没同步返回字符串（运行时可能换成了 host）');
-    }
-    if (typeof hint === 'string') return hint;
-  }
-  if (host && host.vault && typeof host.vault.mask === 'function') {
-    const hint = host.vault.mask(username);
-    if (typeof hint === 'string') return hint;
-  }
-  return localMaskHint(username);
-}
-
-function toAccount(row) {
-  return {
-    id: Number(row.id),
-    name: String(row.name),
-    url: String(row.url ?? ''),
-    urls: parseArray(row.urls),
-    username: String(row.username ?? ''),
-    password: String(row.password ?? ''),
-    totpSecret: String(row.totp_secret ?? ''),
-    extraFields: parseStringMap(row.extra_fields),
-    note: String(row.note ?? ''),
-    tags: String(row.tags ?? ''),
-    displayAliases: parseArray(row.display_aliases),
-    appHints: parseArray(row.app_hints),
-    manualVerificationHint: String(row.manual_verification_hint ?? ''),
-    selectors: parseSelectors(row.selectors),
-    allowedHosts: parseArray(row.allowed_hosts),
-    envIds: parseArray(row.env_ids),
-    pinned: Boolean(row.pinned),
-    useCount: Number(row.use_count ?? 0) || 0,
-    lastUsedAt: String(row.last_used_at ?? ''),
-    deletedAt: String(row.deleted_at ?? ''),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-  };
-}
-
-/**
- * 对外投影：永远不包含 password / totpSecret / extraFields 的明文值。
- * `caller === 'ui'` 时保留 `username` 供界面展示与复制；
- * `caller !== 'ui'`（agent 或缺省）时省略 `username`，仅保留 `usernameHint`。
- * 显式携带 `domainRestriction`（unrestricted / restricted / invalid）与规范化 `allowedDomains`。
- */
-function toPublicAccount(host, row, caller) {
-  const effectiveCaller = caller === 'ui' ? 'ui' : 'agent';
-  const account = toAccount(row);
-  const domainState = evaluateDomainRestriction(row);
-  const hint = resolveUsernameHint(host, account.username);
-  const extraFieldKeys = Object.keys(account.extraFields);
-  const hasTotp = account.totpSecret.length > 0;
-  return {
-    id: account.id,
-    name: account.name,
-    url: account.url,
-    urls: account.urls,
-    ...(effectiveCaller === 'ui' ? { username: account.username } : {}),
-    usernameHint: hint,
-    hasPassword: account.password.length > 0,
-    hasTotp,
-    extraFieldKeys,
-    note: account.note,
-    tags: account.tags,
-    displayAliases: account.displayAliases,
-    appHints: account.appHints,
-    manualVerificationHint: account.manualVerificationHint,
-    selectors: account.selectors,
-    allowedHosts: account.allowedHosts,
-    allowedDomains: domainState.allowedDomains,
-    domainRestriction: domainState.domainRestriction,
-    envIds: account.envIds,
-    pinned: account.pinned,
-    useCount: account.useCount,
-    lastUsedAt: account.lastUsedAt,
-    deletedAt: account.deletedAt,
-    createdAt: account.createdAt,
-    updatedAt: account.updatedAt,
-  };
-}
-
-const COLUMNS = `id, name, url, urls, username, password, totp_secret, extra_fields, note, tags,
-  display_aliases, app_hints, manual_verification_hint,
-  selectors, allowed_hosts, env_ids, pinned, use_count, last_used_at, deleted_at,
-  created_at, updated_at`;
-
-const FIELDS = ['username', 'password'];
-
-function text(input, key, max) {
-  return raw(input, key, max).trim();
-}
-
 function raw(input, key, max) {
   const value = String((input && input[key]) || '');
   if (value.length > max) {
     throw accountError('ACCOUNT_FIELD_TOO_LONG', `${key} 不能超过 ${max} 个字符`);
   }
   return value;
+}
+
+function text(input, key, max) {
+  return raw(input, key, max).trim();
 }
 
 function required(input, key, max) {
@@ -302,43 +160,278 @@ function idOf(input) {
   return id;
 }
 
-async function rowOf(host, id) {
-  const rows = await host.storage.sql.query(`SELECT ${COLUMNS} FROM accounts WHERE id = ?`, [id]);
-  const row = rows[0];
-  if (!row) throw accountError('ACCOUNT_NOT_FOUND', `账号 ${id} 不存在`);
-  return row;
+function registrableDomainOf(host) {
+  if (!host) return '';
+  if (host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
+    return host;
+  }
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+  if (TWO_PART_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
 }
 
-async function safePublishChanged(host, payload) {
-  if (!host || !host.signal || typeof host.signal.publish !== 'function') return;
+function extractUrlMeta(rawInput) {
+  const s = String(rawInput || '').trim();
+  if (!s) return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
+  const candidate = hasScheme ? s : `https://${s.replace(/^\.+/, '')}`;
+  let parsed;
   try {
-    await host.signal.publish('changed', payload);
+    parsed = new URL(candidate);
   } catch {
-    // 兼容最小 mock 环境
+    return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
+  const hostWithPort = parsed.host.toLowerCase();
+  const origin = hasScheme ? parsed.origin.toLowerCase() : '';
+  return {
+    origin,
+    host,
+    hostWithPort,
+    registrableDomain: registrableDomainOf(host),
+  };
+}
+
+function hostMatchesRule(host, ruleHost) {
+  if (!host || !ruleHost) return false;
+  const h = host.toLowerCase();
+  const d = ruleHost.toLowerCase().replace(/^\*?\./, '');
+  if (!d) return false;
+  return h === d || h.endsWith(`.${d}`);
+}
+
+function hasControlChar(value) {
+  const str = String(value ?? '');
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidIpv4(host) {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!IPV4_PART_RE.test(part)) return false;
+    const num = Number(part);
+    return num >= 0 && num <= 255;
+  });
+}
+
+function isValidHostname(rawHost) {
+  const host = String(rawHost || '').toLowerCase();
+  if (!host || host.length > 253) return false;
+  if (hasControlChar(host) || /\s/.test(host) || host.includes('*')) return false;
+  if (host === 'localhost') return true;
+  if (isValidIpv4(host)) return true;
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const inner = host.slice(1, -1);
+    if (!inner || !inner.includes(':')) return false;
+    try {
+      return new URL(`http://${host}`).hostname.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  if (host.includes(':')) {
+    try {
+      const normalized = `[${host}]`;
+      return new URL(`http://${normalized}`).hostname.toLowerCase() === normalized;
+    } catch {
+      return false;
+    }
+  }
+  if (/^\d+(\.\d+)*$/.test(host)) return false;
+  const labels = host.split('.');
+  if (labels.length < 2) return false;
+  return labels.every((label) => DOMAIN_LABEL_RE.test(label));
+}
+
+function parseStrictDomainHost(rawItem, kind) {
+  if (typeof rawItem !== 'string') return '';
+  if (hasControlChar(rawItem)) return '';
+  const s = rawItem.trim();
+  if (!s || /\s/.test(s)) return '';
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
+  const hasDoubleSlashScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
+  if (hasDoubleSlashScheme) {
+    let parsed;
+    try {
+      parsed = new URL(s);
+    } catch {
+      return '';
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!isValidHostname(parsed.hostname)) return '';
+    return parsed.hostname.toLowerCase();
+  }
+
+  if (kind === 'url') {
+    if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
+      return '';
+    }
+    if (s.startsWith('/') || s.includes('*')) return '';
+    let parsed;
+    try {
+      parsed = new URL(`https://${s}`);
+    } catch {
+      return '';
+    }
+    if (!isValidHostname(parsed.hostname)) return '';
+    return parsed.hostname.toLowerCase();
+  }
+
+  // kind === 'host' (allowedHosts)
+  if (s.includes('/') || s.includes('?') || s.includes('#') || s.includes('@')) return '';
+  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s)) {
+    if (!isValidHostname(s)) return '';
+  }
+  let candidate = s;
+  if (candidate.startsWith('*.')) {
+    candidate = candidate.slice(2);
+    if (!candidate || candidate.includes('*')) return '';
+    const hostWithoutPort = candidate.replace(/:\d+$/, '');
+    if (hostWithoutPort === 'localhost' || isValidIpv4(hostWithoutPort) || hostWithoutPort.includes(':')) {
+      return '';
+    }
+    if (!isValidHostname(hostWithoutPort)) return '';
+    return hostWithoutPort.toLowerCase();
+  }
+  if (candidate.includes('*')) return '';
+  if (candidate.includes(':') && !candidate.startsWith('[') && isValidHostname(candidate)) {
+    return `[${candidate.toLowerCase()}]`;
+  }
+  let parsed;
+  try {
+    parsed = new URL(`https://${candidate}`);
+  } catch {
+    return '';
+  }
+  if (parsed.pathname !== '/' && parsed.pathname !== '') return '';
+  if (!isValidHostname(parsed.hostname)) return '';
+  return parsed.hostname.toLowerCase();
+}
+
+function invalidDomainError(fieldName, reason) {
+  return accountError('ACCOUNT_INVALID_DOMAIN', `${fieldName} ${reason}`);
+}
+
+function validateDomainFieldValue(input, key, max, kind) {
+  if (!input || input[key] === undefined || input[key] === null) return '';
+  if (typeof input[key] !== 'string') {
+    throw invalidDomainError(key, '必须是字符串（合法域名或 http/https URL）');
+  }
+  const rawValue = input[key];
+  if (rawValue.length > max) {
+    throw accountError('ACCOUNT_FIELD_TOO_LONG', `${key} 不能超过 ${max} 个字符`);
+  }
+  if (hasControlChar(rawValue)) {
+    throw invalidDomainError(key, '不能包含控制字符');
+  }
+  const trimmed = rawValue.trim();
+  if (!trimmed) return '';
+  if (!parseStrictDomainHost(trimmed, kind)) {
+    throw invalidDomainError(key, '格式非法（禁止空白、裸通配符 * 或非 http/https 协议，请填合法域名或 URL）');
+  }
+  return trimmed;
+}
+
+function validateDomainArrayInput(input, key, maxItems, maxLength, kind) {
+  if (!input || input[key] === undefined) return undefined;
+  const value = input[key];
+  if (!Array.isArray(value) || value.length > maxItems) {
+    throw invalidDomainError(key, `必须是字符串数组，最多 ${maxItems} 项`);
+  }
+  const normalized = value.map((item) => {
+    if (typeof item !== 'string') {
+      throw invalidDomainError(key, '每一项都必须是合法域名或 URL 字符串');
+    }
+    if (hasControlChar(item)) {
+      throw invalidDomainError(key, '包含控制字符，已拒绝写入');
+    }
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > maxLength) {
+      throw invalidDomainError(key, `每一项必须为 1-${maxLength} 个字符且不能为空`);
+    }
+    if (!parseStrictDomainHost(trimmed, kind)) {
+      throw invalidDomainError(key, '包含非法域名或 URL（禁止空白、裸通配符 * 或非 http/https 协议）');
+    }
+    return trimmed;
+  });
+  return JSON.stringify(normalized);
+}
+
+function parseRawDomainArray(rawValue) {
+  if (Array.isArray(rawValue)) return { ok: true, items: rawValue };
+  if (rawValue === undefined || rawValue === null) return { ok: true, items: [] };
+  const str = String(rawValue);
+  if (!str.trim()) return { ok: true, items: [] };
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed)) return { ok: false, items: [] };
+    return { ok: true, items: parsed };
+  } catch {
+    return { ok: false, items: [] };
   }
 }
 
-async function safeEmitEvent(host, type, message) {
-  if (!host || !host.events || typeof host.events.emit !== 'function') return;
-  try {
-    await host.events.emit(type, message);
-  } catch {
-    // 兼容最小 mock 环境
-  }
-}
+/**
+ * 推导账号域名绑定三态：
+ * - unrestricted：url / urls / allowedHosts 均真未配置
+ * - restricted：至少一项有效且无非法项
+ * - invalid：存在非空但格式非法（或 JSON 损坏）的配置，填充时必须阻断
+ */
+function evaluateDomainRestriction(source) {
+  const isRawRow = Boolean(source && Object.prototype.hasOwnProperty.call(source, 'allowed_hosts'));
+  const rawUrl = source && source.url !== undefined && source.url !== null ? String(source.url) : '';
+  const urlsParsed = parseRawDomainArray(source ? source.urls : []);
+  const hostsParsed = parseRawDomainArray(isRawRow ? source.allowed_hosts : source ? source.allowedHosts : []);
 
-async function safeLogInfo(host, message) {
-  if (!host || !host.log || typeof host.log.info !== 'function') return;
-  try {
-    await host.log.info(message);
-  } catch {
-    // 兼容最小 mock 环境
+  const hasCorruptArray = !urlsParsed.ok || !hostsParsed.ok;
+  const entries = [];
+  if (hasControlChar(rawUrl) || rawUrl.trim().length > 0) {
+    entries.push({ value: rawUrl, kind: 'url', field: 'url' });
   }
-}
+  for (const item of urlsParsed.items) {
+    entries.push({ value: item, kind: 'url', field: 'urls' });
+  }
+  for (const item of hostsParsed.items) {
+    entries.push({ value: item, kind: 'host', field: 'allowedHosts' });
+  }
 
-// ---------------------------------------------------------------------------
-// 纯 JS RFC 6238 TOTP（Base32 + SHA-1 / SHA-256 / SHA-512 + HMAC + otpauth://）
-// ---------------------------------------------------------------------------
+  if (hasCorruptArray) {
+    const allowedSet = new Set();
+    for (const entry of entries) {
+      const host = parseStrictDomainHost(entry.value, entry.kind);
+      if (host) allowedSet.add(host);
+    }
+    return { domainRestriction: 'invalid', allowedDomains: [...allowedSet], invalidCount: 1 };
+  }
+
+  if (entries.length === 0) {
+    return { domainRestriction: 'unrestricted', allowedDomains: [], invalidCount: 0 };
+  }
+
+  const allowedSet = new Set();
+  let invalidCount = 0;
+  for (const entry of entries) {
+    const host = parseStrictDomainHost(entry.value, entry.kind);
+    if (host) allowedSet.add(host);
+    else invalidCount += 1;
+  }
+  const allowedDomains = [...allowedSet];
+  if (invalidCount > 0 || allowedDomains.length === 0) {
+    return { domainRestriction: 'invalid', allowedDomains, invalidCount: Math.max(1, invalidCount) };
+  }
+  return { domainRestriction: 'restricted', allowedDomains, invalidCount: 0 };
+}
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BASE32_LOOKUP = new Map([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
@@ -767,286 +860,6 @@ function computeTotp(rawSecret, timestampMs = Date.now()) {
   return { code, period, remainingSeconds, digits, algorithm };
 }
 
-// ---------------------------------------------------------------------------
-// 域名解析、智能站点匹配与允许域名白名单推导
-// ---------------------------------------------------------------------------
-
-function extractUrlMeta(rawInput) {
-  const s = String(rawInput || '').trim();
-  if (!s) return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
-  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
-  const candidate = hasScheme ? s : `https://${s.replace(/^\.+/, '')}`;
-  let parsed;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!host) return { origin: '', host: '', hostWithPort: '', registrableDomain: '' };
-  const hostWithPort = parsed.host.toLowerCase();
-  const origin = hasScheme ? parsed.origin.toLowerCase() : '';
-  return {
-    origin,
-    host,
-    hostWithPort,
-    registrableDomain: registrableDomainOf(host),
-  };
-}
-
-function registrableDomainOf(host) {
-  if (!host) return '';
-  if (host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
-    return host;
-  }
-  const parts = host.split('.').filter(Boolean);
-  if (parts.length <= 2) return parts.join('.');
-  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-  if (TWO_PART_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
-    return parts.slice(-3).join('.');
-  }
-  return lastTwo;
-}
-
-function hostMatchesRule(host, ruleHost) {
-  if (!host || !ruleHost) return false;
-  const h = host.toLowerCase();
-  const d = ruleHost.toLowerCase().replace(/^\*?\./, '');
-  if (!d) return false;
-  return h === d || h.endsWith(`.${d}`);
-}
-
-const IPV4_PART_RE = /^\d{1,3}$/;
-const DOMAIN_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
-
-function hasControlChar(value) {
-  const str = String(value ?? '');
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
-function isValidIpv4(host) {
-  const parts = host.split('.');
-  if (parts.length !== 4) return false;
-  return parts.every((part) => {
-    if (!IPV4_PART_RE.test(part)) return false;
-    const num = Number(part);
-    return num >= 0 && num <= 255;
-  });
-}
-
-function isValidHostname(rawHost) {
-  const host = String(rawHost || '').toLowerCase();
-  if (!host || host.length > 253) return false;
-  if (hasControlChar(host) || /\s/.test(host) || host.includes('*')) return false;
-  if (host === 'localhost') return true;
-  if (isValidIpv4(host)) return true;
-  if (host.startsWith('[') && host.endsWith(']')) {
-    const inner = host.slice(1, -1);
-    if (!inner || !inner.includes(':')) return false;
-    try {
-      return new URL(`http://${host}`).hostname.toLowerCase() === host;
-    } catch {
-      return false;
-    }
-  }
-  if (host.includes(':')) {
-    try {
-      const normalized = `[${host}]`;
-      return new URL(`http://${normalized}`).hostname.toLowerCase() === normalized;
-    } catch {
-      return false;
-    }
-  }
-  if (/^\d+(\.\d+)*$/.test(host)) return false;
-  const labels = host.split('.');
-  if (labels.length < 2) return false;
-  return labels.every((label) => DOMAIN_LABEL_RE.test(label));
-}
-
-function parseStrictDomainHost(rawItem, kind) {
-  if (typeof rawItem !== 'string') return '';
-  if (hasControlChar(rawItem)) return '';
-  const s = rawItem.trim();
-  if (!s || /\s/.test(s)) return '';
-
-  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
-  const hasDoubleSlashScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
-  if (hasDoubleSlashScheme) {
-    let parsed;
-    try {
-      parsed = new URL(s);
-    } catch {
-      return '';
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (!isValidHostname(parsed.hostname)) return '';
-    return parsed.hostname.toLowerCase();
-  }
-
-  if (kind === 'url') {
-    if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
-      return '';
-    }
-    if (s.startsWith('/') || s.includes('*')) return '';
-    let parsed;
-    try {
-      parsed = new URL(`https://${s}`);
-    } catch {
-      return '';
-    }
-    if (!isValidHostname(parsed.hostname)) return '';
-    return parsed.hostname.toLowerCase();
-  }
-
-  // kind === 'host' (allowedHosts)
-  if (s.includes('/') || s.includes('?') || s.includes('#') || s.includes('@')) return '';
-  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s)) {
-    if (!isValidHostname(s)) return '';
-  }
-  let candidate = s;
-  if (candidate.startsWith('*.')) {
-    candidate = candidate.slice(2);
-    if (!candidate || candidate.includes('*')) return '';
-    const hostWithoutPort = candidate.replace(/:\d+$/, '');
-    if (hostWithoutPort === 'localhost' || isValidIpv4(hostWithoutPort) || hostWithoutPort.includes(':')) {
-      return '';
-    }
-    if (!isValidHostname(hostWithoutPort)) return '';
-    return hostWithoutPort.toLowerCase();
-  }
-  if (candidate.includes('*')) return '';
-  if (candidate.includes(':') && !candidate.startsWith('[') && isValidHostname(candidate)) {
-    return `[${candidate.toLowerCase()}]`;
-  }
-  let parsed;
-  try {
-    parsed = new URL(`https://${candidate}`);
-  } catch {
-    return '';
-  }
-  if (parsed.pathname !== '/' && parsed.pathname !== '') return '';
-  if (!isValidHostname(parsed.hostname)) return '';
-  return parsed.hostname.toLowerCase();
-}
-
-function invalidDomainError(fieldName, reason) {
-  return accountError('ACCOUNT_INVALID_DOMAIN', `${fieldName} ${reason}`);
-}
-
-function validateDomainFieldValue(input, key, max, kind) {
-  if (!input || input[key] === undefined || input[key] === null) return '';
-  if (typeof input[key] !== 'string') {
-    throw invalidDomainError(key, '必须是字符串（合法域名或 http/https URL）');
-  }
-  const rawValue = input[key];
-  if (rawValue.length > max) {
-    throw accountError('ACCOUNT_FIELD_TOO_LONG', `${key} 不能超过 ${max} 个字符`);
-  }
-  if (hasControlChar(rawValue)) {
-    throw invalidDomainError(key, '不能包含控制字符');
-  }
-  const trimmed = rawValue.trim();
-  if (!trimmed) return '';
-  if (!parseStrictDomainHost(trimmed, kind)) {
-    throw invalidDomainError(key, '格式非法（禁止空白、裸通配符 * 或非 http/https 协议，请填合法域名或 URL）');
-  }
-  return trimmed;
-}
-
-function validateDomainArrayInput(input, key, maxItems, maxLength, kind) {
-  if (!input || input[key] === undefined) return undefined;
-  const value = input[key];
-  if (!Array.isArray(value) || value.length > maxItems) {
-    throw invalidDomainError(key, `必须是字符串数组，最多 ${maxItems} 项`);
-  }
-  const normalized = value.map((item) => {
-    if (typeof item !== 'string') {
-      throw invalidDomainError(key, '每一项都必须是合法域名或 URL 字符串');
-    }
-    if (hasControlChar(item)) {
-      throw invalidDomainError(key, '包含控制字符，已拒绝写入');
-    }
-    const trimmed = item.trim();
-    if (!trimmed || trimmed.length > maxLength) {
-      throw invalidDomainError(key, `每一项必须为 1-${maxLength} 个字符且不能为空`);
-    }
-    if (!parseStrictDomainHost(trimmed, kind)) {
-      throw invalidDomainError(key, '包含非法域名或 URL（禁止空白、裸通配符 * 或非 http/https 协议）');
-    }
-    return trimmed;
-  });
-  return JSON.stringify(normalized);
-}
-
-function parseRawDomainArray(rawValue) {
-  if (Array.isArray(rawValue)) return { ok: true, items: rawValue };
-  if (rawValue === undefined || rawValue === null) return { ok: true, items: [] };
-  const str = String(rawValue);
-  if (!str.trim()) return { ok: true, items: [] };
-  try {
-    const parsed = JSON.parse(str);
-    if (!Array.isArray(parsed)) return { ok: false, items: [] };
-    return { ok: true, items: parsed };
-  } catch {
-    return { ok: false, items: [] };
-  }
-}
-
-/**
- * 推导账号域名绑定三态：
- * - unrestricted：url / urls / allowedHosts 均真未配置
- * - restricted：至少一项有效且无非法项
- * - invalid：存在非空但格式非法（或 JSON 损坏）的配置，填充时必须阻断
- */
-function evaluateDomainRestriction(source) {
-  const isRawRow = Boolean(source && Object.prototype.hasOwnProperty.call(source, 'allowed_hosts'));
-  const rawUrl = source && source.url !== undefined && source.url !== null ? String(source.url) : '';
-  const urlsParsed = parseRawDomainArray(source ? source.urls : []);
-  const hostsParsed = parseRawDomainArray(isRawRow ? source.allowed_hosts : source ? source.allowedHosts : []);
-
-  let hasCorruptArray = !urlsParsed.ok || !hostsParsed.ok;
-  const entries = [];
-  if (hasControlChar(rawUrl) || rawUrl.trim().length > 0) {
-    entries.push({ value: rawUrl, kind: 'url', field: 'url' });
-  }
-  for (const item of urlsParsed.items) {
-    entries.push({ value: item, kind: 'url', field: 'urls' });
-  }
-  for (const item of hostsParsed.items) {
-    entries.push({ value: item, kind: 'host', field: 'allowedHosts' });
-  }
-
-  if (hasCorruptArray) {
-    const allowedSet = new Set();
-    for (const entry of entries) {
-      const host = parseStrictDomainHost(entry.value, entry.kind);
-      if (host) allowedSet.add(host);
-    }
-    return { domainRestriction: 'invalid', allowedDomains: [...allowedSet], invalidCount: 1 };
-  }
-
-  if (entries.length === 0) {
-    return { domainRestriction: 'unrestricted', allowedDomains: [], invalidCount: 0 };
-  }
-
-  const allowedSet = new Set();
-  let invalidCount = 0;
-  for (const entry of entries) {
-    const host = parseStrictDomainHost(entry.value, entry.kind);
-    if (host) allowedSet.add(host);
-    else invalidCount += 1;
-  }
-  const allowedDomains = [...allowedSet];
-  if (invalidCount > 0 || allowedDomains.length === 0) {
-    return { domainRestriction: 'invalid', allowedDomains, invalidCount: Math.max(1, invalidCount) };
-  }
-  return { domainRestriction: 'restricted', allowedDomains, invalidCount: 0 };
-}
-
 function extractDomainCandidate(rawItem, strictDomain) {
   const s = String(rawItem || '').trim();
   if (!s) return '';
@@ -1181,448 +994,6 @@ function scoreAccountForTarget(account, targetMeta, environmentId, query, caller
   return { score, reasons };
 }
 
-// ---------------------------------------------------------------------------
-// CRUD / 搜索 / 回收站 / 置顶 / 选择器模板
-// ---------------------------------------------------------------------------
-
-async function listAccounts(ctx, input) {
-  const host = ctx.host;
-  const caller = trustedCallerOf(ctx);
-  const query = text(input, 'query', 200);
-  const tag = text(input, 'tag', 100);
-  const onlyDeleted = Boolean(input && input.onlyDeleted === true);
-  const includeDeleted = Boolean(input && input.includeDeleted === true);
-  const pinnedFirst = !(input && input.pinnedFirst === false);
-  const sortBy = String((input && input.sortBy) || 'updated');
-
-  const where = [];
-  const params = [];
-  if (onlyDeleted) {
-    where.push("deleted_at != ''");
-  } else if (!includeDeleted) {
-    where.push("deleted_at = ''");
-  }
-  if (query) {
-    const like = `%${query}%`;
-    if (caller === 'ui') {
-      where.push(
-        '(name LIKE ? OR url LIKE ? OR urls LIKE ? OR display_aliases LIKE ? OR username LIKE ? OR note LIKE ? OR tags LIKE ?)',
-      );
-      params.push(like, like, like, like, like, like, like);
-    } else {
-      // Agent 通道不把明文 username 纳入搜索条件，防侧信道探测用户名
-      where.push('(name LIKE ? OR url LIKE ? OR urls LIKE ? OR display_aliases LIKE ? OR note LIKE ? OR tags LIKE ?)');
-      params.push(like, like, like, like, like, like);
-    }
-  }
-  if (tag) {
-    where.push('tags LIKE ?');
-    params.push(`%${tag}%`);
-  }
-
-  const orderParts = [];
-  if (pinnedFirst && !onlyDeleted) orderParts.push('pinned DESC');
-  if (sortBy === 'recent') orderParts.push('last_used_at DESC, updated_at DESC, id DESC');
-  else if (sortBy === 'frequent') orderParts.push('use_count DESC, last_used_at DESC, updated_at DESC, id DESC');
-  else if (sortBy === 'name') orderParts.push('name COLLATE NOCASE ASC, id DESC');
-  else orderParts.push('updated_at DESC, id DESC');
-
-  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const rows = await host.storage.sql.query(
-    `SELECT ${COLUMNS} FROM accounts ${clause} ORDER BY ${orderParts.join(', ')} LIMIT 500`,
-    params,
-  );
-  return { accounts: rows.map((row) => toPublicAccount(host, row, caller)) };
-}
-
-async function create(ctx, input) {
-  const host = ctx.host;
-  const now = new Date().toISOString();
-  const totpSecret = text(input, 'totpSecret', 1000);
-  if (totpSecret) parseTotpConfig(totpSecret);
-
-  const account = {
-    name: required(input, 'name', 200),
-    url: validateDomainFieldValue(input, 'url', 2000, 'url'),
-    urls: validateDomainArrayInput(input, 'urls', 50, 2000, 'url') || '[]',
-    username: text(input, 'username', 500),
-    // 密码不能 trim：首尾空格也是密码的一部分
-    password: raw(input, 'password', 4096),
-    totp_secret: totpSecret,
-    extra_fields: normalizeExtraFieldsInput(input && input.extraFields) || '{}',
-    note: text(input, 'note', 20000),
-    tags: text(input, 'tags', 500),
-    display_aliases: stringArray(input, 'displayAliases', 50, 200) || '[]',
-    app_hints: stringArray(input, 'appHints', 50, 500) || '[]',
-    manual_verification_hint: text(input, 'manualVerificationHint', 1000),
-    selectors: normalizeSelectorsInput(input && input.selectors) || '{}',
-    allowed_hosts: validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host') || '[]',
-    env_ids: stringArray(input, 'envIds', 50, 128) || '[]',
-    pinned: input && input.pinned === true ? 1 : 0,
-  };
-  const runResult = await host.storage.sql.run(
-    `INSERT INTO accounts (
-       name, url, urls, username, password, totp_secret, extra_fields, note, tags,
-       display_aliases, app_hints, manual_verification_hint,
-       selectors, allowed_hosts, env_ids, pinned,
-       use_count, last_used_at, deleted_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
-    [
-      account.name,
-      account.url,
-      account.urls,
-      account.username,
-      account.password,
-      account.totp_secret,
-      account.extra_fields,
-      account.note,
-      account.tags,
-      account.display_aliases,
-      account.app_hints,
-      account.manual_verification_hint,
-      account.selectors,
-      account.allowed_hosts,
-      account.env_ids,
-      account.pinned,
-      now,
-      now,
-    ],
-  );
-  const createdId = runResult && runResult.lastInsertRowid ? Number(runResult.lastInsertRowid) : undefined;
-  await safePublishChanged(host, { action: 'create', ...(createdId ? { id: createdId } : {}) });
-  return {
-    ...(await listAccounts(ctx, {})),
-    created: account.name,
-    ...(createdId ? { id: createdId } : {}),
-  };
-}
-
-async function update(ctx, input) {
-  const host = ctx.host;
-  const caller = trustedCallerOf(ctx);
-  const id = idOf(input);
-  const existingRow = await rowOf(host, id);
-  const beforeDomainState = evaluateDomainRestriction(existingRow);
-  const domainFieldTouched = Boolean(
-    input && (input.url !== undefined || input.urls !== undefined || input.allowedHosts !== undefined),
-  );
-  // Agent-first：域名绑定（url / urls / allowedHosts）允许 Agent 自行维护，但必须通过严格校验并记录无秘密审计摘要。
-  const sets = [];
-  const params = [];
-  for (const [key, max] of [
-    ['name', 200],
-    ['url', 2000],
-    ['username', 500],
-    ['password', 4096],
-    ['note', 20000],
-    ['tags', 500],
-  ]) {
-    if (!input || input[key] === undefined) continue;
-    const value =
-      key === 'name'
-        ? required(input, key, max)
-        : key === 'password'
-          ? raw(input, key, max)
-          : key === 'url'
-            ? validateDomainFieldValue(input, key, max, 'url')
-            : text(input, key, max);
-    sets.push(`${key} = ?`);
-    params.push(value);
-  }
-  if (input && input.totpSecret !== undefined) {
-    const totpSecret = text(input, 'totpSecret', 1000);
-    if (totpSecret) parseTotpConfig(totpSecret);
-    sets.push('totp_secret = ?');
-    params.push(totpSecret);
-  }
-  const validatedUrls = validateDomainArrayInput(input, 'urls', 50, 2000, 'url');
-  const validatedAllowedHosts = validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host');
-  const columnFor = {
-    urls: ['urls', validatedUrls],
-    extraFields: ['extra_fields', normalizeExtraFieldsInput(input && input.extraFields)],
-    displayAliases: ['display_aliases', stringArray(input, 'displayAliases', 50, 200)],
-    appHints: ['app_hints', stringArray(input, 'appHints', 50, 500)],
-    manualVerificationHint: ['manual_verification_hint', text(input, 'manualVerificationHint', 1000)],
-    selectors: ['selectors', normalizeSelectorsInput(input && input.selectors)],
-    allowedHosts: ['allowed_hosts', validatedAllowedHosts],
-    envIds: ['env_ids', stringArray(input, 'envIds', 50, 128)],
-    pinned: ['pinned', input && input.pinned === undefined ? undefined : input.pinned === true ? 1 : 0],
-  };
-  for (const [key, [column, value]] of Object.entries(columnFor)) {
-    if (!input || input[key] === undefined) continue;
-    sets.push(`${column} = ?`);
-    params.push(value);
-  }
-  if (!sets.length) throw accountError('ACCOUNT_NO_FIELDS', '没有要改的字段');
-  sets.push('updated_at = ?');
-  params.push(new Date().toISOString(), id);
-  await host.storage.sql.run(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ?`, params);
-
-  let nextDomainState;
-  if (domainFieldTouched) {
-    const nextRow = {
-      url: input.url !== undefined ? validateDomainFieldValue(input, 'url', 2000, 'url') : existingRow.url,
-      urls: validatedUrls !== undefined ? validatedUrls : existingRow.urls,
-      allowed_hosts: validatedAllowedHosts !== undefined ? validatedAllowedHosts : existingRow.allowed_hosts,
-    };
-    nextDomainState = evaluateDomainRestriction(nextRow);
-    if (caller !== 'ui') {
-      const auditSummary = {
-        id,
-        caller,
-        beforeRestriction: beforeDomainState.domainRestriction,
-        afterRestriction: nextDomainState.domainRestriction,
-        beforeAllowedDomains: beforeDomainState.allowedDomains,
-        afterAllowedDomains: nextDomainState.allowedDomains,
-      };
-      await safeEmitEvent(host, 'account.domainUpdated', JSON.stringify(auditSummary));
-      await safeLogInfo(host, `[account.domainUpdated] ${JSON.stringify(auditSummary)}`);
-    }
-  }
-  await safePublishChanged(host, {
-    action: 'update',
-    id,
-    ...(nextDomainState ? { domainRestriction: nextDomainState.domainRestriction } : {}),
-  });
-  return listAccounts(ctx, {});
-}
-
-async function remove(ctx, input) {
-  const host = ctx.host;
-  const id = idOf(input);
-  if (input && input.soft === true) {
-    return trash(ctx, input);
-  }
-  await host.storage.sql.run('DELETE FROM accounts WHERE id = ?', [id]);
-  await safePublishChanged(host, { action: 'remove', id });
-  return listAccounts(ctx, {});
-}
-
-async function trash(ctx, input) {
-  const host = ctx.host;
-  const id = idOf(input);
-  await rowOf(host, id);
-  const now = new Date().toISOString();
-  await host.storage.sql.run('UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id]);
-  await safePublishChanged(host, { action: 'trash', id });
-  return { ...(await listAccounts(ctx, {})), trashed: id };
-}
-
-async function restore(ctx, input) {
-  const host = ctx.host;
-  const id = idOf(input);
-  await rowOf(host, id);
-  const now = new Date().toISOString();
-  await host.storage.sql.run("UPDATE accounts SET deleted_at = '', updated_at = ? WHERE id = ?", [now, id]);
-  await safePublishChanged(host, { action: 'restore', id });
-  return { ...(await listAccounts(ctx, {})), restored: id };
-}
-
-async function purge(ctx, input) {
-  const host = ctx.host;
-  if (input && input.all === true) {
-    const res = await host.storage.sql.run("DELETE FROM accounts WHERE deleted_at != ''");
-    const purgedCount = res && res.changes !== undefined ? Number(res.changes) : 0;
-    await safePublishChanged(host, { action: 'purge', all: true });
-    return { ...(await listAccounts(ctx, { includeDeleted: true })), purgedCount };
-  }
-  const id = idOf(input);
-  await rowOf(host, id);
-  await host.storage.sql.run('DELETE FROM accounts WHERE id = ?', [id]);
-  await safePublishChanged(host, { action: 'purge', id });
-  return { ...(await listAccounts(ctx, {})), purged: id };
-}
-
-async function togglePin(ctx, input) {
-  const host = ctx.host;
-  const id = idOf(input);
-  const row = await rowOf(host, id);
-  const next = input && typeof input.pinned === 'boolean' ? (input.pinned ? 1 : 0) : row.pinned ? 0 : 1;
-  await host.storage.sql.run('UPDATE accounts SET pinned = ?, updated_at = ? WHERE id = ?', [
-    next,
-    new Date().toISOString(),
-    id,
-  ]);
-  await safePublishChanged(host, { action: 'togglePin', id, pinned: Boolean(next) });
-  return { ...(await listAccounts(ctx, {})), id, pinned: Boolean(next) };
-}
-
-async function saveSelectors(ctx, input) {
-  const host = ctx.host;
-  const id = idOf(input);
-  const row = await rowOf(host, id);
-  if (!input || !isPlainObject(input.selectors)) {
-    throw accountError('ACCOUNT_FIELD_INVALID', 'saveSelectors 需要 selectors 对象');
-  }
-  const existing = input.replace === true ? {} : parseSelectors(row.selectors);
-  const merged = { ...existing };
-  for (const [k, v] of Object.entries(input.selectors)) {
-    const key = String(k || '').trim();
-    if (!key || key.length > 100) throw accountError('ACCOUNT_FIELD_INVALID', '选择器键名非法');
-    if (v === null || v === undefined || v === '') {
-      delete merged[key];
-    } else {
-      merged[key] = normalizeSelectorTarget(v, key);
-    }
-  }
-  const serialized = normalizeSelectorsInput(merged);
-  await host.storage.sql.run('UPDATE accounts SET selectors = ?, updated_at = ? WHERE id = ?', [
-    serialized,
-    new Date().toISOString(),
-    id,
-  ]);
-  await safePublishChanged(host, { action: 'saveSelectors', id });
-  const updatedRow = await rowOf(host, id);
-  return { account: toPublicAccount(host, updatedRow, trustedCallerOf(ctx)) };
-}
-
-async function get(ctx, input) {
-  const row = await rowOf(ctx.host, idOf(input));
-  return { account: toPublicAccount(ctx.host, row, trustedCallerOf(ctx)) };
-}
-
-/** 明文导出必须由调用方显式确认（人工备份场景），避免 agent 顺手把全库打进上下文。 */
-function requirePlaintextConfirm(input) {
-  if (String((input && input.confirm) || '') === 'plaintext') return;
-  throw accountError(
-    'ACCOUNT_EXPORT_CONFIRM_REQUIRED',
-    `导出明文需要 --input='{"confirm":"plaintext"}'（仅供人工备份）`,
-  );
-}
-
-async function exportAccounts(ctx, input) {
-  if (trustedCallerOf(ctx) !== 'ui') {
-    throw accountError('ACCOUNT_EXPORT_UI_ONLY', 'export 只对插件界面开放（禁止 agent 通道导出明文凭据）');
-  }
-  requirePlaintextConfirm(input);
-  const includeDeleted = Boolean(input && input.includeDeleted === true);
-  const where = includeDeleted ? '' : "WHERE deleted_at = ''";
-  const rows = await ctx.host.storage.sql.query(`SELECT ${COLUMNS} FROM accounts ${where} ORDER BY id`);
-  return {
-    version: 2,
-    exportedAt: new Date().toISOString(),
-    accounts: rows.map(toAccount),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 智能站点匹配与页面登录字段探测
-// ---------------------------------------------------------------------------
-
-function resolveSpaceOption(ctx, input) {
-  if (!input || input.space === undefined || input.space === null || input.space === '') return undefined;
-  const space = String(input.space);
-  if (space !== 'person' && space !== 'agent') {
-    throw accountError('ACCOUNT_FIELD_INVALID', 'space 只能是 person 或 agent');
-  }
-  if (trustedCallerOf(ctx) !== 'ui' && space === 'person') {
-    throw accountError('SPACE_FORBIDDEN', 'agent 通道禁止操作 Person Space');
-  }
-  return space;
-}
-
-async function matchAccounts(ctx, input) {
-  const host = ctx.host;
-  const caller = trustedCallerOf(ctx);
-  const space = resolveSpaceOption(ctx, input);
-  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
-  const query = text(input, 'query', 200);
-  const includeDeleted = Boolean(input && input.includeDeleted === true);
-  const includeUnmatched = Boolean(input && input.includeUnmatched === true);
-  const limitRaw = Number((input && input.limit) || 20);
-  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(Math.floor(limitRaw), 100)) : 20;
-
-  let targetUrl = text(input, 'url', 2000);
-  const targetHostInput = text(input, 'host', 255);
-  if (!targetUrl && !targetHostInput && environmentId && host.browser && typeof host.browser.info === 'function') {
-    try {
-      const info = await host.browser.info(environmentId, space ? { space } : undefined);
-      if (info && typeof info.url === 'string') targetUrl = info.url;
-    } catch {
-      // 环境未启动或无活跃标签时忽略，由后续匹配结果体现
-    }
-  }
-
-  const targetMeta = extractUrlMeta(targetUrl || targetHostInput);
-  const where = includeDeleted ? '' : "WHERE deleted_at = ''";
-  const rows = await host.storage.sql.query(
-    `SELECT ${COLUMNS} FROM accounts ${where} ORDER BY updated_at DESC, id DESC LIMIT 500`,
-  );
-
-  const scored = [];
-  for (const row of rows) {
-    const account = toAccount(row);
-    const { score, reasons } = scoreAccountForTarget(account, targetMeta, environmentId, query, caller);
-    if (score <= 0 && !includeUnmatched) continue;
-    scored.push({
-      account: toPublicAccount(host, row, caller),
-      score,
-      reasons,
-      _pinned: account.pinned ? 1 : 0,
-      _useCount: account.useCount,
-      _lastUsedAt: account.lastUsedAt,
-      _updatedAt: account.updatedAt,
-      _id: account.id,
-    });
-  }
-
-  scored.sort(
-    (a, b) =>
-      b.score - a.score ||
-      b._pinned - a._pinned ||
-      b._useCount - a._useCount ||
-      b._lastUsedAt.localeCompare(a._lastUsedAt) ||
-      b._updatedAt.localeCompare(a._updatedAt) ||
-      b._id - a._id,
-  );
-
-  return {
-    url: targetUrl,
-    host: targetMeta.host,
-    matches: scored.slice(0, limit).map(({ account, score, reasons }) => ({ account, score, reasons })),
-  };
-}
-
-async function detectFields(ctx, input) {
-  const host = ctx.host;
-  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
-  if (!environmentId) {
-    throw accountError('ACCOUNT_NO_ENVIRONMENT', 'detectFields 需要 environmentId');
-  }
-  const space = resolveSpaceOption(ctx, input);
-  const detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
-  const fields = isPlainObject(detected && detected.fields) ? detected.fields : {};
-  let title = typeof (detected && detected.title) === 'string' ? detected.title : '';
-  if (!title && host.browser && typeof host.browser.info === 'function') {
-    try {
-      const info = await host.browser.info(environmentId, space ? { space } : undefined);
-      if (info && typeof info.title === 'string') title = info.title;
-    } catch {
-      // 忽略最小 mock 未实现 browser.info 的情况
-    }
-  }
-  const step = String((detected && detected.step) || 'none');
-  const cloneJson = (val) => (val === undefined ? undefined : JSON.parse(JSON.stringify(val)));
-  const submit = fields.submit ? cloneJson(fields.submit) : null;
-  const hasOtp = Boolean(fields.totp || step === 'totp-only');
-  const hasCaptcha = Boolean(detected && detected.hasCaptcha);
-  return {
-    url: String((detected && detected.url) || ''),
-    host: String((detected && detected.host) || ''),
-    title,
-    step,
-    fields: cloneJson(fields),
-    submit,
-    hasOtp,
-    hasCaptcha,
-    ...(Array.isArray(detected && detected.candidates) ? { candidates: cloneJson(detected.candidates) } : {}),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// fill 与 autoFill
-// ---------------------------------------------------------------------------
-
 function pickTarget(explicit, saved, detectedField) {
   if (explicit) return explicit;
   if (saved) return saved;
@@ -1630,306 +1001,19 @@ function pickTarget(explicit, saved, detectedField) {
   return undefined;
 }
 
-function buildFillOptions(ctx, input, rawRow) {
-  const caller = trustedCallerOf(ctx);
-  const space = resolveSpaceOption(ctx, input);
-  const domainState = evaluateDomainRestriction(rawRow);
-  if (domainState.domainRestriction === 'invalid') {
-    throw accountError(
-      'ACCOUNT_INVALID_DOMAIN',
-      '该账号域名配置无效（历史脏数据），已阻断填充；请先修正 url / urls / allowedHosts',
-    );
-  }
-  // 只有插件界面可以显式跨站二次确认；Agent 不能绕过已配置的域名白名单。
-  const allowCrossOrigin = caller === 'ui' && Boolean(input && input.allowCrossOrigin === true);
-  const opts = {};
-  if (space) opts.space = space;
-  // Agent-first：配了域名就按白名单校验（防跨站），未配域名不再强制拒绝填充。
-  if (!allowCrossOrigin && domainState.domainRestriction === 'restricted' && domainState.allowedDomains.length > 0) {
-    opts.allowedDomains = domainState.allowedDomains;
-  }
-  return { opts, space };
+function allowAutoField(detectedStep, kind) {
+  if (!detectedStep || detectedStep === 'single' || detectedStep === 'none') return true;
+  if (detectedStep === 'username-only') return kind === 'username';
+  if (detectedStep === 'password-only') return kind === 'password';
+  if (detectedStep === 'totp-only') return kind === 'totp';
+  return true;
 }
-
-function attachExpectedOrigin(opts, rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.origin && parsed.origin !== 'null') {
-      opts.expectedOrigin = parsed.origin;
-      opts.expectedUrl = parsed.href;
-    }
-  } catch {
-    // 非法或空 URL 不写入 expectedOrigin，由宿主实时 URL 校验兜底
-  }
-}
-
-async function fill(ctx, input) {
-  const host = ctx.host;
-  const id = idOf(input);
-  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
-  if (!environmentId) {
-    throw accountError('ACCOUNT_NO_ENVIRONMENT', 'fill 需要 environmentId');
-  }
-  const hasExplicitFields = input && input.fields !== undefined;
-  const requested = (input && isPlainObject(input.fields) ? input.fields : {}) || {};
-  const explicitKeys = Object.keys(requested);
-  const autoDetectRequested = Boolean(input && input.autoDetect === true);
-
-  // 兼容既有契约：显式传了空对象 fields: {} 且未要求 autoDetect 时直接报 ACCOUNT_NO_FIELDS
-  if (hasExplicitFields && explicitKeys.length === 0 && !autoDetectRequested) {
-    throw accountError('ACCOUNT_NO_FIELDS', 'fill 需要 fields: { username?: target, password?: target }');
-  }
-
-  const row = await rowOf(host, id);
-  const account = toAccount(row);
-  const { opts: fillOpts, space } = buildFillOptions(ctx, input, row);
-  const submitRequested = Boolean(input && input.submit === true);
-  const extraReq = isPlainObject(requested.extra) ? requested.extra : {};
-  const extraSelectors = isPlainObject(account.selectors.extra) ? account.selectors.extra : {};
-
-  // 判断是否需要调用 detectLoginFields 自动补全
-  const hasUsernameTarget = Boolean(requested.username || account.selectors.username);
-  const hasPasswordTarget = Boolean(requested.password || account.selectors.password);
-  const hasTotpTarget = Boolean(requested.totp || account.selectors.totp);
-  const hasSubmitTarget = Boolean(requested.submit || account.selectors.submit);
-
-  const needsDetect =
-    autoDetectRequested ||
-    !hasExplicitFields ||
-    (Boolean(account.username) && !hasUsernameTarget && explicitKeys.length > 0 && !requested.username) ||
-    (Boolean(account.password) && !hasPasswordTarget && explicitKeys.length > 0 && !requested.password) ||
-    (Boolean(account.totpSecret) && !hasTotpTarget) ||
-    (submitRequested && !hasSubmitTarget);
-
-  let detected;
-  if (needsDetect && host.browser && typeof host.browser.detectLoginFields === 'function') {
-    // 若调用方已明确给出至少一个字段且没有要求 autoDetect，探测失败不应阻断已知字段的填充
-    if (!hasExplicitFields || autoDetectRequested || submitRequested) {
-      detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
-    } else {
-      try {
-        detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
-      } catch {
-        detected = undefined;
-      }
-    }
-  }
-  if (detected && typeof detected.url === 'string' && detected.url) {
-    attachExpectedOrigin(fillOpts, detected.url);
-  } else if (host.browser && typeof host.browser.info === 'function') {
-    try {
-      const info = await host.browser.info(environmentId, space ? { space } : undefined);
-      if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
-    } catch {
-      // 忽略最小 mock 未实现 browser.info 的情况
-    }
-  }
-  const detectedFields = (detected && isPlainObject(detected.fields) ? detected.fields : {}) || {};
-  const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
-  const allowAutoField = (kind) => {
-    if (!detectedStep || detectedStep === 'single' || detectedStep === 'none') return true;
-    if (detectedStep === 'username-only') return kind === 'username';
-    if (detectedStep === 'password-only') return kind === 'password';
-    if (detectedStep === 'totp-only') return kind === 'totp';
-    return true;
-  };
-
-  const filled = [];
-  const fillOne = async (fieldName, target, value, isExplicitRequest) => {
-    if (!target) return;
-    if (!value) {
-      if (isExplicitRequest) {
-        throw accountError('ACCOUNT_FIELD_MISSING', `账号 ${id} 没有 ${fieldName}`);
-      }
-      return;
-    }
-    if (Object.keys(fillOpts).length > 0) {
-      await host.browser.fillSecret(environmentId, target, value, fillOpts);
-    } else {
-      await host.browser.fillSecret(environmentId, target, value);
-    }
-    filled.push(fieldName);
-  };
-
-  // 1. username & password
-  for (const field of FIELDS) {
-    const explicitTarget = requested[field];
-    const target =
-      explicitTarget ||
-      (allowAutoField(field) ? pickTarget(undefined, account.selectors[field], detectedFields[field]) : undefined);
-    await fillOne(field, target, account[field], Boolean(explicitTarget));
-  }
-
-  // 2. extraFields（从 fields.<key> / fields.extra.<key> / selectors.<key> / selectors.extra.<key> 解析）
-  for (const [extraKey, extraVal] of Object.entries(account.extraFields)) {
-    if (RESERVED_FIELD_KEYS.has(extraKey)) continue;
-    const explicitTarget = requested[extraKey] ?? requested[`extra:${extraKey}`] ?? extraReq[extraKey];
-    const savedTarget = allowAutoField('extra')
-      ? (account.selectors[extraKey] ?? account.selectors[`extra:${extraKey}`] ?? extraSelectors[extraKey])
-      : undefined;
-    const target = explicitTarget || savedTarget;
-    if (!target) continue;
-    await fillOne(extraKey, target, extraVal, Boolean(explicitTarget));
-  }
-
-  // 3. totp
-  const explicitTotpTarget = requested.totp;
-  const totpTarget =
-    explicitTotpTarget ||
-    (allowAutoField('totp') ? pickTarget(undefined, account.selectors.totp, detectedFields.totp) : undefined);
-  if (totpTarget) {
-    if (!account.totpSecret) {
-      if (explicitTotpTarget) {
-        throw accountError('ACCOUNT_FIELD_MISSING', `账号 ${id} 没有 totpSecret`);
-      }
-    } else {
-      const { code } = computeTotp(account.totpSecret, Date.now());
-      await fillOne('totp', totpTarget, code, Boolean(explicitTotpTarget));
-    }
-  }
-
-  if (!filled.length) {
-    throw accountError('ACCOUNT_NO_FIELDS', 'fill 需要 fields: { username?: target, password?: target }');
-  }
-
-  // 4. 可选 submit
-  let submitted;
-  if (submitRequested) {
-    const submitTarget = pickTarget(requested.submit, account.selectors.submit, detectedFields.submit);
-    if (submitTarget && host.browser && typeof host.browser.click === 'function') {
-      const clickOpts = {
-        environmentId,
-        ...(space ? { space } : {}),
-        ...(input && input.noWaitAfter !== undefined ? { noWaitAfter: Boolean(input.noWaitAfter) } : {}),
-      };
-      await host.browser.click(submitTarget, clickOpts);
-      submitted = true;
-    } else {
-      submitted = false;
-    }
-  }
-
-  // 5. 更新使用计数与最近使用时间并广播信号
-  const now = new Date().toISOString();
-  await host.storage.sql.run('UPDATE accounts SET use_count = use_count + 1, last_used_at = ? WHERE id = ?', [now, id]);
-  await safePublishChanged(host, { action: 'fill', id });
-
-  return {
-    filled,
-    id,
-    ...(submitted !== undefined ? { submitted } : {}),
-    ...(detected && detected.step ? { step: String(detected.step) } : {}),
-    ...(account.manualVerificationHint ? { manualVerificationHint: account.manualVerificationHint } : {}),
-  };
-}
-
-async function autoFill(ctx, input) {
-  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
-  if (!environmentId) {
-    throw accountError('ACCOUNT_NO_ENVIRONMENT', 'autoFill 需要 environmentId');
-  }
-  const space = resolveSpaceOption(ctx, input);
-  let targetId = input && input.id !== undefined ? idOf(input) : undefined;
-  let matchedSummary;
-
-  if (!targetId) {
-    const matchRes = await matchAccounts(ctx, { environmentId, space, limit: 10 });
-    const matches = matchRes.matches;
-    if (!matches.length) {
-      throw accountError(
-        'ACCOUNT_NO_MATCH',
-        `当前页面（${matchRes.host || matchRes.url || environmentId}）没有匹配的账号`,
-      );
-    }
-    const top = matches[0];
-    const pickBest = Boolean(input && input.pickBest === true);
-    if (!pickBest && matches.length > 1) {
-      const competing = matches.filter((m) => m.score >= Math.max(60, top.score - 30));
-      if (competing.length > 1) {
-        const desc = competing
-          .slice(0, 5)
-          .map((m) => `id=${m.account.id}(${m.account.name}, ${m.account.usernameHint || '-'})`)
-          .join(', ');
-        throw accountError('ACCOUNT_AMBIGUOUS', `当前页面匹配到多个候选账号，请指定 id 或传 pickBest=true：${desc}`, {
-          candidates: competing.map((m) => ({
-            id: m.account.id,
-            name: m.account.name,
-            usernameHint: m.account.usernameHint,
-            score: m.score,
-          })),
-        });
-      }
-    }
-    targetId = top.account.id;
-    matchedSummary = {
-      matchedAccount: top.account,
-      matchScore: top.score,
-    };
-  }
-
-  const fillResult = await fill(ctx, {
-    ...input,
-    id: targetId,
-    environmentId,
-    autoDetect: true,
-  });
-  return {
-    ...fillResult,
-    ...matchedSummary,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 明文揭示（仅 UI）与 TOTP 动态码（仅 UI）
-// ---------------------------------------------------------------------------
-
-async function reveal(ctx, input) {
-  if (trustedCallerOf(ctx) !== 'ui') {
-    throw accountError('ACCOUNT_REVEAL_UI_ONLY', 'reveal 只对插件界面开放；agent 通道请用 fill');
-  }
-  const id = idOf(input);
-  const field = String((input && input.field) || 'password');
-  const row = await rowOf(ctx.host, id);
-  const account = toAccount(row);
-
-  if (field === 'password' || field === 'username' || field === 'totpSecret') {
-    return { id, field, value: account[field] };
-  }
-  if (field.startsWith('extra:')) {
-    const extraKey = field.slice(6);
-    if (!extraKey || !Object.prototype.hasOwnProperty.call(account.extraFields, extraKey)) {
-      throw accountError('ACCOUNT_FIELD_UNKNOWN', `账号 ${id} 没有扩展字段 ${extraKey || '(空)'}`);
-    }
-    return { id, field, value: account.extraFields[extraKey] };
-  }
-  throw accountError('ACCOUNT_FIELD_UNKNOWN', `reveal 只支持 username / password / totpSecret / extra:<key>`);
-}
-
-async function totpCode(ctx, input) {
-  if (trustedCallerOf(ctx) !== 'ui') {
-    throw accountError('ACCOUNT_TOTP_UI_ONLY', 'totpCode 只对插件界面开放；agent 通道请用 fill / autoFill 自动填入');
-  }
-  const id = idOf(input);
-  const row = await rowOf(ctx.host, id);
-  const secret = String(row.totp_secret ?? '');
-  if (!secret) {
-    throw accountError('ACCOUNT_TOTP_MISSING', `账号 ${id} 未配置 TOTP`);
-  }
-  const timestampMs = input && input.timestampMs !== undefined ? Number(input.timestampMs) : Date.now();
-  const computed = computeTotp(secret, timestampMs);
-  return { id, ...computed };
-}
-
-// ---------------------------------------------------------------------------
-// 密码生成器与批量导入
-// ---------------------------------------------------------------------------
 
 function randomInt(max) {
   const buf = new Uint32Array(1);
   const limit = Math.floor(0x100000000 / max) * max;
   while (true) {
-    crypto.getRandomValues(buf);
+    globalThis.crypto.getRandomValues(buf);
     if (buf[0] < limit) return buf[0] % max;
   }
 }
@@ -2091,177 +1175,79 @@ function dedupeKeyFor(item) {
   return `${primary}\0${user}`;
 }
 
-async function importAccounts(ctx, input) {
-  const host = ctx.host;
-  const format = String((input && input.format) || 'auto');
-  const strategy = String((input && input.strategy) || 'skip');
-  if (!['auto', 'json', 'csv', 'chrome-csv'].includes(format)) {
-    throw accountError('ACCOUNT_FIELD_INVALID', `不支持的导入格式: ${format}`);
-  }
-  if (!['skip', 'overwrite', 'duplicate'].includes(strategy)) {
-    throw accountError('ACCOUNT_FIELD_INVALID', `不支持的去重策略: ${strategy}`);
-  }
-  if (!input || input.content === undefined || input.content === null || input.content === '') {
-    throw accountError('ACCOUNT_IMPORT_INVALID', 'importAccounts 需要 content');
-  }
-
-  let items;
-  try {
-    items = parseImportItems(format, input.content);
-  } catch (err) {
-    if (err && err.code) throw err;
-    throw accountError('ACCOUNT_IMPORT_INVALID', `解析导入内容失败: ${err && err.message ? err.message : String(err)}`);
-  }
-
-  const existingRows = await host.storage.sql.query(
-    `SELECT ${COLUMNS} FROM accounts WHERE deleted_at = '' ORDER BY id`,
-  );
-  const existingMap = new Map();
-  for (const row of existingRows) {
-    existingMap.set(dedupeKeyFor(row), Number(row.id));
-  }
-
-  let imported = 0;
-  let updated = 0;
-  let skipped = 0;
-  let failed = 0;
-  const errors = [];
-
-  await host.storage.sql.exec('BEGIN');
-  try {
-    for (let i = 0; i < items.length; i += 1) {
-      const rawItem = items[i];
-      if (!isPlainObject(rawItem)) {
-        failed += 1;
-        errors.push({ index: i, message: '记录不是对象' });
-        continue;
-      }
-      const fallbackName = extractUrlMeta(rawItem.url).host;
-      const item = {
-        ...rawItem,
-        name: String(rawItem.name || fallbackName || '').trim(),
-      };
-      if (!item.name) {
-        failed += 1;
-        errors.push({ index: i, message: '缺少 name 且无法从 url 推导站点名' });
-        continue;
-      }
-      const key = dedupeKeyFor(item);
-      const existingId = existingMap.get(key);
-      const savepoint = `am_import_${i}`;
-      await host.storage.sql.exec(`SAVEPOINT ${savepoint}`);
-      try {
-        if (existingId && strategy === 'skip') {
-          await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
-          skipped += 1;
-          continue;
-        }
-        if (existingId && strategy === 'overwrite') {
-          const now = new Date().toISOString();
-          const totpSecret = text(item, 'totpSecret', 1000);
-          if (totpSecret) parseTotpConfig(totpSecret);
-          const validatedUrl = validateDomainFieldValue(item, 'url', 2000, 'url');
-          const validatedUrls = validateDomainArrayInput(item, 'urls', 50, 2000, 'url') || '[]';
-          const validatedAllowedHosts = validateDomainArrayInput(item, 'allowedHosts', 50, 255, 'host') || '[]';
-          await host.storage.sql.run(
-            `UPDATE accounts SET
-             name = ?, url = ?, urls = ?, username = ?, password = ?, totp_secret = ?, extra_fields = ?,
-             note = ?, tags = ?, display_aliases = ?, app_hints = ?,
-             manual_verification_hint = ?,
-             selectors = ?, allowed_hosts = ?, env_ids = ?, pinned = ?, updated_at = ?
-           WHERE id = ?`,
-            [
-              required(item, 'name', 200),
-              validatedUrl,
-              validatedUrls,
-              text(item, 'username', 500),
-              raw(item, 'password', 4096),
-              totpSecret,
-              normalizeExtraFieldsInput(item.extraFields) || '{}',
-              text(item, 'note', 20000),
-              text(item, 'tags', 500),
-              stringArray(item, 'displayAliases', 50, 200) || '[]',
-              stringArray(item, 'appHints', 50, 500) || '[]',
-              text(item, 'manualVerificationHint', 1000),
-              normalizeSelectorsInput(item.selectors) || '{}',
-              validatedAllowedHosts,
-              stringArray(item, 'envIds', 50, 128) || '[]',
-              item.pinned === true ? 1 : 0,
-              now,
-              existingId,
-            ],
-          );
-          await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
-          updated += 1;
-          continue;
-        }
-
-        const now = new Date().toISOString();
-        const totpSecret = text(item, 'totpSecret', 1000);
-        if (totpSecret) parseTotpConfig(totpSecret);
-        const validatedUrl = validateDomainFieldValue(item, 'url', 2000, 'url');
-        const validatedUrls = validateDomainArrayInput(item, 'urls', 50, 2000, 'url') || '[]';
-        const validatedAllowedHosts = validateDomainArrayInput(item, 'allowedHosts', 50, 255, 'host') || '[]';
-        const runResult = await host.storage.sql.run(
-          `INSERT INTO accounts (
-           name, url, urls, username, password, totp_secret, extra_fields, note, tags,
-           display_aliases, app_hints, manual_verification_hint,
-           selectors, allowed_hosts, env_ids, pinned,
-           use_count, last_used_at, deleted_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
-          [
-            required(item, 'name', 200),
-            validatedUrl,
-            validatedUrls,
-            text(item, 'username', 500),
-            raw(item, 'password', 4096),
-            totpSecret,
-            normalizeExtraFieldsInput(item.extraFields) || '{}',
-            text(item, 'note', 20000),
-            text(item, 'tags', 500),
-            stringArray(item, 'displayAliases', 50, 200) || '[]',
-            stringArray(item, 'appHints', 50, 500) || '[]',
-            text(item, 'manualVerificationHint', 1000),
-            normalizeSelectorsInput(item.selectors) || '{}',
-            validatedAllowedHosts,
-            stringArray(item, 'envIds', 50, 128) || '[]',
-            item.pinned === true ? 1 : 0,
-            now,
-            now,
-          ],
-        );
-        await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
-        if (strategy !== 'duplicate' && runResult && runResult.lastInsertRowid) {
-          existingMap.set(key, Number(runResult.lastInsertRowid));
-        }
-        imported += 1;
-      } catch (err) {
-        try {
-          await host.storage.sql.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-          await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
-        } catch {}
-        failed += 1;
-        errors.push({
-          index: i,
-          name: item.name,
-          ...(err && err.code ? { code: String(err.code) } : {}),
-          message: err && err.message ? err.message : String(err),
-        });
-      }
-    }
-    await host.storage.sql.exec('COMMIT');
-  } catch (err) {
-    try {
-      await host.storage.sql.exec('ROLLBACK');
-    } catch {}
-    throw err;
-  }
-
-  if (imported > 0 || updated > 0) {
-    await safePublishChanged(host, { action: 'import', imported, updated });
-  }
-  return { imported, updated, skipped, failed, errors };
+function trustedCallerOf(ctx) {
+  return ctx && ctx.caller === 'ui' ? 'ui' : 'agent';
 }
+
+function localMaskHint(username) {
+  const value = typeof username === 'string' ? username : String(username ?? '');
+  if (!value) return '';
+  const atIndex = value.indexOf('@');
+  if (atIndex > 0) {
+    return `${value.slice(0, 1)}***@${value.slice(atIndex + 1)}`;
+  }
+  return `${value.slice(0, 1)}***`;
+}
+
+function resolveUsernameHint(host, username) {
+  if (host && host.vault && typeof host.vault.maskHint === 'function') {
+    const hint = host.vault.maskHint(username);
+    if (hint && typeof hint.then === 'function') {
+      throw accountError('ACCOUNT_HINT_UNAVAILABLE', 'host.vault.maskHint 没同步返回字符串（运行时可能换成了 host）');
+    }
+    if (typeof hint === 'string') return hint;
+  }
+  if (host && host.vault && typeof host.vault.mask === 'function') {
+    const hint = host.vault.mask(username);
+    if (typeof hint === 'string') return hint;
+  }
+  return localMaskHint(username);
+}
+
+/**
+ * 对外账号投影（纯映射，支持无 host 单测直调 `toPublicAccount(account, caller)`）。
+ * 调用方传入原始 SQLite 行解析前的 `options.domainState` 可保留损坏 JSON 的 `invalid` 诊断态。
+ */
+function toPublicAccount(account, caller = 'agent', options = {}) {
+  const effectiveCaller = caller === 'ui' ? 'ui' : 'agent';
+  const domainState = options.domainState ?? evaluateDomainRestriction(account);
+  const hint = resolveUsernameHint(options.host, account.username);
+  const extraFieldKeys = Object.keys(account.extraFields || {});
+  const hasTotp = Boolean(account.totpSecret && account.totpSecret.length > 0);
+  const hasPassword = Boolean(account.password && account.password.length > 0);
+  return {
+    id: account.id,
+    name: account.name,
+    url: account.url,
+    urls: account.urls,
+    ...(effectiveCaller === 'ui' ? { username: account.username } : {}),
+    usernameHint: hint,
+    hasPassword,
+    hasTotp,
+    extraFieldKeys,
+    note: account.note,
+    tags: account.tags,
+    displayAliases: account.displayAliases,
+    appHints: account.appHints,
+    manualVerificationHint: account.manualVerificationHint,
+    selectors: account.selectors,
+    allowedHosts: account.allowedHosts,
+    allowedDomains: domainState.allowedDomains,
+    domainRestriction: domainState.domainRestriction,
+    envIds: account.envIds,
+    pinned: account.pinned,
+    useCount: account.useCount,
+    lastUsedAt: account.lastUsedAt,
+    deletedAt: account.deletedAt,
+    createdAt: account.createdAt,
+    updatedAt: account.updatedAt,
+  };
+}
+
+const ACCOUNT_COLUMNS = `id, name, url, urls, username, password, totp_secret, extra_fields, note, tags,
+  display_aliases, app_hints, manual_verification_hint,
+  selectors, allowed_hosts, env_ids, pinned, use_count, last_used_at, deleted_at,
+  created_at, updated_at`;
 
 const ACCOUNT_MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS accounts (
@@ -2307,6 +1293,1094 @@ const EXTRA_SCHEMA_COLUMNS = [
   ['deleted_at', "TEXT NOT NULL DEFAULT ''"],
 ];
 
+const WRITABLE_COLUMNS = new Set([
+  'name',
+  'url',
+  'urls',
+  'username',
+  'password',
+  'totp_secret',
+  'extra_fields',
+  'note',
+  'tags',
+  'display_aliases',
+  'app_hints',
+  'manual_verification_hint',
+  'selectors',
+  'allowed_hosts',
+  'env_ids',
+  'pinned',
+]);
+
+function parseArray(value) {
+  try {
+    const parsed = JSON.parse(String(value || '[]'));
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseStringMap(value) {
+  try {
+    const parsed = JSON.parse(String(value || '{}'));
+    if (!isPlainObject(parsed)) return {};
+    const out = {};
+    for (const [key, item] of Object.entries(parsed)) {
+      if (typeof item === 'string') out[key] = item;
+      else if (item !== null && item !== undefined) out[key] = String(item);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function parseSelectors(value) {
+  try {
+    const parsed = JSON.parse(String(value || '{}'));
+    if (!isPlainObject(parsed)) return {};
+    const out = {};
+    for (const [key, item] of Object.entries(parsed)) {
+      if (typeof item === 'string' && item.trim()) {
+        out[key] = item.trim();
+      } else if (isPlainObject(item)) {
+        out[key] = item;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function toAccount(row) {
+  return {
+    id: Number(row.id),
+    name: String(row.name),
+    url: String(row.url ?? ''),
+    urls: parseArray(row.urls),
+    username: String(row.username ?? ''),
+    password: String(row.password ?? ''),
+    totpSecret: String(row.totp_secret ?? ''),
+    extraFields: parseStringMap(row.extra_fields),
+    note: String(row.note ?? ''),
+    tags: String(row.tags ?? ''),
+    displayAliases: parseArray(row.display_aliases),
+    appHints: parseArray(row.app_hints),
+    manualVerificationHint: String(row.manual_verification_hint ?? ''),
+    selectors: parseSelectors(row.selectors),
+    allowedHosts: parseArray(row.allowed_hosts),
+    envIds: parseArray(row.env_ids),
+    pinned: Boolean(row.pinned),
+    useCount: Number(row.use_count ?? 0) || 0,
+    lastUsedAt: String(row.last_used_at ?? ''),
+    deletedAt: String(row.deleted_at ?? ''),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+async function migrateAccountsDb(storage) {
+  await storage.sql.migrate(ACCOUNT_MIGRATIONS);
+  const columns = await storage.sql.query('PRAGMA table_info(accounts)');
+  const present = new Set(columns.map((column) => String(column.name)));
+  for (const [name, definition] of EXTRA_SCHEMA_COLUMNS) {
+    if (!present.has(name)) {
+      await storage.sql.run(`ALTER TABLE accounts ADD COLUMN ${name} ${definition}`);
+    }
+  }
+}
+
+async function rowOf(host, id) {
+  const rows = await host.storage.sql.query(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE id = ?`, [id]);
+  const row = rows[0];
+  if (!row) throw accountError('ACCOUNT_NOT_FOUND', `账号 ${id} 不存在`);
+  return row;
+}
+
+async function queryAccountRows(host, options = {}) {
+  const query = String(options.query || '');
+  const tag = String(options.tag || '');
+  const onlyDeleted = Boolean(options.onlyDeleted);
+  const includeDeleted = Boolean(options.includeDeleted);
+  const pinnedFirst = options.pinnedFirst !== false;
+  const sortBy = String(options.sortBy || 'updated');
+  const includeUsernameInSearch = Boolean(options.includeUsernameInSearch);
+
+  const where = [];
+  const params = [];
+  if (onlyDeleted) {
+    where.push("deleted_at != ''");
+  } else if (!includeDeleted) {
+    where.push("deleted_at = ''");
+  }
+  if (query) {
+    const like = `%${query}%`;
+    if (includeUsernameInSearch) {
+      where.push(
+        '(name LIKE ? OR url LIKE ? OR urls LIKE ? OR display_aliases LIKE ? OR username LIKE ? OR note LIKE ? OR tags LIKE ?)',
+      );
+      params.push(like, like, like, like, like, like, like);
+    } else {
+      where.push('(name LIKE ? OR url LIKE ? OR urls LIKE ? OR display_aliases LIKE ? OR note LIKE ? OR tags LIKE ?)');
+      params.push(like, like, like, like, like, like);
+    }
+  }
+  if (tag) {
+    where.push('tags LIKE ?');
+    params.push(`%${tag}%`);
+  }
+
+  const orderParts = [];
+  if (pinnedFirst && !onlyDeleted) orderParts.push('pinned DESC');
+  if (sortBy === 'recent') orderParts.push('last_used_at DESC, updated_at DESC, id DESC');
+  else if (sortBy === 'frequent') orderParts.push('use_count DESC, last_used_at DESC, updated_at DESC, id DESC');
+  else if (sortBy === 'name') orderParts.push('name COLLATE NOCASE ASC, id DESC');
+  else orderParts.push('updated_at DESC, id DESC');
+
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  return host.storage.sql.query(
+    `SELECT ${ACCOUNT_COLUMNS} FROM accounts ${clause} ORDER BY ${orderParts.join(', ')} LIMIT 500`,
+    params,
+  );
+}
+
+async function listAccountRowsByDeleted(host, includeDeleted, orderBy = 'updated_at DESC, id DESC LIMIT 500') {
+  const where = includeDeleted ? '' : "WHERE deleted_at = ''";
+  return host.storage.sql.query(`SELECT ${ACCOUNT_COLUMNS} FROM accounts ${where} ORDER BY ${orderBy}`);
+}
+
+async function insertAccountRow(host, account, now) {
+  const runResult = await host.storage.sql.run(
+    `INSERT INTO accounts (
+       name, url, urls, username, password, totp_secret, extra_fields, note, tags,
+       display_aliases, app_hints, manual_verification_hint,
+       selectors, allowed_hosts, env_ids, pinned,
+       use_count, last_used_at, deleted_at, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
+    [
+      account.name,
+      account.url,
+      account.urls,
+      account.username,
+      account.password,
+      account.totp_secret,
+      account.extra_fields,
+      account.note,
+      account.tags,
+      account.display_aliases,
+      account.app_hints,
+      account.manual_verification_hint,
+      account.selectors,
+      account.allowed_hosts,
+      account.env_ids,
+      account.pinned,
+      now,
+      now,
+    ],
+  );
+  return runResult && runResult.lastInsertRowid ? Number(runResult.lastInsertRowid) : undefined;
+}
+
+async function updateAccountRow(host, id, columnValues, now) {
+  const sets = [];
+  const params = [];
+  for (const [column, value] of Object.entries(columnValues)) {
+    if (!WRITABLE_COLUMNS.has(column)) {
+      throw accountError('ACCOUNT_FIELD_INVALID', `非法更新列: ${column}`);
+    }
+    sets.push(`${column} = ?`);
+    params.push(value);
+  }
+  if (!sets.length) throw accountError('ACCOUNT_NO_FIELDS', '没有要改的字段');
+  sets.push('updated_at = ?');
+  params.push(now, id);
+  await host.storage.sql.run(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ?`, params);
+}
+
+async function overwriteAccountRow(host, id, account, now) {
+  await host.storage.sql.run(
+    `UPDATE accounts SET
+       name = ?, url = ?, urls = ?, username = ?, password = ?, totp_secret = ?, extra_fields = ?,
+       note = ?, tags = ?, display_aliases = ?, app_hints = ?,
+       manual_verification_hint = ?,
+       selectors = ?, allowed_hosts = ?, env_ids = ?, pinned = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      account.name,
+      account.url,
+      account.urls,
+      account.username,
+      account.password,
+      account.totp_secret,
+      account.extra_fields,
+      account.note,
+      account.tags,
+      account.display_aliases,
+      account.app_hints,
+      account.manual_verification_hint,
+      account.selectors,
+      account.allowed_hosts,
+      account.env_ids,
+      account.pinned,
+      now,
+      id,
+    ],
+  );
+}
+
+async function deleteAccountRow(host, id) {
+  await host.storage.sql.run('DELETE FROM accounts WHERE id = ?', [id]);
+}
+
+async function trashAccountRow(host, id, now) {
+  await host.storage.sql.run('UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id]);
+}
+
+async function restoreAccountRow(host, id, now) {
+  await host.storage.sql.run("UPDATE accounts SET deleted_at = '', updated_at = ? WHERE id = ?", [now, id]);
+}
+
+async function purgeDeletedAccountRows(host) {
+  const res = await host.storage.sql.run("DELETE FROM accounts WHERE deleted_at != ''");
+  return res && res.changes !== undefined ? Number(res.changes) : 0;
+}
+
+async function setPinnedRow(host, id, pinned, now) {
+  await host.storage.sql.run('UPDATE accounts SET pinned = ?, updated_at = ? WHERE id = ?', [pinned, now, id]);
+}
+
+async function saveSelectorsRow(host, id, serialized, now) {
+  await host.storage.sql.run('UPDATE accounts SET selectors = ?, updated_at = ? WHERE id = ?', [serialized, now, id]);
+}
+
+async function recordAccountUseRow(host, id, now) {
+  await host.storage.sql.run('UPDATE accounts SET use_count = use_count + 1, last_used_at = ? WHERE id = ?', [now, id]);
+}
+
+async function withImportTransaction(host, fn) {
+  await host.storage.sql.exec('BEGIN');
+  try {
+    const withSavepoint = async (savepoint, work) => {
+      await host.storage.sql.exec(`SAVEPOINT ${savepoint}`);
+      try {
+        const result = await work();
+        await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        return { ok: true, result };
+      } catch (err) {
+        try {
+          await host.storage.sql.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        } catch {
+          // 忽略 savepoint 回滚兜底异常，交给外层汇总错误
+        }
+        return { ok: false, error: err };
+      }
+    };
+    const out = await fn({ withSavepoint });
+    await host.storage.sql.exec('COMMIT');
+    return out;
+  } catch (err) {
+    try {
+      await host.storage.sql.exec('ROLLBACK');
+    } catch {
+      // 忽略事务回滚兜底异常，保留原始错误
+    }
+    throw err;
+  }
+}
+
+const FILL_FIELDS = ['username', 'password'];
+
+function projectAccountRow(host, row, caller) {
+  return toPublicAccount(toAccount(row), caller, {
+    host,
+    domainState: evaluateDomainRestriction(row),
+  });
+}
+
+async function safePublishChanged(host, payload) {
+  if (!host || !host.signal || typeof host.signal.publish !== 'function') return;
+  try {
+    await host.signal.publish('changed', payload);
+  } catch {
+    // 兼容最小 mock 环境
+  }
+}
+
+async function safeEmitEvent(host, type, message) {
+  if (!host || !host.events || typeof host.events.emit !== 'function') return;
+  try {
+    await host.events.emit(type, message);
+  } catch {
+    // 兼容最小 mock 环境
+  }
+}
+
+async function safeLogInfo(host, message) {
+  if (!host || !host.log || typeof host.log.info !== 'function') return;
+  try {
+    await host.log.info(message);
+  } catch {
+    // 兼容最小 mock 环境
+  }
+}
+
+function buildValidatedRecord(input) {
+  const totpSecret = text(input, 'totpSecret', 1000);
+  if (totpSecret) parseTotpConfig(totpSecret);
+  return {
+    name: required(input, 'name', 200),
+    url: validateDomainFieldValue(input, 'url', 2000, 'url'),
+    urls: validateDomainArrayInput(input, 'urls', 50, 2000, 'url') || '[]',
+    username: text(input, 'username', 500),
+    // 密码不能 trim：首尾空格也是密码的一部分
+    password: raw(input, 'password', 4096),
+    totp_secret: totpSecret,
+    extra_fields: normalizeExtraFieldsInput(input && input.extraFields) || '{}',
+    note: text(input, 'note', 20000),
+    tags: text(input, 'tags', 500),
+    display_aliases: stringArray(input, 'displayAliases', 50, 200) || '[]',
+    app_hints: stringArray(input, 'appHints', 50, 500) || '[]',
+    manual_verification_hint: text(input, 'manualVerificationHint', 1000),
+    selectors: normalizeSelectorsInput(input && input.selectors) || '{}',
+    allowed_hosts: validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host') || '[]',
+    env_ids: stringArray(input, 'envIds', 50, 128) || '[]',
+    pinned: input && input.pinned === true ? 1 : 0,
+  };
+}
+
+async function listAccounts(ctx, input) {
+  const host = ctx.host;
+  const caller = trustedCallerOf(ctx);
+  const query = text(input, 'query', 200);
+  const tag = text(input, 'tag', 100);
+  const rows = await queryAccountRows(host, {
+    query,
+    tag,
+    onlyDeleted: Boolean(input && input.onlyDeleted === true),
+    includeDeleted: Boolean(input && input.includeDeleted === true),
+    pinnedFirst: !(input && input.pinnedFirst === false),
+    sortBy: String((input && input.sortBy) || 'updated'),
+    // Agent 通道不把明文 username 纳入搜索条件，防侧信道探测用户名
+    includeUsernameInSearch: caller === 'ui',
+  });
+  return { accounts: rows.map((row) => projectAccountRow(host, row, caller)) };
+}
+
+async function create(ctx, input) {
+  const host = ctx.host;
+  const now = new Date().toISOString();
+  const account = buildValidatedRecord(input);
+  const createdId = await insertAccountRow(host, account, now);
+  await safePublishChanged(host, { action: 'create', ...(createdId ? { id: createdId } : {}) });
+  return {
+    ...(await listAccounts(ctx, {})),
+    created: account.name,
+    ...(createdId ? { id: createdId } : {}),
+  };
+}
+
+async function update(ctx, input) {
+  const host = ctx.host;
+  const caller = trustedCallerOf(ctx);
+  const id = idOf(input);
+  const existingRow = await rowOf(host, id);
+  const beforeDomainState = evaluateDomainRestriction(existingRow);
+  const domainFieldTouched = Boolean(
+    input && (input.url !== undefined || input.urls !== undefined || input.allowedHosts !== undefined),
+  );
+  // Agent-first：域名绑定（url / urls / allowedHosts）允许 Agent 自行维护，但必须通过严格校验并记录无秘密审计摘要。
+  const columnValues = {};
+  let validatedUrl;
+  for (const [key, max] of [
+    ['name', 200],
+    ['url', 2000],
+    ['username', 500],
+    ['password', 4096],
+    ['note', 20000],
+    ['tags', 500],
+  ]) {
+    if (!input || input[key] === undefined) continue;
+    let value;
+    if (key === 'name') {
+      value = required(input, key, max);
+    } else if (key === 'password') {
+      value = raw(input, key, max);
+    } else if (key === 'url') {
+      validatedUrl = validateDomainFieldValue(input, key, max, 'url');
+      value = validatedUrl;
+    } else {
+      value = text(input, key, max);
+    }
+    columnValues[key] = value;
+  }
+  if (input && input.totpSecret !== undefined) {
+    const totpSecret = text(input, 'totpSecret', 1000);
+    if (totpSecret) parseTotpConfig(totpSecret);
+    columnValues.totp_secret = totpSecret;
+  }
+  const validatedUrls = validateDomainArrayInput(input, 'urls', 50, 2000, 'url');
+  const validatedAllowedHosts = validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host');
+  const columnFor = {
+    urls: ['urls', validatedUrls],
+    extraFields: ['extra_fields', normalizeExtraFieldsInput(input && input.extraFields)],
+    displayAliases: ['display_aliases', stringArray(input, 'displayAliases', 50, 200)],
+    appHints: ['app_hints', stringArray(input, 'appHints', 50, 500)],
+    manualVerificationHint: ['manual_verification_hint', text(input, 'manualVerificationHint', 1000)],
+    selectors: ['selectors', normalizeSelectorsInput(input && input.selectors)],
+    allowedHosts: ['allowed_hosts', validatedAllowedHosts],
+    envIds: ['env_ids', stringArray(input, 'envIds', 50, 128)],
+    pinned: ['pinned', input && input.pinned === undefined ? undefined : input.pinned === true ? 1 : 0],
+  };
+  for (const [key, [column, value]] of Object.entries(columnFor)) {
+    if (!input || input[key] === undefined) continue;
+    columnValues[column] = value;
+  }
+  await updateAccountRow(host, id, columnValues, new Date().toISOString());
+
+  let nextDomainState;
+  if (domainFieldTouched) {
+    const nextRow = {
+      url: input.url !== undefined ? validatedUrl : existingRow.url,
+      urls: validatedUrls !== undefined ? validatedUrls : existingRow.urls,
+      allowed_hosts: validatedAllowedHosts !== undefined ? validatedAllowedHosts : existingRow.allowed_hosts,
+    };
+    nextDomainState = evaluateDomainRestriction(nextRow);
+    if (caller !== 'ui') {
+      const auditSummary = {
+        id,
+        caller,
+        beforeRestriction: beforeDomainState.domainRestriction,
+        afterRestriction: nextDomainState.domainRestriction,
+        beforeAllowedDomains: beforeDomainState.allowedDomains,
+        afterAllowedDomains: nextDomainState.allowedDomains,
+      };
+      await safeEmitEvent(host, 'account.domainUpdated', JSON.stringify(auditSummary));
+      await safeLogInfo(host, `[account.domainUpdated] ${JSON.stringify(auditSummary)}`);
+    }
+  }
+  await safePublishChanged(host, {
+    action: 'update',
+    id,
+    ...(nextDomainState ? { domainRestriction: nextDomainState.domainRestriction } : {}),
+  });
+  return listAccounts(ctx, {});
+}
+
+async function trash(ctx, input) {
+  const host = ctx.host;
+  const id = idOf(input);
+  await rowOf(host, id);
+  await trashAccountRow(host, id, new Date().toISOString());
+  await safePublishChanged(host, { action: 'trash', id });
+  return { ...(await listAccounts(ctx, {})), trashed: id };
+}
+
+async function remove(ctx, input) {
+  const host = ctx.host;
+  const id = idOf(input);
+  if (input && input.soft === true) {
+    return trash(ctx, input);
+  }
+  await deleteAccountRow(host, id);
+  await safePublishChanged(host, { action: 'remove', id });
+  return listAccounts(ctx, {});
+}
+
+async function restore(ctx, input) {
+  const host = ctx.host;
+  const id = idOf(input);
+  await rowOf(host, id);
+  await restoreAccountRow(host, id, new Date().toISOString());
+  await safePublishChanged(host, { action: 'restore', id });
+  return { ...(await listAccounts(ctx, {})), restored: id };
+}
+
+async function purge(ctx, input) {
+  const host = ctx.host;
+  if (input && input.all === true) {
+    const purgedCount = await purgeDeletedAccountRows(host);
+    await safePublishChanged(host, { action: 'purge', all: true });
+    return { ...(await listAccounts(ctx, { includeDeleted: true })), purgedCount };
+  }
+  const id = idOf(input);
+  await rowOf(host, id);
+  await deleteAccountRow(host, id);
+  await safePublishChanged(host, { action: 'purge', id });
+  return { ...(await listAccounts(ctx, {})), purged: id };
+}
+
+async function togglePin(ctx, input) {
+  const host = ctx.host;
+  const id = idOf(input);
+  const row = await rowOf(host, id);
+  const next = input && typeof input.pinned === 'boolean' ? (input.pinned ? 1 : 0) : row.pinned ? 0 : 1;
+  await setPinnedRow(host, id, next, new Date().toISOString());
+  await safePublishChanged(host, { action: 'togglePin', id, pinned: Boolean(next) });
+  return { ...(await listAccounts(ctx, {})), id, pinned: Boolean(next) };
+}
+
+async function saveSelectors(ctx, input) {
+  const host = ctx.host;
+  const id = idOf(input);
+  const row = await rowOf(host, id);
+  if (!input || !isPlainObject(input.selectors)) {
+    throw accountError('ACCOUNT_FIELD_INVALID', 'saveSelectors 需要 selectors 对象');
+  }
+  const existing = input.replace === true ? {} : parseSelectors(row.selectors);
+  const merged = { ...existing };
+  for (const [k, v] of Object.entries(input.selectors)) {
+    const key = String(k || '').trim();
+    if (!key || key.length > 100) throw accountError('ACCOUNT_FIELD_INVALID', '选择器键名非法');
+    if (v === null || v === undefined || v === '') {
+      delete merged[key];
+    } else {
+      merged[key] = normalizeSelectorTarget(v, key);
+    }
+  }
+  const serialized = normalizeSelectorsInput(merged);
+  await saveSelectorsRow(host, id, serialized, new Date().toISOString());
+  await safePublishChanged(host, { action: 'saveSelectors', id });
+  const updatedRow = await rowOf(host, id);
+  return { account: projectAccountRow(host, updatedRow, trustedCallerOf(ctx)) };
+}
+
+async function get(ctx, input) {
+  const row = await rowOf(ctx.host, idOf(input));
+  return { account: projectAccountRow(ctx.host, row, trustedCallerOf(ctx)) };
+}
+
+/** 明文导出必须由调用方显式确认（人工备份场景），避免 agent 顺手把全库打进上下文。 */
+function requirePlaintextConfirm(input) {
+  if (String((input && input.confirm) || '') === 'plaintext') return;
+  throw accountError(
+    'ACCOUNT_EXPORT_CONFIRM_REQUIRED',
+    `导出明文需要 --input='{"confirm":"plaintext"}'（仅供人工备份）`,
+  );
+}
+
+async function exportAccounts(ctx, input) {
+  if (trustedCallerOf(ctx) !== 'ui') {
+    throw accountError('ACCOUNT_EXPORT_UI_ONLY', 'export 只对插件界面开放（禁止 agent 通道导出明文凭据）');
+  }
+  requirePlaintextConfirm(input);
+  const includeDeleted = Boolean(input && input.includeDeleted === true);
+  const rows = await listAccountRowsByDeleted(ctx.host, includeDeleted, 'id');
+  return {
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    accounts: rows.map(toAccount),
+  };
+}
+
+function resolveSpaceOption(ctx, input) {
+  if (!input || input.space === undefined || input.space === null || input.space === '') return undefined;
+  const space = String(input.space);
+  if (space !== 'person' && space !== 'agent') {
+    throw accountError('ACCOUNT_FIELD_INVALID', 'space 只能是 person 或 agent');
+  }
+  if (trustedCallerOf(ctx) !== 'ui' && space === 'person') {
+    throw accountError('SPACE_FORBIDDEN', 'agent 通道禁止操作 Person Space');
+  }
+  return space;
+}
+
+async function matchAccounts(ctx, input) {
+  const host = ctx.host;
+  const caller = trustedCallerOf(ctx);
+  const space = resolveSpaceOption(ctx, input);
+  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
+  const query = text(input, 'query', 200);
+  const includeDeleted = Boolean(input && input.includeDeleted === true);
+  const includeUnmatched = Boolean(input && input.includeUnmatched === true);
+  const limitRaw = Number((input && input.limit) || 20);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(Math.floor(limitRaw), 100)) : 20;
+
+  let targetUrl = text(input, 'url', 2000);
+  const targetHostInput = text(input, 'host', 255);
+  if (!targetUrl && !targetHostInput && environmentId && host.browser && typeof host.browser.info === 'function') {
+    try {
+      const info = await host.browser.info(environmentId, space ? { space } : undefined);
+      if (info && typeof info.url === 'string') targetUrl = info.url;
+    } catch {
+      // 环境未启动或无活跃标签时忽略，由后续匹配结果体现
+    }
+  }
+
+  const targetMeta = extractUrlMeta(targetUrl || targetHostInput);
+  const rows = await listAccountRowsByDeleted(host, includeDeleted);
+
+  const scored = [];
+  for (const row of rows) {
+    const account = toAccount(row);
+    const { score, reasons } = scoreAccountForTarget(account, targetMeta, environmentId, query, caller);
+    if (score <= 0 && !includeUnmatched) continue;
+    scored.push({
+      account: projectAccountRow(host, row, caller),
+      score,
+      reasons,
+      _pinned: account.pinned ? 1 : 0,
+      _useCount: account.useCount,
+      _lastUsedAt: account.lastUsedAt,
+      _updatedAt: account.updatedAt,
+      _id: account.id,
+    });
+  }
+
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b._pinned - a._pinned ||
+      b._useCount - a._useCount ||
+      b._lastUsedAt.localeCompare(a._lastUsedAt) ||
+      b._updatedAt.localeCompare(a._updatedAt) ||
+      b._id - a._id,
+  );
+
+  return {
+    url: targetUrl,
+    host: targetMeta.host,
+    matches: scored.slice(0, limit).map(({ account, score, reasons }) => ({ account, score, reasons })),
+  };
+}
+
+async function detectFields(ctx, input) {
+  const host = ctx.host;
+  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
+  if (!environmentId) {
+    throw accountError('ACCOUNT_NO_ENVIRONMENT', 'detectFields 需要 environmentId');
+  }
+  const space = resolveSpaceOption(ctx, input);
+  const detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
+  const fields = isPlainObject(detected && detected.fields) ? detected.fields : {};
+  let title = typeof (detected && detected.title) === 'string' ? detected.title : '';
+  if (!title && host.browser && typeof host.browser.info === 'function') {
+    try {
+      const info = await host.browser.info(environmentId, space ? { space } : undefined);
+      if (info && typeof info.title === 'string') title = info.title;
+    } catch {
+      // 忽略最小 mock 未实现 browser.info 的情况
+    }
+  }
+  const step = String((detected && detected.step) || 'none');
+  const cloneJson = (val) => (val === undefined ? undefined : JSON.parse(JSON.stringify(val)));
+  const submit = fields.submit ? cloneJson(fields.submit) : null;
+  const hasOtp = Boolean(fields.totp || step === 'totp-only');
+  const hasCaptcha = Boolean(detected && detected.hasCaptcha);
+  return {
+    url: String((detected && detected.url) || ''),
+    host: String((detected && detected.host) || ''),
+    title,
+    step,
+    fields: cloneJson(fields),
+    submit,
+    hasOtp,
+    hasCaptcha,
+    ...(Array.isArray(detected && detected.candidates) ? { candidates: cloneJson(detected.candidates) } : {}),
+  };
+}
+
+function buildFillOptions(ctx, input, rawRow) {
+  const caller = trustedCallerOf(ctx);
+  const space = resolveSpaceOption(ctx, input);
+  const domainState = evaluateDomainRestriction(rawRow);
+  if (domainState.domainRestriction === 'invalid') {
+    throw accountError(
+      'ACCOUNT_INVALID_DOMAIN',
+      '该账号域名配置无效（历史脏数据），已阻断填充；请先修正 url / urls / allowedHosts',
+    );
+  }
+  // 只有插件界面可以显式跨站二次确认；Agent 不能绕过已配置的域名白名单。
+  const allowCrossOrigin = caller === 'ui' && Boolean(input && input.allowCrossOrigin === true);
+  const opts = {};
+  if (space) opts.space = space;
+  // Agent-first：配了域名就按白名单校验（防跨站），未配域名不再强制拒绝填充。
+  if (!allowCrossOrigin && domainState.domainRestriction === 'restricted' && domainState.allowedDomains.length > 0) {
+    opts.allowedDomains = domainState.allowedDomains;
+  }
+  return { opts, space };
+}
+
+function attachExpectedOrigin(opts, rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.origin && parsed.origin !== 'null') {
+      opts.expectedOrigin = parsed.origin;
+      opts.expectedUrl = parsed.href;
+    }
+  } catch {
+    // 非法或空 URL 不写入 expectedOrigin，由宿主实时 URL 校验兜底
+  }
+}
+
+async function fill(ctx, input) {
+  const host = ctx.host;
+  const id = idOf(input);
+  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
+  if (!environmentId) {
+    throw accountError('ACCOUNT_NO_ENVIRONMENT', 'fill 需要 environmentId');
+  }
+  const hasExplicitFields = input && input.fields !== undefined;
+  const requested = (input && isPlainObject(input.fields) ? input.fields : {}) || {};
+  const explicitKeys = Object.keys(requested);
+  const autoDetectRequested = Boolean(input && input.autoDetect === true);
+
+  // 兼容既有契约：显式传了空对象 fields: {} 且未要求 autoDetect 时直接报 ACCOUNT_NO_FIELDS
+  if (hasExplicitFields && explicitKeys.length === 0 && !autoDetectRequested) {
+    throw accountError('ACCOUNT_NO_FIELDS', 'fill 需要 fields: { username?: target, password?: target }');
+  }
+
+  const row = await rowOf(host, id);
+  const account = toAccount(row);
+  const { opts: fillOpts, space } = buildFillOptions(ctx, input, row);
+  const submitRequested = Boolean(input && input.submit === true);
+  const extraReq = isPlainObject(requested.extra) ? requested.extra : {};
+  const extraSelectors = isPlainObject(account.selectors.extra) ? account.selectors.extra : {};
+
+  // 判断是否需要调用 detectLoginFields 自动补全
+  const hasUsernameTarget = Boolean(requested.username || account.selectors.username);
+  const hasPasswordTarget = Boolean(requested.password || account.selectors.password);
+  const hasTotpTarget = Boolean(requested.totp || account.selectors.totp);
+  const hasSubmitTarget = Boolean(requested.submit || account.selectors.submit);
+
+  const needsDetect =
+    autoDetectRequested ||
+    !hasExplicitFields ||
+    (Boolean(account.username) && !hasUsernameTarget && explicitKeys.length > 0 && !requested.username) ||
+    (Boolean(account.password) && !hasPasswordTarget && explicitKeys.length > 0 && !requested.password) ||
+    (Boolean(account.totpSecret) && !hasTotpTarget) ||
+    (submitRequested && !hasSubmitTarget);
+
+  let detected;
+  if (needsDetect && host.browser && typeof host.browser.detectLoginFields === 'function') {
+    // 若调用方已明确给出至少一个字段且没有要求 autoDetect，探测失败不应阻断已知字段的填充
+    if (!hasExplicitFields || autoDetectRequested || submitRequested) {
+      detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
+    } else {
+      try {
+        detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
+      } catch {
+        detected = undefined;
+      }
+    }
+  }
+  if (detected && typeof detected.url === 'string' && detected.url) {
+    attachExpectedOrigin(fillOpts, detected.url);
+  } else if (host.browser && typeof host.browser.info === 'function') {
+    try {
+      const info = await host.browser.info(environmentId, space ? { space } : undefined);
+      if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
+    } catch {
+      // 忽略最小 mock 未实现 browser.info 的情况
+    }
+  }
+  const detectedFields = (detected && isPlainObject(detected.fields) ? detected.fields : {}) || {};
+  const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
+
+  const filled = [];
+  const fillOne = async (fieldName, target, value, isExplicitRequest) => {
+    if (!target) return;
+    if (!value) {
+      if (isExplicitRequest) {
+        throw accountError('ACCOUNT_FIELD_MISSING', `账号 ${id} 没有 ${fieldName}`);
+      }
+      return;
+    }
+    if (Object.keys(fillOpts).length > 0) {
+      await host.browser.fillSecret(environmentId, target, value, fillOpts);
+    } else {
+      await host.browser.fillSecret(environmentId, target, value);
+    }
+    filled.push(fieldName);
+  };
+
+  // 1. username & password
+  for (const field of FILL_FIELDS) {
+    const explicitTarget = requested[field];
+    const target =
+      explicitTarget ||
+      (allowAutoField(detectedStep, field)
+        ? pickTarget(undefined, account.selectors[field], detectedFields[field])
+        : undefined);
+    await fillOne(field, target, account[field], Boolean(explicitTarget));
+  }
+
+  // 2. extraFields（从 fields.<key> / fields.extra.<key> / selectors.<key> / selectors.extra.<key> 解析）
+  for (const [extraKey, extraVal] of Object.entries(account.extraFields)) {
+    if (RESERVED_FIELD_KEYS.has(extraKey)) continue;
+    const explicitTarget = requested[extraKey] ?? requested[`extra:${extraKey}`] ?? extraReq[extraKey];
+    const savedTarget = allowAutoField(detectedStep, 'extra')
+      ? (account.selectors[extraKey] ?? account.selectors[`extra:${extraKey}`] ?? extraSelectors[extraKey])
+      : undefined;
+    const target = explicitTarget || savedTarget;
+    if (!target) continue;
+    await fillOne(extraKey, target, extraVal, Boolean(explicitTarget));
+  }
+
+  // 3. totp
+  const explicitTotpTarget = requested.totp;
+  const totpTarget =
+    explicitTotpTarget ||
+    (allowAutoField(detectedStep, 'totp')
+      ? pickTarget(undefined, account.selectors.totp, detectedFields.totp)
+      : undefined);
+  if (totpTarget) {
+    if (!account.totpSecret) {
+      if (explicitTotpTarget) {
+        throw accountError('ACCOUNT_FIELD_MISSING', `账号 ${id} 没有 totpSecret`);
+      }
+    } else {
+      const { code } = computeTotp(account.totpSecret, Date.now());
+      await fillOne('totp', totpTarget, code, Boolean(explicitTotpTarget));
+    }
+  }
+
+  if (!filled.length) {
+    throw accountError('ACCOUNT_NO_FIELDS', 'fill 需要 fields: { username?: target, password?: target }');
+  }
+
+  // 4. 可选 submit
+  let submitted;
+  if (submitRequested) {
+    const submitTarget = pickTarget(requested.submit, account.selectors.submit, detectedFields.submit);
+    if (submitTarget && host.browser && typeof host.browser.click === 'function') {
+      const clickOpts = {
+        environmentId,
+        ...(space ? { space } : {}),
+        ...(input && input.noWaitAfter !== undefined ? { noWaitAfter: Boolean(input.noWaitAfter) } : {}),
+      };
+      await host.browser.click(submitTarget, clickOpts);
+      submitted = true;
+    } else {
+      submitted = false;
+    }
+  }
+
+  // 5. 更新使用计数与最近使用时间并广播信号
+  await recordAccountUseRow(host, id, new Date().toISOString());
+  await safePublishChanged(host, { action: 'fill', id });
+
+  return {
+    filled,
+    id,
+    ...(submitted !== undefined ? { submitted } : {}),
+    ...(detected && detected.step ? { step: String(detected.step) } : {}),
+    ...(account.manualVerificationHint ? { manualVerificationHint: account.manualVerificationHint } : {}),
+  };
+}
+
+async function autoFill(ctx, input) {
+  const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
+  if (!environmentId) {
+    throw accountError('ACCOUNT_NO_ENVIRONMENT', 'autoFill 需要 environmentId');
+  }
+  const space = resolveSpaceOption(ctx, input);
+  let targetId = input && input.id !== undefined ? idOf(input) : undefined;
+  let matchedSummary;
+
+  if (!targetId) {
+    const matchRes = await matchAccounts(ctx, { environmentId, space, limit: 10 });
+    const matches = matchRes.matches;
+    if (!matches.length) {
+      throw accountError(
+        'ACCOUNT_NO_MATCH',
+        `当前页面（${matchRes.host || matchRes.url || environmentId}）没有匹配的账号`,
+      );
+    }
+    const top = matches[0];
+    const pickBest = Boolean(input && input.pickBest === true);
+    if (!pickBest && matches.length > 1) {
+      const competing = matches.filter((m) => m.score >= Math.max(60, top.score - 30));
+      if (competing.length > 1) {
+        const desc = competing
+          .slice(0, 5)
+          .map((m) => `id=${m.account.id}(${m.account.name}, ${m.account.usernameHint || '-'})`)
+          .join(', ');
+        throw accountError('ACCOUNT_AMBIGUOUS', `当前页面匹配到多个候选账号，请指定 id 或传 pickBest=true：${desc}`, {
+          candidates: competing.map((m) => ({
+            id: m.account.id,
+            name: m.account.name,
+            usernameHint: m.account.usernameHint,
+            score: m.score,
+          })),
+        });
+      }
+    }
+    targetId = top.account.id;
+    matchedSummary = {
+      matchedAccount: top.account,
+      matchScore: top.score,
+    };
+  }
+
+  const fillResult = await fill(ctx, {
+    ...input,
+    id: targetId,
+    environmentId,
+    autoDetect: true,
+  });
+  return {
+    ...fillResult,
+    ...matchedSummary,
+  };
+}
+
+async function reveal(ctx, input) {
+  if (trustedCallerOf(ctx) !== 'ui') {
+    throw accountError('ACCOUNT_REVEAL_UI_ONLY', 'reveal 只对插件界面开放；agent 通道请用 fill');
+  }
+  const id = idOf(input);
+  const field = String((input && input.field) || 'password');
+  const row = await rowOf(ctx.host, id);
+  const account = toAccount(row);
+
+  if (field === 'password' || field === 'username' || field === 'totpSecret') {
+    return { id, field, value: account[field] };
+  }
+  if (field.startsWith('extra:')) {
+    const extraKey = field.slice(6);
+    if (!extraKey || !Object.prototype.hasOwnProperty.call(account.extraFields, extraKey)) {
+      throw accountError('ACCOUNT_FIELD_UNKNOWN', `账号 ${id} 没有扩展字段 ${extraKey || '(空)'}`);
+    }
+    return { id, field, value: account.extraFields[extraKey] };
+  }
+  throw accountError('ACCOUNT_FIELD_UNKNOWN', `reveal 只支持 username / password / totpSecret / extra:<key>`);
+}
+
+async function totpCode(ctx, input) {
+  if (trustedCallerOf(ctx) !== 'ui') {
+    throw accountError('ACCOUNT_TOTP_UI_ONLY', 'totpCode 只对插件界面开放；agent 通道请用 fill / autoFill 自动填入');
+  }
+  const id = idOf(input);
+  const row = await rowOf(ctx.host, id);
+  const secret = String(row.totp_secret ?? '');
+  if (!secret) {
+    throw accountError('ACCOUNT_TOTP_MISSING', `账号 ${id} 未配置 TOTP`);
+  }
+  const timestampMs = input && input.timestampMs !== undefined ? Number(input.timestampMs) : Date.now();
+  const computed = computeTotp(secret, timestampMs);
+  return { id, ...computed };
+}
+
+async function importAccounts(ctx, input) {
+  const host = ctx.host;
+  const format = String((input && input.format) || 'auto');
+  const strategy = String((input && input.strategy) || 'skip');
+  if (!['auto', 'json', 'csv', 'chrome-csv'].includes(format)) {
+    throw accountError('ACCOUNT_FIELD_INVALID', `不支持的导入格式: ${format}`);
+  }
+  if (!['skip', 'overwrite', 'duplicate'].includes(strategy)) {
+    throw accountError('ACCOUNT_FIELD_INVALID', `不支持的去重策略: ${strategy}`);
+  }
+  if (!input || input.content === undefined || input.content === null || input.content === '') {
+    throw accountError('ACCOUNT_IMPORT_INVALID', 'importAccounts 需要 content');
+  }
+
+  let items;
+  try {
+    items = parseImportItems(format, input.content);
+  } catch (err) {
+    if (err && err.code) throw err;
+    throw accountError('ACCOUNT_IMPORT_INVALID', `解析导入内容失败: ${err && err.message ? err.message : String(err)}`);
+  }
+
+  const existingRows = await listAccountRowsByDeleted(host, false, 'id');
+  const existingMap = new Map();
+  for (const row of existingRows) {
+    existingMap.set(dedupeKeyFor(row), Number(row.id));
+  }
+
+  let imported = 0;
+  let updated = 0;
+  let skipped = 0;
+  let failed = 0;
+  const errors = [];
+
+  await withImportTransaction(host, async ({ withSavepoint }) => {
+    for (let i = 0; i < items.length; i += 1) {
+      const rawItem = items[i];
+      if (!isPlainObject(rawItem)) {
+        failed += 1;
+        errors.push({ index: i, message: '记录不是对象' });
+        continue;
+      }
+      const fallbackName = extractUrlMeta(rawItem.url).host;
+      const item = {
+        ...rawItem,
+        name: String(rawItem.name || fallbackName || '').trim(),
+      };
+      if (!item.name) {
+        failed += 1;
+        errors.push({ index: i, message: '缺少 name 且无法从 url 推导站点名' });
+        continue;
+      }
+      const key = dedupeKeyFor(item);
+      const existingId = existingMap.get(key);
+      if (existingId && strategy === 'skip') {
+        skipped += 1;
+        continue;
+      }
+
+      const savepoint = `am_import_${i}`;
+      const outcome = await withSavepoint(savepoint, async () => {
+        const now = new Date().toISOString();
+        const record = buildValidatedRecord(item);
+        if (existingId && strategy === 'overwrite') {
+          await overwriteAccountRow(host, existingId, record, now);
+          return { action: 'overwrite' };
+        }
+        const insertedId = await insertAccountRow(host, record, now);
+        return { action: 'insert', insertedId };
+      });
+
+      if (!outcome.ok) {
+        const err = outcome.error;
+        failed += 1;
+        errors.push({
+          index: i,
+          name: item.name,
+          ...(err && err.code ? { code: String(err.code) } : {}),
+          message: err && err.message ? err.message : String(err),
+        });
+        continue;
+      }
+
+      if (outcome.result.action === 'overwrite') {
+        updated += 1;
+      } else {
+        if (strategy !== 'duplicate' && outcome.result.insertedId) {
+          existingMap.set(key, outcome.result.insertedId);
+        }
+        imported += 1;
+      }
+    }
+  });
+
+  if (imported > 0 || updated > 0) {
+    await safePublishChanged(host, { action: 'import', imported, updated });
+  }
+  return { imported, updated, skipped, failed, errors };
+}
+
+function normalizeInput(rawInput) {
+  if (rawInput === undefined || rawInput === null) return {};
+  if (!isPlainObject(rawInput)) {
+    throw accountError('ACCOUNT_FIELD_INVALID', '请求参数必须是对象');
+  }
+  return rawInput;
+}
+
+function buildTrustedContext(ctx) {
+  return {
+    host: ctx && ctx.host,
+    environmentId: ctx && ctx.environmentId,
+    caller: trustedCallerOf(ctx),
+  };
+}
+
 /** 统一派发表：CLI 命令与 RPC 共用处理实现（仅 get/reveal/totpCode 为纯 RPC 入口）。 */
 const ACCOUNT_OPERATIONS = {
   list: { fn: (input, ctx) => listAccounts(ctx, input), cli: true, rpc: true },
@@ -2332,22 +2406,15 @@ const ACCOUNT_OPERATIONS = {
 
 const plugin = {
   async activate(ctx) {
-    await ctx.host.storage.sql.migrate(ACCOUNT_MIGRATIONS);
-    const columns = await ctx.host.storage.sql.query('PRAGMA table_info(accounts)');
-    const present = new Set(columns.map((column) => String(column.name)));
-    for (const [name, definition] of EXTRA_SCHEMA_COLUMNS) {
-      if (!present.has(name)) {
-        await ctx.host.storage.sql.run(`ALTER TABLE accounts ADD COLUMN ${name} ${definition}`);
-      }
-    }
+    await migrateAccountsDb(ctx.host.storage);
     await ctx.host.log.info('账号库已就绪（明文存储）');
   },
   rpc: {},
 };
 
 for (const [name, spec] of Object.entries(ACCOUNT_OPERATIONS)) {
-  if (spec.cli) plugin[name] = (ctx) => spec.fn(ctx.input, ctx);
-  if (spec.rpc) plugin.rpc[name] = (input, ctx) => spec.fn(input, ctx);
+  if (spec.cli) plugin[name] = (ctx) => spec.fn(normalizeInput(ctx && ctx.input), buildTrustedContext(ctx));
+  if (spec.rpc) plugin.rpc[name] = (input, ctx) => spec.fn(normalizeInput(input), buildTrustedContext(ctx));
 }
 
 module.exports = plugin;

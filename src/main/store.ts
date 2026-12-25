@@ -12,6 +12,7 @@ import type {
   Environment,
   EnvironmentConfig,
   EventRecord,
+  EventsPage,
   Group,
   SavedFlowRecord,
   SavedFlowSpec,
@@ -48,6 +49,7 @@ export class Store {
   #runningTempFile: string;
   #db?: DatabaseSync;
   #recorded = 0;
+  #onEventRecorded?: (cursor: number) => void;
   #envs: EnvironmentRepository;
   #memory: SiteMemoryRepository;
 
@@ -216,15 +218,63 @@ export class Store {
 
   // ── 事件流水 ────────────────────────────────────────────────────
 
+  setEventListener(listener: ((cursor: number) => void) | undefined): void {
+    this.#onEventRecorded = listener;
+  }
+
+  latestEventCursor(): number {
+    const row = this.database.prepare('SELECT COALESCE(MAX(rowid), 0) AS cursor FROM events').get() as Row | undefined;
+    return Number(row?.cursor ?? 0);
+  }
+
   record(event: EventRecord): EventRecord {
-    this.database
+    const result = this.database
       .prepare(
         'INSERT OR REPLACE INTO events (id, environment_id, type, actor, message, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       )
       .run(event.id, event.environmentId ?? null, event.type, event.actor, event.message, event.createdAt);
     this.#recorded += 1;
     if (this.#recorded % 100 === 0 && this.#count('events') > EVENT_LIMIT) this.#pruneEvents();
+    const cursor = Number(result.lastInsertRowid ?? 0);
+    if (cursor > 0) this.#onEventRecorded?.(cursor);
     return event;
+  }
+
+  eventsPage(options: { envId?: string; beforeId?: number; afterId?: number; limit?: number } = {}): EventsPage {
+    const limit =
+      Number.isFinite(options.limit) && (options.limit ?? 0) > 0 ? Math.min(500, Math.floor(options.limit!)) : 100;
+    const latestCursor = this.latestEventCursor();
+    const hasAfter = options.afterId !== undefined && Number.isFinite(options.afterId);
+    const hasBefore = options.beforeId !== undefined && Number.isFinite(options.beforeId);
+    const where: string[] = [];
+    const args: Array<string | number> = [];
+
+    if (typeof options.envId === 'string' && options.envId !== '') {
+      where.push('environment_id = ?');
+      args.push(options.envId);
+    }
+    if (hasAfter) {
+      where.push('rowid > ?');
+      args.push(Math.max(0, Math.floor(options.afterId!)));
+    }
+    if (hasBefore) {
+      where.push('rowid < ?');
+      args.push(Math.floor(options.beforeId!));
+    }
+
+    const order = hasAfter ? 'ASC' : 'DESC';
+    const sql = `SELECT rowid, * FROM events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid ${order} LIMIT ?`;
+    args.push(limit + 1);
+    const rawRows = this.database.prepare(sql).all(...args) as Array<Row & { rowid: number }>;
+    const hasMore = rawRows.length > limit;
+    const slice = hasMore ? rawRows.slice(0, limit) : rawRows;
+    const nextCursor = hasMore && slice.length > 0 ? Number(slice[slice.length - 1]!.rowid) : null;
+    const events = (hasAfter ? slice : [...slice].reverse()).map(rowToEvent);
+    return {
+      events,
+      nextCursor,
+      latestCursor,
+    };
   }
 
   events(environmentId?: string, limit = 100): EventRecord[] {

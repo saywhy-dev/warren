@@ -22,7 +22,14 @@ import { newTabPage } from '../newtab.ts';
 import { redactUrl } from '../browser/redact.ts';
 import type { Store } from '../store.ts';
 import { Telemetry, type ConsoleEntry, type NetworkEntry } from '../telemetry.ts';
-import type { CookieSummary, EnvironmentConfig, PluginBusEventType } from '../../shared/types.ts';
+import type {
+  CookieSummary,
+  EnvironmentConfig,
+  PluginBusEventType,
+  TelemetryCursorPage,
+  TelemetryEnvStats,
+  TelemetryHealthState,
+} from '../../shared/types.ts';
 import { validateProxyUrl } from '../../shared/validation.ts';
 
 export interface SessionFactoryDeps {
@@ -424,6 +431,30 @@ export class EnvSessionFactory {
 
   networkEntriesSince(id: string, afterId: number, limit?: number): NetworkEntry[] {
     return this.#telemetry.networkEntriesSince(id, afterId, limit);
+  }
+
+  consolePage(id: string, options?: { sinceId?: number; limit?: number }): TelemetryCursorPage<ConsoleEntry> {
+    return this.#telemetry.consolePage(id, options);
+  }
+
+  networkPage(id: string, options?: { sinceId?: number; limit?: number }): TelemetryCursorPage<NetworkEntry> {
+    return this.#telemetry.networkPage(id, options);
+  }
+
+  telemetryStats(id: string): TelemetryEnvStats {
+    return this.#telemetry.telemetryStats(id);
+  }
+
+  clearEnvTelemetry(id: string): TelemetryEnvStats {
+    return this.#telemetry.clearEnvTelemetry(id);
+  }
+
+  retryTelemetryWrites(): TelemetryHealthState {
+    return this.#telemetry.retryWrites();
+  }
+
+  dispose(): void {
+    this.#telemetry.dispose();
   }
 
   // ── 扩展 ────────────────────────────────────────────────────────────

@@ -6,6 +6,9 @@ import type {
   NetHit,
   NetRule,
   NetworkEntry,
+  TelemetryCursorPage,
+  TelemetryEnvStats,
+  TelemetryHealthState,
 } from './browser.ts';
 import type { ApprovalMode, DevToolsDockMode, SpaceId, ViewportPresetId, ViewportRect } from './common.ts';
 import type {
@@ -13,10 +16,13 @@ import type {
   DomainPref,
   Environment,
   EventRecord,
+  EventsPage,
   Group,
   TabRef,
   TabState,
   UrlHistoryEntry,
+  WorkspaceDelta,
+  WorkspaceSnapshot,
 } from './environment.ts';
 import type { PageKey, PreviewRequest, SnapshotRequestOptions, VersionedSnapshotResult } from './target.ts';
 import type {
@@ -38,6 +44,7 @@ export type { SettingsEnvOverride };
 import type { MemorySnapshot } from './memory.ts';
 import type {
   BrowserShortcut,
+  DownloadDeltaPayload,
   DownloadItemInfo,
   EnvironmentThumbnailItem,
   FindInPageResult,
@@ -51,9 +58,11 @@ import type {
   PopoverOpenOptions,
   PopoverState,
   PopoverUpdateOptions,
+  PreviewCaptureMode,
   ShieldDockAnchor,
   SpaceLayoutMode,
   SplitViewportRects,
+  WindowSurfaceState,
 } from './ui.ts';
 
 export interface RpcRequest {
@@ -112,6 +121,11 @@ export interface EnvApi {
    */
   readonly platform: NodeJS.Platform;
   list(): Promise<Environment[]>;
+  workspaceSnapshot(): Promise<WorkspaceSnapshot>;
+  onWorkspaceDelta(callback: (delta: WorkspaceDelta) => void): () => void;
+  onDownloadDelta(callback: (delta: DownloadDeltaPayload) => void): () => void;
+  windowSurfaceState(): Promise<WindowSurfaceState>;
+  onWindowSurfaceState(callback: (state: WindowSurfaceState) => void): () => void;
   create(input: CreateEnvironmentInput): Promise<Environment>;
   start(id: string): Promise<Environment>;
   stop(id: string): Promise<void>;
@@ -180,9 +194,15 @@ export interface EnvApi {
     sampleCommands: string[];
   }>;
   events(id?: string): Promise<EventRecord[]>;
+  eventsPage(options?: { envId?: string; beforeId?: number; afterId?: number; limit?: number }): Promise<EventsPage>;
   snapshot(id: string, space: SpaceId, options?: SnapshotRequestOptions): Promise<VersionedSnapshotResult>;
   console(id: string): Promise<ConsoleEntry[]>;
+  consolePage(id: string, options?: { sinceId?: number; limit?: number }): Promise<TelemetryCursorPage<ConsoleEntry>>;
   network(id: string): Promise<NetworkEntry[]>;
+  networkPage(id: string, options?: { sinceId?: number; limit?: number }): Promise<TelemetryCursorPage<NetworkEntry>>;
+  telemetryStats(id: string): Promise<TelemetryEnvStats>;
+  clearEnvTelemetry(id: string): Promise<TelemetryEnvStats>;
+  retryTelemetryWrites(): Promise<TelemetryHealthState>;
   /** 当前环境的 cookie 元数据（没有值）。检查器的「存储」页用。 */
   cookies(id: string): Promise<CookieSummary[]>;
   /** 网络拦截：规则表 + 命中数（读，不需要控制权）。 */
@@ -315,7 +335,10 @@ export interface EnvApi {
   /** 上报双面同屏左右两个原生槽位的实测矩形（primary=我的空间，secondary=Agent 空间）。 */
   setSplitViewport(rects: SplitViewportRects): Promise<void>;
   /** 按需抓拍运行中环境当前活跃标签缩略图（仅复用 capturePage，无常驻后台定时器）。 */
-  captureThumbnails(requests?: ReadonlyArray<string | PreviewRequest>): Promise<EnvironmentThumbnailItem[]>;
+  captureThumbnails(
+    requests?: ReadonlyArray<string | PreviewRequest>,
+    options?: { mode?: PreviewCaptureMode },
+  ): Promise<EnvironmentThumbnailItem[]>;
   /**
    * 让开 / 收回原生页面视图。原生 `WebContentsView` 永远画在渲染层 DOM 之上，
    * 所以渲染层一开右键菜单 / 下拉 / 对话框，压到页面区域的部分会被它盖住。

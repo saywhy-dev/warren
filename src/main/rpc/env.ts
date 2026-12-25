@@ -161,6 +161,20 @@ export const envRpcEndpoints: RpcDomainTable = {
       return id ? ctx.deps.manager.clearCache(id) : ctx.deps.manager.clearAllCaches();
     },
   },
+  'env.telemetryStats': {
+    kind: 'read',
+    summary: '查看指定环境的遥测条数、逻辑字节占用、配额上限与健康状态',
+    params: ['id'],
+    gate: 'read',
+    handler: (ctx) => ctx.deps.manager.telemetryStats(ctx.str('id')),
+  },
+  'env.clearTelemetry': {
+    kind: 'change',
+    summary: '清空指定环境的全部 Console/Network 诊断日志（保留环境与登录态）',
+    params: ['id'],
+    gate: 'none',
+    handler: (ctx) => ctx.deps.manager.clearEnvTelemetry(ctx.str('id')),
+  },
   'env.wake': {
     kind: 'change',
     summary: '从休眠唤醒环境',

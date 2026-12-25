@@ -57,6 +57,7 @@ import type {
   ConsoleEntry,
   CookieSummary,
   DevToolsDockMode,
+  DownloadItemInfo,
   Environment,
   EventRecord,
   NavigationAction,
@@ -516,7 +517,25 @@ export function EnvironmentStage({
   useEffect(() => {
     if (!currentId || !running || stageReplaced) return;
     let cancelled = false;
+    const downloadStates = new Map<string, DownloadItemInfo['state']>();
+    let downloadDeltaVersion = 0;
+
+    const applyDownloadList = (dl: DownloadItemInfo[], startVersion: number) => {
+      if (downloadDeltaVersion === startVersion) {
+        downloadStates.clear();
+        for (const item of dl) downloadStates.set(item.downloadId, item.state);
+      } else {
+        for (const item of dl) {
+          if (!downloadStates.has(item.downloadId)) {
+            downloadStates.set(item.downloadId, item.state);
+          }
+        }
+      }
+      return [...downloadStates.values()].some((s) => s === 'progressing');
+    };
+
     const pullAll = () => {
+      const startVersion = downloadDeltaVersion;
       void Promise.all([
         window.envApi.getZoom(currentId, activeSpaceId),
         window.envApi.getViewportPreset(currentId, activeSpaceId),
@@ -524,33 +543,52 @@ export function EnvironmentStage({
         window.envApi.downloads(currentId),
       ]).then(([z, p, d, dl]) => {
         if (cancelled) return;
+        const hasActive = applyDownloadList(dl, startVersion);
         setPagePrefs({
           envId: currentId,
           spaceId: activeSpaceId,
           zoom: z.factor,
           preset: p.preset,
           devTools: d,
-          hasActiveDownload: dl.some((item) => item.state === 'progressing'),
+          hasActiveDownload: hasActive,
         });
       });
     };
     const pullDownloads = () => {
+      const startVersion = downloadDeltaVersion;
       void window.envApi.downloads(currentId).then((dl) => {
         if (cancelled) return;
+        const hasActive = applyDownloadList(dl, startVersion);
         setPagePrefs((prev) =>
           prev && prev.envId === currentId && prev.spaceId === activeSpaceId
-            ? { ...prev, hasActiveDownload: dl.some((item) => item.state === 'progressing') }
+            ? { ...prev, hasActiveDownload: hasActive }
             : prev,
         );
       });
     };
     pullAll();
+    const unsubDownload =
+      typeof window.envApi.onDownloadDelta === 'function'
+        ? window.envApi.onDownloadDelta((payload) => {
+            const download = payload?.download;
+            if (!download?.downloadId || download.envId !== currentId) return;
+            downloadDeltaVersion += 1;
+            downloadStates.set(download.downloadId, download.state);
+            const hasActive = [...downloadStates.values()].some((s) => s === 'progressing');
+            setPagePrefs((prev) =>
+              prev && prev.envId === currentId && prev.spaceId === activeSpaceId
+                ? { ...prev, hasActiveDownload: hasActive }
+                : prev,
+            );
+          })
+        : undefined;
     const unsub = window.envApi.onEnvDelta((payload) => {
       if (payload?.reason === 'downloads') pullDownloads();
       else pullAll();
     });
     return () => {
       cancelled = true;
+      unsubDownload?.();
       unsub();
     };
   }, [currentId, running, activeSpaceId, activeTabId, nav?.url, stageReplaced]);

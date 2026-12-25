@@ -440,7 +440,11 @@ describe('极端数据自动化防线（Worst-case Data）', () => {
         />
       </TooltipProvider>,
     );
-    expect(document.querySelectorAll('[data-slot="fleet-card"]')).toHaveLength(205);
+    // F12 + F16 + G5：筛选计数仍准确反映全部 205 个环境，实际挂载 DOM 受视口虚拟化硬上界约束（远低于 50）
+    expect(document.querySelector('[data-slot="fleet-filter-all"]')?.closest('label')?.textContent).toContain('205');
+    const mountedCards = document.querySelectorAll('[data-slot="fleet-card"]').length;
+    expect(mountedCards).toBeGreaterThan(0);
+    expect(mountedCards).toBeLessThan(50);
     expect(document.querySelectorAll('[data-slot="event-row"]')).toHaveLength(120);
   });
 

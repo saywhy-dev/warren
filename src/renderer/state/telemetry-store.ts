@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { formatUiError } from '@/lib/labels';
+import { setEventsObserverActive } from '@/state/environment-store';
 import type {
   ConsoleEntry,
   CookieSummary,
@@ -10,6 +11,8 @@ import type {
   NetworkEntry,
   PageKey,
   SpaceId,
+  TelemetryEnvStats,
+  TelemetryHealthState,
   VersionedSnapshotResult,
 } from '@shared/types';
 
@@ -29,6 +32,10 @@ export interface TelemetrySnapshot {
   snapshotLoading: boolean;
   snapshotError?: string;
   cookies?: CookieSummary[];
+  consoleHistoryTruncated: boolean;
+  networkHistoryTruncated: boolean;
+  telemetryStats?: TelemetryEnvStats;
+  telemetryHealth?: TelemetryHealthState;
 }
 
 interface TargetConfig {
@@ -65,10 +72,15 @@ let state: TelemetrySnapshot = {
   snapshotLoading: false,
   snapshotError: undefined,
   cookies: undefined,
+  consoleHistoryTruncated: false,
+  networkHistoryTruncated: false,
+  telemetryStats: undefined,
+  telemetryHealth: undefined,
 };
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let started = false;
+let unsubscribeEnvDelta: (() => void) | null = null;
 let pullSeq = 0;
 let snapshotRequestSeq = 0;
 const listeners = new Set<() => void>();
@@ -78,6 +90,8 @@ export function resetTelemetryStoreForTests(): void {
     clearInterval(timer);
     timer = undefined;
   }
+  unsubscribeEnvDelta?.();
+  unsubscribeEnvDelta = null;
   started = false;
   pullSeq += 1;
   snapshotRequestSeq += 1;
@@ -104,6 +118,10 @@ export function resetTelemetryStoreForTests(): void {
     snapshotLoading: false,
     snapshotError: undefined,
     cookies: undefined,
+    consoleHistoryTruncated: false,
+    networkHistoryTruncated: false,
+    telemetryStats: undefined,
+    telemetryHealth: undefined,
   };
   emit();
 }
@@ -206,25 +224,39 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
       return;
     }
 
-    const [nav, logs, requests, rulesResult, hits] = await Promise.all([
+    const [nav, consoleResult, networkResult, rulesResult, hits] = await Promise.all([
       navPromise,
-      inspectorTab === 'console' ? window.envApi.console(envId) : Promise.resolve(state.logs),
-      inspectorTab === 'network' ? window.envApi.network(envId) : Promise.resolve(state.requests),
+      inspectorTab === 'console'
+        ? typeof window.envApi.consolePage === 'function'
+          ? window.envApi.consolePage(envId, { limit: 300 })
+          : window.envApi.console(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
+        : Promise.resolve(null),
+      inspectorTab === 'network'
+        ? typeof window.envApi.networkPage === 'function'
+          ? window.envApi.networkPage(envId, { limit: 300 })
+          : window.envApi.network(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
+        : Promise.resolve(null),
       inspectorTab === 'rules' ? window.envApi.netRules(envId) : Promise.resolve(null),
       inspectorTab === 'rules' ? window.envApi.netHits(envId, 100) : Promise.resolve(state.hits),
     ]);
     if (seq !== pullSeq) return;
     if (target.envId !== envId || !target.running) return;
     const sameNavTarget = target.space === space && target.activeTabId === activeTabId;
+    const nextStats = consoleResult?.stats ?? networkResult?.stats ?? state.telemetryStats;
+    const nextHealth = nextStats?.health ?? state.telemetryHealth;
     state = {
       ...state,
       envId,
       space: target.space,
       nav: sameNavTarget ? (nav ?? undefined) : state.nav,
-      logs,
-      requests,
+      logs: consoleResult ? consoleResult.entries : state.logs,
+      requests: networkResult ? networkResult.entries : state.requests,
       rules: rulesResult ? rulesResult.rules : state.rules,
       hits,
+      consoleHistoryTruncated: consoleResult ? consoleResult.historyTruncated : state.consoleHistoryTruncated,
+      networkHistoryTruncated: networkResult ? networkResult.historyTruncated : state.networkHistoryTruncated,
+      telemetryStats: nextStats,
+      telemetryHealth: nextHealth,
     };
     emit();
   } catch {
@@ -235,7 +267,7 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
 function ensureTelemetryListeners(): void {
   if (started || typeof window === 'undefined' || !window.envApi) return;
   started = true;
-  window.envApi.onEnvDelta((payload) => {
+  unsubscribeEnvDelta = window.envApi.onEnvDelta((payload) => {
     if (payload?.reason === 'downloads') return;
     if (!target.envId || !target.running) return;
     if (target.inspectorOpen) void pullTelemetry(false);
@@ -296,6 +328,10 @@ export function configureTelemetryTarget(next: TargetConfig): void {
       snapshotLoading: false,
       snapshotError: undefined,
       cookies: undefined,
+      consoleHistoryTruncated: false,
+      networkHistoryTruncated: false,
+      telemetryStats: undefined,
+      telemetryHealth: undefined,
     };
     emit();
   } else if (snapshotTargetChanged) {
@@ -314,6 +350,7 @@ export function configureTelemetryTarget(next: TargetConfig): void {
     emit();
   }
   syncTimer();
+  setEventsObserverActive(resolvedNext.inspectorOpen && resolvedNext.inspectorTab === 'events', resolvedNext.envId);
   if (resolvedNext.inspectorOpen && (navChanged || inspectorChanged)) {
     void pullTelemetry(!navChanged);
     if (resolvedNext.inspectorTab === 'storage' && resolvedNext.envId && resolvedNext.running) {
@@ -431,6 +468,84 @@ export const telemetryActions = {
       toast.error('改网络规则失败', {
         description: error instanceof Error ? error.message : String(error),
       });
+    }
+  },
+  refreshStats: async (id: string): Promise<TelemetryEnvStats | null> => {
+    if (typeof window === 'undefined' || typeof window.envApi?.telemetryStats !== 'function') return null;
+    try {
+      const stats = await window.envApi.telemetryStats(id);
+      if (target.envId === id) {
+        state = { ...state, telemetryStats: stats, telemetryHealth: stats.health };
+        emit();
+      }
+      return stats;
+    } catch (error) {
+      console.warn('[telemetry-store] 读取遥测统计失败:', formatUiError(error));
+      return null;
+    }
+  },
+  clearEnvTelemetry: async (id: string): Promise<boolean> => {
+    if (typeof window === 'undefined' || typeof window.envApi?.clearEnvTelemetry !== 'function') return false;
+    try {
+      const stats = await window.envApi.clearEnvTelemetry(id);
+      if (stats.rowCount > 0) {
+        if (target.envId === id || state.envId === id) {
+          state = {
+            ...state,
+            telemetryStats: stats,
+            telemetryHealth: stats.health,
+          };
+          emit();
+        }
+        toast.error('清空诊断日志未完成', {
+          description: `仍有 ${stats.rowCount.toLocaleString('en-US')} 条诊断日志未能移除，请检查存储状态后重试。`,
+        });
+        return false;
+      }
+      if (target.envId === id || state.envId === id) {
+        state = {
+          ...state,
+          logs: [],
+          requests: [],
+          consoleHistoryTruncated: false,
+          networkHistoryTruncated: false,
+          telemetryStats: stats,
+          telemetryHealth: stats.health,
+        };
+        emit();
+      }
+      toast.success('已清空此环境诊断日志', {
+        description: '环境配置、标签与登录态已保留。',
+      });
+      return true;
+    } catch (error) {
+      toast.error('清空诊断日志失败', {
+        description: formatUiError(error, '清空诊断日志失败'),
+      });
+      return false;
+    }
+  },
+  retryTelemetryWrites: async (): Promise<TelemetryHealthState | null> => {
+    if (typeof window === 'undefined' || typeof window.envApi?.retryTelemetryWrites !== 'function') return null;
+    try {
+      const health = await window.envApi.retryTelemetryWrites();
+      state = {
+        ...state,
+        telemetryHealth: health,
+        ...(state.telemetryStats ? { telemetryStats: { ...state.telemetryStats, health } } : {}),
+      };
+      emit();
+      if (!health.circuitOpen) {
+        toast.success('诊断日志写入已恢复');
+      } else {
+        toast.info('诊断日志写入仍处于降级状态，请稍后重试');
+      }
+      return health;
+    } catch (error) {
+      toast.error('重试诊断日志写入失败', {
+        description: formatUiError(error, '重试诊断日志写入失败'),
+      });
+      return null;
     }
   },
 };

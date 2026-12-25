@@ -164,7 +164,8 @@ CREATE TABLE IF NOT EXISTS console_entries (
   level TEXT NOT NULL,
   message TEXT NOT NULL,
   line INTEGER NOT NULL DEFAULT 0,
-  source TEXT NOT NULL DEFAULT ''
+  source TEXT NOT NULL DEFAULT '',
+  byte_len INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS console_entries_env ON console_entries (env_id, id);
 CREATE INDEX IF NOT EXISTS console_entries_tab ON console_entries (tab_id, id);
@@ -178,10 +179,24 @@ CREATE TABLE IF NOT EXISTS network_entries (
   url TEXT NOT NULL,
   status INTEGER NOT NULL,
   resource_type TEXT NOT NULL DEFAULT '',
-  error TEXT NOT NULL DEFAULT ''
+  error TEXT NOT NULL DEFAULT '',
+  byte_len INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS network_entries_env ON network_entries (env_id, id);
 CREATE INDEX IF NOT EXISTS network_entries_tab ON network_entries (tab_id, id);
+
+CREATE TABLE IF NOT EXISTS telemetry_env_stats (
+  env_id TEXT PRIMARY KEY,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL DEFAULT 0,
+  oldest_at TEXT,
+  truncated_count INTEGER NOT NULL DEFAULT 0,
+  last_prune_at TEXT,
+  min_console_id INTEGER,
+  min_network_id INTEGER,
+  pruned_console_up_to_id INTEGER NOT NULL DEFAULT 0,
+  pruned_network_up_to_id INTEGER NOT NULL DEFAULT 0
+);
 
 CREATE TABLE IF NOT EXISTS domain_prefs (
   env_id TEXT NOT NULL,
@@ -244,6 +259,8 @@ export function openDatabase(file: string): DatabaseSync {
 
 function create(file: string): DatabaseSync {
   const db = new DatabaseSync(file);
+  // 增量回收空页（仅对新建空库生效；老库保持兼容不重建文件）
+  db.exec('PRAGMA auto_vacuum = INCREMENTAL');
   // WAL + NORMAL：并发读不互斥，同时避免每条遥测写入触发整盘 fsync
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');
@@ -265,8 +282,20 @@ const ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string, type
   ['plugins', 'resolved', "TEXT NOT NULL DEFAULT ''"],
   ['plugins', 'skill_exposed', 'INTEGER NOT NULL DEFAULT 1'],
   ['env_tabs', 'space', "TEXT NOT NULL DEFAULT 'person'"],
+  ['console_entries', 'byte_len', 'INTEGER NOT NULL DEFAULT 0'],
   ['network_entries', 'error', "TEXT NOT NULL DEFAULT ''"],
+  ['network_entries', 'byte_len', 'INTEGER NOT NULL DEFAULT 0'],
+  ['telemetry_env_stats', 'min_console_id', 'INTEGER'],
+  ['telemetry_env_stats', 'min_network_id', 'INTEGER'],
+  ['telemetry_env_stats', 'pruned_console_up_to_id', 'INTEGER NOT NULL DEFAULT 0'],
+  ['telemetry_env_stats', 'pruned_network_up_to_id', 'INTEGER NOT NULL DEFAULT 0'],
 ];
+
+/** 必须在 `ADDED_COLUMNS` 之后执行的索引与增量表 DDL（避免老库缺列时建索引失败）。 */
+const POST_MIGRATE_DDL = `
+CREATE INDEX IF NOT EXISTS console_entries_env_at ON console_entries (env_id, at, id);
+CREATE INDEX IF NOT EXISTS network_entries_env_at ON network_entries (env_id, at, id);
+`;
 
 /**
  * 加列迁移：列不在就补一句 ALTER。
@@ -275,12 +304,27 @@ const ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string, type
  * 那两种要重建表，等真的需要时再单独设计。
  */
 function migrate(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS telemetry_env_stats (
+      env_id TEXT PRIMARY KEY,
+      row_count INTEGER NOT NULL DEFAULT 0,
+      total_bytes INTEGER NOT NULL DEFAULT 0,
+      oldest_at TEXT,
+      truncated_count INTEGER NOT NULL DEFAULT 0,
+      last_prune_at TEXT,
+      min_console_id INTEGER,
+      min_network_id INTEGER,
+      pruned_console_up_to_id INTEGER NOT NULL DEFAULT 0,
+      pruned_network_up_to_id INTEGER NOT NULL DEFAULT 0
+    );
+  `);
   for (const [table, column, type] of ADDED_COLUMNS) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+  db.exec(POST_MIGRATE_DDL);
 }
 
 /** 退出时关库（顺带 checkpoint 掉 WAL）。 */

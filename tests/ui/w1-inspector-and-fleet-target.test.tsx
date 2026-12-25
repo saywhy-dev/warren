@@ -406,7 +406,10 @@ describe('W1 · F02 检查器防串页与 F03 巡检墙同源目标', () => {
     expect(allCard.querySelector('[data-slot="fleet-takeover-button"]')).toBeNull();
     expect(allCard.querySelector('[data-slot="fleet-view-agent-button"]')).not.toBeNull();
 
-    // 结束首轮「全部」抓拍，切到「AI 活跃」
+    // 结束首轮「全部」抓拍（先等待首轮 windowSurfaceState 微任务落定），切到「AI 活跃」
+    await act(async () => {
+      await Promise.resolve();
+    });
     await act(async () => {
       resolvers[0]?.([]);
       await Promise.resolve();

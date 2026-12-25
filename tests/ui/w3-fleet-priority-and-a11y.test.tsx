@@ -192,8 +192,11 @@ describe('W3 · F12 巡检优先级分层、F14 RadioGroup 键盘/读屏无障�
       />,
     );
 
+    // F12 + F16 + G5：总数准确为 50；活跃任务存在且停机/休眠 > 6 时停机区默认折叠，挂载卡片严格受虚拟化上界约束
+    expect(document.querySelector('[data-slot="fleet-filter-all"]')?.closest('label')?.textContent).toContain('50');
     const cards = [...document.querySelectorAll<HTMLElement>('[data-slot="fleet-card"]')];
-    expect(cards).toHaveLength(50);
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards.length).toBeLessThan(50);
 
     // 037 排在最顶部第一张需人工处理卡，卡头可见尾号 037
     expect(cards[0]?.dataset.envId).toBe('store-037');
@@ -205,18 +208,26 @@ describe('W3 · F12 巡检优先级分层、F14 RadioGroup 键盘/读屏无障�
       'click #submit-order',
     );
 
-    // 45 个停机/休眠环境走紧凑行，不含任何 16:10 空占位画框
+    // 45 个停机/休眠环境默认折叠仅挂载组头（零 16:10 空占位画框）
+    const toggle = document.querySelector<HTMLButtonElement>('[data-slot="fleet-inactive-toggle"]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('45');
+    expect(document.querySelectorAll('[data-slot="fleet-group-inactive"] [data-slot="fleet-card"]')).toHaveLength(0);
+
+    // 展开停机区后仍按行虚拟化挂载紧凑行、零 16:10 空占位画框
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     const compactRows = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="fleet-group-inactive"] [data-slot="fleet-card"]'),
     ];
-    expect(compactRows).toHaveLength(45);
+    expect(compactRows.length).toBeGreaterThan(0);
+    expect(compactRows.length).toBeLessThan(45);
     for (const row of compactRows) {
       expect(row.dataset.density).toBe('compact');
       expect(row.querySelector('.aspect-\\[16\\/10\\]')).toBeNull();
     }
 
-    // 折叠停机区后，搜索 049 必须自动展开并直达 store-049
-    const toggle = document.querySelector<HTMLButtonElement>('[data-slot="fleet-inactive-toggle"]')!;
+    // 再次折叠停机区后，搜索 049 必须自动展开并滚动挂载直达 store-049
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('[data-env-id="store-049"]')).toBeNull();
@@ -277,6 +288,9 @@ describe('W3 · F12 巡检优先级分层、F14 RadioGroup 键盘/读屏无障�
     });
     observer.observe(liveStatus, { childList: true, characterData: true, subtree: true });
 
+    await act(async () => {
+      await Promise.resolve();
+    });
     await act(async () => {
       vi.advanceTimersByTime(16_000);
       await Promise.resolve();

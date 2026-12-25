@@ -156,6 +156,20 @@ export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) 
         </div>
       </div>
 
+      <div data-slot="diagnostics-telemetry-budget" className={cn(cardSurfaceClass, 'flex flex-col gap-2 text-xs')}>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-medium">单环境诊断日志预算</span>
+          <Badge variant="secondary">6,000 条 / 16 MiB / 7 天</Badge>
+        </div>
+        <p className="leading-relaxed text-muted-foreground">
+          每个隔离环境的控制台与网络日志共享独立总预算：单活跃标签与单次查询上限 300 条，整环境累计上限 6,000
+          条、逻辑体积 16 MiB、保留期 7 天，超限自动滚动清理早期记录。
+        </p>
+        <p className="leading-relaxed text-muted-foreground">
+          环境停止或休眠后，保留期内的日志继续保留供排障查询；删除环境时一并移除，也可在检查器顶部点击「清空此环境诊断日志」单独清空，不影响环境配置、标签与登录态。
+        </p>
+      </div>
+
       <div
         data-setting-id={RUNTIME_META.id}
         tabIndex={-1}

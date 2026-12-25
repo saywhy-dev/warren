@@ -20,6 +20,7 @@ import {
   type ReleaseLeaseResult,
 } from './env/lease-coordinator.ts';
 import { EnvLifecycle, SPACE_IDS, type HibernateGuardResult } from './env/lifecycle.ts';
+import type { WindowSurfaceTargetLike } from './env/preview-capture-queue.ts';
 import { EnvSessionFactory } from './env/session-factory.ts';
 import { EnvViewCoordinator } from './env/view-coordinator.ts';
 import { InputShield, type ShieldTheme } from './input-shield.ts';
@@ -44,8 +45,10 @@ import type {
   Group,
   NavigationAction,
   NavigationState,
+  PageKey,
   PluginBusEvent,
   PluginBusEventType,
+  PreviewCaptureMode,
   PreviewRequest,
   AppSettings,
   ResolvedEffectiveSettings,
@@ -55,19 +58,35 @@ import type {
   SpaceLayoutMode,
   SplitViewportRects,
   TabRef,
+  TelemetryCursorPage,
+  TelemetryEnvStats,
+  TelemetryHealthState,
   VersionedSnapshotResult,
   ViewportPresetId,
   ViewportRect,
+  WindowSurfaceState,
 } from '../shared/types.ts';
 
 export type { LeaseHandle };
+
+export type WorkspaceChangeHint =
+  | { kind: 'env'; envId: string; reason?: string }
+  | { kind: 'envRemoved'; envId: string; reason?: string }
+  | { kind: 'group'; groupId: string; reason?: string }
+  | { kind: 'groupRemoved'; groupId: string; reason?: string }
+  | { kind: 'selection'; reason?: string }
+  | { kind: 'domainPrefs'; envId?: string }
+  | { kind: 'all'; reason?: string };
 
 export interface EnvironmentManagerOptions {
   layers?: WindowLayerManager;
   startupEnv?: StartupEnvSnapshot;
   monoNow?: () => number;
+  onWorkspaceChange?: (hint: WorkspaceChangeHint) => void;
+  onDomainPrefsChanged?: (envId: string) => void;
   onTargetUrl?: (payload: { envId: string; url: string }) => void;
   onFindResult?: (result: FindInPageResult) => void;
+  onSurfaceStateChange?: (state: WindowSurfaceState) => void;
   onDownloadsChanged?: () => void;
   onBusEvent?: (event: PluginBusEvent) => void;
 }
@@ -111,6 +130,7 @@ export class EnvironmentManager {
   #leases: LeaseCoordinator;
   #views: EnvViewCoordinator;
   #lifecycle: EnvLifecycle;
+  #activeWorkspaceHints?: WorkspaceChangeHint[];
 
   constructor(store: Store, window: BrowserWindow, onChange: () => void, options: EnvironmentManagerOptions = {}) {
     this.#store = store;
@@ -122,7 +142,7 @@ export class EnvironmentManager {
 
     this.#sessions = new EnvSessionFactory({
       store,
-      onChange,
+      onChange: this.#emitChange,
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
     });
 
@@ -133,7 +153,8 @@ export class EnvironmentManager {
       sessions: this.#sessions,
       getLifecycle: () => this.#lifecycle,
       getLeases: () => this.#leases,
-      onChange,
+      onChange: this.#emitChange,
+      onDomainPrefsChanged: options.onDomainPrefsChanged,
       onTargetUrl: options.onTargetUrl,
       onFindResult: options.onFindResult,
       onDevToolsSizeCommitted: (mode, size) => {
@@ -144,6 +165,7 @@ export class EnvironmentManager {
           this.#window.webContents.send('env:spaceLayoutMode', mode);
         }
       },
+      onSurfaceStateChange: options.onSurfaceStateChange,
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
     });
 
@@ -163,7 +185,7 @@ export class EnvironmentManager {
       restoreDisplayedFocus: (selected) => this.#views.restoreDisplayedFocus(selected),
       touch: (id) => this.#lifecycle.touch(id),
       recordEvent: (type, message, actor, envId) => this.#store.record(makeEvent(type, message, actor, envId)),
-      onChange,
+      onChange: this.#emitChange,
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
       createShield: (_id, onTakeover, onFinish, onOpenInspector) =>
         new InputShield({ layers: this.#views.layers, onTakeover, onFinish, onOpenInspector }),
@@ -232,11 +254,11 @@ export class EnvironmentManager {
       },
       closeEnvDevTools: (spaces) => this.#views.closeEnvDevTools(spaces),
       destroyAllDevTools: () => this.#views.destroyAllDevTools(),
-      onChange,
+      onChange: this.#emitChange,
       onSweep: () => {
         const pruned = this.#leases.pruneExpiredLeases();
         const inactiveChanged = this.#leases.checkInactiveTransitions();
-        if (pruned > 0 || inactiveChanged) this.#onChange();
+        if (pruned > 0 || inactiveChanged) this.#emitChange();
       },
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
     });
@@ -245,10 +267,22 @@ export class EnvironmentManager {
   // ── 视图、标签、窗口与导航 ─────────────────────────────────────────
 
   selectSpace(id: string, space: SpaceId): void {
-    this.#views.selectSpace(id, space);
+    this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:selectSpace' }], () => {
+      this.#views.selectSpace(id, space);
+    });
   }
   select(id: string, space?: SpaceId): void {
-    this.#views.select(id, space);
+    const prev = this.#views.selected;
+    const hints: WorkspaceChangeHint[] = [
+      { kind: 'env', envId: id, reason: 'env:select' },
+      { kind: 'selection', reason: 'env:select' },
+    ];
+    if (prev && prev !== id) {
+      hints.push({ kind: 'env', envId: prev, reason: 'env:select' });
+    }
+    this.#withWorkspaceHints(hints, () => {
+      this.#views.select(id, space);
+    });
   }
   selectedId(): string | undefined {
     return this.#views.selected;
@@ -262,8 +296,23 @@ export class EnvironmentManager {
   setSplitViewport(rects: SplitViewportRects): void {
     this.#views.setSplitViewport(rects);
   }
-  captureThumbnails(requests?: ReadonlyArray<string | PreviewRequest>): Promise<EnvironmentThumbnailItem[]> {
-    return this.#views.captureThumbnails(requests);
+  setVisiblePreviewKeys(keys: ReadonlyArray<PageKey>): void {
+    this.#views.setVisiblePreviewKeys(keys);
+  }
+  clearVisiblePreviewKeys(): void {
+    this.#views.clearVisiblePreviewKeys();
+  }
+  captureThumbnails(
+    requests?: ReadonlyArray<string | PreviewRequest>,
+    options?: { mode?: PreviewCaptureMode },
+  ): Promise<EnvironmentThumbnailItem[]> {
+    return this.#views.captureThumbnails(requests, options);
+  }
+  windowSurfaceState(): WindowSurfaceState {
+    return this.#views.windowSurfaceState();
+  }
+  attachSurfaceWindow(win: WindowSurfaceTargetLike, options?: { startHidden?: boolean }): () => void {
+    return this.#views.attachSurfaceWindow(win, options);
   }
   snapshotTarget(id: string, space: SpaceId, options?: SnapshotRequestOptions): Promise<VersionedSnapshotResult> {
     return this.#views.snapshotTarget(id, space, options);
@@ -368,34 +417,52 @@ export class EnvironmentManager {
     space?: SpaceId,
   ): TabListItem {
     const safeUrl = url !== undefined && url !== '' ? validateNavigationUrl(url) : url;
-    return this.#views.newTab(id, safeUrl, options, space);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () =>
+      this.#views.newTab(id, safeUrl, options, space),
+    );
   }
   muteTab(id: string, space: SpaceId, ref: TabRef, muted: boolean): TabListItem {
-    return this.#views.muteTab(id, space, ref, muted);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () =>
+      this.#views.muteTab(id, space, ref, muted),
+    );
   }
   sleepTab(id: string, space: SpaceId, ref: TabRef): boolean {
-    return this.#views.sleepTab(id, space, ref);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () =>
+      this.#views.sleepTab(id, space, ref),
+    );
   }
   sleepIdleTabs(id?: string): number {
     return this.#lifecycle.sleepIdleTabs(id);
   }
   reorderTab(id: string, space: SpaceId, from: number, to: number): TabListItem[] {
-    return this.#views.reorderTab(id, space, from, to);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () =>
+      this.#views.reorderTab(id, space, from, to),
+    );
   }
   closeTabs(id: string, space: SpaceId, ref: TabRef, mode: 'others' | 'right'): void {
-    this.#views.closeTabs(id, space, ref, mode);
+    this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () => {
+      this.#views.closeTabs(id, space, ref, mode);
+    });
   }
   closeAgentTabs(id: string, space: SpaceId): number {
-    return this.#views.closeAgentTabs(id, space);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () =>
+      this.#views.closeAgentTabs(id, space),
+    );
   }
   reopenTab(id: string, space?: SpaceId): TabListItem {
-    return this.#views.reopenTab(id, space);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () =>
+      this.#views.reopenTab(id, space),
+    );
   }
   selectTab(id: string, space: SpaceId, ref: TabRef): TabListItem {
-    return this.#views.selectTab(id, space, ref);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () =>
+      this.#views.selectTab(id, space, ref),
+    );
   }
   closeTab(id: string, space: SpaceId, ref: TabRef): void {
-    this.#views.closeTab(id, space, ref);
+    this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:tab' }], () => {
+      this.#views.closeTab(id, space, ref);
+    });
   }
   navState(id: string, space?: SpaceId): NavigationState | undefined {
     return this.#views.navState(id, space);
@@ -418,6 +485,21 @@ export class EnvironmentManager {
   }
   networkEntriesSince(id: string, afterId: number, limit?: number): NetworkEntry[] {
     return this.#sessions.networkEntriesSince(id, afterId, limit);
+  }
+  consolePage(id: string, options?: { sinceId?: number; limit?: number }): TelemetryCursorPage<ConsoleEntry> {
+    return this.#sessions.consolePage(id, options);
+  }
+  networkPage(id: string, options?: { sinceId?: number; limit?: number }): TelemetryCursorPage<NetworkEntry> {
+    return this.#sessions.networkPage(id, options);
+  }
+  telemetryStats(id: string): TelemetryEnvStats {
+    return this.#sessions.telemetryStats(id);
+  }
+  clearEnvTelemetry(id: string): TelemetryEnvStats {
+    return this.#sessions.clearEnvTelemetry(id);
+  }
+  retryTelemetryWrites(): TelemetryHealthState {
+    return this.#sessions.retryTelemetryWrites();
   }
   netRules(id: string) {
     return this.#sessions.netRules(id);
@@ -494,16 +576,22 @@ export class EnvironmentManager {
     const groupId = typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : undefined;
     const operationId =
       typeof input.operationId === 'string' && input.operationId.trim() ? input.operationId.trim() : undefined;
-    return this.#lifecycle.create({
-      id: input.id,
-      name: input.name,
-      proxy: input.proxy,
-      startUrl: input.startUrl,
-      headed: input.headed,
-      groupId,
-      operationId,
-      createdBy: input.createdBy,
-    });
+    const created = this.#withWorkspaceHints([{ kind: 'env', envId: input.id, reason: 'env:create' }], () =>
+      this.#lifecycle.create({
+        id: input.id,
+        name: input.name,
+        proxy: input.proxy,
+        startUrl: input.startUrl,
+        headed: input.headed,
+        groupId,
+        operationId,
+        createdBy: input.createdBy,
+      }),
+    );
+    if (created.id !== input.id) {
+      this.#emitWorkspaceHints([{ kind: 'env', envId: created.id, reason: 'env:create' }]);
+    }
+    return created;
   }
   remove(id: string): Promise<void> {
     return this.#lifecycle.remove(id);
@@ -515,17 +603,25 @@ export class EnvironmentManager {
     return this.#lifecycle.start(id);
   }
   stop(id: string): void {
-    this.#lifecycle.stop(id);
+    const hints: WorkspaceChangeHint[] = [{ kind: 'env', envId: id, reason: 'env:stop' }];
+    if (this.#views.selected === id) hints.push({ kind: 'selection', reason: 'env:stop' });
+    this.#withWorkspaceHints(hints, () => {
+      this.#lifecycle.stop(id);
+    });
   }
   hibernate(id: string, reason = 'manual', options?: { discardUnsaved?: boolean; trigger?: ReclaimTrigger }): boolean {
-    return this.#lifecycle.hibernate(id, reason, options);
+    const hints: WorkspaceChangeHint[] = [{ kind: 'env', envId: id, reason: 'env:hibernate' }];
+    if (this.#views.selected === id) hints.push({ kind: 'selection', reason: 'env:hibernate' });
+    return this.#withWorkspaceHints(hints, () => this.#lifecycle.hibernate(id, reason, options));
   }
   hibernateWithGuard(
     id: string,
     reason = 'manual',
     options: { discardUnsaved?: boolean; confirmToken?: string } = {},
   ): HibernateGuardResult {
-    return this.#lifecycle.hibernateWithGuard(id, reason, options);
+    const hints: WorkspaceChangeHint[] = [{ kind: 'env', envId: id, reason: 'env:hibernate' }];
+    if (this.#views.selected === id) hints.push({ kind: 'selection', reason: 'env:hibernate' });
+    return this.#withWorkspaceHints(hints, () => this.#lifecycle.hibernateWithGuard(id, reason, options));
   }
   hibernateBackground(reason = 'manual-batch'): string[] {
     return this.#lifecycle.hibernateBackground(reason);
@@ -609,6 +705,7 @@ export class EnvironmentManager {
   shutdown(): void {
     this.#leases.dispose();
     this.#lifecycle.shutdown();
+    this.#sessions.dispose();
   }
   hasRunningEnvironments(): boolean {
     return this.#lifecycle.hasRunningEnvironments();
@@ -628,27 +725,45 @@ export class EnvironmentManager {
   }
   createGroup(input: { id?: string; name: string }): Group {
     const group = this.#store.createGroup(input);
-    this.#recordAndNotify('group.created', `group ${group.name} created`);
+    this.#recordAndNotify('group.created', `group ${group.name} created`, undefined, [
+      { kind: 'group', groupId: group.id, reason: 'group:create' },
+    ]);
     return group;
   }
   renameGroup(id: string, name: string): Group {
     const group = this.#store.renameGroup(id, name);
-    this.#recordAndNotify('group.renamed', `group ${id} renamed to ${group.name}`);
+    this.#recordAndNotify('group.renamed', `group ${id} renamed to ${group.name}`, undefined, [
+      { kind: 'group', groupId: id, reason: 'group:rename' },
+    ]);
     return group;
   }
   setGroupCollapsed(id: string, collapsed: boolean): Group {
     const group = this.#store.setGroupCollapsed(id, collapsed);
-    this.#onChange();
+    this.#emitWorkspaceHints([{ kind: 'group', groupId: id, reason: 'group:collapse' }]);
     return group;
   }
   removeGroup(id: string): { detached: number } {
+    const detachedIds = this.#store
+      .list()
+      .filter((env) => env.groupId === id)
+      .map((env) => env.id);
     const result = this.#store.removeGroup(id);
-    this.#recordAndNotify('group.removed', `group ${id} removed, ${result.detached} environment(s) detached`);
+    this.#recordAndNotify(
+      'group.removed',
+      `group ${id} removed, ${result.detached} environment(s) detached`,
+      undefined,
+      [
+        { kind: 'groupRemoved', groupId: id, reason: 'group:remove' },
+        ...detachedIds.map((envId): WorkspaceChangeHint => ({ kind: 'env', envId, reason: 'group:remove' })),
+      ],
+    );
     return result;
   }
   reorderGroups(orderedIds: string[]): void {
     this.#store.reorderGroups(orderedIds);
-    this.#onChange();
+    this.#emitWorkspaceHints(
+      orderedIds.map((groupId): WorkspaceChangeHint => ({ kind: 'group', groupId, reason: 'group:reorder' })),
+    );
   }
   moveToGroup(environmentId: string, groupId: string | undefined): Environment {
     const moved = this.#store.moveToGroup(environmentId, groupId);
@@ -656,12 +771,15 @@ export class EnvironmentManager {
       'environment.moved',
       `environment ${environmentId} moved to ${groupId ?? '未分组'}`,
       environmentId,
+      [{ kind: 'env', envId: environmentId, reason: 'env:moveToGroup' }],
     );
     return this.#decorate(moved);
   }
   reorderEnvironments(groupId: string | undefined, orderedIds: string[]): void {
     this.#store.reorderEnvironments(groupId, orderedIds);
-    this.#onChange();
+    this.#emitWorkspaceHints(
+      orderedIds.map((envId): WorkspaceChangeHint => ({ kind: 'env', envId, reason: 'env:reorder' })),
+    );
   }
 
   // ── 控制权与输入就绪 ───────────────────────────────────────────────
@@ -707,23 +825,31 @@ export class EnvironmentManager {
     actor: 'agent' | 'human' = 'agent',
     options?: { keepSession?: boolean; sessionId?: string },
   ): ReleaseLeaseResult {
-    return this.#leases.release(id, leaseId, actor, options);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:lease' }], () =>
+      this.#leases.release(id, leaseId, actor, options),
+    );
   }
   finishAgentSession(
     id: string,
     actor: 'agent' | 'human' = 'agent',
     options?: { sessionId?: string; leaseId?: string },
   ): FinishSessionResult {
-    return this.#leases.finishAgentSession(id, actor, options);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:lease' }], () =>
+      this.#leases.finishAgentSession(id, actor, options),
+    );
   }
   controlSummary(id: string): ControlSummary {
     return this.#leases.controlSummary(id);
   }
   approveAgentControl(id: string): { approved: boolean } {
-    return this.#leases.approveAgentControl(id);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:lease' }], () =>
+      this.#leases.approveAgentControl(id),
+    );
   }
   rejectAgentControl(id: string): { rejected: boolean } {
-    return this.#leases.rejectAgentControl(id);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:lease' }], () =>
+      this.#leases.rejectAgentControl(id),
+    );
   }
   /**
    * 运行离线双空间协作演示：
@@ -836,7 +962,9 @@ export class EnvironmentManager {
     return { removed: true, envId: targetId };
   }
   takeover(id: string, label = 'human', space: SpaceId = 'agent'): LeaseHandle {
-    return this.#leases.takeover(id, label, space);
+    return this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:lease' }], () =>
+      this.#leases.takeover(id, label, space),
+    );
   }
   ensureOperable(id: string, space: SpaceId = 'agent'): boolean {
     return this.#leases.ensureOperable(id, space);
@@ -972,9 +1100,56 @@ export class EnvironmentManager {
 
   // ── 内部装配 ───────────────────────────────────────────────────────
 
-  #recordAndNotify(type: string, message: string, environmentId?: string): void {
+  #emitChange = (): void => {
+    const onWs = this.#options.onWorkspaceChange;
+    if (!onWs) {
+      this.#onChange();
+      return;
+    }
+    const hints = this.#activeWorkspaceHints;
+    if (!hints || hints.length === 0) {
+      onWs({ kind: 'all' });
+      return;
+    }
+    for (const hint of hints) {
+      onWs(hint);
+    }
+  };
+
+  #emitWorkspaceHints(hints: ReadonlyArray<WorkspaceChangeHint>): void {
+    const onWs = this.#options.onWorkspaceChange;
+    if (!onWs) {
+      this.#onChange();
+      return;
+    }
+    if (hints.length === 0) {
+      onWs({ kind: 'all' });
+      return;
+    }
+    for (const hint of hints) {
+      onWs(hint);
+    }
+  }
+
+  #withWorkspaceHints<T>(hints: WorkspaceChangeHint[], fn: () => T): T {
+    const prev = this.#activeWorkspaceHints;
+    this.#activeWorkspaceHints = hints;
+    try {
+      return fn();
+    } finally {
+      this.#activeWorkspaceHints = prev;
+    }
+  }
+
+  #recordAndNotify(
+    type: string,
+    message: string,
+    environmentId?: string,
+    hints?: ReadonlyArray<WorkspaceChangeHint>,
+  ): void {
     this.#store.record(makeEvent(type, message, 'human', environmentId));
-    this.#onChange();
+    if (hints) this.#emitWorkspaceHints(hints);
+    else this.#emitChange();
   }
 
   #emitBusEvent(type: PluginBusEventType, environmentId: string, payload: Record<string, unknown>): void {

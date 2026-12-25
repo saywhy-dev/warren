@@ -280,3 +280,35 @@ export interface SiteNote {
   updatedBy: string;
   updatedAt: string;
 }
+
+/** 工作台单调版本全量快照（含流代际 ID 与最新事件游标）。 */
+export interface WorkspaceSnapshot {
+  readonly streamId: string;
+  readonly revision: number;
+  readonly environments: Environment[];
+  readonly groups: Group[];
+  readonly selectedId: string | null;
+  readonly latestEventCursor: number;
+}
+
+/** 工作台 50ms 窗口合并后的单调版本实体增量包。 */
+export interface WorkspaceDelta {
+  readonly streamId: string;
+  readonly fromRevision: number;
+  readonly toRevision: number;
+  readonly upserts: Environment[];
+  readonly removedEnvIds: string[];
+  readonly groupUpserts?: Group[];
+  readonly removedGroupIds?: string[];
+  readonly selectedId?: string | null;
+  readonly hasSelectionChange?: boolean;
+  readonly latestEventCursor?: number;
+  readonly reason?: string;
+}
+
+/** 按游标分页读取的事件历史响应。 */
+export interface EventsPage {
+  readonly events: EventRecord[];
+  readonly nextCursor: number | null;
+  readonly latestCursor: number;
+}

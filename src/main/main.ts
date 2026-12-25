@@ -20,7 +20,8 @@ import { BROWSER_MENU_SHORTCUTS, browserShortcut } from './browser-shortcuts';
 import { closeDatabases } from './db';
 import { captureStartupEnvSnapshot } from './domain/effective-settings.ts';
 import { makeEvent } from './domain/environment';
-import { EnvironmentManager } from './environments';
+import { EnvironmentManager, type WorkspaceChangeHint } from './environments';
+import { WorkspaceStream } from './env/workspace-stream.ts';
 import { isOpenableExternalUrl } from './external-url';
 import { registerIpcRoutes } from './ipc-routes.ts';
 import { createMainLogger } from './logger.ts';
@@ -129,6 +130,7 @@ protocol.registerSchemesAsPrivileged([
 const store = new Store(coreDir);
 
 let manager: EnvironmentManager;
+let workspaceStream: WorkspaceStream | undefined;
 let plugins: PluginHost;
 let rpc: RpcServer;
 let window: BrowserWindow | undefined;
@@ -190,32 +192,57 @@ function rescheduleUpdateTimer(): void {
   updateTimer.unref();
 }
 
-let envDeltaTimer: ReturnType<typeof setTimeout> | undefined;
-let pendingEnvDeltaReason: string | undefined;
-let envDeltaHasPending = false;
+const lastDownloads = new Map<string, string>();
 
-function flushEnvDelta(): void {
-  if (!envDeltaHasPending) return;
-  const reason = pendingEnvDeltaReason;
-  pendingEnvDeltaReason = undefined;
-  envDeltaHasPending = false;
-  broadcast('env:delta', reason ? { reason } : {});
+/** 独立派发下载进度增量（走 `download:delta`，绝不触发 `workspace:delta` 或 `env:delta`）。 */
+function emitDownloadDeltas(): void {
+  if (!manager || !workspaceStream) return;
+  const current = manager.downloads();
+  const activeIds = new Set<string>();
+  for (const item of current) {
+    activeIds.add(item.downloadId);
+    const json = JSON.stringify(item);
+    if (lastDownloads.get(item.downloadId) !== json) {
+      lastDownloads.set(item.downloadId, json);
+      workspaceStream.emitDownloadDelta(item);
+    }
+  }
+  for (const id of lastDownloads.keys()) {
+    if (!activeIds.has(id)) lastDownloads.delete(id);
+  }
 }
 
-/** 合并 50ms 内的密集状态通知，避免多标签/下载进度触发渲染层 IPC 风暴。 */
+const START_HIDDEN = process.env.WARREN_BACKGROUND === '1' || process.argv.includes('--background');
+
+/** 将主进程状态变更交由 `WorkspaceStream` 50ms 窗口净变化合批。 */
 const broadcastEnvDelta = (reason?: string): void => {
-  if (!envDeltaHasPending) {
-    envDeltaHasPending = true;
-    pendingEnvDeltaReason = reason;
-    envDeltaTimer = setTimeout(() => {
-      envDeltaTimer = undefined;
-      flushEnvDelta();
-    }, 50);
-    envDeltaTimer.unref?.();
-    return;
-  }
-  if (pendingEnvDeltaReason && pendingEnvDeltaReason !== reason) {
-    pendingEnvDeltaReason = undefined;
+  workspaceStream?.markAllDirty(reason);
+};
+const broadcastLegacyEnvDelta = (reason?: string): void => broadcast('env:delta', reason ? { reason } : {});
+const applyWorkspaceChangeHint = (hint: WorkspaceChangeHint): void => {
+  if (!workspaceStream) return;
+  switch (hint.kind) {
+    case 'env':
+      workspaceStream.markEnvChanged(hint.envId, hint.reason);
+      break;
+    case 'envRemoved':
+      workspaceStream.markEnvRemoved(hint.envId, hint.reason);
+      break;
+    case 'group':
+      workspaceStream.markGroupChanged(hint.groupId, hint.reason);
+      break;
+    case 'groupRemoved':
+      workspaceStream.markGroupRemoved(hint.groupId, hint.reason);
+      break;
+    case 'selection':
+      workspaceStream.markSelectionChanged(hint.reason);
+      break;
+    case 'domainPrefs':
+      broadcastLegacyEnvDelta('domainPrefs');
+      break;
+    case 'all':
+      workspaceStream.markAllDirty(hint.reason);
+      break;
   }
 };
 const broadcastPluginChanged = (reason?: string): void => broadcast('plugin:changed', reason ? { reason } : {});
@@ -253,7 +280,7 @@ function resolveMainFrameBackground(settings: AppSettings): string {
 
 /** 仅创建主窗对象与原生事件监听，暂不加载渲染层；待 IPC 路由就绪后再调用 `loadMainWindow`。 */
 function createMainWindow(initialSettings: AppSettings): BrowserWindow {
-  const startBackground = process.env.WARREN_BACKGROUND === '1';
+  const startBackground = START_HIDDEN;
   const startInactive = startBackground || process.env.WARREN_START_INACTIVE === '1';
   const win = new BrowserWindow({
     width: 1440,
@@ -515,6 +542,13 @@ app.whenReady().then(async () => {
     {
       layers,
       startupEnv,
+      onWorkspaceChange: (hint) => {
+        applyWorkspaceChangeHint(hint);
+        syncPowerSaveBlocker();
+      },
+      onDomainPrefsChanged: () => {
+        broadcastLegacyEnvDelta('domainPrefs');
+      },
       onTargetUrl: (payload) => {
         if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
           window.webContents.send('browser:targetUrl', payload);
@@ -529,12 +563,30 @@ app.whenReady().then(async () => {
         }
         popoverHost?.broadcast('browser:findResult', result);
       },
+      onSurfaceStateChange: (state) => {
+        broadcast('window:surfaceStateChanged', state);
+      },
       onDownloadsChanged: () => {
-        broadcastEnvDelta('downloads');
+        emitDownloadDeltas();
       },
       onBusEvent: (event) => plugins?.dispatchEvent(event),
     },
   );
+  manager.attachSurfaceWindow(window, { startHidden: START_HIDDEN });
+  workspaceStream = new WorkspaceStream({
+    source: {
+      listEnvironments: () => manager.list(),
+      listGroups: () => manager.listGroups(),
+      getSelectedId: () => manager.selectedId() ?? null,
+      getLatestEventCursor: () => store.latestEventCursor(),
+    },
+    emitDelta: (delta) => broadcast('workspace:delta', delta),
+    emitDownloadDelta: (payload) => broadcast('download:delta', payload),
+    emitLegacyEnvDelta: (payload) => broadcast('env:delta', payload),
+  });
+  store.setEventListener((cursor) => {
+    workspaceStream?.notifyEventRecorded(cursor, 'event');
+  });
   manager.applySettings(initialSettings, { respectEnvOverrides: true, force: true });
   manager.setShieldTheme(resolveNativeScheme(initialSettings.theme));
   nativeTheme.on('updated', () => {
@@ -611,7 +663,9 @@ app.whenReady().then(async () => {
     homeDir: paths.home,
     coreDir,
     skillSourceDir,
+    getWorkspaceSnapshot: () => workspaceStream!.snapshot(),
     broadcastEnvDelta,
+    broadcastLegacyEnvDelta,
     broadcastPluginChanged,
     rescheduleUpdateTimer,
   });
@@ -684,16 +738,14 @@ let cleaningUp = false;
 
 async function gracefulShutdown(): Promise<void> {
   quitting = true;
-  if (envDeltaTimer) {
-    clearTimeout(envDeltaTimer);
-    envDeltaTimer = undefined;
-  }
+  store.setEventListener(undefined);
+  workspaceStream?.dispose();
+  workspaceStream = undefined;
+  lastDownloads.clear();
   if (updateTimer) {
     clearTimeout(updateTimer);
     updateTimer = undefined;
   }
-  envDeltaHasPending = false;
-  pendingEnvDeltaReason = undefined;
   memoryMonitor?.stop();
   memoryMonitor = undefined;
   overlayHost?.destroy();

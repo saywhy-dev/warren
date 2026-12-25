@@ -106,7 +106,10 @@ test('PluginEventBus：单插件 256 条背压上限（丢最老保最新，绝�
   // 同步分发阶段只进背压队列，最大积压 256 条
   assert.equal(bus.queuedCount('p-burst'), 256);
 
-  await sleep(40);
+  const deadline = Date.now() + 2000;
+  while ((received.length < 256 || bus.queuedCount('p-burst') > 0) && Date.now() < deadline) {
+    await sleep(10);
+  }
   assert.equal(received.length, 256);
   assert.equal(received[0], 44);
   assert.equal(received.at(-1), 299);

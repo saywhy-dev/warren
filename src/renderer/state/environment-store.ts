@@ -1,7 +1,26 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { formatUiError } from '@/lib/labels';
-import type { Environment, EventRecord, Group, NavigationAction, PageKey, SpaceId, TabRef } from '@shared/types';
+import type {
+  DownloadItemInfo,
+  Environment,
+  EventRecord,
+  Group,
+  NavigationAction,
+  PageKey,
+  SpaceId,
+  TabRef,
+  WorkspaceDelta,
+  WorkspaceSnapshot,
+} from '@shared/types';
+import {
+  applyWorkspaceDelta,
+  applyWorkspaceSnapshot,
+  createWorkspaceClientState,
+  markWorkspaceResyncInFlight,
+  materializeWorkspaceSnapshot,
+  type WorkspaceClientState,
+} from '@shared/workspace-client';
 
 export interface PendingDirtyHibernate {
   envId: string;
@@ -24,6 +43,7 @@ export interface EnvironmentSnapshot {
   groups: Group[];
   events: EventRecord[];
   selected?: string;
+  latestEventCursor?: number;
   ready: boolean;
   /** 首屏或列表拉取失败时的用户可读错误，成功刷新后自动清空。 */
   error?: string;
@@ -40,6 +60,7 @@ let state: EnvironmentSnapshot = {
   groups: [],
   events: [],
   selected: undefined,
+  latestEventCursor: 0,
   ready: false,
   error: undefined,
   pendingDirtyHibernate: undefined,
@@ -47,22 +68,59 @@ let state: EnvironmentSnapshot = {
   demoError: undefined,
 };
 
+let clientState: WorkspaceClientState = createWorkspaceClientState();
 let started = false;
+let subscribed = false;
 let refreshing = false;
 let pendingRefresh = false;
+let resyncInFlightPromise: Promise<void> | null = null;
 let refreshSeq = 0;
+
+let eventsObserverActive = false;
+let eventsObserverEnvId: string | undefined;
+let lastFetchedEventCursor = 0;
+let eventsFetching = false;
+let pendingEventsRefresh = false;
+let eventsSeq = 0;
+
+let downloadsById: Record<string, DownloadItemInfo> = {};
 const listeners = new Set<() => void>();
+const downloadListeners = new Set<() => void>();
+let unsubscribeWorkspaceDelta: (() => void) | null = null;
+let unsubscribeDownloadDelta: (() => void) | null = null;
+let unsubscribeLegacyEnvDelta: (() => void) | null = null;
+
+function cleanupSubscriptions(): void {
+  unsubscribeWorkspaceDelta?.();
+  unsubscribeWorkspaceDelta = null;
+  unsubscribeDownloadDelta?.();
+  unsubscribeDownloadDelta = null;
+  unsubscribeLegacyEnvDelta?.();
+  unsubscribeLegacyEnvDelta = null;
+  subscribed = false;
+}
 
 export function resetEnvironmentStoreForTests(): void {
+  cleanupSubscriptions();
   refreshSeq += 1;
+  eventsSeq += 1;
   started = false;
   refreshing = false;
   pendingRefresh = false;
+  resyncInFlightPromise = null;
+  eventsObserverActive = false;
+  eventsObserverEnvId = undefined;
+  lastFetchedEventCursor = 0;
+  eventsFetching = false;
+  pendingEventsRefresh = false;
+  downloadsById = {};
+  clientState = createWorkspaceClientState();
   state = {
     environments: [],
     groups: [],
     events: [],
     selected: undefined,
+    latestEventCursor: 0,
     ready: false,
     error: undefined,
     pendingDirtyHibernate: undefined,
@@ -70,10 +128,35 @@ export function resetEnvironmentStoreForTests(): void {
     demoError: undefined,
   };
   emit();
+  emitDownloads();
 }
 
 function emit(): void {
   for (const listener of listeners) listener();
+}
+
+function emitDownloads(): void {
+  for (const listener of downloadListeners) listener();
+}
+
+function syncStateFromClient(): void {
+  const materialized = materializeWorkspaceSnapshot(clientState);
+  const nextSelected = materialized.selectedId ?? undefined;
+  const nextDemoResult =
+    state.activeDemoResult && materialized.environments.some((env) => env.id === state.activeDemoResult?.envId)
+      ? state.activeDemoResult
+      : undefined;
+  state = {
+    ...state,
+    environments: materialized.environments,
+    groups: materialized.groups,
+    selected: nextSelected,
+    latestEventCursor: materialized.latestEventCursor,
+    ready: true,
+    error: undefined,
+    activeDemoResult: nextDemoResult,
+  };
+  emit();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -82,38 +165,231 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** 独立订阅下载进度增量流，不触发工作台环境列表重渲染或重拉。 */
+export function subscribeDownloads(listener: () => void): () => void {
+  ensureWorkspaceSubscriptions();
+  downloadListeners.add(listener);
+  return () => downloadListeners.delete(listener);
+}
+
+export function getDownloadSnapshot(): Record<string, DownloadItemInfo> {
+  return downloadsById;
+}
+
+export function getWorkspaceClientSnapshot(): WorkspaceSnapshot {
+  return materializeWorkspaceSnapshot(clientState);
+}
+
+function mergeEvents(existing: readonly EventRecord[], incoming: readonly EventRecord[]): EventRecord[] {
+  if (incoming.length === 0) return [...existing];
+  const seen = new Set(existing.map((item) => item.id));
+  const next = [...existing];
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      next.push(item);
+    }
+  }
+  return next;
+}
+
+/** 按需拉取事件历史（仅检查器「事件」页签激活或显式调用时触发）。 */
+export async function refreshEvents(options?: {
+  envId?: string;
+  beforeId?: number;
+  afterId?: number;
+  limit?: number;
+}): Promise<void> {
+  if (typeof window === 'undefined' || !window.envApi) return;
+  if (eventsFetching) {
+    pendingEventsRefresh = true;
+    return;
+  }
+  eventsFetching = true;
+  const seq = ++eventsSeq;
+  try {
+    if (typeof window.envApi.eventsPage === 'function') {
+      const incremental =
+        options?.afterId !== undefined || (options?.beforeId === undefined && lastFetchedEventCursor > 0);
+      const afterId = options?.afterId ?? (incremental ? lastFetchedEventCursor : undefined);
+      const page = await window.envApi.eventsPage({
+        ...(options?.envId ? { envId: options.envId } : {}),
+        ...(options?.beforeId !== undefined ? { beforeId: options.beforeId } : {}),
+        ...(afterId !== undefined && afterId > 0 ? { afterId } : {}),
+        limit: options?.limit ?? 120,
+      });
+      if (seq !== eventsSeq) return;
+      const nextEvents =
+        afterId !== undefined && afterId > 0 && state.events.length > 0
+          ? mergeEvents(state.events, page.events)
+          : page.events;
+      lastFetchedEventCursor = Math.max(lastFetchedEventCursor, page.latestCursor, clientState.latestEventCursor);
+      state = { ...state, events: nextEvents };
+      emit();
+    } else {
+      const events = await window.envApi.events(options?.envId);
+      if (seq !== eventsSeq) return;
+      lastFetchedEventCursor = Math.max(lastFetchedEventCursor, clientState.latestEventCursor, events.length);
+      state = { ...state, events };
+      emit();
+    }
+  } catch (error) {
+    if (seq !== eventsSeq) return;
+    console.warn('[environment-store] 按需拉取事件历史失败:', formatUiError(error));
+  } finally {
+    if (seq === eventsSeq) {
+      eventsFetching = false;
+      if (pendingEventsRefresh) {
+        pendingEventsRefresh = false;
+        if (eventsObserverActive) {
+          void refreshEvents({ envId: eventsObserverEnvId });
+        }
+      }
+    }
+  }
+}
+
+/** 同步检查器「事件」页签是否处于活跃态；开启时或游标前进时才拉取事件历史。 */
+export function setEventsObserverActive(active: boolean, envId?: string): void {
+  const becameActive = active && !eventsObserverActive;
+  eventsObserverActive = active;
+  eventsObserverEnvId = envId;
+  if (!active) return;
+  if (becameActive || clientState.latestEventCursor > lastFetchedEventCursor) {
+    void refreshEvents();
+  }
+}
+
+async function fetchAuthoritativeSnapshot(): Promise<WorkspaceSnapshot> {
+  if (typeof window.envApi.workspaceSnapshot === 'function') {
+    return window.envApi.workspaceSnapshot();
+  }
+  const [environments, groups, selectedId] = await Promise.all([
+    window.envApi.list(),
+    window.envApi.groups(),
+    window.envApi.selected(),
+  ]);
+  return {
+    streamId: clientState.streamId ?? 'legacy-stream',
+    revision: clientState.revision + 1,
+    environments,
+    groups,
+    selectedId: selectedId ?? null,
+    latestEventCursor: clientState.latestEventCursor,
+  };
+}
+
+function triggerResyncSnapshot(): Promise<void> {
+  if (resyncInFlightPromise) return resyncInFlightPromise;
+  if (typeof window === 'undefined' || !window.envApi) return Promise.resolve();
+  clientState = markWorkspaceResyncInFlight(clientState);
+  const seq = ++refreshSeq;
+  const run = (async () => {
+    try {
+      const snapshot = await fetchAuthoritativeSnapshot();
+      if (seq !== refreshSeq) return;
+      const applied = applyWorkspaceSnapshot(clientState, snapshot);
+      clientState = applied.state;
+      syncStateFromClient();
+      if (eventsObserverActive && clientState.latestEventCursor > lastFetchedEventCursor) {
+        void refreshEvents();
+      }
+      if (applied.shouldRequestResync) {
+        resyncInFlightPromise = null;
+        await triggerResyncSnapshot();
+        return;
+      }
+    } catch (error) {
+      if (seq !== refreshSeq) return;
+      clientState = {
+        ...clientState,
+        resyncInFlight: false,
+        pendingResyncRequested: false,
+      };
+      console.error('[environment-store] 刷新环境列表失败:', error);
+      state = {
+        ...state,
+        ready: true,
+        error: formatUiError(error, '无法加载环境列表，请稍后重试'),
+      };
+      emit();
+    } finally {
+      if (seq === refreshSeq) {
+        resyncInFlightPromise = null;
+      }
+    }
+  })();
+  resyncInFlightPromise = run;
+  return run;
+}
+
+function handleWorkspaceDelta(delta: WorkspaceDelta): void {
+  const result = applyWorkspaceDelta(clientState, delta);
+  clientState = result.state;
+  if (result.action === 'applied') {
+    syncStateFromClient();
+    if (eventsObserverActive && clientState.latestEventCursor > lastFetchedEventCursor) {
+      void refreshEvents();
+    }
+  }
+  if (result.shouldRequestResync) {
+    void triggerResyncSnapshot();
+  }
+}
+
+function ensureWorkspaceSubscriptions(): void {
+  if (subscribed || typeof window === 'undefined' || !window.envApi) return;
+  subscribed = true;
+  if (typeof window.envApi.onWorkspaceDelta === 'function') {
+    unsubscribeWorkspaceDelta = window.envApi.onWorkspaceDelta(handleWorkspaceDelta);
+  }
+  if (typeof window.envApi.onDownloadDelta === 'function') {
+    unsubscribeDownloadDelta = window.envApi.onDownloadDelta((payload) => {
+      if (!payload?.download?.downloadId) return;
+      downloadsById = {
+        ...downloadsById,
+        [payload.download.downloadId]: payload.download,
+      };
+      emitDownloads();
+    });
+  }
+  if (typeof window.envApi.onEnvDelta === 'function') {
+    unsubscribeLegacyEnvDelta = window.envApi.onEnvDelta((payload) => {
+      // 下载进度变更与非工作台实体表变更（settings / domainPrefs）绝不触发工作台重拉
+      if (payload?.reason === 'downloads' || payload?.reason === 'settings' || payload?.reason === 'domainPrefs') {
+        return;
+      }
+      // 工作台实体状态由 workspaceSnapshot() + onWorkspaceDelta 唯一驱动；仅兼容未暴露 onWorkspaceDelta 的旧宿主
+      if (typeof window.envApi.onWorkspaceDelta === 'function') return;
+      void refreshEnvironments();
+    });
+  }
+}
+
 export async function refreshEnvironments(): Promise<void> {
   if (typeof window === 'undefined' || !window.envApi) return;
-  if (refreshing) {
+  ensureWorkspaceSubscriptions();
+  if (refreshing || resyncInFlightPromise) {
     pendingRefresh = true;
+    if (resyncInFlightPromise) await resyncInFlightPromise;
     return;
   }
   refreshing = true;
   const seq = ++refreshSeq;
   try {
-    const [environments, groups, selectedId, events] = await Promise.all([
-      window.envApi.list(),
-      window.envApi.groups(),
-      window.envApi.selected(),
-      window.envApi.events(),
-    ]);
+    const snapshot = await fetchAuthoritativeSnapshot();
     if (seq !== refreshSeq) return;
-    const nextSelected = selectedId ?? environments[0]?.id;
-    const nextDemoResult =
-      state.activeDemoResult && environments.some((env) => env.id === state.activeDemoResult?.envId)
-        ? state.activeDemoResult
-        : undefined;
-    state = {
-      ...state,
-      environments,
-      groups,
-      events,
-      selected: nextSelected,
-      ready: true,
-      error: undefined,
-      activeDemoResult: nextDemoResult,
-    };
-    emit();
+    const applied = applyWorkspaceSnapshot(clientState, snapshot);
+    clientState = applied.state;
+    syncStateFromClient();
+    if (eventsObserverActive && clientState.latestEventCursor > lastFetchedEventCursor) {
+      void refreshEvents();
+    }
+    if (applied.shouldRequestResync) {
+      refreshing = false;
+      await triggerResyncSnapshot();
+      return;
+    }
   } catch (error) {
     if (seq !== refreshSeq) return;
     console.error('[environment-store] 刷新环境列表失败:', error);
@@ -148,12 +424,9 @@ export async function retryLoadEnvironments(): Promise<void> {
 export function ensureEnvironmentStoreStarted(): void {
   if (started || typeof window === 'undefined' || !window.envApi) return;
   started = true;
+  // 严格先注册增量订阅暂存早到包，再发起首份权威快照拉取
+  ensureWorkspaceSubscriptions();
   void refreshEnvironments();
-  window.envApi.onEnvDelta((payload) => {
-    // 下载进度变更不影响环境/分组/事件列表，避免下载期间触发全量列表重拉
-    if (payload?.reason === 'downloads') return;
-    void refreshEnvironments();
-  });
 }
 
 export function getEnvironmentSnapshot(): EnvironmentSnapshot {

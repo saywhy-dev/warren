@@ -4,7 +4,7 @@ import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
 import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Badge } from '@/components/ui/badge';
-import { IconButton } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,9 +16,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { formatLocalTime } from '@/lib/format';
+import { formatBytes, formatLocalTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { PluginInspectorTab } from '@/lib/plugin-sdk-types';
+import { telemetryActions, useTelemetryState } from '@/state/telemetry-store';
 import type {
   ConsoleEntry,
   CookieSummary,
@@ -27,6 +28,8 @@ import type {
   NetHit,
   NetRule,
   SpaceId,
+  TelemetryEnvStats,
+  TelemetryHealthState,
   VersionedSnapshotResult,
 } from '@shared/types';
 import {
@@ -68,6 +71,133 @@ interface Props {
   maximized?: boolean;
   onToggleMaximize?: () => void;
   onClose?: () => void;
+  consoleHistoryTruncated?: boolean;
+  networkHistoryTruncated?: boolean;
+  telemetryStats?: TelemetryEnvStats;
+  telemetryHealth?: TelemetryHealthState;
+  onClearTelemetry?: (envId: string) => void | Promise<boolean | void>;
+  onRetryTelemetryWrites?: () => void | Promise<TelemetryHealthState | null | void>;
+}
+
+function TelemetryBudgetHeader({
+  envId,
+  truncated,
+  stats,
+  health,
+  confirmingClear,
+  clearing,
+  retrying,
+  onStartClear,
+  onCancelClear,
+  onConfirmClear,
+  onRetryWrites,
+}: {
+  envId?: string;
+  truncated: boolean;
+  stats?: TelemetryEnvStats;
+  health?: TelemetryHealthState;
+  confirmingClear: boolean;
+  clearing: boolean;
+  retrying: boolean;
+  onStartClear: () => void;
+  onCancelClear: () => void;
+  onConfirmClear: () => void;
+  onRetryWrites: () => void;
+}) {
+  const showHealthAlert = Boolean(health && (health.circuitOpen || health.droppedWrites > 0));
+  const summaryParts: string[] = ['范围：当前环境全部标签'];
+  if (stats) {
+    summaryParts.push(`${stats.rowCount.toLocaleString()} 条 · ${formatBytes(stats.totalBytes)}`);
+  }
+
+  return (
+    <div className="flex shrink-0 flex-col">
+      <div
+        data-slot="inspector-scope-banner"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-sheet-inset/50 px-3 py-1 text-[length:var(--font-size-micro)] text-muted-foreground"
+      >
+        <span className="truncate">{summaryParts.join(' · ')}</span>
+        {envId && !confirmingClear && (
+          <Button
+            size="xs"
+            variant="ghost"
+            data-slot="inspector-clear-telemetry"
+            className="h-5 px-1.5 text-[length:var(--font-size-micro)] text-muted-foreground hover:text-foreground"
+            onClick={onStartClear}
+          >
+            <Icon name="Trash" className="size-3" />
+            清空此环境诊断日志
+          </Button>
+        )}
+        {envId && confirmingClear && (
+          <div
+            data-slot="inspector-clear-telemetry-confirm-bar"
+            className="flex flex-wrap items-center gap-1.5 text-[length:var(--font-size-micro)]"
+          >
+            <span className="text-warning-text">仅清空诊断日志，保留环境配置、标签与登录态</span>
+            <Button
+              size="xs"
+              variant="destructive"
+              data-slot="inspector-clear-telemetry-confirm"
+              disabled={clearing}
+              className="h-5 px-1.5 text-[length:var(--font-size-micro)]"
+              onClick={onConfirmClear}
+            >
+              {clearing ? '清空中…' : '确认清空'}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              data-slot="inspector-clear-telemetry-cancel"
+              disabled={clearing}
+              className="h-5 px-1.5 text-[length:var(--font-size-micro)]"
+              onClick={onCancelClear}
+            >
+              取消
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {truncated && (
+        <div
+          data-slot="inspector-telemetry-truncated"
+          className="flex shrink-0 items-center gap-1.5 border-b border-border/60 bg-sheet-inset px-3 py-1 text-[length:var(--font-size-micro)] text-muted-foreground"
+        >
+          <Icon name="Info" className="size-3.5 shrink-0 text-subtle-foreground" />
+          <span>早期日志已按环境容量上限（6,000 条 / 16 MiB / 7 天）自动滚动清理</span>
+        </div>
+      )}
+
+      {showHealthAlert && health && (
+        <div
+          role="alert"
+          data-slot="inspector-telemetry-health-alert"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/35 bg-warning-soft px-3 py-1.5 text-[length:var(--font-size-micro)] text-warning-text"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <Icon name="AlertTriangle" className="size-3.5 shrink-0" />
+            <span>
+              {health.circuitOpen
+                ? `诊断日志写入已降级熔断${health.droppedWrites > 0 ? `（已丢弃 ${health.droppedWrites} 条）` : ''}`
+                : `近期有 ${health.droppedWrites} 条诊断日志未能写入`}
+            </span>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            data-slot="inspector-retry-telemetry-writes"
+            disabled={retrying}
+            className="h-5 shrink-0 px-2 text-[length:var(--font-size-micro)]"
+            onClick={onRetryWrites}
+          >
+            <Icon name="Refresh" className={cn('size-3', retrying && 'animate-spin')} />
+            {retrying ? '重试中…' : '重试写入'}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function getPluginTabValue(tab: PluginInspectorTab): string {
@@ -108,7 +238,57 @@ export function EnvironmentInspector({
   maximized = false,
   onToggleMaximize,
   onClose,
+  consoleHistoryTruncated,
+  networkHistoryTruncated,
+  telemetryStats,
+  telemetryHealth,
+  onClearTelemetry,
+  onRetryTelemetryWrites,
 }: Props) {
+  const telemetry = useTelemetryState();
+  const targetEnvId = current?.id ?? environmentId;
+  const liveTelemetry = targetEnvId && telemetry.envId === targetEnvId ? telemetry : undefined;
+  const effectiveStats = telemetryStats ?? liveTelemetry?.telemetryStats;
+  const effectiveHealth = telemetryHealth ?? effectiveStats?.health ?? liveTelemetry?.telemetryHealth;
+  const effectiveConsoleTruncated =
+    (consoleHistoryTruncated ?? liveTelemetry?.consoleHistoryTruncated ?? false) ||
+    (effectiveStats?.truncatedCount ?? 0) > 0;
+  const effectiveNetworkTruncated =
+    (networkHistoryTruncated ?? liveTelemetry?.networkHistoryTruncated ?? false) ||
+    (effectiveStats?.truncatedCount ?? 0) > 0;
+
+  const [confirmClearEnvId, setConfirmClearEnvId] = useState<string | null>(null);
+  const [clearingTelemetry, setClearingTelemetry] = useState(false);
+  const [retryingWrites, setRetryingWrites] = useState(false);
+
+  const handleConfirmClearTelemetry = useCallback(async () => {
+    if (!targetEnvId) return;
+    setClearingTelemetry(true);
+    try {
+      if (onClearTelemetry) {
+        await onClearTelemetry(targetEnvId);
+      } else {
+        await telemetryActions.clearEnvTelemetry(targetEnvId);
+      }
+      setConfirmClearEnvId(null);
+    } finally {
+      setClearingTelemetry(false);
+    }
+  }, [targetEnvId, onClearTelemetry]);
+
+  const handleRetryWrites = useCallback(async () => {
+    setRetryingWrites(true);
+    try {
+      if (onRetryTelemetryWrites) {
+        await onRetryTelemetryWrites();
+      } else {
+        await telemetryActions.retryTelemetryWrites();
+      }
+    } finally {
+      setRetryingWrites(false);
+    }
+  }, [onRetryTelemetryWrites]);
+
   const running = current?.status === 'running';
   const wide = dock === 'bottom' || maximized;
   const errorCount = consoleEntries.filter((entry) => entry.level === 'error').length;
@@ -531,12 +711,19 @@ export function EnvironmentInspector({
       </TabsContent>
 
       <TabsContent value="console" className="flex min-h-0 flex-col">
-        <div
-          data-slot="inspector-scope-banner"
-          className="flex shrink-0 items-center gap-1.5 border-b border-border/60 bg-sheet-inset/50 px-3 py-1 text-[length:var(--font-size-micro)] text-muted-foreground"
-        >
-          <span>范围：当前环境全部标签</span>
-        </div>
+        <TelemetryBudgetHeader
+          envId={targetEnvId}
+          truncated={effectiveConsoleTruncated}
+          stats={effectiveStats}
+          health={effectiveHealth}
+          confirmingClear={Boolean(targetEnvId && confirmClearEnvId === targetEnvId)}
+          clearing={clearingTelemetry}
+          retrying={retryingWrites}
+          onStartClear={() => setConfirmClearEnvId(targetEnvId ?? null)}
+          onCancelClear={() => setConfirmClearEnvId(null)}
+          onConfirmClear={() => void handleConfirmClearTelemetry()}
+          onRetryWrites={() => void handleRetryWrites()}
+        />
         <ConsoleInspectorPanel entries={consoleEntries} wide={wide} />
       </TabsContent>
 
@@ -567,12 +754,19 @@ export function EnvironmentInspector({
       })}
 
       <TabsContent value="network" className="flex min-h-0 flex-col">
-        <div
-          data-slot="inspector-scope-banner"
-          className="flex shrink-0 items-center gap-1.5 border-b border-border/60 bg-sheet-inset/50 px-3 py-1 text-[length:var(--font-size-micro)] text-muted-foreground"
-        >
-          <span>范围：当前环境全部标签</span>
-        </div>
+        <TelemetryBudgetHeader
+          envId={targetEnvId}
+          truncated={effectiveNetworkTruncated}
+          stats={effectiveStats}
+          health={effectiveHealth}
+          confirmingClear={Boolean(targetEnvId && confirmClearEnvId === targetEnvId)}
+          clearing={clearingTelemetry}
+          retrying={retryingWrites}
+          onStartClear={() => setConfirmClearEnvId(targetEnvId ?? null)}
+          onCancelClear={() => setConfirmClearEnvId(null)}
+          onConfirmClear={() => void handleConfirmClearTelemetry()}
+          onRetryWrites={() => void handleRetryWrites()}
+        />
         <NetworkInspectorPanel entries={networkEntries} wide={wide} onOpenRules={() => onTabChange('rules')} />
       </TabsContent>
 

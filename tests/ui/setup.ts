@@ -6,16 +6,21 @@ import { resetPluginStoreForTests } from '@/state/plugin-store';
 import { resetTelemetryStoreForTests } from '@/state/telemetry-store';
 import type {
   AppSettings,
+  ConsoleEntry,
   CreateEnvironmentInput,
   EnvApi,
+  DownloadDeltaPayload,
   Environment,
+  EventsPage,
   Group,
   InstalledPlugin,
   MemorySnapshot,
   NavigationState,
+  NetworkEntry,
   OpenInspectorPayload,
   PageKey,
   PopoverActionEvent,
+  PreviewCaptureMode,
   PreviewRequest,
   SnapshotRequestOptions,
   SpaceId,
@@ -23,6 +28,12 @@ import type {
   SystemDiagnosticsReport,
   TabRef,
   TabState,
+  TelemetryCursorPage,
+  TelemetryEnvStats,
+  TelemetryHealthState,
+  WindowSurfaceState,
+  WorkspaceDelta,
+  WorkspaceSnapshot,
 } from '@shared/types';
 
 export interface MockEnvApiControls {
@@ -43,6 +54,10 @@ export interface MockEnvApiControls {
   emitPopoverAction: (event: PopoverActionEvent) => void;
   emitOpenInspector: (payload: OpenInspectorPayload) => void;
   emitSpaceLayoutMode: (mode: SpaceLayoutMode) => void;
+  emitWorkspaceDelta: (delta: WorkspaceDelta) => void;
+  emitDownloadDelta: (delta: DownloadDeltaPayload) => void;
+  emitEnvDelta: (payload?: { reason?: string }) => Promise<void>;
+  emitWindowSurfaceState: (state: WindowSurfaceState) => void;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -173,6 +188,54 @@ const EMPTY_PLUGIN = (id = 'com.warren.mock'): InstalledPlugin => ({
 
 const noopUnsub = () => () => {};
 
+const DEFAULT_SURFACE_STATE = (): WindowSurfaceState => ({
+  visible: true,
+  minimized: false,
+  surfaceVisible: true,
+  generation: 1,
+});
+
+function createMockStreamId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return '00000000-0000-4000-8000-000000000001';
+}
+
+const DEFAULT_WORKSPACE_SNAPSHOT = (streamId = createMockStreamId()): WorkspaceSnapshot => ({
+  streamId,
+  revision: 1,
+  environments: [],
+  groups: [],
+  selectedId: null,
+  latestEventCursor: 0,
+});
+
+const DEFAULT_TELEMETRY_HEALTH = (): TelemetryHealthState => ({
+  droppedWrites: 0,
+  pruneFailures: 0,
+  circuitOpen: false,
+  retryable: false,
+});
+
+const DEFAULT_TELEMETRY_STATS = (envId: string): TelemetryEnvStats => ({
+  envId,
+  rowCount: 0,
+  totalBytes: 0,
+  oldestAt: null,
+  truncatedCount: 0,
+  lastPruneAt: null,
+  backfillPending: false,
+  limits: {
+    perQueryLimit: 300,
+    perActiveTabLimit: 300,
+    perEnvMaxRows: 6_000,
+    perEnvMaxBytes: 16 * 1024 * 1024,
+    retentionDays: 7,
+  },
+  health: DEFAULT_TELEMETRY_HEALTH(),
+});
+
 /**
  * 严格类型化的 `EnvApi` 无头测试桩（移除盲目 Proxy 与失效影子 API 名称），
  * 若主进程/Preload `EnvApi` 增删改方法，此处将在 `tsc` 阶段即时报错。
@@ -181,6 +244,13 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
   const popoverActionListeners = new Set<(event: PopoverActionEvent) => void>();
   const openInspectorListeners = new Set<(payload: OpenInspectorPayload) => void>();
   const spaceLayoutModeListeners = new Set<(mode: SpaceLayoutMode) => void>();
+  const workspaceDeltaListeners = new Set<(delta: WorkspaceDelta) => void>();
+  const downloadDeltaListeners = new Set<(delta: DownloadDeltaPayload) => void>();
+  const legacyEnvDeltaListeners = new Set<(payload: { reason?: string }) => void>();
+  const surfaceStateListeners = new Set<(state: WindowSurfaceState) => void>();
+  const mockStreamId = createMockStreamId();
+  let mockRevision = 0;
+  let lastWorkspaceSnapshot: WorkspaceSnapshot | null = null;
 
   const openPopover = vi.fn(async () => {});
   const updatePopover = vi.fn(async () => {});
@@ -194,11 +264,54 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
   const setShieldDockAnchor = vi.fn(async () => {});
   const setSpaceLayoutMode = vi.fn(async (mode: SpaceLayoutMode) => ({ mode }));
   const setSplitViewport = vi.fn(async () => {});
-  const captureThumbnails = vi.fn(async (_requests?: ReadonlyArray<string | PreviewRequest>) => []);
+  const captureThumbnails = vi.fn(
+    async (_requests?: ReadonlyArray<string | PreviewRequest>, _options?: { mode?: PreviewCaptureMode }) => [],
+  );
+
+  const listFn = overrides.list ?? vi.fn(async () => []);
+  const groupsFn = overrides.groups ?? vi.fn(async () => []);
+  const selectedFn = overrides.selected ?? vi.fn(async () => null);
+  const eventsFn = overrides.events ?? vi.fn(async () => []);
+  const consoleFn = overrides.console ?? vi.fn(async () => []);
+  const networkFn = overrides.network ?? vi.fn(async () => []);
 
   const base = {
     platform: 'darwin',
-    list: vi.fn(async () => []),
+    list: listFn,
+    workspaceSnapshot:
+      overrides.workspaceSnapshot ??
+      vi.fn(async (): Promise<WorkspaceSnapshot> => {
+        const [environments, groups, selectedId] = await Promise.all([listFn(), groupsFn(), selectedFn()]);
+        mockRevision += 1;
+        const snapshot: WorkspaceSnapshot = {
+          ...DEFAULT_WORKSPACE_SNAPSHOT(mockStreamId),
+          revision: mockRevision,
+          environments,
+          groups,
+          selectedId,
+        };
+        lastWorkspaceSnapshot = snapshot;
+        return snapshot;
+      }),
+    onWorkspaceDelta:
+      overrides.onWorkspaceDelta ??
+      vi.fn((cb: (delta: WorkspaceDelta) => void) => {
+        workspaceDeltaListeners.add(cb);
+        return () => workspaceDeltaListeners.delete(cb);
+      }),
+    onDownloadDelta:
+      overrides.onDownloadDelta ??
+      vi.fn((cb: (delta: DownloadDeltaPayload) => void) => {
+        downloadDeltaListeners.add(cb);
+        return () => downloadDeltaListeners.delete(cb);
+      }),
+    windowSurfaceState: vi.fn(async () => DEFAULT_SURFACE_STATE()),
+    onWindowSurfaceState:
+      overrides.onWindowSurfaceState ??
+      vi.fn((cb: (state: WindowSurfaceState) => void) => {
+        surfaceStateListeners.add(cb);
+        return () => surfaceStateListeners.delete(cb);
+      }),
     create: vi.fn(async (input: CreateEnvironmentInput) => EMPTY_ENV(input.id)),
     start: vi.fn(async (id) => ({ ...EMPTY_ENV(id), status: 'running' as const })),
     stop: vi.fn(async () => {}),
@@ -214,13 +327,13 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     settings: vi.fn(async () => ({ ...DEFAULT_SETTINGS })),
     setSettings: vi.fn(async (patch) => ({ ...DEFAULT_SETTINGS, ...patch })),
     moveToGroup: vi.fn(async (id) => EMPTY_ENV(id)),
-    groups: vi.fn(async () => []),
+    groups: groupsFn,
     groupCreate: vi.fn(async (name) => EMPTY_GROUP(name)),
     groupRename: vi.fn(async (_id, name) => EMPTY_GROUP(name)),
     groupRemove: vi.fn(async () => ({ detached: 0 })),
     groupCollapse: vi.fn(async () => EMPTY_GROUP()),
     select: vi.fn(async () => {}),
-    selected: vi.fn(async () => null),
+    selected: selectedFn,
     takeover: vi.fn(async (_id: string, _space?: SpaceId, _options?: { expectedKey?: Partial<PageKey> }) => ({})),
     release: vi.fn(async () => {}),
     finishAgentSession: vi.fn(async () => {}),
@@ -251,14 +364,78 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
         ],
       };
     }),
-    events: vi.fn(async () => []),
+    events: eventsFn,
+    eventsPage:
+      overrides.eventsPage ??
+      vi.fn(
+        async (options?: {
+          envId?: string;
+          beforeId?: number;
+          afterId?: number;
+          limit?: number;
+        }): Promise<EventsPage> => {
+          const raw = await eventsFn(options?.envId);
+          const limit = options?.limit ?? raw.length;
+          const sliced = limit > 0 ? raw.slice(-limit) : raw;
+          return {
+            events: sliced,
+            nextCursor: null,
+            latestCursor: raw.length,
+          };
+        },
+      ),
     snapshot: vi.fn(async (_id: string, _space: SpaceId, _options?: SnapshotRequestOptions) => ({
       url: 'about:blank',
       title: '',
       nodes: [],
     })),
-    console: vi.fn(async () => []),
-    network: vi.fn(async () => []),
+    console: consoleFn,
+    consolePage:
+      overrides.consolePage ??
+      vi.fn(
+        async (
+          id: string,
+          options?: { sinceId?: number; limit?: number },
+        ): Promise<TelemetryCursorPage<ConsoleEntry>> => {
+          const raw = await consoleFn(id);
+          const filtered =
+            options?.sinceId !== undefined ? raw.filter((entry) => (entry.id ?? 0) > options.sinceId!) : raw;
+          const entries = options?.limit !== undefined && options.limit > 0 ? filtered.slice(-options.limit) : filtered;
+          return {
+            entries,
+            historyTruncated: false,
+            stats: {
+              ...DEFAULT_TELEMETRY_STATS(id),
+              rowCount: raw.length,
+            },
+          };
+        },
+      ),
+    network: networkFn,
+    networkPage:
+      overrides.networkPage ??
+      vi.fn(
+        async (
+          id: string,
+          options?: { sinceId?: number; limit?: number },
+        ): Promise<TelemetryCursorPage<NetworkEntry>> => {
+          const raw = await networkFn(id);
+          const filtered =
+            options?.sinceId !== undefined ? raw.filter((entry) => (entry.id ?? 0) > options.sinceId!) : raw;
+          const entries = options?.limit !== undefined && options.limit > 0 ? filtered.slice(-options.limit) : filtered;
+          return {
+            entries,
+            historyTruncated: false,
+            stats: {
+              ...DEFAULT_TELEMETRY_STATS(id),
+              rowCount: raw.length,
+            },
+          };
+        },
+      ),
+    telemetryStats: vi.fn(async (id: string) => DEFAULT_TELEMETRY_STATS(id)),
+    clearEnvTelemetry: vi.fn(async (id: string) => DEFAULT_TELEMETRY_STATS(id)),
+    retryTelemetryWrites: vi.fn(async () => DEFAULT_TELEMETRY_HEALTH()),
     cookies: vi.fn(async () => []),
     netRules: vi.fn(async () => ({ rules: [], hits: 0, recording: false, replaying: false })),
     netHits: vi.fn(async () => []),
@@ -394,7 +571,12 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
       openInspectorListeners.add(cb);
       return () => openInspectorListeners.delete(cb);
     }),
-    onEnvDelta: vi.fn(noopUnsub),
+    onEnvDelta:
+      overrides.onEnvDelta ??
+      vi.fn((cb: (payload: { reason?: string }) => void) => {
+        legacyEnvDeltaListeners.add(cb);
+        return () => legacyEnvDeltaListeners.delete(cb);
+      }),
     onPluginChanged: vi.fn(noopUnsub),
     ...overrides,
   } satisfies EnvApi;
@@ -428,6 +610,63 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     },
     emitSpaceLayoutMode: (mode) => {
       for (const listener of spaceLayoutModeListeners) listener(mode);
+    },
+    emitWorkspaceDelta: (delta) => {
+      for (const listener of workspaceDeltaListeners) listener(delta);
+    },
+    emitDownloadDelta: (delta) => {
+      for (const listener of downloadDeltaListeners) listener(delta);
+    },
+    emitEnvDelta: async (payload = {}) => {
+      for (const listener of legacyEnvDeltaListeners) listener(payload);
+      if (
+        payload.reason === 'downloads' ||
+        payload.reason === 'settings' ||
+        payload.reason === 'domainPrefs' ||
+        workspaceDeltaListeners.size === 0
+      ) {
+        return;
+      }
+      // 测试桩桥接：将旧 onEnvDelta 通知转为由 mock list/groups/selected 差异计算出的真实 WorkspaceDelta
+      const [environments, groups, selectedId] = await Promise.all([listFn(), groupsFn(), selectedFn()]);
+      const prev = lastWorkspaceSnapshot;
+      const fromRevision = prev ? prev.revision : 1;
+      const toRevision = Math.max(fromRevision, mockRevision) + 1;
+      mockRevision = toRevision;
+      const prevEnvMap = new Map((prev?.environments ?? []).map((env) => [env.id, JSON.stringify(env)]));
+      const nextEnvIds = new Set(environments.map((env) => env.id));
+      const upserts = environments.filter((env) => prevEnvMap.get(env.id) !== JSON.stringify(env));
+      const removedEnvIds = (prev?.environments ?? []).filter((env) => !nextEnvIds.has(env.id)).map((env) => env.id);
+      const prevGroupMap = new Map((prev?.groups ?? []).map((group) => [group.id, JSON.stringify(group)]));
+      const nextGroupIds = new Set(groups.map((group) => group.id));
+      const groupUpserts = groups.filter((group) => prevGroupMap.get(group.id) !== JSON.stringify(group));
+      const removedGroupIds = (prev?.groups ?? [])
+        .filter((group) => !nextGroupIds.has(group.id))
+        .map((group) => group.id);
+      const hasSelectionChange = prev ? prev.selectedId !== selectedId : selectedId !== null;
+      const delta: WorkspaceDelta = {
+        streamId: prev?.streamId ?? mockStreamId,
+        fromRevision,
+        toRevision,
+        upserts,
+        removedEnvIds,
+        ...(groupUpserts.length > 0 ? { groupUpserts } : {}),
+        ...(removedGroupIds.length > 0 ? { removedGroupIds } : {}),
+        ...(hasSelectionChange ? { selectedId, hasSelectionChange: true } : {}),
+        ...(payload.reason !== undefined ? { reason: payload.reason } : {}),
+      };
+      lastWorkspaceSnapshot = {
+        streamId: delta.streamId,
+        revision: toRevision,
+        environments,
+        groups,
+        selectedId,
+        latestEventCursor: prev?.latestEventCursor ?? 0,
+      };
+      for (const listener of workspaceDeltaListeners) listener(delta);
+    },
+    emitWindowSurfaceState: (nextState) => {
+      for (const listener of surfaceStateListeners) listener(nextState);
     },
   };
 }

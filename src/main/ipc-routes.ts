@@ -23,6 +23,7 @@ import type {
   PopoverId,
   PopoverOpenOptions,
   PopoverUpdateOptions,
+  PreviewCaptureMode,
   PreviewRequest,
   ShieldDockAnchor,
   SnapshotRequestOptions,
@@ -32,6 +33,7 @@ import type {
   TabRef,
   ViewportPresetId,
   ViewportRect,
+  WorkspaceSnapshot,
 } from '../shared/types.ts';
 import { installSkill, refreshSkills, skillStatus } from './agent-integration.ts';
 import { activeSettingsEnvOverrides, sanitizeAppSettingsPatch } from './domain/approval.ts';
@@ -71,7 +73,9 @@ export interface IpcRoutesDeps {
   coreDir: string;
   skillSourceDir: () => string;
   rescheduleUpdateTimer?: () => void;
+  getWorkspaceSnapshot: () => WorkspaceSnapshot;
   broadcastEnvDelta: (reason?: string) => void;
+  broadcastLegacyEnvDelta?: (reason?: string) => void;
   broadcastPluginChanged: (reason?: string) => void;
 }
 
@@ -131,6 +135,8 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   });
 
   handleShell('env:list', () => deps.getManager().list());
+  handleShell('workspace:snapshot', () => deps.getWorkspaceSnapshot());
+  handleShell('window:surfaceState', () => deps.getManager().windowSurfaceState());
   handleCoreShell('env:create', (input: CreateEnvironmentInput) => {
     const groupId = typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : undefined;
     const operationId =
@@ -288,6 +294,9 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     });
   });
   handle('events:list', (id?: string) => deps.store.events(id));
+  handleShell('events:page', (options?: { envId?: string; beforeId?: number; afterId?: number; limit?: number }) =>
+    deps.store.eventsPage(options),
+  );
 
   handleShell('tab:create', (id: string, space: SpaceId, url?: string, activate?: boolean) =>
     deps.getManager().newTab(id, url, { activate }, space),
@@ -322,6 +331,15 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   );
   handle('browser:console', (id: string) => deps.getManager().consoleEntries(id));
   handle('browser:network', (id: string) => deps.getManager().networkEntries(id));
+  handleShell('telemetry:consolePage', (id: string, options?: { sinceId?: number; limit?: number }) =>
+    deps.getManager().consolePage(id, options),
+  );
+  handleShell('telemetry:networkPage', (id: string, options?: { sinceId?: number; limit?: number }) =>
+    deps.getManager().networkPage(id, options),
+  );
+  handleShell('telemetry:stats', (id: string) => deps.getManager().telemetryStats(id));
+  handleCoreShell('telemetry:clear', (id: string) => deps.getManager().clearEnvTelemetry(id));
+  handleCoreShell('telemetry:retryWrites', () => deps.getManager().retryTelemetryWrites());
   handle('browser:cookies', (id: string) => deps.getManager().cookieNames(id));
 
   const humanNetWrite = <T>(id: string, fn: () => T): T => {
@@ -350,8 +368,10 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('layout:splitViewport', (rects: SplitViewportRects) => {
     deps.getManager().setSplitViewport(rects);
   });
-  handle('env:captureThumbnails', (requests?: ReadonlyArray<string | PreviewRequest>) =>
-    deps.getManager().captureThumbnails(requests),
+  handle(
+    'env:captureThumbnails',
+    (requests?: ReadonlyArray<string | PreviewRequest>, options?: { mode?: PreviewCaptureMode }) =>
+      deps.getManager().captureThumbnails(requests, options),
   );
   handle('layout:viewVisible', (visible: boolean) => {
     deps.getManager().setViewVisible(visible);
@@ -440,7 +460,7 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('browser:clearDomainPref', (envId: string, origin: string) => {
     const removed = deps.store.removeDomainPref(envId, origin);
     if (removed) {
-      deps.broadcastEnvDelta('domainPrefs');
+      (deps.broadcastLegacyEnvDelta ?? deps.broadcastEnvDelta)('domainPrefs');
     }
     return { removed };
   });
