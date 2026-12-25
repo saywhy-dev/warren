@@ -41,11 +41,7 @@ export interface SecretFillOptions {
 }
 
 function parseUrlSafely(raw: string): URL | null {
-  try {
-    return new URL(raw);
-  } catch {
-    return null;
-  }
+  return URL.canParse(raw) ? new URL(raw) : null;
 }
 
 function parseExpectedOrigin(raw: string): string | null {

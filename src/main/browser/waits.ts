@@ -173,12 +173,22 @@ async function checkState(
 ): Promise<boolean> {
   try {
     // 跨源 iframe 里的元素要在它自己的会话里查（见 page-helpers 的 resolveTarget）
-    const sessionId = resolvedSessionId ?? (await ctx.frameOf(backendId).catch(() => undefined))?.sessionId;
+    const sessionId =
+      resolvedSessionId ??
+      (
+        await ctx.frameOf(backendId).catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:waits:frameOf' });
+          return undefined;
+        })
+      )?.sessionId;
     const nodeId = await nodeIdFor(ctx, backendId, sessionId);
     if (state === 'attached') return true;
     if (state === 'detached') return false;
     if (state === 'visible' || state === 'hidden') {
-      const vis = await evalOnNode(ctx, nodeId, ELEMENT_VISIBLE_JS, sessionId).catch(() => false);
+      const vis = await evalOnNode(ctx, nodeId, ELEMENT_VISIBLE_JS, sessionId).catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:waits:visible' });
+        return false;
+      });
       return state === 'visible' ? vis === true : vis !== true;
     }
     // enabled/disabled：经 DOM 属性 + 原生属性判定
@@ -187,7 +197,10 @@ async function checkState(
       nodeId,
       `(el) => { const t = el; return !!(t.disabled ?? t.getAttribute?.('disabled') ?? t.getAttribute?.('aria-disabled') === 'true'); }`,
       sessionId,
-    ).catch(() => false);
+    ).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:waits:disabled' });
+      return false;
+    });
     if (state === 'enabled') return !disabled;
     if (state === 'disabled') return !!disabled;
     return true;
@@ -487,7 +500,11 @@ export async function smartSettle(
 
   // 1) 若正在加载主文档，等一次加载收敛
   if (ctx.wc.isLoading()) {
-    await awaitLoad(ctx, 'domcontentloaded', Math.max(200, deadline - Date.now())).catch(() => {});
+    await awaitLoad(ctx, 'domcontentloaded', Math.max(200, deadline - Date.now())).catch((err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return;
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:waits:settleLoad' });
+    });
   }
 
   // 2) 短暂等待在途请求清零（最多占总预算一半）

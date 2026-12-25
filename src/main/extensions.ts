@@ -13,6 +13,7 @@
  */
 import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { ignoreExpectedCleanupError } from '../shared/expected-error.ts';
 
 /** 扩展目录名不许带路径分隔符或 `..`，否则 `add` 能写到 storagePath 外面去。 */
 export function safeExtensionName(raw: string): string {
@@ -29,7 +30,10 @@ export function extensionsRoot(storagePath: string): string {
 
 /** 校验一个目录是不是**解包好的**扩展。`.crx` 文件、缺 manifest 的目录都在这里被挡掉。 */
 export async function assertUnpackedExtension(dir: string): Promise<{ name: string; version: string }> {
-  const info = await stat(dir).catch(() => null);
+  const info = await stat(dir).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'extensions:statDir' });
+    return null;
+  });
   if (!info) throw Object.assign(new Error(`目录不存在: ${dir}`), { code: 'EXTENSION_NOT_FOUND' });
   if (!info.isDirectory()) {
     throw Object.assign(
@@ -37,7 +41,10 @@ export async function assertUnpackedExtension(dir: string): Promise<{ name: stri
       { code: 'EXTENSION_NOT_UNPACKED' },
     );
   }
-  const raw = await readFile(path.join(dir, 'manifest.json'), 'utf8').catch(() => null);
+  const raw = await readFile(path.join(dir, 'manifest.json'), 'utf8').catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'extensions:readManifest' });
+    return null;
+  });
   if (!raw) throw Object.assign(new Error(`${dir} 里没有 manifest.json`), { code: 'EXTENSION_NO_MANIFEST' });
   let manifest: { manifest_version?: unknown; name?: unknown; version?: unknown };
   try {
@@ -56,12 +63,19 @@ export async function assertUnpackedExtension(dir: string): Promise<{ name: stri
 /** 该环境装了哪些扩展。目录不存在就是没装（不报错）。 */
 export async function listExtensions(storagePath: string): Promise<{ id: string; dir: string }[]> {
   const root = extensionsRoot(storagePath);
-  const names = await readdir(root).catch(() => [] as string[]);
+  const names = await readdir(root).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'extensions:listDir' });
+    return [] as string[];
+  });
   const out: { id: string; dir: string }[] = [];
   for (const name of names.sort()) {
     if (name.startsWith('.')) continue;
     const dir = path.join(root, name);
-    if ((await stat(dir).catch(() => null))?.isDirectory()) out.push({ id: name, dir });
+    const entryStat = await stat(dir).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'extensions:statEntry' });
+      return null;
+    });
+    if (entryStat?.isDirectory()) out.push({ id: name, dir });
   }
   return out;
 }
@@ -84,7 +98,11 @@ export async function addExtension(
 export async function removeExtension(storagePath: string, name: string): Promise<boolean> {
   const id = safeExtensionName(name);
   const dir = path.join(extensionsRoot(storagePath), id);
-  if (!(await stat(dir).catch(() => null))) return false;
+  const existing = await stat(dir).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'extensions:removeStat' });
+    return null;
+  });
+  if (!existing) return false;
   await rm(dir, { recursive: true, force: true });
   return true;
 }

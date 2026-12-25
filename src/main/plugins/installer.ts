@@ -339,7 +339,9 @@ export class PluginInstaller {
 
   async cleanupPrepared(item: PreparedInstall | undefined): Promise<void> {
     if (!item) return;
-    await cleanupPreparedPlugin(item.prepared).catch(() => undefined);
+    await cleanupPreparedPlugin(item.prepared).catch((err: unknown) => {
+      console.warn('[plugins:installer] cleanupPrepared failed:', err);
+    });
   }
 
   /** 三段式安装 · 阶段三（锁内）：逐字段复验指纹、搬入产物、校验摘要并激活。 */
@@ -574,8 +576,8 @@ export class PluginInstaller {
         try {
           const pkg = await this.readPackage(id);
           return (await this.#loadSkillFor(id, pkg, this.codeDirFor(id))).entry;
-        } catch {
-          // 损坏目录跳过，不影响其它插件 Skill 合成
+        } catch (err) {
+          console.warn(`[plugins:installer] skip unreadable plugin skill dir ${id}:`, err);
           return null;
         }
       }),

@@ -12,6 +12,7 @@
  */
 import type { Session } from 'electron';
 import { redactHeaders } from '../../shared/redact.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { HarEntry } from './har.ts';
 import { isActive, isExpired, nextExpiry, normalizeRule, pickRule } from './rules.ts';
 import type { NetHit, NetRule } from '../../shared/types';
@@ -104,8 +105,8 @@ export class NetInterceptor {
         try {
           if (want) session!.protocol.handle(scheme, this.#handler);
           else session!.protocol.unhandle(scheme);
-        } catch {
-          // session 可能已经销毁
+        } catch (err) {
+          ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'net:interceptor:syncProtocol' });
         }
       }
     }
@@ -393,8 +394,8 @@ export class NetInterceptor {
         requestHeaders: redactHeaders(request.headers),
         responseHeaders: redactHeaders(response.headers),
       });
-    } catch {
-      // 记录失败不能影响请求本身
+    } catch (err) {
+      console.warn('[net:interceptor] record hit failed', err);
     }
   }
 
@@ -421,7 +422,9 @@ export class NetInterceptor {
         chunks.push(decoder.decode(slice, { stream: true }));
         totalBytes += slice.byteLength;
         if (totalBytes >= limitBytes) {
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch((err: unknown) => {
+            ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'net:interceptor:cancelReader' });
+          });
           break;
         }
       }
@@ -463,15 +466,15 @@ export class NetInterceptor {
             if (dropped?.body) this.#harBytes -= Buffer.byteLength(dropped.body, 'utf8');
           }
         })
-        .catch(() => {
-          // 录制永远不能影响请求
+        .catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'net:interceptor:captureRead' });
         })
         .finally(() => {
           this.#pendingCaptures.delete(task);
         });
       this.#pendingCaptures.add(task);
-    } catch {
-      // 同上
+    } catch (err) {
+      console.warn('[net:interceptor] capture setup failed', err);
     }
   }
 }

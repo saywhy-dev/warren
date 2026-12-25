@@ -378,8 +378,8 @@ export class PluginEventBus {
       if (!pluginSubs.has(item.subscriptionId)) continue;
       try {
         this.#deliver(pluginId, item.subscriptionId, item.event);
-      } catch {
-        // 单条事件投递异常不能阻断其它订阅或主进程事件循环
+      } catch (err) {
+        console.warn(`[plugins:event-bus] deliver failed plugin=${pluginId}:`, err);
       }
     }
 

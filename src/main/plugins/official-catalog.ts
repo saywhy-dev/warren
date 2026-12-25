@@ -13,6 +13,7 @@ import path from 'node:path';
 import type { OfficialPluginCatalogItem, OfficialPluginPreview } from '../../shared/types.ts';
 import { PLUGIN_API_VERSION, validatePluginPackage } from './package.ts';
 import { computeFileSha256, readPackageJsonFromTgz } from './source.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 function catalogError(code: string, message: string): never {
   throw Object.assign(new Error(message), { code });
@@ -158,7 +159,10 @@ export async function previewOfficialPlugin(
 ): Promise<OfficialPluginPreview> {
   const hostApiVersion = options.hostApiVersion ?? PLUGIN_API_VERSION;
   const spec = await readOfficialArchiveSpec(id, options.catalogDir);
-  const archiveInfo = await stat(spec.archivePath).catch(() => null);
+  const archiveInfo = await stat(spec.archivePath).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'plugins:officialCatalog:statArchive' });
+    return null;
+  });
   const archiveExists = Boolean(archiveInfo?.isFile());
 
   let sha256Verified = false;

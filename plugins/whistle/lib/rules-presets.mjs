@@ -285,7 +285,8 @@ export async function presetLocalUrl(host, input) {
     const bound = envBoundTo(environments, instance.port);
     const url = bound?.currentUrl || '';
     return url ? { localUrl: url } : {};
-  } catch {
+  } catch (err) {
+    console.warn('[whistle] presetLocalUrl lookup failed:', err);
     return {};
   }
 }

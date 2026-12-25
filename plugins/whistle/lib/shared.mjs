@@ -74,11 +74,8 @@ export function envBoundTo(environments, port) {
 }
 
 export function loopbackPortOf(proxy) {
-  try {
-    const url = new URL(proxy);
-    if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return undefined;
-    return Number(url.port) || undefined;
-  } catch {
-    return undefined;
-  }
+  if (!URL.canParse(proxy)) return undefined;
+  const url = new URL(proxy);
+  if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return undefined;
+  return Number(url.port) || undefined;
 }

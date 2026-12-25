@@ -500,11 +500,8 @@ export class PageOps {
 }
 
 function originOf(rawUrl: string): string | undefined {
-  try {
-    const u = new URL(rawUrl);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
-    return u.origin;
-  } catch {
-    return undefined;
-  }
+  if (!URL.canParse(rawUrl)) return undefined;
+  const u = new URL(rawUrl);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+  return u.origin;
 }

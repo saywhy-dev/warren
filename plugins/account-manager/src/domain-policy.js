@@ -227,19 +227,13 @@ function isValidHostname(rawHost) {
   if (host.startsWith('[') && host.endsWith(']')) {
     const inner = host.slice(1, -1);
     if (!inner || !inner.includes(':')) return false;
-    try {
-      return new URL(`http://${host}`).hostname.toLowerCase() === host;
-    } catch {
-      return false;
-    }
+    return URL.canParse(`http://${host}`) && new URL(`http://${host}`).hostname.toLowerCase() === host;
   }
   if (host.includes(':')) {
-    try {
-      const normalized = `[${host}]`;
-      return new URL(`http://${normalized}`).hostname.toLowerCase() === normalized;
-    } catch {
-      return false;
-    }
+    const normalized = `[${host}]`;
+    return (
+      URL.canParse(`http://${normalized}`) && new URL(`http://${normalized}`).hostname.toLowerCase() === normalized
+    );
   }
   if (/^\d+(\.\d+)*$/.test(host)) return false;
   const labels = host.split('.');
@@ -247,70 +241,53 @@ function isValidHostname(rawHost) {
   return labels.every((label) => DOMAIN_LABEL_RE.test(label));
 }
 
-export function parseStrictDomainHost(rawItem, kind) {
-  if (typeof rawItem !== 'string') return '';
-  if (hasControlChar(rawItem)) return '';
-  const s = rawItem.trim();
-  if (!s || /\s/.test(s)) return '';
-
-  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
-  const hasDoubleSlashScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
-  if (hasDoubleSlashScheme) {
-    let parsed;
-    try {
-      parsed = new URL(s);
-    } catch {
-      return '';
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (!isValidHostname(parsed.hostname)) return '';
-    return parsed.hostname.toLowerCase();
+function parseUrlHostStrict(s, hasScheme) {
+  if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
+    return '';
   }
+  if (s.startsWith('/') || s.includes('*')) return '';
+  if (!URL.canParse(`https://${s}`)) return '';
+  const parsed = new URL(`https://${s}`);
+  return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
+}
 
-  if (kind === 'url') {
-    if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
-      return '';
-    }
-    if (s.startsWith('/') || s.includes('*')) return '';
-    let parsed;
-    try {
-      parsed = new URL(`https://${s}`);
-    } catch {
-      return '';
-    }
-    if (!isValidHostname(parsed.hostname)) return '';
-    return parsed.hostname.toLowerCase();
-  }
-
-  // kind === 'host' (allowedHosts)
+function parseAllowedHostStrict(s, hasScheme) {
   if (s.includes('/') || s.includes('?') || s.includes('#') || s.includes('@')) return '';
-  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s)) {
-    if (!isValidHostname(s)) return '';
+  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s) && !isValidHostname(s)) {
+    return '';
   }
-  let candidate = s;
-  if (candidate.startsWith('*.')) {
-    candidate = candidate.slice(2);
+  if (s.startsWith('*.')) {
+    const candidate = s.slice(2);
     if (!candidate || candidate.includes('*')) return '';
     const hostWithoutPort = candidate.replace(/:\d+$/, '');
     if (hostWithoutPort === 'localhost' || isValidIpv4(hostWithoutPort) || hostWithoutPort.includes(':')) {
       return '';
     }
-    if (!isValidHostname(hostWithoutPort)) return '';
-    return hostWithoutPort.toLowerCase();
+    return isValidHostname(hostWithoutPort) ? hostWithoutPort.toLowerCase() : '';
   }
-  if (candidate.includes('*')) return '';
-  if (candidate.includes(':') && !candidate.startsWith('[') && isValidHostname(candidate)) {
-    return `[${candidate.toLowerCase()}]`;
+  if (s.includes('*')) return '';
+  if (s.includes(':') && !s.startsWith('[') && isValidHostname(s)) {
+    return `[${s.toLowerCase()}]`;
   }
-  let parsed;
-  try {
-    parsed = new URL(`https://${candidate}`);
-  } catch {
-    return '';
-  }
+  if (!URL.canParse(`https://${s}`)) return '';
+  const parsed = new URL(`https://${s}`);
   if (parsed.pathname !== '/' && parsed.pathname !== '') return '';
-  if (!isValidHostname(parsed.hostname)) return '';
-  return parsed.hostname.toLowerCase();
+  return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
+}
+
+export function parseStrictDomainHost(rawItem, kind) {
+  if (typeof rawItem !== 'string' || hasControlChar(rawItem)) return '';
+  const s = rawItem.trim();
+  if (!s || /\s/.test(s)) return '';
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) {
+    if (!URL.canParse(s)) return '';
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
+  }
+  return kind === 'url' ? parseUrlHostStrict(s, hasScheme) : parseAllowedHostStrict(s, hasScheme);
 }
 
 function invalidDomainError(fieldName, reason) {

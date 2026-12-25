@@ -146,8 +146,8 @@ export function appendPluginLog(db: DatabaseSync, pluginId: string, level: LogLe
          )`,
       ).run(pluginId, pluginId, LOG_LIMIT_PER_PLUGIN);
     }
-  } catch {
-    // 日志写不进去不能影响插件本身
+  } catch (err) {
+    console.warn(`[plugins:registry] appendPluginLog failed plugin=${pluginId}:`, err);
   }
 }
 

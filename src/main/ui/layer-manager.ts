@@ -1,4 +1,5 @@
 import type { BaseWindow, WebContentsView } from 'electron';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { LAYER_SLOTS, LayerOrderModel, type LayerSlot } from './layer-order.ts';
 import type { ViewportRect } from '../../shared/types.ts';
 
@@ -143,16 +144,16 @@ export class WindowLayerManager {
     if (!this.#isLive(view)) return;
     try {
       view.setBorderRadius(radius);
-    } catch {
-      // 某些平台或未初始化态不阻断流程
+    } catch (err) {
+      console.warn('[layer-manager] setBorderRadius failed', err);
     }
   }
 
   #safeRemove(view: WebContentsView): void {
     try {
       this.#window.contentView.removeChildView(view);
-    } catch {
-      // 视图未挂在窗口上或已销毁时忽略
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'layer-manager:safeRemove' });
     }
   }
 
@@ -160,7 +161,8 @@ export class WindowLayerManager {
     try {
       const wc = view.webContents as Electron.WebContents | undefined;
       return Boolean(wc && !wc.isDestroyed());
-    } catch {
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'layer-manager:isLive' });
       return false;
     }
   }

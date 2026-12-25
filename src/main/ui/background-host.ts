@@ -1,4 +1,5 @@
 import { BrowserWindow, type WebContentsView } from 'electron';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { ViewportRect } from '../../shared/types.ts';
 
 /**
@@ -67,8 +68,8 @@ export class BackgroundHostWindow implements BackgroundHostLike {
     if (!win || win.isDestroyed()) return;
     try {
       win.contentView.removeChildView(view);
-    } catch {
-      // 视图未挂在宿主窗口或已销毁时忽略
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'background-host:detach' });
     }
   }
 
@@ -84,15 +85,15 @@ export class BackgroundHostWindow implements BackgroundHostLike {
       for (const view of [...this.#views]) {
         try {
           win.contentView.removeChildView(view);
-        } catch {
-          // 忽略已移除/已销毁视图
+        } catch (err) {
+          ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'background-host:destroyView' });
         }
       }
       this.#views.clear();
       try {
         win.destroy();
-      } catch {
-        // 退出阶段忽略窗口销毁异常
+      } catch (err) {
+        ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'background-host:destroyWin' });
       }
       return;
     }
@@ -135,8 +136,8 @@ export class BackgroundHostWindow implements BackgroundHostLike {
       if (nextW !== curW || nextH !== curH) {
         win.setContentSize(nextW, nextH);
       }
-    } catch {
-      // 忽略最小窗口尺寸异常
+    } catch (err) {
+      console.warn('[background-host] setContentSize failed', err);
     }
   }
 
@@ -144,7 +145,8 @@ export class BackgroundHostWindow implements BackgroundHostLike {
     try {
       const wc = view.webContents as Electron.WebContents | undefined;
       return Boolean(wc && !wc.isDestroyed());
-    } catch {
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'background-host:isLive' });
       return false;
     }
   }

@@ -142,13 +142,8 @@ export function guardSavePath(input: string): string {
 
 /** 同站判断：fetch 缺省同站 include、跨站 omit。 */
 export function isSameOrigin(pageUrl: string, target: string): boolean {
-  try {
-    const a = new URL(pageUrl);
-    const b = new URL(target, pageUrl);
-    return a.origin === b.origin;
-  } catch {
-    return false;
-  }
+  if (!URL.canParse(pageUrl) || !URL.canParse(target, pageUrl)) return false;
+  return new URL(pageUrl).origin === new URL(target, pageUrl).origin;
 }
 
 export function defaultCredentials(pageUrl: string, target: string, explicit?: 'omit' | 'include'): 'omit' | 'include' {

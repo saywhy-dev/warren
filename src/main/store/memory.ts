@@ -84,12 +84,8 @@ export class SiteMemoryRepository {
   }
 
   recordUrlHistory(rawUrl: string): void {
-    let url: URL;
-    try {
-      url = new URL(rawUrl);
-    } catch {
-      return;
-    }
+    if (!URL.canParse(rawUrl)) return;
+    const url = new URL(rawUrl);
     if (!/^https?:$/.test(url.protocol) || rawUrl.length > 8192) return;
     const now = new Date().toISOString();
     const db = this.#db();
@@ -246,12 +242,8 @@ export class SiteMemoryRepository {
   }
 
   matchSiteNotesForUrl(rawUrl: string): SiteNote[] {
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return [];
-    }
+    if (!URL.canParse(rawUrl)) return [];
+    const parsed = new URL(rawUrl);
     if (!/^https?:$/i.test(parsed.protocol)) return [];
     const host = parsed.host.toLowerCase();
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
@@ -362,12 +354,8 @@ export class SiteMemoryRepository {
 
   /** 按当前 URL 的 host/path/子域匹配已保存的只读 Saved Flows（用于首访自动提示）。 */
   matchSavedFlowsForUrl(rawUrl: string): SavedFlowSummary[] {
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return [];
-    }
+    if (!URL.canParse(rawUrl)) return [];
+    const parsed = new URL(rawUrl);
     if (!/^https?:$/i.test(parsed.protocol)) return [];
     const host = parsed.host.toLowerCase();
     const cleanPath = parsed.pathname.replace(/\/+$/, '');

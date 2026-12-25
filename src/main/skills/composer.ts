@@ -11,6 +11,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from '
 import path from 'node:path';
 import { isSafeRelativePath, type PluginPackage } from '../plugins/package.ts';
 import { renderInputSchemaMarkdown } from '../plugins/schema-validator.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 export const SKILL_INJECT_BEGIN = '<!-- warren:enabled-plugins:begin -->';
 export const SKILL_INJECT_END = '<!-- warren:enabled-plugins:end -->';
@@ -165,9 +166,15 @@ async function readContainedUtf8(pluginDir: string, relativePath: string): Promi
   if (!isSafeRelativePath(relativePath)) return null;
   const full = path.resolve(pluginDir, relativePath);
   const rootReal = await realpath(pluginDir).catch(() => path.resolve(pluginDir));
-  const linkInfo = await lstat(full).catch(() => null);
+  const linkInfo = await lstat(full).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'skills:composer:lstat' });
+    return null;
+  });
   if (!linkInfo || !linkInfo.isFile()) return null;
-  const fileReal = await realpath(full).catch(() => null);
+  const fileReal = await realpath(full).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'skills:composer:realpath' });
+    return null;
+  });
   if (!fileReal) return null;
   const rel = path.relative(rootReal, fileReal);
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
@@ -453,14 +460,20 @@ export async function writeComposedSkillDirectory(
         await writeFile(refFile, ref.content, 'utf8');
       }
     }
-    const existing = await readdir(pluginsDir, { withFileTypes: true }).catch(() => []);
+    const existing = await readdir(pluginsDir, { withFileTypes: true }).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'skills:composer:readdirPlugins' });
+      return [];
+    });
     for (const entry of existing) {
       if (!activeIds.has(entry.name)) {
         await rm(path.join(pluginsDir, entry.name), { recursive: true, force: true });
       }
     }
   } else {
-    const existsPluginsDir = await stat(pluginsDir).catch(() => null);
+    const existsPluginsDir = await stat(pluginsDir).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'skills:composer:statPlugins' });
+      return null;
+    });
     if (existsPluginsDir) {
       await rm(pluginsDir, { recursive: true, force: true });
     }

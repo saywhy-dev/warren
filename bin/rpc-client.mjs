@@ -509,7 +509,9 @@ export function createRpcClient({
           leaseId,
           keepSession: true,
           ...(sessionId ? { sessionId } : {}),
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn('[warren:rpc] auto env.release failed:', err?.message || err);
+        });
       }
     }
   }

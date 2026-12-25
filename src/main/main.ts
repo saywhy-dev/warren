@@ -683,7 +683,9 @@ app.whenReady().then(async () => {
       void plugins
         .skillEntries()
         .then((entries) => refreshSkills(os.homedir(), skillSourceDir(), entries))
-        .catch(() => undefined);
+        .catch((err: unknown) => {
+          console.warn('[main] scheduleSkillSync failed:', err);
+        });
     }, 300);
     skillSyncTimer.unref();
   };
@@ -720,8 +722,8 @@ app.whenReady().then(async () => {
         if (Notification.isSupported()) {
           new Notification({ title, body }).show();
         }
-      } catch {
-        // 系统通知不可用时仅跳过
+      } catch (err) {
+        console.warn('[main] system notification unavailable:', err);
       }
       if (process.platform === 'darwin') {
         app.dock?.bounce('informational');

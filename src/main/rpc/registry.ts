@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import {
   evaluateRpcCompatibility,
   isMutatingRpcMethod,
@@ -67,8 +68,8 @@ function readFallbackAppVersion(): string {
       cachedFallbackVersion = pkg.version.trim();
       return cachedFallbackVersion;
     }
-  } catch {
-    // 回退到默认占位版本号
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:registry:fallbackVersion' });
   }
   return '0.0.0';
 }
@@ -78,7 +79,8 @@ async function readBundledSkillsVersion(skillSourceDir: string | undefined): Pro
   try {
     const content = await readFile(path.join(skillSourceDir, 'warren', 'SKILL.md'), 'utf8');
     return createHash('sha256').update(content, 'utf8').digest('hex');
-  } catch {
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:registry:bundledSkillsVersion' });
     return 'unknown';
   }
 }
@@ -96,7 +98,8 @@ async function readInstalledPluginsSummary(
       enabled: item.enabled,
       status: item.status,
     }));
-  } catch {
+  } catch (err) {
+    console.warn('[rpc:registry] readInstalledPluginsSummary failed:', err);
     return [];
   }
 }
@@ -257,9 +260,15 @@ function buildContext(
   const runWithInput: RpcContext['runWithInput'] = async (id, fn) => {
     const c = controller(id);
     return deps.manager.withInputContext(id, space, tab, async () => {
-      if (params.autoDialog === 'accept') await c.acceptDialog().catch(() => {});
-      else if (params.autoDialog === 'dismiss') await c.dismissDialog().catch(() => {});
-      else if (typeof c.handleAutoDialogIfNeeded === 'function') await c.handleAutoDialogIfNeeded();
+      if (params.autoDialog === 'accept') {
+        await c.acceptDialog().catch((err: unknown) => {
+          console.warn('[rpc:registry] autoDialog accept failed:', err);
+        });
+      } else if (params.autoDialog === 'dismiss') {
+        await c.dismissDialog().catch((err: unknown) => {
+          console.warn('[rpc:registry] autoDialog dismiss failed:', err);
+        });
+      } else if (typeof c.handleAutoDialogIfNeeded === 'function') await c.handleAutoDialogIfNeeded();
       c.assertNoDialog();
       return fn(c);
     });

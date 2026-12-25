@@ -716,7 +716,9 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
     this.#crashed = true;
     this.#suppressCrashCallback = true;
     void this.#killAndWait(child)
-      .catch(() => undefined)
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'esrch', { context: `plugins:runtime:recycleKill:${this.#pluginId}` });
+      })
       .finally(() => {
         if (!this.#crashNotified) {
           this.#crashNotified = true;
@@ -757,7 +759,10 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
 
     try {
       child.postMessage({ t: 'cancel', id });
-    } catch {
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-closed', {
+        context: `plugins:runtime:softCancelPost:${this.#pluginId}`,
+      });
       return;
     }
 
@@ -781,7 +786,9 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
           }
         }
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        console.warn(`[plugins:runtime] softCancel watcher failed plugin=${this.#pluginId}:`, err);
+      });
   }
 
   #invoke(

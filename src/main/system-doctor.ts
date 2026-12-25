@@ -7,6 +7,7 @@ import { skillStatus } from './agent-integration.ts';
 import type { EnvironmentManager } from './environments.ts';
 import type { PluginHost } from './plugins/host.ts';
 import type { Store } from './store.ts';
+import { ignoreExpectedCleanupError } from '../shared/expected-error.ts';
 
 export interface CollectSystemDiagnosticsInput {
   appVersion: string;
@@ -27,7 +28,8 @@ async function fileSize(filePath: string): Promise<number | null> {
   try {
     const info = await stat(filePath);
     return info.size;
-  } catch {
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'system-doctor:fileSize' });
     return null;
   }
 }

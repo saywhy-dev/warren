@@ -250,7 +250,10 @@ export async function keyboardPaste(
          return document.execCommand('insertHTML', false, arg);
        })`,
       html,
-    ).catch(() => false);
+    ).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:keymouse:insertHTML' });
+      return false;
+    });
     if (inserted === true) return { ok: true };
   }
   await ctx.sendInput('Input.insertText', { text });

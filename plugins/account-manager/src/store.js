@@ -78,7 +78,8 @@ function parseArray(value) {
   try {
     const parsed = JSON.parse(String(value || '[]'));
     return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager] store parseArray failed', err);
     return [];
   }
 }
@@ -93,7 +94,8 @@ function parseStringMap(value) {
       else if (item !== null && item !== undefined) out[key] = String(item);
     }
     return out;
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager] store parseStringMap failed', err);
     return {};
   }
 }
@@ -111,7 +113,8 @@ export function parseSelectors(value) {
       }
     }
     return out;
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager] store parseSelectors failed', err);
     return {};
   }
 }
@@ -334,8 +337,8 @@ export async function withImportTransaction(host, fn) {
         try {
           await host.storage.sql.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
           await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
-        } catch {
-          // 忽略 savepoint 回滚兜底异常，交给外层汇总错误
+        } catch (rollbackErr) {
+          console.warn('[account-manager] savepoint rollback cleanup failed', rollbackErr);
         }
         return { ok: false, error: err };
       }
@@ -346,8 +349,8 @@ export async function withImportTransaction(host, fn) {
   } catch (err) {
     try {
       await host.storage.sql.exec('ROLLBACK');
-    } catch {
-      // 忽略事务回滚兜底异常，保留原始错误
+    } catch (rollbackErr) {
+      console.warn('[account-manager] transaction rollback cleanup failed', rollbackErr);
     }
     throw err;
   }

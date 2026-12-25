@@ -38,8 +38,11 @@ export function detectCallerLabel(fallback = 'warren') {
       }
       pid = row.ppid;
     }
-  } catch {
-    // 识别失败静默降级
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+      return fallback;
+    }
+    console.warn('[warren] detectCallerLabel failed:', err instanceof Error ? err.message : String(err));
   }
   return fallback;
 }

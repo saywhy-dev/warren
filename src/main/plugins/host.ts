@@ -446,8 +446,8 @@ export class PluginHost {
         try {
           const found = await probePluginSource(install.source, install.version, probe);
           if (found) next.set(id, found);
-        } catch {
-          // 来源暂时不可达，不把上一次的结果保留成过期提醒
+        } catch (err) {
+          console.warn(`[plugins:host] checkUpdate failed for ${id}:`, err);
         }
       }),
     );
@@ -531,7 +531,10 @@ export class PluginHost {
     id: string,
     options: PluginAdminOptions & { purgeData?: boolean } = {},
   ): Promise<PluginUninstallResult> {
-    const pkg = await this.#installer.readPackage(id).catch(() => null);
+    const pkg = await this.#installer.readPackage(id).catch((err: unknown) => {
+      console.warn(`[plugins:host] uninstall readPackage fallback for ${id}:`, err);
+      return null;
+    });
     return this.#runApprovedAction(
       id,
       options,
@@ -571,7 +574,10 @@ export class PluginHost {
   async disable(id: string, reason?: PluginDisposeReason, options: PluginAdminOptions = {}): Promise<void> {
     const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
     if (adminCaller === 'agent-rpc') {
-      const pkg = await this.#installer.readPackage(id).catch(() => null);
+      const pkg = await this.#installer.readPackage(id).catch((err: unknown) => {
+        console.warn(`[plugins:host] disable readPackage fallback for ${id}:`, err);
+        return null;
+      });
       return this.#runApprovedAction(
         id,
         options,

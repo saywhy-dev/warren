@@ -15,6 +15,7 @@ import type { PluginEventBus } from './event-bus.ts';
 import { assertPluginStylesExist, hashPluginDir, pluginError } from './installer.ts';
 import { filterOwnedExternalPids, readProcessTable, type PsProcessEntry } from './process-table.ts';
 import { tierOf, type Permission } from '../../shared/permissions.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { PluginPackage } from './package.ts';
 import type { PluginState } from './registry.ts';
 import type { LogLevel, PluginCrashInfo, PluginRuntimeAdapter } from './runtime-base.ts';
@@ -350,7 +351,11 @@ export class PluginLifecycle {
     this.#crashed.delete(id);
     this.#crashHistory.delete(id);
     const inflight = this.#activating.get(id);
-    if (inflight) await inflight.catch(() => undefined);
+    if (inflight) {
+      await inflight.catch((err: unknown) => {
+        console.warn(`[plugins:enable] 等待旧激活结束失败 plugin=${id}:`, err);
+      });
+    }
     await this.deactivate(id, 'reload');
     const pkg = await this.#deps.readPackage(id);
     const state = this.#deps.getState();
@@ -384,7 +389,11 @@ export class PluginLifecycle {
     state.enabled = state.enabled.filter((entry) => entry !== id);
     await this.#deps.saveState();
     const inflight = this.#activating.get(id);
-    if (inflight) await inflight.catch(() => undefined);
+    if (inflight) {
+      await inflight.catch((err: unknown) => {
+        console.warn(`[plugins:disable] 等待进行中激活结束失败 plugin=${id}:`, err);
+      });
+    }
     await this.deactivate(id, reason);
     // PB5 (PW1)：仅在确认 worker 退出（deactivate 完成）后，对主动停用执行托管代理/CA 快照回退
     if (reason === 'disable' && !options.skipProxyRestore && this.#deps.restoreProxiesForPlugin) {
@@ -400,7 +409,11 @@ export class PluginLifecycle {
   async reload(id: string): Promise<InstalledPlugin> {
     this.#clearReconnectTimer(id);
     const inflight = this.#activating.get(id);
-    if (inflight) await inflight.catch(() => undefined);
+    if (inflight) {
+      await inflight.catch((err: unknown) => {
+        console.warn(`[plugins:reload] 等待进行中激活结束失败 plugin=${id}:`, err);
+      });
+    }
     const epoch = this.#bumpEpoch(id);
     this.#removeFromQueue(id);
     const pkg = await this.#deps.readPackage(id);
@@ -453,7 +466,11 @@ export class PluginLifecycle {
     this.#crashed.delete(id);
     this.#crashHistory.delete(id);
     const inflight = this.#activating.get(id);
-    if (inflight) await inflight.catch(() => undefined);
+    if (inflight) {
+      await inflight.catch((err: unknown) => {
+        console.warn(`[plugins:reconnect] 等待进行中激活结束失败 plugin=${id}:`, err);
+      });
+    }
     const pkg = await this.#deps.readPackage(id);
     if (!this.#deps.getState().enabled.includes(id)) {
       pluginError('PLUGIN_DISABLED', `插件 ${id} 未启用`);
@@ -709,7 +726,9 @@ export class PluginLifecycle {
       return activeRef;
     } catch (error) {
       if (adapterToDispose) {
-        await adapterToDispose.dispose('error').catch(() => undefined);
+        await adapterToDispose.dispose('error').catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'already-closed', { context: `plugins:disposeOnActivateFail:${id}` });
+        });
       }
       storageToClose?.close();
       throw error;
@@ -887,8 +906,8 @@ export class PluginLifecycle {
     } finally {
       try {
         this.#deps.manager.release(envId, lease.leaseId, 'agent');
-      } catch {
-        // lease 可能已被 human 接管撤销
+      } catch (err) {
+        console.warn(`[plugins:lifecycle] release lease skipped env=${envId}:`, err);
       }
     }
   }

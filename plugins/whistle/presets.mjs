@@ -106,12 +106,10 @@ function validateVariableValue(descriptor, value) {
   if (type === 'ip' && !ipLooksValid(value)) return '必须是 IPv4 或 IPv4:端口';
   if (type === 'host' && !hostLooksValid(String(value))) return '必须是 host（不能带 scheme/path）';
   if (type === 'url') {
-    try {
-      const url = new URL(String(value));
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return '只允许 http/https';
-    } catch {
-      return 'URL 非法';
-    }
+    const raw = String(value);
+    if (!URL.canParse(raw)) return 'URL 非法';
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '只允许 http/https';
   }
   if (type === 'enum' && Array.isArray(descriptor.options) && !descriptor.options.includes(String(value))) {
     return `必须属于 ${descriptor.options.join(' / ')}`;
@@ -361,13 +359,8 @@ export function appendStaticOnlyLayer(definition, options = {}) {
  * 不把线上控制台 URL 当成 dev server，也不按语言猜 8323/8324。
  */
 export function variablesFromLocalUrl(url) {
-  if (typeof url !== 'string' || !url.trim()) return {};
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return {};
-  }
+  if (typeof url !== 'string' || !url.trim() || !URL.canParse(url)) return {};
+  const parsed = new URL(url);
   if (!['http:', 'https:'].includes(parsed.protocol)) return {};
   if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname)) return {};
   const port = Number(parsed.port);

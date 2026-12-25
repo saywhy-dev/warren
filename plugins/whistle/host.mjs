@@ -167,7 +167,9 @@ const plugin = {
     void reconcileInstances(ctx.host, {
       instances,
       signal: reconcileController.signal,
-    }).catch(() => undefined);
+    }).catch((err) => {
+      console.warn('[whistle] background reconcileInstances failed:', err);
+    });
     await ctx.host.log.info(`whistle 插件已就绪，登记了 ${instances.length} 个实例`);
   },
   async dispose(ctx) {
@@ -190,7 +192,10 @@ const plugin = {
           const checks = await Promise.all(
             registered.map(async (inst) => {
               const status = /** @type {{ storage?: string } | null} */ (
-                await statusOf(inst.port, { timeoutMs: 400 }).catch(() => null)
+                await statusOf(inst.port, { timeoutMs: 400 }).catch((err) => {
+                  console.warn(`[whistle] dispose statusOf(${inst.port}) failed:`, err);
+                  return null;
+                })
               );
               return status && status.storage === inst.storage ? inst.storage : null;
             }),
@@ -199,8 +204,8 @@ const plugin = {
             if (storage) storageSet.add(storage);
           }
         }
-      } catch {
-        // 读取持久化实例失败时仍尽力停止本会话登记的实例
+      } catch (err) {
+        console.warn('[whistle] dispose readInstances failed:', err);
       }
       if (storageSet.size > 0) {
         try {
@@ -208,8 +213,8 @@ const plugin = {
           const env = await whistleEnv(host);
           // 预算对齐宿主 DISPOSE_GRACE_MAX_MS（1500ms），避免强杀前未完成收尾
           await Promise.allSettled([...storageSet].map((storage) => runW2(w2, ['stop', '-S', storage], env, 1000)));
-        } catch {
-          // 退出清理尽力而为，不阻塞进程退出
+        } catch (err) {
+          console.warn('[whistle] dispose stop instances failed:', err);
         }
       }
     }

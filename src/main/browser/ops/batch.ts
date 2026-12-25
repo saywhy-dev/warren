@@ -203,11 +203,9 @@ export function summarizeNetworkDelta(before: NetworkEntry[], after: NetworkEntr
   }
   return added.slice(-20).map((entry) => {
     let shortUrl = entry.url;
-    try {
+    if (URL.canParse(entry.url)) {
       const u = new URL(entry.url);
       shortUrl = `${u.pathname}${u.search}`;
-    } catch {
-      // 保留原始串
     }
     return `${entry.method} ${shortUrl} -> ${entry.status || (entry.error ?? 'ERR')}`;
   });
@@ -604,10 +602,20 @@ export async function executeBatch(options: {
       ? netBefore[netBefore.length - 1]!.id!
       : 0;
   const beforeUrl = options.controller.currentUrl();
-  const beforeTitle = await options.controller.title().catch(() => '');
+  const beforeTitle = await options.controller.title().catch((err: unknown) => {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return '';
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:batch:beforeTitle' });
+    return '';
+  });
   const beforeNodes = options.noChanges
     ? []
-    : await options.controller.snapshot({ interactiveOnly: true }).catch(() => []);
+    : await options.controller.snapshot({ interactiveOnly: true }).catch((err: unknown) => {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return [];
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:batch:beforeSnapshot' });
+        return [];
+      });
   const beforeSnap: SnapshotResult = { url: beforeUrl, title: beforeTitle, nodes: beforeNodes };
 
   const state = await runBatchStepsLoop(options.steps, Boolean(options.bail), stepCtx);
@@ -627,11 +635,26 @@ export async function executeBatch(options: {
   }
 
   const afterUrl = options.controller.currentUrl();
-  const afterTitle = await options.controller.title().catch(() => '');
+  const afterTitle = await options.controller.title().catch((err: unknown) => {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return '';
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:batch:afterTitle' });
+    return '';
+  });
   const afterNodes = options.noChanges
     ? []
-    : await options.controller.snapshotWithRefs({ interactiveOnly: true }).catch(() => []);
-  const afterEvents = await options.controller.events().catch(() => []);
+    : await options.controller.snapshotWithRefs({ interactiveOnly: true }).catch((err: unknown) => {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return [];
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:batch:afterSnapshot' });
+        return [];
+      });
+  const afterEvents = await options.controller.events().catch((err: unknown) => {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return [];
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:batch:afterEvents' });
+    return [];
+  });
   const useCursor = Boolean(options.networkEntriesSince && beforeLastNetId > 0);
   const afterNetAll = useCursor
     ? options.networkEntriesSince!(beforeLastNetId)

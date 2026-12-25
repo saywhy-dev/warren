@@ -3,6 +3,7 @@
  */
 import { execFile } from 'node:child_process';
 import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readFileSync, readSync } from 'node:fs';
+import { ignoreExpectedCleanupError } from './expected-error.mjs';
 import { X509Certificate } from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
@@ -94,14 +95,15 @@ export function readHead(file) {
     const buffer = Buffer.alloc(200);
     const bytes = readSync(fd, buffer, 0, buffer.length, 0);
     return buffer.subarray(0, bytes).toString('utf8');
-  } catch {
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'whistle:readHead' });
     return '';
   } finally {
     if (fd !== undefined) {
       try {
         closeSync(fd);
-      } catch {
-        // 读不到文件头只影响 shebang 检查，不影响执行
+      } catch (err) {
+        ignoreExpectedCleanupError(err, 'already-closed', { context: 'whistle:readHeadClose' });
       }
     }
   }
@@ -111,7 +113,10 @@ export function isExecutable(file) {
   try {
     accessSync(file, fsConstants.X_OK);
     return true;
-  } catch {
+  } catch (err) {
+    const code = /** @type {{ code?: string } | null} */ (err)?.code;
+    if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM' || code === 'ENOTDIR') return false;
+    console.warn('[whistle] isExecutable check failed:', err);
     return false;
   }
 }
@@ -219,6 +224,25 @@ export async function call(port, pathname, options = {}) {
   return response;
 }
 
+const EXPECTED_PROBE_NETWORK_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function isExpectedStatusProbeError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const obj = /** @type {{ name?: unknown, message?: unknown, code?: unknown, cause?: { code?: unknown } }} */ (err);
+  if (obj.name === 'TimeoutError' || obj.name === 'AbortError') return true;
+  const code = typeof obj.cause?.code === 'string' ? obj.cause.code : typeof obj.code === 'string' ? obj.code : '';
+  if (code && EXPECTED_PROBE_NETWORK_CODES.has(code)) return true;
+  return err instanceof TypeError && typeof obj.message === 'string' && /fetch failed/i.test(obj.message);
+}
+
 /** 活着就回 `{storage, version}`，否则 null。这是「实例是否在跑」的唯一判据。
  * @returns {Promise<{ name?: string, storage?: string, version?: string | null } | null>}
  */
@@ -230,7 +254,9 @@ export async function statusOf(port, options = {}) {
       await response.json()
     );
     return data && data.name === 'whistle' ? data : null;
-  } catch {
+  } catch (err) {
+    if (isExpectedStatusProbeError(err)) return null;
+    console.warn(`[whistle] statusOf(${port}) unexpected error:`, err);
     return null;
   }
 }
@@ -420,8 +446,9 @@ export async function instancePid(instance, settings) {
       ) {
         return data.pid;
       }
-    } catch {
+    } catch (err) {
       // 注册表不是存活判据；statusOf 已经负责 alive。
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'whistle:readStartingPid' });
     }
   }
   return null;

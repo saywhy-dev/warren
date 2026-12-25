@@ -143,13 +143,9 @@ export function redactEnvironmentProxy<T extends { proxy?: string; hasProxyCrede
 export function redactProxyUrl(proxy?: string): string {
   const trimmed = proxy?.trim();
   if (!trimmed) return '';
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.host) return parsed.host;
-    } catch {
-      // 走下方无 scheme / 非标准串兜底剥离
-    }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && URL.canParse(trimmed)) {
+    const parsed = new URL(trimmed);
+    if (parsed.host) return parsed.host;
   }
   const withoutScheme = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
   const withoutPath = withoutScheme.split(/[/?#]/, 1)[0] ?? '';

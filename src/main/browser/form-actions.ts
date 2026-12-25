@@ -309,7 +309,10 @@ export async function selectOption(
               return true;
             }`,
             sessionId,
-          ).catch(() => false)) as boolean;
+          ).catch((err: unknown) => {
+            ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:formActions:typeahead' });
+            return false;
+          })) as boolean;
           if (isTypeahead) {
             await ctx.sendInput('Input.insertText', { text: wantedLabel });
             await abortableSleep(150);
@@ -471,7 +474,10 @@ export async function setChecked(
       }
 
       // 验证是否切换成功
-      const verifyNodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch(() => 0);
+      const verifyNodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:formActions:verifyNodeId' });
+        return 0;
+      });
       const afterChecked = verifyNodeId
         ? await evalOnNode(
             ctx,
@@ -553,7 +559,9 @@ export async function press(
   try {
     if (opts.delay) await new Promise((r) => setTimeout(r, Math.min(150, Math.max(0, opts.delay!))));
   } finally {
-    await ctx.sendInput('Input.dispatchKeyEvent', events[1] as Record<string, unknown>).catch(() => {});
+    await ctx.sendInput('Input.dispatchKeyEvent', events[1] as Record<string, unknown>).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:formActions:keyUp' });
+    });
   }
   throwIfCallCancelled(signal);
   return { ok: true, ...ctx.pending.receiptSince(since) };

@@ -44,7 +44,9 @@ const browserNavigationEndpoints: RpcDomainTable = {
         const c = ctx.controller();
         c.goBack();
         if (ctx.params.includeDelta === true) {
-          await c.waitForLoadState('domcontentloaded', { timeoutMs: 3000 }).catch(() => {});
+          await c.waitForLoadState('domcontentloaded', { timeoutMs: 3000 }).catch((err: unknown) => {
+            console.warn('[rpc:browser] goBack waitForLoadState skipped:', err);
+          });
         }
         return c.navigationState();
       }),
@@ -60,7 +62,9 @@ const browserNavigationEndpoints: RpcDomainTable = {
         const c = ctx.controller();
         c.goForward();
         if (ctx.params.includeDelta === true) {
-          await c.waitForLoadState('domcontentloaded', { timeoutMs: 3000 }).catch(() => {});
+          await c.waitForLoadState('domcontentloaded', { timeoutMs: 3000 }).catch((err: unknown) => {
+            console.warn('[rpc:browser] goForward waitForLoadState skipped:', err);
+          });
         }
         return c.navigationState();
       }),

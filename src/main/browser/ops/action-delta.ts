@@ -133,11 +133,9 @@ export function summarizeApiNetworkDelta(
   const limit = options.limit ?? 15;
   return filtered.slice(-limit).map((entry) => {
     let shortUrl = entry.url;
-    try {
+    if (URL.canParse(entry.url)) {
       const u = new URL(entry.url);
       shortUrl = `${u.pathname}${u.search}`;
-    } catch {
-      // 保留原 URL
     }
     const statusText = entry.status || (entry.error ?? 'ERR');
     return `${entry.method.toUpperCase()} ${shortUrl} -> ${statusText}`;
@@ -244,8 +242,18 @@ export async function captureActionBaseline(ctx: ActionDeltaContext): Promise<Ac
   }
 
   const [beforeTitle, beforeNodes] = await Promise.all([
-    ctx.client.title().catch(() => ''),
-    ctx.client.snapshot({ interactiveOnly: true }).catch(() => []),
+    ctx.client.title().catch((err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return '';
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:actionDelta:beforeTitle' });
+      return '';
+    }),
+    ctx.client.snapshot({ interactiveOnly: true }).catch((err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return [];
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:actionDelta:beforeSnapshot' });
+      return [];
+    }),
   ]);
   return {
     beforeSnap: { url: currentUrl, title: beforeTitle, nodes: beforeNodes },
@@ -268,7 +276,10 @@ async function extractOpenedText(
   const hintRoles = rawDiff.added.map((n) => n.role.toLowerCase());
   const extracted = await ctx.client.evaluate!(OPENED_TEXT_EXTRACTOR_JS, hintRoles)
     .then((v) => (typeof v === 'string' ? v.trim() : ''))
-    .catch(() => '');
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:actionDelta:openedText' });
+      return '';
+    });
   return extracted ? appendInlineRefs(extracted, foldedAddedItems) : undefined;
 }
 
@@ -324,8 +335,18 @@ export async function finalizeActionDelta(
 
   const afterUrl = ctx.client.currentUrl();
   const [afterTitle, afterNodes] = await Promise.all([
-    ctx.client.title().catch(() => ''),
-    ctx.client.snapshotWithRefs({ interactiveOnly: true }).catch(() => []),
+    ctx.client.title().catch((err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return '';
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:actionDelta:afterTitle' });
+      return '';
+    }),
+    ctx.client.snapshotWithRefs({ interactiveOnly: true }).catch((err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return [];
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:actionDelta:afterSnapshot' });
+      return [];
+    }),
   ]);
   const afterSnap: SnapshotResult = { url: afterUrl, title: afterTitle, nodes: afterNodes };
   rememberSnapshot(ctx.scopeKey, afterSnap);

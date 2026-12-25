@@ -109,12 +109,8 @@ function isFlowEligibleGet(entry: NetworkEntry): boolean {
   if (entry.status < 200 || entry.status >= 300) return false;
   if (!/xhr|fetch|other/i.test(entry.resourceType || 'xhr')) return false;
   if (STATIC_ASSET_RE.test(entry.url)) return false;
-  try {
-    const u = new URL(entry.url);
-    return /^https?:$/i.test(u.protocol);
-  } catch {
-    return false;
-  }
+  if (!URL.canParse(entry.url)) return false;
+  return /^https?:$/i.test(new URL(entry.url).protocol);
 }
 
 function buildSuggestedTemplate(

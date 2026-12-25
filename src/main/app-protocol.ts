@@ -40,12 +40,8 @@ export function resolveAppAssetPath(
   requestUrl: string,
   rootDir: string,
 ): { filePath: string; contentType: string } | null {
-  let url: URL;
-  try {
-    url = new URL(requestUrl);
-  } catch {
-    return null;
-  }
+  if (!URL.canParse(requestUrl)) return null;
+  const url = new URL(requestUrl);
   if (url.protocol !== `${APP_PROTOCOL_SCHEME}:` || url.hostname !== APP_PROTOCOL_HOST) return null;
 
   // 在 WHATWG URL 自动折叠 `..` 之前拦截原始路径中的穿越尝试（含 %2e 编码）

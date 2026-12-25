@@ -4,6 +4,7 @@
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { ignoreExpectedCleanupError } from '../shared/expected-error.ts';
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -41,8 +42,8 @@ export function createMainLogger(logsDir: string, options: { maxBytes?: number }
       if (size >= maxBytes) {
         renameSync(filePath, backupPath);
       }
-    } catch {
-      // 文件尚未存在或无法 stat 时跳过轮转
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'logger:rotateIfNeeded' });
     }
   };
 
@@ -52,8 +53,8 @@ export function createMainLogger(logsDir: string, options: { maxBytes?: number }
       mkdirSync(logsDir, { recursive: true });
       rotateIfNeeded();
       appendFileSync(filePath, line, 'utf8');
-    } catch {
-      // 日志落盘失败绝不拖垮主进程
+    } catch (err) {
+      console.error('[logger] write main.log failed:', err);
     }
   };
 

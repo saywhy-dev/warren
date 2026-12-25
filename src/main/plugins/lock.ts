@@ -26,10 +26,16 @@ export class PluginLockManager {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const tail = prev.catch(() => undefined).then(() => gate);
+    const tail = prev
+      .catch((err: unknown) => {
+        console.warn(`[plugins:lock] 前序任务异常（已继续队列）plugin=${pluginId}:`, err);
+      })
+      .then(() => gate);
     this.#queues.set(pluginId, tail);
 
-    await prev.catch(() => undefined);
+    await prev.catch((err: unknown) => {
+      console.warn(`[plugins:lock] 等待前序锁异常 plugin=${pluginId}:`, err);
+    });
 
     const nextHeld = new Set(active ?? []);
     nextHeld.add(pluginId);

@@ -82,6 +82,80 @@ function normalizeSelectField(
   };
 }
 
+function normalizeTextField(
+  field: Record<string, unknown>,
+  key: string,
+  label: string,
+  type: 'text' | 'textarea',
+  at: string,
+): OverlayFormField {
+  const maxLength = field.maxLength === undefined ? FORM_LIMITS.text : finite(field.maxLength, `${at}的 maxLength`);
+  if (!Number.isInteger(maxLength) || maxLength < 1 || maxLength > FORM_LIMITS.text) {
+    bad(`${at}的 maxLength 必须是 1..${FORM_LIMITS.text} 的整数`);
+  }
+  const initial = optionalText(field.initial, `${at}的 initial`, maxLength);
+  const placeholder =
+    field.placeholder === undefined
+      ? undefined
+      : text(field.placeholder, `${at}的 placeholder`, FORM_LIMITS.placeholder, { allowEmpty: true });
+  return {
+    key,
+    label,
+    type,
+    ...(placeholder === undefined ? {} : { placeholder }),
+    ...(initial === undefined ? {} : { initial }),
+    ...(optionalFlag(field.required, `${at}的 required`) ? { required: true } : {}),
+    ...(field.maxLength === undefined ? {} : { maxLength }),
+  };
+}
+
+function normalizeNumberField(
+  field: Record<string, unknown>,
+  key: string,
+  label: string,
+  at: string,
+): OverlayFormField {
+  const min = field.min === undefined ? undefined : finite(field.min, `${at}的 min`);
+  const max = field.max === undefined ? undefined : finite(field.max, `${at}的 max`);
+  if (min !== undefined && max !== undefined && min > max) bad(`${at}的 min 大于 max`);
+  const step = field.step === undefined ? undefined : finite(field.step, `${at}的 step`);
+  if (step !== undefined && step <= 0) bad(`${at}的 step 必须大于 0`);
+  const initial = field.initial === undefined ? undefined : finite(field.initial, `${at}的 initial`);
+  if (initial !== undefined && ((min !== undefined && initial < min) || (max !== undefined && initial > max))) {
+    bad(`${at}的 initial 超出 min/max`);
+  }
+  return {
+    key,
+    label,
+    type: 'number',
+    ...(min === undefined ? {} : { min }),
+    ...(max === undefined ? {} : { max }),
+    ...(step === undefined ? {} : { step }),
+    ...(initial === undefined ? {} : { initial }),
+    ...(optionalFlag(field.required, `${at}的 required`) ? { required: true } : {}),
+  };
+}
+
+function normalizeToggleField(
+  field: Record<string, unknown>,
+  key: string,
+  label: string,
+  type: 'switch' | 'checkbox',
+  at: string,
+): OverlayFormField {
+  const description =
+    field.description === undefined
+      ? undefined
+      : text(field.description, `${at}的 description`, FORM_LIMITS.description, { allowEmpty: true });
+  return {
+    key,
+    label,
+    type,
+    ...(description === undefined ? {} : { description }),
+    ...(optionalFlag(field.initial, `${at}的 initial`) ? { initial: true } : {}),
+  };
+}
+
 function normalizeField(raw: unknown, index: number, keys: Set<string>): OverlayFormField {
   const at = `第 ${index + 1} 个字段`;
   if (!raw || typeof raw !== 'object') bad(`${at}不是对象`);
@@ -94,66 +168,15 @@ function normalizeField(raw: unknown, index: number, keys: Set<string>): Overlay
 
   switch (field.type) {
     case 'text':
-    case 'textarea': {
-      const maxLength = field.maxLength === undefined ? FORM_LIMITS.text : finite(field.maxLength, `${at}的 maxLength`);
-      if (!Number.isInteger(maxLength) || maxLength < 1 || maxLength > FORM_LIMITS.text) {
-        bad(`${at}的 maxLength 必须是 1..${FORM_LIMITS.text} 的整数`);
-      }
-      const initial = optionalText(field.initial, `${at}的 initial`, maxLength);
-      return {
-        key,
-        label,
-        type: field.type,
-        ...(field.placeholder === undefined
-          ? {}
-          : {
-              placeholder: text(field.placeholder, `${at}的 placeholder`, FORM_LIMITS.placeholder, {
-                allowEmpty: true,
-              }),
-            }),
-        ...(initial === undefined ? {} : { initial }),
-        ...(optionalFlag(field.required, `${at}的 required`) ? { required: true } : {}),
-        ...(field.maxLength === undefined ? {} : { maxLength }),
-      };
-    }
-    case 'number': {
-      const min = field.min === undefined ? undefined : finite(field.min, `${at}的 min`);
-      const max = field.max === undefined ? undefined : finite(field.max, `${at}的 max`);
-      if (min !== undefined && max !== undefined && min > max) bad(`${at}的 min 大于 max`);
-      const step = field.step === undefined ? undefined : finite(field.step, `${at}的 step`);
-      if (step !== undefined && step <= 0) bad(`${at}的 step 必须大于 0`);
-      const initial = field.initial === undefined ? undefined : finite(field.initial, `${at}的 initial`);
-      if (initial !== undefined && ((min !== undefined && initial < min) || (max !== undefined && initial > max))) {
-        bad(`${at}的 initial 超出 min/max`);
-      }
-      return {
-        key,
-        label,
-        type: 'number',
-        ...(min === undefined ? {} : { min }),
-        ...(max === undefined ? {} : { max }),
-        ...(step === undefined ? {} : { step }),
-        ...(initial === undefined ? {} : { initial }),
-        ...(optionalFlag(field.required, `${at}的 required`) ? { required: true } : {}),
-      };
-    }
+    case 'textarea':
+      return normalizeTextField(field, key, label, field.type, at);
+    case 'number':
+      return normalizeNumberField(field, key, label, at);
     case 'select':
       return normalizeSelectField(field, key, label, at);
     case 'switch':
     case 'checkbox':
-      return {
-        key,
-        label,
-        type: field.type,
-        ...(field.description === undefined
-          ? {}
-          : {
-              description: text(field.description, `${at}的 description`, FORM_LIMITS.description, {
-                allowEmpty: true,
-              }),
-            }),
-        ...(optionalFlag(field.initial, `${at}的 initial`) ? { initial: true } : {}),
-      };
+      return normalizeToggleField(field, key, label, field.type, at);
     default:
       return bad(`${at}的 type 不支持: ${String(field.type)}`);
   }

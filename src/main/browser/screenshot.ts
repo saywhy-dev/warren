@@ -2,6 +2,7 @@
  * 页面截图与 `--annotate` 视觉编号标注（隔离世界叠加 `@N` 标签框，截图完成立即移除）。
  */
 import type { ScreenshotAnnotation, ScreenshotOptions, ScreenshotResult } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { PageContext } from './ctx.ts';
 import { defaultScreenshotPath, guardScreenshotPath, imageSize, sha256Buffer, writeArtifact } from '../artifacts.ts';
 import {
@@ -74,8 +75,8 @@ export async function screenshot(
             });
           }
         }
-      } catch {
-        // 标注覆盖失败不影响主截图
+      } catch (err) {
+        console.warn('[browser:screenshot] annotation overlay failed', err);
       }
     }
   }
@@ -142,7 +143,9 @@ export async function screenshot(
           returnByValue: true,
           expression: `document.getElementById('__warren_annotate_layer')?.remove()`,
         })
-        .catch(() => {});
+        .catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:screenshot:removeAnnotate' });
+        });
     }
   }
 }

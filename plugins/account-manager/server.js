@@ -233,19 +233,13 @@ function isValidHostname(rawHost) {
   if (host.startsWith('[') && host.endsWith(']')) {
     const inner = host.slice(1, -1);
     if (!inner || !inner.includes(':')) return false;
-    try {
-      return new URL(`http://${host}`).hostname.toLowerCase() === host;
-    } catch {
-      return false;
-    }
+    return URL.canParse(`http://${host}`) && new URL(`http://${host}`).hostname.toLowerCase() === host;
   }
   if (host.includes(':')) {
-    try {
-      const normalized = `[${host}]`;
-      return new URL(`http://${normalized}`).hostname.toLowerCase() === normalized;
-    } catch {
-      return false;
-    }
+    const normalized = `[${host}]`;
+    return (
+      URL.canParse(`http://${normalized}`) && new URL(`http://${normalized}`).hostname.toLowerCase() === normalized
+    );
   }
   if (/^\d+(\.\d+)*$/.test(host)) return false;
   const labels = host.split('.');
@@ -253,70 +247,53 @@ function isValidHostname(rawHost) {
   return labels.every((label) => DOMAIN_LABEL_RE.test(label));
 }
 
-function parseStrictDomainHost(rawItem, kind) {
-  if (typeof rawItem !== 'string') return '';
-  if (hasControlChar(rawItem)) return '';
-  const s = rawItem.trim();
-  if (!s || /\s/.test(s)) return '';
-
-  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
-  const hasDoubleSlashScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
-  if (hasDoubleSlashScheme) {
-    let parsed;
-    try {
-      parsed = new URL(s);
-    } catch {
-      return '';
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (!isValidHostname(parsed.hostname)) return '';
-    return parsed.hostname.toLowerCase();
+function parseUrlHostStrict(s, hasScheme) {
+  if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
+    return '';
   }
+  if (s.startsWith('/') || s.includes('*')) return '';
+  if (!URL.canParse(`https://${s}`)) return '';
+  const parsed = new URL(`https://${s}`);
+  return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
+}
 
-  if (kind === 'url') {
-    if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
-      return '';
-    }
-    if (s.startsWith('/') || s.includes('*')) return '';
-    let parsed;
-    try {
-      parsed = new URL(`https://${s}`);
-    } catch {
-      return '';
-    }
-    if (!isValidHostname(parsed.hostname)) return '';
-    return parsed.hostname.toLowerCase();
-  }
-
-  // kind === 'host' (allowedHosts)
+function parseAllowedHostStrict(s, hasScheme) {
   if (s.includes('/') || s.includes('?') || s.includes('#') || s.includes('@')) return '';
-  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s)) {
-    if (!isValidHostname(s)) return '';
+  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s) && !isValidHostname(s)) {
+    return '';
   }
-  let candidate = s;
-  if (candidate.startsWith('*.')) {
-    candidate = candidate.slice(2);
+  if (s.startsWith('*.')) {
+    const candidate = s.slice(2);
     if (!candidate || candidate.includes('*')) return '';
     const hostWithoutPort = candidate.replace(/:\d+$/, '');
     if (hostWithoutPort === 'localhost' || isValidIpv4(hostWithoutPort) || hostWithoutPort.includes(':')) {
       return '';
     }
-    if (!isValidHostname(hostWithoutPort)) return '';
-    return hostWithoutPort.toLowerCase();
+    return isValidHostname(hostWithoutPort) ? hostWithoutPort.toLowerCase() : '';
   }
-  if (candidate.includes('*')) return '';
-  if (candidate.includes(':') && !candidate.startsWith('[') && isValidHostname(candidate)) {
-    return `[${candidate.toLowerCase()}]`;
+  if (s.includes('*')) return '';
+  if (s.includes(':') && !s.startsWith('[') && isValidHostname(s)) {
+    return `[${s.toLowerCase()}]`;
   }
-  let parsed;
-  try {
-    parsed = new URL(`https://${candidate}`);
-  } catch {
-    return '';
-  }
+  if (!URL.canParse(`https://${s}`)) return '';
+  const parsed = new URL(`https://${s}`);
   if (parsed.pathname !== '/' && parsed.pathname !== '') return '';
-  if (!isValidHostname(parsed.hostname)) return '';
-  return parsed.hostname.toLowerCase();
+  return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
+}
+
+function parseStrictDomainHost(rawItem, kind) {
+  if (typeof rawItem !== 'string' || hasControlChar(rawItem)) return '';
+  const s = rawItem.trim();
+  if (!s || /\s/.test(s)) return '';
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) {
+    if (!URL.canParse(s)) return '';
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return isValidHostname(parsed.hostname) ? parsed.hostname.toLowerCase() : '';
+  }
+  return kind === 'url' ? parseUrlHostStrict(s, hasScheme) : parseAllowedHostStrict(s, hasScheme);
 }
 
 function invalidDomainError(fieldName, reason) {
@@ -881,120 +858,125 @@ function extractDomainCandidate(rawItem, strictDomain) {
   return extractUrlMeta(cleaned).host;
 }
 
-function scoreAccountForTarget(account, targetMeta, environmentId, query, caller = 'agent') {
+function scoreSiteMatch(account, targetMeta, pushReason) {
+  if (!targetMeta.host) return 0;
   let siteScore = 0;
+  const primary = extractUrlMeta(account.url);
+  if (targetMeta.origin && primary.origin && targetMeta.origin === primary.origin) {
+    siteScore = Math.max(siteScore, 120);
+    pushReason('exact-origin');
+  } else if (primary.hostWithPort && targetMeta.hostWithPort === primary.hostWithPort) {
+    siteScore = Math.max(siteScore, 105);
+    pushReason('exact-host-port');
+  } else if (primary.host && targetMeta.host === primary.host) {
+    siteScore = Math.max(siteScore, 95);
+    pushReason('exact-host');
+  }
+
+  for (const extraUrl of account.urls) {
+    const m = extractUrlMeta(extraUrl);
+    if (targetMeta.origin && m.origin && targetMeta.origin === m.origin) {
+      siteScore = Math.max(siteScore, 100);
+      pushReason('extra-url-origin');
+    } else if (m.host && m.host === targetMeta.host) {
+      siteScore = Math.max(siteScore, 90);
+      pushReason('extra-url-host');
+    } else if (m.registrableDomain && m.registrableDomain === targetMeta.registrableDomain) {
+      siteScore = Math.max(siteScore, 60);
+      pushReason('same-domain');
+    }
+  }
+
+  for (const allowed of account.allowedHosts) {
+    const ruleHost = parseStrictDomainHost(allowed, 'host');
+    if (ruleHost && hostMatchesRule(targetMeta.host, ruleHost)) {
+      siteScore = Math.max(siteScore, targetMeta.host === ruleHost ? 88 : 75);
+      pushReason('allowed-host');
+    }
+  }
+
+  if (primary.registrableDomain && primary.registrableDomain === targetMeta.registrableDomain) {
+    siteScore = Math.max(siteScore, 60);
+    pushReason('same-domain');
+  }
+
+  for (const alias of account.displayAliases) {
+    const a = alias.trim().toLowerCase();
+    if (!a) continue;
+    const aliasHost = extractDomainCandidate(a, true);
+    if (aliasHost && hostMatchesRule(targetMeta.host, aliasHost)) {
+      siteScore = Math.max(siteScore, 70);
+      pushReason('alias-host');
+    } else if (targetMeta.host.includes(a) || a.includes(targetMeta.host)) {
+      siteScore = Math.max(siteScore, 45);
+      pushReason('alias-match');
+    }
+  }
+  return siteScore;
+}
+
+function scoreQueryMatch(account, query, caller, pushReason) {
+  if (!query) return 0;
+  const q = query.toLowerCase();
+  const hay = [
+    account.name,
+    account.url,
+    ...account.urls,
+    // Agent 通道不把明文 username 纳入匹配打分，防侧信道枚举用户名
+    ...(caller === 'ui' ? [account.username] : []),
+    account.note,
+    account.tags,
+    ...account.displayAliases,
+    ...account.appHints,
+  ]
+    .join(' ')
+    .toLowerCase();
+  if (!hay.includes(q)) return 0;
+  pushReason('query-match');
+  return 40;
+}
+
+function scorePreferenceBonus(account, pushReason) {
+  let bonus = 0;
+  if (account.pinned) {
+    bonus += 15;
+    pushReason('pinned');
+  }
+  if (account.useCount > 0) {
+    bonus += Math.min(15, account.useCount);
+    pushReason('frequent');
+  }
+  if (account.lastUsedAt) {
+    const ageDays = (Date.now() - Date.parse(account.lastUsedAt)) / 86_400_000;
+    if (Number.isFinite(ageDays) && ageDays >= 0 && ageDays <= 30) {
+      bonus += Math.max(1, Math.round(10 - ageDays / 3));
+      pushReason('recent');
+    }
+  }
+  return bonus;
+}
+
+function scoreAccountForTarget(account, targetMeta, environmentId, query, caller = 'agent') {
   const reasons = [];
   const pushReason = (r) => {
     if (!reasons.includes(r)) reasons.push(r);
   };
 
-  if (targetMeta.host) {
-    const primary = extractUrlMeta(account.url);
-    if (targetMeta.origin && primary.origin && targetMeta.origin === primary.origin) {
-      siteScore = Math.max(siteScore, 120);
-      pushReason('exact-origin');
-    } else if (primary.hostWithPort && targetMeta.hostWithPort === primary.hostWithPort) {
-      siteScore = Math.max(siteScore, 105);
-      pushReason('exact-host-port');
-    } else if (primary.host && targetMeta.host === primary.host) {
-      siteScore = Math.max(siteScore, 95);
-      pushReason('exact-host');
-    }
-
-    for (const extraUrl of account.urls) {
-      const m = extractUrlMeta(extraUrl);
-      if (targetMeta.origin && m.origin && targetMeta.origin === m.origin) {
-        siteScore = Math.max(siteScore, 100);
-        pushReason('extra-url-origin');
-      } else if (m.host && m.host === targetMeta.host) {
-        siteScore = Math.max(siteScore, 90);
-        pushReason('extra-url-host');
-      } else if (m.registrableDomain && m.registrableDomain === targetMeta.registrableDomain) {
-        siteScore = Math.max(siteScore, 60);
-        pushReason('same-domain');
-      }
-    }
-
-    for (const allowed of account.allowedHosts) {
-      const ruleHost = parseStrictDomainHost(allowed, 'host');
-      if (ruleHost && hostMatchesRule(targetMeta.host, ruleHost)) {
-        siteScore = Math.max(siteScore, targetMeta.host === ruleHost ? 88 : 75);
-        pushReason('allowed-host');
-      }
-    }
-
-    if (primary.registrableDomain && primary.registrableDomain === targetMeta.registrableDomain) {
-      siteScore = Math.max(siteScore, 60);
-      pushReason('same-domain');
-    }
-
-    for (const alias of account.displayAliases) {
-      const a = alias.trim().toLowerCase();
-      if (!a) continue;
-      const aliasHost = extractDomainCandidate(a, true);
-      if (aliasHost && hostMatchesRule(targetMeta.host, aliasHost)) {
-        siteScore = Math.max(siteScore, 70);
-        pushReason('alias-host');
-      } else if (targetMeta.host.includes(a) || a.includes(targetMeta.host)) {
-        siteScore = Math.max(siteScore, 45);
-        pushReason('alias-match');
-      }
-    }
-  }
-
-  let queryScore = 0;
-  if (query) {
-    const q = query.toLowerCase();
-    const hay = [
-      account.name,
-      account.url,
-      ...account.urls,
-      // Agent 通道不把明文 username 纳入匹配打分，防侧信道枚举用户名
-      ...(caller === 'ui' ? [account.username] : []),
-      account.note,
-      account.tags,
-      ...account.displayAliases,
-      ...account.appHints,
-    ]
-      .join(' ')
-      .toLowerCase();
-    if (hay.includes(q)) {
-      queryScore = 40;
-      pushReason('query-match');
-    }
-  }
-
+  const siteScore = scoreSiteMatch(account, targetMeta, pushReason);
+  const queryScore = scoreQueryMatch(account, query, caller, pushReason);
   const hasContextSignal = targetMeta.host ? siteScore > 0 : query ? queryScore > 0 : true;
   if (!hasContextSignal) {
     return { score: 0, reasons: [] };
   }
 
   let score = siteScore + queryScore;
-
   if (environmentId && account.envIds.includes(environmentId)) {
     score += 25;
     pushReason('preferred-env');
   }
-
-  // 有站点/查询命中或无站点限制时才叠加偏好分
   if (score > 0 || (!targetMeta.host && !query)) {
-    if (account.pinned) {
-      score += 15;
-      pushReason('pinned');
-    }
-    if (account.useCount > 0) {
-      score += Math.min(15, account.useCount);
-      pushReason('frequent');
-    }
-    if (account.lastUsedAt) {
-      const ageDays = (Date.now() - Date.parse(account.lastUsedAt)) / 86_400_000;
-      if (Number.isFinite(ageDays) && ageDays >= 0 && ageDays <= 30) {
-        score += Math.max(1, Math.round(10 - ageDays / 3));
-        pushReason('recent');
-      }
-    }
+    score += scorePreferenceBonus(account, pushReason);
   }
-
   return { score, reasons };
 }
 
@@ -1316,7 +1298,8 @@ function parseArray(value) {
   try {
     const parsed = JSON.parse(String(value || '[]'));
     return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager] store parseArray failed', err);
     return [];
   }
 }
@@ -1331,7 +1314,8 @@ function parseStringMap(value) {
       else if (item !== null && item !== undefined) out[key] = String(item);
     }
     return out;
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager] store parseStringMap failed', err);
     return {};
   }
 }
@@ -1349,7 +1333,8 @@ function parseSelectors(value) {
       }
     }
     return out;
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager] store parseSelectors failed', err);
     return {};
   }
 }
@@ -1572,8 +1557,8 @@ async function withImportTransaction(host, fn) {
         try {
           await host.storage.sql.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
           await host.storage.sql.exec(`RELEASE SAVEPOINT ${savepoint}`);
-        } catch {
-          // 忽略 savepoint 回滚兜底异常，交给外层汇总错误
+        } catch (rollbackErr) {
+          console.warn('[account-manager] savepoint rollback cleanup failed', rollbackErr);
         }
         return { ok: false, error: err };
       }
@@ -1584,8 +1569,8 @@ async function withImportTransaction(host, fn) {
   } catch (err) {
     try {
       await host.storage.sql.exec('ROLLBACK');
-    } catch {
-      // 忽略事务回滚兜底异常，保留原始错误
+    } catch (rollbackErr) {
+      console.warn('[account-manager] transaction rollback cleanup failed', rollbackErr);
     }
     throw err;
   }
@@ -1604,8 +1589,8 @@ async function safePublishChanged(host, payload) {
   if (!host || !host.signal || typeof host.signal.publish !== 'function') return;
   try {
     await host.signal.publish('changed', payload);
-  } catch {
-    // 兼容最小 mock 环境
+  } catch (err) {
+    console.warn('[account-manager] signal.publish failed', err);
   }
 }
 
@@ -1613,8 +1598,8 @@ async function safeEmitEvent(host, type, message) {
   if (!host || !host.events || typeof host.events.emit !== 'function') return;
   try {
     await host.events.emit(type, message);
-  } catch {
-    // 兼容最小 mock 环境
+  } catch (err) {
+    console.warn('[account-manager] events.emit failed', err);
   }
 }
 
@@ -1622,8 +1607,8 @@ async function safeLogInfo(host, message) {
   if (!host || !host.log || typeof host.log.info !== 'function') return;
   try {
     await host.log.info(message);
-  } catch {
-    // 兼容最小 mock 环境
+  } catch (err) {
+    console.warn('[account-manager] log.info failed', err);
   }
 }
 
@@ -1658,7 +1643,8 @@ async function pruneDeletedEnvIds(host, rows) {
     try {
       const parsed = JSON.parse(String((row && row.env_ids) || '[]'));
       return Array.isArray(parsed) && parsed.length > 0;
-    } catch {
+    } catch (err) {
+      console.warn('[account-manager] invalid env_ids JSON on row', err);
       return false;
     }
   });
@@ -1952,8 +1938,8 @@ async function matchAccounts(ctx, input) {
     try {
       const info = await host.browser.info(environmentId, space ? { space } : undefined);
       if (info && typeof info.url === 'string') targetUrl = info.url;
-    } catch {
-      // 环境未启动或无活跃标签时忽略，由后续匹配结果体现
+    } catch (err) {
+      console.warn('[account-manager] browser.info unavailable in matchAccounts', err);
     }
   }
 
@@ -2009,8 +1995,8 @@ async function detectFields(ctx, input) {
     try {
       const info = await host.browser.info(environmentId, space ? { space } : undefined);
       if (info && typeof info.title === 'string') title = info.title;
-    } catch {
-      // 忽略最小 mock 未实现 browser.info 的情况
+    } catch (err) {
+      console.warn('[account-manager] browser.info unavailable in detectFields', err);
     }
   }
   const step = String((detected && detected.step) || 'none');
@@ -2054,19 +2040,18 @@ function buildFillOptions(ctx, input, rawRow) {
 }
 
 function attachExpectedOrigin(opts, rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.origin && parsed.origin !== 'null') {
-      opts.expectedOrigin = parsed.origin;
-      opts.expectedUrl = parsed.href;
-    }
-  } catch {
-    // 非法或空 URL 不写入 expectedOrigin，由宿主实时 URL 校验兜底
+  if (typeof rawUrl !== 'string') return;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !URL.canParse(trimmed)) return;
+  const parsed = new URL(trimmed);
+  if (parsed.origin && parsed.origin !== 'null') {
+    opts.expectedOrigin = parsed.origin;
+    opts.expectedUrl = parsed.href;
   }
 }
 
-async function fill(ctx, input) {
+/** 阶段 1：解析 fill 请求参数、加载账号与安全选项。 */
+async function resolveFillRequestContext(ctx, input) {
   const host = ctx.host;
   const id = idOf(input);
   const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
@@ -2087,70 +2072,107 @@ async function fill(ctx, input) {
   const account = toAccount(row);
   const { opts: fillOpts, space } = buildFillOptions(ctx, input, row);
   const submitRequested = Boolean(input && input.submit === true);
-  const extraReq = isPlainObject(requested.extra) ? requested.extra : {};
-  const extraSelectors = isPlainObject(account.selectors.extra) ? account.selectors.extra : {};
+  return {
+    host,
+    id,
+    environmentId,
+    account,
+    fillOpts,
+    space,
+    requested,
+    explicitKeys,
+    hasExplicitFields,
+    autoDetectRequested,
+    submitRequested,
+  };
+}
 
-  // 判断是否需要调用 detectLoginFields 自动补全
-  const hasUsernameTarget = Boolean(requested.username || account.selectors.username);
-  const hasPasswordTarget = Boolean(requested.password || account.selectors.password);
-  const hasTotpTarget = Boolean(requested.totp || account.selectors.totp);
-  const hasSubmitTarget = Boolean(requested.submit || account.selectors.submit);
-
-  const needsDetect =
-    autoDetectRequested ||
-    !hasExplicitFields ||
-    (Boolean(account.username) && !hasUsernameTarget && explicitKeys.length > 0 && !requested.username) ||
-    (Boolean(account.password) && !hasPasswordTarget && explicitKeys.length > 0 && !requested.password) ||
-    (Boolean(account.totpSecret) && !hasTotpTarget) ||
-    (submitRequested && !hasSubmitTarget);
-
-  let detected;
-  if (needsDetect && host.browser && typeof host.browser.detectLoginFields === 'function') {
-    // 若调用方已明确给出至少一个字段且没有要求 autoDetect，探测失败不应阻断已知字段的填充
-    if (!hasExplicitFields || autoDetectRequested || submitRequested) {
-      detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
-    } else {
-      try {
-        detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
-      } catch {
-        detected = undefined;
-      }
-    }
+function shouldAutoDetectLoginFields(fillCtx) {
+  const { account, requested, explicitKeys, hasExplicitFields, autoDetectRequested, submitRequested } = fillCtx;
+  if (autoDetectRequested || !hasExplicitFields) return true;
+  if (explicitKeys.length > 0) {
+    if (account.username && !requested.username && !account.selectors.username) return true;
+    if (account.password && !requested.password && !account.selectors.password) return true;
   }
-  let lockedPageKey = input && isPlainObject(input.expectedKey) ? { ...input.expectedKey } : undefined;
-  if (lockedPageKey) {
-    fillOpts.expectedKey = lockedPageKey;
+  if (account.totpSecret && !requested.totp && !account.selectors.totp) return true;
+  return Boolean(submitRequested && !requested.submit && !account.selectors.submit);
+}
+
+async function runFieldDetectionForFill(fillCtx) {
+  const { host, environmentId, space, hasExplicitFields, autoDetectRequested, submitRequested } = fillCtx;
+  if (!shouldAutoDetectLoginFields(fillCtx)) return undefined;
+  if (!host.browser || typeof host.browser.detectLoginFields !== 'function') return undefined;
+  const detectOpts = space ? { space } : undefined;
+  if (!hasExplicitFields || autoDetectRequested || submitRequested) {
+    return host.browser.detectLoginFields(environmentId, detectOpts);
   }
+  try {
+    return await host.browser.detectLoginFields(environmentId, detectOpts);
+  } catch (err) {
+    console.warn('[account-manager] optional detectLoginFields failed', err);
+    return undefined;
+  }
+}
+
+async function resolveOriginAndPageKeyForFill(fillCtx, detected, lockedPageKey) {
+  const { host, environmentId, fillOpts, space } = fillCtx;
   if (detected && typeof detected.url === 'string' && detected.url) {
     attachExpectedOrigin(fillOpts, detected.url);
-  } else if (host.browser && typeof host.browser.info === 'function') {
-    try {
-      const info = await host.browser.info(environmentId, space ? { space } : undefined);
-      if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
-      if (!lockedPageKey && info && isPlainObject(info.pageKey)) {
-        lockedPageKey = { ...info.pageKey };
-        fillOpts.expectedKey = lockedPageKey;
-      }
-    } catch {
-      // 忽略最小 mock 未实现 browser.info 的情况
-    }
+    return lockedPageKey;
   }
-  if (detected && isPlainObject(detected.pageKey)) {
-    if (lockedPageKey) {
-      for (const field of ['envId', 'runId', 'spaceId', 'tabId', 'documentVersion', 'frameScope']) {
-        if (lockedPageKey[field] !== undefined && detected.pageKey[field] !== lockedPageKey[field]) {
-          throw accountError('TARGET_CHANGED', 'TARGET_CHANGED: 登录页面代际已变化，请重新 detectFields');
-        }
-      }
-    } else {
-      lockedPageKey = { ...detected.pageKey };
-      fillOpts.expectedKey = lockedPageKey;
+  if (!host.browser || typeof host.browser.info !== 'function') return lockedPageKey;
+  try {
+    const info = await host.browser.info(environmentId, space ? { space } : undefined);
+    if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
+    if (!lockedPageKey && info && isPlainObject(info.pageKey)) {
+      const nextKey = { ...info.pageKey };
+      fillOpts.expectedKey = nextKey;
+      return nextKey;
     }
+  } catch (err) {
+    console.warn('[account-manager] optional browser.info failed in fill', err);
   }
-  const detectedFields = (detected && isPlainObject(detected.fields) ? detected.fields : {}) || {};
-  const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
+  return lockedPageKey;
+}
 
+/** 阶段 2：按需探测登录字段并锁定 expectedOrigin / expectedKey。 */
+async function detectAndLockFillTarget(fillCtx, input) {
+  const { fillOpts } = fillCtx;
+  const detected = await runFieldDetectionForFill(fillCtx);
+  let lockedPageKey = input && isPlainObject(input.expectedKey) ? { ...input.expectedKey } : undefined;
+  if (lockedPageKey) fillOpts.expectedKey = lockedPageKey;
+
+  lockedPageKey = await resolveOriginAndPageKeyForFill(fillCtx, detected, lockedPageKey);
+  lockedPageKey = assertOrAdoptDetectedPageKey(lockedPageKey, detected, fillOpts);
+  const detectedFields = detected && isPlainObject(detected.fields) ? detected.fields : {};
+  const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
+  return { detected, detectedFields, detectedStep, lockedPageKey };
+}
+
+function assertOrAdoptDetectedPageKey(lockedPageKey, detected, fillOpts) {
+  if (!detected || !isPlainObject(detected.pageKey)) return lockedPageKey;
+  if (!lockedPageKey) {
+    const adopted = { ...detected.pageKey };
+    fillOpts.expectedKey = adopted;
+    return adopted;
+  }
+  for (const field of ['envId', 'runId', 'spaceId', 'tabId', 'documentVersion', 'frameScope']) {
+    if (lockedPageKey[field] !== undefined && detected.pageKey[field] !== lockedPageKey[field]) {
+      throw accountError('TARGET_CHANGED', 'TARGET_CHANGED: 登录页面代际已变化，请重新 detectFields');
+    }
+  }
+  return lockedPageKey;
+}
+
+/** 阶段 3：执行 username/password/extraFields/totp 注入填充。 */
+async function executeFillFields(fillCtx, targetCtx) {
+  const { host, id, environmentId, account, fillOpts, requested } = fillCtx;
+  const { detectedFields, detectedStep } = targetCtx;
+  const extraReq = isPlainObject(requested.extra) ? requested.extra : {};
+  const extraSelectors = isPlainObject(account.selectors.extra) ? account.selectors.extra : {};
+  const hasFillOpts = Object.keys(fillOpts).length > 0;
   const filled = [];
+
   const fillOne = async (fieldName, target, value, isExplicitRequest) => {
     if (!target) return;
     if (!value) {
@@ -2159,7 +2181,7 @@ async function fill(ctx, input) {
       }
       return;
     }
-    if (Object.keys(fillOpts).length > 0) {
+    if (hasFillOpts) {
       await host.browser.fillSecret(environmentId, target, value, fillOpts);
     } else {
       await host.browser.fillSecret(environmentId, target, value);
@@ -2167,7 +2189,6 @@ async function fill(ctx, input) {
     filled.push(fieldName);
   };
 
-  // 1. username & password
   for (const field of FILL_FIELDS) {
     const explicitTarget = requested[field];
     const target =
@@ -2178,19 +2199,15 @@ async function fill(ctx, input) {
     await fillOne(field, target, account[field], Boolean(explicitTarget));
   }
 
-  // 2. extraFields（从 fields.<key> / fields.extra.<key> / selectors.<key> / selectors.extra.<key> 解析）
   for (const [extraKey, extraVal] of Object.entries(account.extraFields)) {
     if (RESERVED_FIELD_KEYS.has(extraKey)) continue;
     const explicitTarget = requested[extraKey] ?? requested[`extra:${extraKey}`] ?? extraReq[extraKey];
     const savedTarget = allowAutoField(detectedStep, 'extra')
       ? (account.selectors[extraKey] ?? account.selectors[`extra:${extraKey}`] ?? extraSelectors[extraKey])
       : undefined;
-    const target = explicitTarget || savedTarget;
-    if (!target) continue;
-    await fillOne(extraKey, target, extraVal, Boolean(explicitTarget));
+    await fillOne(extraKey, explicitTarget || savedTarget, extraVal, Boolean(explicitTarget));
   }
 
-  // 3. totp
   const explicitTotpTarget = requested.totp;
   const totpTarget =
     explicitTotpTarget ||
@@ -2211,8 +2228,13 @@ async function fill(ctx, input) {
   if (!filled.length) {
     throw accountError('ACCOUNT_NO_FIELDS', 'fill 需要 fields: { username?: target, password?: target }');
   }
+  return filled;
+}
 
-  // 4. 可选 submit
+/** 阶段 4：可选 submit、记录使用次数、广播 changed 并组装回执。 */
+async function submitAndFinalizeFill(fillCtx, targetCtx, filled, input) {
+  const { host, id, environmentId, account, space, requested, submitRequested } = fillCtx;
+  const { detected, detectedFields, lockedPageKey } = targetCtx;
   let submitted;
   if (submitRequested) {
     const submitTarget = pickTarget(requested.submit, account.selectors.submit, detectedFields.submit);
@@ -2230,7 +2252,6 @@ async function fill(ctx, input) {
     }
   }
 
-  // 5. 更新使用计数与最近使用时间并广播信号
   await recordAccountUseRow(host, id, new Date().toISOString());
   await safePublishChanged(host, { action: 'fill', id });
 
@@ -2241,6 +2262,13 @@ async function fill(ctx, input) {
     ...(detected && detected.step ? { step: String(detected.step) } : {}),
     ...(account.manualVerificationHint ? { manualVerificationHint: account.manualVerificationHint } : {}),
   };
+}
+
+async function fill(ctx, input) {
+  const fillCtx = await resolveFillRequestContext(ctx, input);
+  const targetCtx = await detectAndLockFillTarget(fillCtx, input);
+  const filled = await executeFillFields(fillCtx, targetCtx);
+  return submitAndFinalizeFill(fillCtx, targetCtx, filled, input);
 }
 
 async function autoFill(ctx, input) {

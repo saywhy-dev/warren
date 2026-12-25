@@ -192,8 +192,8 @@ export class PluginStorage {
     for (const row of rows) {
       try {
         out[row.key] = JSON.parse(row.value);
-      } catch {
-        // 坏值当没设过，别让一条垃圾把整个 kv 带崩
+      } catch (err) {
+        console.warn(`[plugins:storage] invalid JSON kv key=${row.key}:`, err);
       }
     }
     return out;

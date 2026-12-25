@@ -21,6 +21,7 @@ import { executeNetRequestStream, fetchRequestInSession, parseProxyCredentials }
 import { demoPage } from '../demo-page.ts';
 import { newTabPage } from '../newtab.ts';
 import { redactUrl } from '../../shared/redact.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { Store } from '../store.ts';
 import { Telemetry, type ConsoleEntry, type NetworkEntry } from '../telemetry.ts';
 import type {
@@ -178,8 +179,8 @@ export class EnvSessionFactory {
     });
     try {
       win.webContents.stopPainting?.();
-    } catch {
-      // 某些平台版本忽略 stopPainting
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'session-factory:stopPainting' });
     }
 
     const load = async (url: string, timeoutMs: number): Promise<void> => {
@@ -380,7 +381,9 @@ export class EnvSessionFactory {
     if (!ses) return undefined;
     const prev = this.#networkQueues.get(id) ?? Promise.resolve();
     const task = prev
-      .catch(() => undefined)
+      .catch((err: unknown) => {
+        console.warn(`[session-factory] previous network queue failed env=${id}:`, err);
+      })
       .then(async () => {
         const latest = this.#store.configFor(id);
         if (!latest) return undefined;
@@ -399,7 +402,9 @@ export class EnvSessionFactory {
             if (options?.forceCloseConnections || !activeDownload) {
               const closeFn = (ses as Session & { closeAllConnections?: () => Promise<void> }).closeAllConnections;
               if (typeof closeFn === 'function') {
-                await closeFn.call(ses).catch(() => undefined);
+                await closeFn.call(ses).catch((err: unknown) => {
+                  ignoreExpectedCleanupError(err, 'already-closed', { context: `session-factory:closeAll:${id}` });
+                });
               }
             } else {
               this.#store.record(
@@ -568,7 +573,9 @@ export class EnvSessionFactory {
   async clearAllCaches(): Promise<number> {
     let cleared = 0;
     for (const ses of this.#sessions.values()) {
-      await ses.clearCache().catch(() => undefined);
+      await ses.clearCache().catch((err: unknown) => {
+        console.warn('[session-factory] clearCache failed', err);
+      });
       cleared += 1;
     }
     return cleared;

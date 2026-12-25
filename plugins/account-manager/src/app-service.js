@@ -65,8 +65,8 @@ async function safePublishChanged(host, payload) {
   if (!host || !host.signal || typeof host.signal.publish !== 'function') return;
   try {
     await host.signal.publish('changed', payload);
-  } catch {
-    // 兼容最小 mock 环境
+  } catch (err) {
+    console.warn('[account-manager] signal.publish failed', err);
   }
 }
 
@@ -74,8 +74,8 @@ async function safeEmitEvent(host, type, message) {
   if (!host || !host.events || typeof host.events.emit !== 'function') return;
   try {
     await host.events.emit(type, message);
-  } catch {
-    // 兼容最小 mock 环境
+  } catch (err) {
+    console.warn('[account-manager] events.emit failed', err);
   }
 }
 
@@ -83,8 +83,8 @@ async function safeLogInfo(host, message) {
   if (!host || !host.log || typeof host.log.info !== 'function') return;
   try {
     await host.log.info(message);
-  } catch {
-    // 兼容最小 mock 环境
+  } catch (err) {
+    console.warn('[account-manager] log.info failed', err);
   }
 }
 
@@ -119,7 +119,8 @@ async function pruneDeletedEnvIds(host, rows) {
     try {
       const parsed = JSON.parse(String((row && row.env_ids) || '[]'));
       return Array.isArray(parsed) && parsed.length > 0;
-    } catch {
+    } catch (err) {
+      console.warn('[account-manager] invalid env_ids JSON on row', err);
       return false;
     }
   });
@@ -413,8 +414,8 @@ export async function matchAccounts(ctx, input) {
     try {
       const info = await host.browser.info(environmentId, space ? { space } : undefined);
       if (info && typeof info.url === 'string') targetUrl = info.url;
-    } catch {
-      // 环境未启动或无活跃标签时忽略，由后续匹配结果体现
+    } catch (err) {
+      console.warn('[account-manager] browser.info unavailable in matchAccounts', err);
     }
   }
 
@@ -470,8 +471,8 @@ export async function detectFields(ctx, input) {
     try {
       const info = await host.browser.info(environmentId, space ? { space } : undefined);
       if (info && typeof info.title === 'string') title = info.title;
-    } catch {
-      // 忽略最小 mock 未实现 browser.info 的情况
+    } catch (err) {
+      console.warn('[account-manager] browser.info unavailable in detectFields', err);
     }
   }
   const step = String((detected && detected.step) || 'none');
@@ -515,19 +516,18 @@ function buildFillOptions(ctx, input, rawRow) {
 }
 
 function attachExpectedOrigin(opts, rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.origin && parsed.origin !== 'null') {
-      opts.expectedOrigin = parsed.origin;
-      opts.expectedUrl = parsed.href;
-    }
-  } catch {
-    // 非法或空 URL 不写入 expectedOrigin，由宿主实时 URL 校验兜底
+  if (typeof rawUrl !== 'string') return;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !URL.canParse(trimmed)) return;
+  const parsed = new URL(trimmed);
+  if (parsed.origin && parsed.origin !== 'null') {
+    opts.expectedOrigin = parsed.origin;
+    opts.expectedUrl = parsed.href;
   }
 }
 
-export async function fill(ctx, input) {
+/** 阶段 1：解析 fill 请求参数、加载账号与安全选项。 */
+async function resolveFillRequestContext(ctx, input) {
   const host = ctx.host;
   const id = idOf(input);
   const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
@@ -548,70 +548,107 @@ export async function fill(ctx, input) {
   const account = toAccount(row);
   const { opts: fillOpts, space } = buildFillOptions(ctx, input, row);
   const submitRequested = Boolean(input && input.submit === true);
-  const extraReq = isPlainObject(requested.extra) ? requested.extra : {};
-  const extraSelectors = isPlainObject(account.selectors.extra) ? account.selectors.extra : {};
+  return {
+    host,
+    id,
+    environmentId,
+    account,
+    fillOpts,
+    space,
+    requested,
+    explicitKeys,
+    hasExplicitFields,
+    autoDetectRequested,
+    submitRequested,
+  };
+}
 
-  // 判断是否需要调用 detectLoginFields 自动补全
-  const hasUsernameTarget = Boolean(requested.username || account.selectors.username);
-  const hasPasswordTarget = Boolean(requested.password || account.selectors.password);
-  const hasTotpTarget = Boolean(requested.totp || account.selectors.totp);
-  const hasSubmitTarget = Boolean(requested.submit || account.selectors.submit);
-
-  const needsDetect =
-    autoDetectRequested ||
-    !hasExplicitFields ||
-    (Boolean(account.username) && !hasUsernameTarget && explicitKeys.length > 0 && !requested.username) ||
-    (Boolean(account.password) && !hasPasswordTarget && explicitKeys.length > 0 && !requested.password) ||
-    (Boolean(account.totpSecret) && !hasTotpTarget) ||
-    (submitRequested && !hasSubmitTarget);
-
-  let detected;
-  if (needsDetect && host.browser && typeof host.browser.detectLoginFields === 'function') {
-    // 若调用方已明确给出至少一个字段且没有要求 autoDetect，探测失败不应阻断已知字段的填充
-    if (!hasExplicitFields || autoDetectRequested || submitRequested) {
-      detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
-    } else {
-      try {
-        detected = await host.browser.detectLoginFields(environmentId, space ? { space } : undefined);
-      } catch {
-        detected = undefined;
-      }
-    }
+function shouldAutoDetectLoginFields(fillCtx) {
+  const { account, requested, explicitKeys, hasExplicitFields, autoDetectRequested, submitRequested } = fillCtx;
+  if (autoDetectRequested || !hasExplicitFields) return true;
+  if (explicitKeys.length > 0) {
+    if (account.username && !requested.username && !account.selectors.username) return true;
+    if (account.password && !requested.password && !account.selectors.password) return true;
   }
-  let lockedPageKey = input && isPlainObject(input.expectedKey) ? { ...input.expectedKey } : undefined;
-  if (lockedPageKey) {
-    fillOpts.expectedKey = lockedPageKey;
+  if (account.totpSecret && !requested.totp && !account.selectors.totp) return true;
+  return Boolean(submitRequested && !requested.submit && !account.selectors.submit);
+}
+
+async function runFieldDetectionForFill(fillCtx) {
+  const { host, environmentId, space, hasExplicitFields, autoDetectRequested, submitRequested } = fillCtx;
+  if (!shouldAutoDetectLoginFields(fillCtx)) return undefined;
+  if (!host.browser || typeof host.browser.detectLoginFields !== 'function') return undefined;
+  const detectOpts = space ? { space } : undefined;
+  if (!hasExplicitFields || autoDetectRequested || submitRequested) {
+    return host.browser.detectLoginFields(environmentId, detectOpts);
   }
+  try {
+    return await host.browser.detectLoginFields(environmentId, detectOpts);
+  } catch (err) {
+    console.warn('[account-manager] optional detectLoginFields failed', err);
+    return undefined;
+  }
+}
+
+async function resolveOriginAndPageKeyForFill(fillCtx, detected, lockedPageKey) {
+  const { host, environmentId, fillOpts, space } = fillCtx;
   if (detected && typeof detected.url === 'string' && detected.url) {
     attachExpectedOrigin(fillOpts, detected.url);
-  } else if (host.browser && typeof host.browser.info === 'function') {
-    try {
-      const info = await host.browser.info(environmentId, space ? { space } : undefined);
-      if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
-      if (!lockedPageKey && info && isPlainObject(info.pageKey)) {
-        lockedPageKey = { ...info.pageKey };
-        fillOpts.expectedKey = lockedPageKey;
-      }
-    } catch {
-      // 忽略最小 mock 未实现 browser.info 的情况
-    }
+    return lockedPageKey;
   }
-  if (detected && isPlainObject(detected.pageKey)) {
-    if (lockedPageKey) {
-      for (const field of ['envId', 'runId', 'spaceId', 'tabId', 'documentVersion', 'frameScope']) {
-        if (lockedPageKey[field] !== undefined && detected.pageKey[field] !== lockedPageKey[field]) {
-          throw accountError('TARGET_CHANGED', 'TARGET_CHANGED: 登录页面代际已变化，请重新 detectFields');
-        }
-      }
-    } else {
-      lockedPageKey = { ...detected.pageKey };
-      fillOpts.expectedKey = lockedPageKey;
+  if (!host.browser || typeof host.browser.info !== 'function') return lockedPageKey;
+  try {
+    const info = await host.browser.info(environmentId, space ? { space } : undefined);
+    if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
+    if (!lockedPageKey && info && isPlainObject(info.pageKey)) {
+      const nextKey = { ...info.pageKey };
+      fillOpts.expectedKey = nextKey;
+      return nextKey;
     }
+  } catch (err) {
+    console.warn('[account-manager] optional browser.info failed in fill', err);
   }
-  const detectedFields = (detected && isPlainObject(detected.fields) ? detected.fields : {}) || {};
-  const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
+  return lockedPageKey;
+}
 
+/** 阶段 2：按需探测登录字段并锁定 expectedOrigin / expectedKey。 */
+async function detectAndLockFillTarget(fillCtx, input) {
+  const { fillOpts } = fillCtx;
+  const detected = await runFieldDetectionForFill(fillCtx);
+  let lockedPageKey = input && isPlainObject(input.expectedKey) ? { ...input.expectedKey } : undefined;
+  if (lockedPageKey) fillOpts.expectedKey = lockedPageKey;
+
+  lockedPageKey = await resolveOriginAndPageKeyForFill(fillCtx, detected, lockedPageKey);
+  lockedPageKey = assertOrAdoptDetectedPageKey(lockedPageKey, detected, fillOpts);
+  const detectedFields = detected && isPlainObject(detected.fields) ? detected.fields : {};
+  const detectedStep = detected && typeof detected.step === 'string' ? detected.step : '';
+  return { detected, detectedFields, detectedStep, lockedPageKey };
+}
+
+function assertOrAdoptDetectedPageKey(lockedPageKey, detected, fillOpts) {
+  if (!detected || !isPlainObject(detected.pageKey)) return lockedPageKey;
+  if (!lockedPageKey) {
+    const adopted = { ...detected.pageKey };
+    fillOpts.expectedKey = adopted;
+    return adopted;
+  }
+  for (const field of ['envId', 'runId', 'spaceId', 'tabId', 'documentVersion', 'frameScope']) {
+    if (lockedPageKey[field] !== undefined && detected.pageKey[field] !== lockedPageKey[field]) {
+      throw accountError('TARGET_CHANGED', 'TARGET_CHANGED: 登录页面代际已变化，请重新 detectFields');
+    }
+  }
+  return lockedPageKey;
+}
+
+/** 阶段 3：执行 username/password/extraFields/totp 注入填充。 */
+async function executeFillFields(fillCtx, targetCtx) {
+  const { host, id, environmentId, account, fillOpts, requested } = fillCtx;
+  const { detectedFields, detectedStep } = targetCtx;
+  const extraReq = isPlainObject(requested.extra) ? requested.extra : {};
+  const extraSelectors = isPlainObject(account.selectors.extra) ? account.selectors.extra : {};
+  const hasFillOpts = Object.keys(fillOpts).length > 0;
   const filled = [];
+
   const fillOne = async (fieldName, target, value, isExplicitRequest) => {
     if (!target) return;
     if (!value) {
@@ -620,7 +657,7 @@ export async function fill(ctx, input) {
       }
       return;
     }
-    if (Object.keys(fillOpts).length > 0) {
+    if (hasFillOpts) {
       await host.browser.fillSecret(environmentId, target, value, fillOpts);
     } else {
       await host.browser.fillSecret(environmentId, target, value);
@@ -628,7 +665,6 @@ export async function fill(ctx, input) {
     filled.push(fieldName);
   };
 
-  // 1. username & password
   for (const field of FILL_FIELDS) {
     const explicitTarget = requested[field];
     const target =
@@ -639,19 +675,15 @@ export async function fill(ctx, input) {
     await fillOne(field, target, account[field], Boolean(explicitTarget));
   }
 
-  // 2. extraFields（从 fields.<key> / fields.extra.<key> / selectors.<key> / selectors.extra.<key> 解析）
   for (const [extraKey, extraVal] of Object.entries(account.extraFields)) {
     if (RESERVED_FIELD_KEYS.has(extraKey)) continue;
     const explicitTarget = requested[extraKey] ?? requested[`extra:${extraKey}`] ?? extraReq[extraKey];
     const savedTarget = allowAutoField(detectedStep, 'extra')
       ? (account.selectors[extraKey] ?? account.selectors[`extra:${extraKey}`] ?? extraSelectors[extraKey])
       : undefined;
-    const target = explicitTarget || savedTarget;
-    if (!target) continue;
-    await fillOne(extraKey, target, extraVal, Boolean(explicitTarget));
+    await fillOne(extraKey, explicitTarget || savedTarget, extraVal, Boolean(explicitTarget));
   }
 
-  // 3. totp
   const explicitTotpTarget = requested.totp;
   const totpTarget =
     explicitTotpTarget ||
@@ -672,8 +704,13 @@ export async function fill(ctx, input) {
   if (!filled.length) {
     throw accountError('ACCOUNT_NO_FIELDS', 'fill 需要 fields: { username?: target, password?: target }');
   }
+  return filled;
+}
 
-  // 4. 可选 submit
+/** 阶段 4：可选 submit、记录使用次数、广播 changed 并组装回执。 */
+async function submitAndFinalizeFill(fillCtx, targetCtx, filled, input) {
+  const { host, id, environmentId, account, space, requested, submitRequested } = fillCtx;
+  const { detected, detectedFields, lockedPageKey } = targetCtx;
   let submitted;
   if (submitRequested) {
     const submitTarget = pickTarget(requested.submit, account.selectors.submit, detectedFields.submit);
@@ -691,7 +728,6 @@ export async function fill(ctx, input) {
     }
   }
 
-  // 5. 更新使用计数与最近使用时间并广播信号
   await recordAccountUseRow(host, id, new Date().toISOString());
   await safePublishChanged(host, { action: 'fill', id });
 
@@ -702,6 +738,13 @@ export async function fill(ctx, input) {
     ...(detected && detected.step ? { step: String(detected.step) } : {}),
     ...(account.manualVerificationHint ? { manualVerificationHint: account.manualVerificationHint } : {}),
   };
+}
+
+export async function fill(ctx, input) {
+  const fillCtx = await resolveFillRequestContext(ctx, input);
+  const targetCtx = await detectAndLockFillTarget(fillCtx, input);
+  const filled = await executeFillFields(fillCtx, targetCtx);
+  return submitAndFinalizeFill(fillCtx, targetCtx, filled, input);
 }
 
 export async function autoFill(ctx, input) {

@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { validatePluginPackage, type PluginPackage } from './package.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import {
   computeFileSha256,
   extractTgzPureNode,
@@ -107,8 +108,8 @@ export function buildToolEnv(executable: string, baseEnv: NodeJS.ProcessEnv = pr
   pushDir(path.dirname(executable));
   try {
     pushDir(path.dirname(realpathSync(executable)));
-  } catch {
-    // 软链目标不可解析时保留原始目录即可
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'enoent', { context: 'plugins:source:realpath' });
   }
   for (const dir of String(baseEnv.PATH || '').split(path.delimiter)) {
     pushDir(dir);
@@ -232,7 +233,10 @@ async function installRuntimeDependencies(dir: string, options: { offline?: bool
   const nodeModulesDir = path.join(dir, 'node_modules');
   const hasNodeModules = await stat(nodeModulesDir).then(
     (st) => st.isDirectory(),
-    () => false,
+    (err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'plugins:source:statNodeModules' });
+      return false;
+    },
   );
   if (hasNodeModules) {
     const missing: string[] = [];
@@ -240,7 +244,10 @@ async function installRuntimeDependencies(dir: string, options: { offline?: bool
       const depPkgPath = path.join(dependencyDirFor(nodeModulesDir, depName), 'package.json');
       const exists = await stat(depPkgPath).then(
         (st) => st.isFile(),
-        () => false,
+        (err: unknown) => {
+          ignoreExpectedCleanupError(err, 'enoent', { context: 'plugins:source:statDepPkg' });
+          return false;
+        },
       );
       if (!exists) missing.push(depName);
     }
@@ -347,7 +354,10 @@ async function prepareFromPack(
 
   if (spec.kind === 'path') {
     const sourcePath = path.resolve(spec.value);
-    const info = await stat(sourcePath).catch(() => null);
+    const info = await stat(sourcePath).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'plugins:source:statPath' });
+      return null;
+    });
     if (info?.isFile() && /\.(?:tgz|tar\.gz)$/i.test(sourcePath)) {
       const packageDir = await extractArchive(sourcePath, path.join(stage, 'unpacked'), {
         expectedSha256: options.expectedSha256,

@@ -9,6 +9,7 @@ import type { Store } from './store';
 import { MIN_COMPATIBLE_RPC_PROTOCOL, RPC_PROTOCOL_VERSION } from '../shared/rpc-protocol.ts';
 import { handleRpcRequestLine, type DispatchDeps } from './rpc/registry.ts';
 import { warrenPaths } from './paths.ts';
+import { ignoreExpectedCleanupError } from '../shared/expected-error.ts';
 
 // 运行时文件也归数据根管（以前是 `~/.warren` 根下）。见 src/main/paths.ts。
 export const RUNTIME_DIR = warrenPaths().runtime;
@@ -46,7 +47,9 @@ export class RpcServer {
 
   async listen(): Promise<void> {
     await mkdir(RUNTIME_DIR, { recursive: true });
-    await unlink(SOCKET_PATH).catch(() => {});
+    await unlink(SOCKET_PATH).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:unlinkSocketBeforeListen' });
+    });
 
     this.#server = createServer((socket) => {
       const connectionKey = crypto.randomUUID();
@@ -112,7 +115,11 @@ export class RpcServer {
       if (!this.#server) return resolve();
       this.#server.close(() => resolve());
     });
-    await unlink(SOCKET_PATH).catch(() => {});
-    await unlink(RUNTIME_FILE).catch(() => {});
+    await unlink(SOCKET_PATH).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:unlinkSocketOnClose' });
+    });
+    await unlink(RUNTIME_FILE).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:unlinkRuntimeOnClose' });
+    });
   }
 }

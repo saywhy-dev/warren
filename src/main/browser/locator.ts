@@ -366,10 +366,16 @@ async function backendIdForCss(
   if (fromClosedShadow && textFilter) {
     filtered = [];
     for (const item of candidates) {
-      const nodeId = await nodeIdFor(ctx, item.backendNodeId, item.sessionId).catch(() => 0);
+      const nodeId = await nodeIdFor(ctx, item.backendNodeId, item.sessionId).catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:closedShadowNodeId' });
+        return 0;
+      });
       const text = nodeId
         ? await evalOnNode(ctx, nodeId, '(el) => (el.innerText ?? el.textContent ?? "")', item.sessionId).catch(
-            () => '',
+            (err: unknown) => {
+              ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:closedShadowText' });
+              return '';
+            },
           )
         : '';
       const t = String(text ?? '');
@@ -385,7 +391,10 @@ async function backendIdForCss(
         .sendOn<{ node: { nodeName: string } }>(item.sessionId, 'DOM.describeNode', {
           backendNodeId: item.backendNodeId,
         })
-        .catch(() => null);
+        .catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:ambiguousDescribe' });
+          return null;
+        });
       preview.push(desc ? String(desc.node.nodeName ?? '?').toLowerCase() : '?');
     }
     throw Object.assign(
@@ -428,7 +437,10 @@ async function xpathBackendIds(
          })()`,
         returnByValue: false,
       })
-      .catch(() => null);
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:xpathEvaluate' });
+        return null;
+      });
     if (!evaluated || evaluated.result?.value === '__WARREN_XPATH_ERR__' || !evaluated.result?.objectId) {
       if (!sessionId) throw richErr('BAD_SELECTOR', `xpath 非法: ${xpath}`);
       continue;
@@ -458,8 +470,10 @@ async function backendIdForAria(
   ctx: PageContext,
   norm: NormalizedTarget,
 ): Promise<{ backendNodeId: number; sessionId?: string }> {
-  // 只读 AX 树，不注册 ref
-  const frames = await readAxFrames(ctx).catch(() => []);
+  const frames = await readAxFrames(ctx).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:ariaFrames' });
+    return [];
+  });
   const nodes: AxNode[] = [];
   for (const frame of frames) {
     const remaining = 2000 - nodes.length;
@@ -526,7 +540,13 @@ export async function resolveLocatorTarget(
   if (norm.kind === 'ref') {
     const resolved = ctx.refs.resolve(norm.ref);
     const sessionId =
-      resolved.entry?.sessionId ?? (await frameOfBackendId(ctx, resolved.backendId).catch(() => undefined))?.sessionId;
+      resolved.entry?.sessionId ??
+      (
+        await frameOfBackendId(ctx, resolved.backendId).catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:refFrame' });
+          return undefined;
+        })
+      )?.sessionId;
     const alive = await ctx
       .sendOn<{ node?: { backendNodeId?: number } }>(sessionId, 'DOM.describeNode', {
         backendNodeId: resolved.backendId,
@@ -536,7 +556,10 @@ export async function resolveLocatorTarget(
         return null;
       });
     if (alive?.node?.backendNodeId) return { backendNodeId: resolved.backendId, sessionId };
-    const freshNodes = await readAxNodes(ctx, 2000).catch(() => []);
+    const freshNodes = await readAxNodes(ctx, 2000).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:refHealAx' });
+      return [];
+    });
     const healed = ctx.refs.tryHeal(norm.ref, freshNodes);
     if (healed) {
       const meta = ctx.refs.getMeta(norm.ref);
@@ -547,7 +570,13 @@ export async function resolveLocatorTarget(
         ...(meta?.containerScope ? { containerScope: meta.containerScope } : {}),
       });
       const healedSession =
-        healed.sessionId ?? (await frameOfBackendId(ctx, healed.backendId).catch(() => undefined))?.sessionId;
+        healed.sessionId ??
+        (
+          await frameOfBackendId(ctx, healed.backendId).catch((err: unknown) => {
+            ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:healedRefFrame' });
+            return undefined;
+          })
+        )?.sessionId;
       return { backendNodeId: healed.backendId, sessionId: healedSession };
     }
     return { backendNodeId: resolved.backendId, sessionId };
@@ -563,7 +592,10 @@ export async function frameOfBackendId(
   ctx: PageContext,
   backendNodeId: number,
 ): Promise<{ frameId: string; sessionId?: string } | undefined> {
-  const frames = await readAxFrames(ctx).catch(() => []);
+  const frames = await readAxFrames(ctx).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:frameOfBackendId' });
+    return [];
+  });
   const alive = new Set(ctx.childSessions().map((child) => child.sessionId));
   for (const frame of frames) {
     if (frame.nodes.some((node) => node.backendDOMNodeId === backendNodeId)) {
@@ -577,7 +609,10 @@ export async function frameOfBackendId(
 }
 
 async function ownerIframeOf(ctx: PageContext, frameId: string): Promise<number | undefined> {
-  const frames = await readAxFrames(ctx).catch(() => []);
+  const frames = await readAxFrames(ctx).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:ownerIframeOf' });
+    return [];
+  });
   for (const frame of frames) {
     if (frame.sessionId) continue;
     for (const node of frame.nodes) {
@@ -732,7 +767,10 @@ export async function probePoint(
   const point = await boxCenter(ctx, backendNodeId, undefined, sessionId);
   if (!sessionId) return { backendNodeId, point };
 
-  const frame = await ctx.frameOf(backendNodeId).catch(() => undefined);
+  const frame = await ctx.frameOf(backendNodeId).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:pointFrame' });
+    return undefined;
+  });
   const owner = frame ? await ownerIframeOf(ctx, frame.frameId) : undefined;
   if (owner === undefined) return { backendNodeId, sessionId, point };
   const ownerNode = await nodeIdFor(ctx, owner);

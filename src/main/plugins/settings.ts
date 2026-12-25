@@ -149,8 +149,8 @@ export class PluginSettings {
       try {
         const parsed = JSON.parse(row.value) as string | number | boolean;
         if (['string', 'number', 'boolean'].includes(typeof parsed)) out[row.key] = parsed;
-      } catch {
-        // 坏值当没设过
+      } catch (err) {
+        console.warn(`[plugins:settings] invalid JSON setting key=${row.key}:`, err);
       }
     }
     return out;

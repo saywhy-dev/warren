@@ -7,6 +7,7 @@
  * - `callWebMcpTool` 必须经由 RPC 写门控（需要有效 Agent Space 租约）。
  */
 import type { PageContext } from '../ctx.ts';
+import { ignoreExpectedCleanupError } from '../../../shared/expected-error.ts';
 import { richErr } from '../errors.ts';
 import { redactSecrets } from '../../../shared/redact.ts';
 import { withTimeout } from '../timeout.ts';
@@ -83,7 +84,10 @@ export async function listWebMcpTools(ctx: PageContext): Promise<{
         awaitPromise: true,
       },
     )
-    .catch(() => null);
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:webmcp:listTools' });
+      return null;
+    });
   const raw = Array.isArray(res?.result?.value) ? res.result.value : [];
   const tools: WebMcpToolSummary[] = raw.map((t) => ({
     name: stripTerminalEscapes(String(t.name)).slice(0, 80),

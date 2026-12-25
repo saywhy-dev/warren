@@ -3,6 +3,7 @@
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 import { createImportExportDialogs } from './import-export-dialogs.js';
+import { createWorkbenchListHelpers } from './workbench-list.js';
 
 export function createWorkbenchViews(ctx, views) {
   const {
@@ -20,7 +21,6 @@ export function createWorkbenchViews(ctx, views) {
     AlertDialogFooter,
     AlertDialogHeader,
     AlertDialogTitle,
-    Badge,
     Button,
     Empty,
     EmptyDescription,
@@ -29,7 +29,6 @@ export function createWorkbenchViews(ctx, views) {
     EmptyTitle,
     Icon,
     IconButton,
-    PluginBrandGlyph,
     Input,
     ResizableHandle,
     ResizablePanel,
@@ -40,7 +39,6 @@ export function createWorkbenchViews(ctx, views) {
     SelectItem,
     SelectTrigger,
     SelectValue,
-    Spinner,
     cn,
     SORT_OPTIONS,
     hostOf,
@@ -48,61 +46,120 @@ export function createWorkbenchViews(ctx, views) {
     boundDomainsOf,
     siteDomainOf,
     shortcutFor,
-    accountMatchesEnv,
     tagsOf,
     isImeEvent,
     isCrossOriginError,
     createDirtyGuard,
     DirtyGuardDialog,
     sortLabelOf,
-    SiteMonogram,
     PlaintextWarning,
   } = ctx;
   const { useCallback, useEffect, useMemo, useState } = React;
   const { AccountDetailView, AccountEditorView } = views;
   const { ImportDialog, ExportDialog } = createImportExportDialogs(ctx);
   const LIST_PAGE_SIZE = 100;
+  const { groupAccountsByDomain, renderCrossOriginAlert, renderAccountsHeader, renderAccountListBody } =
+    createWorkbenchListHelpers(ctx, LIST_PAGE_SIZE);
 
-  function groupAccountsByDomain(accounts) {
-    const groups = [];
-    const indexByDomain = new Map();
-    for (const account of accounts) {
-      const domain = siteDomainOf(account);
-      let idx = indexByDomain.get(domain);
-      if (idx === undefined) {
-        idx = groups.length;
-        indexByDomain.set(domain, idx);
-        groups.push({ domain, items: [] });
-      }
-      groups[idx].items.push(account);
+  function renderAccountRightPane({
+    mode,
+    selectedAccount,
+    activeAccounts,
+    environmentId,
+    space,
+    currentEnvUrl,
+    environments,
+    busy,
+    saveError,
+    setSaveError,
+    handleEditorDirtyChange,
+    handleSave,
+    cancelEditor,
+    setSelectedId,
+    setMode,
+    handleTogglePin,
+    handleUpdateEnvIds,
+    handleTrash,
+    handleRestore,
+    setPurgingTarget,
+    handleOpenAndFill,
+    handleFillCurrent,
+    filterMode,
+    setFilterMode,
+    setSelectedTag,
+  }) {
+    if (mode === 'create') {
+      return h(AccountEditorView, {
+        key: 'create',
+        editing: null,
+        environmentId,
+        space,
+        busy,
+        saveError,
+        onClearSaveError: () => setSaveError(''),
+        onDirtyChange: handleEditorDirtyChange,
+        onSave: handleSave,
+        onCancel: cancelEditor,
+      });
     }
-    return groups;
-  }
-
-  function renderCrossOriginAlert(target, busy, onCancel, onConfirm) {
+    if (mode === 'edit' && selectedAccount) {
+      return h(AccountEditorView, {
+        key: `edit:${selectedAccount.id}:${selectedAccount.updatedAt}`,
+        editing: selectedAccount,
+        environmentId,
+        space,
+        busy,
+        saveError,
+        onClearSaveError: () => setSaveError(''),
+        onDirtyChange: handleEditorDirtyChange,
+        onSave: handleSave,
+        onCancel: cancelEditor,
+      });
+    }
+    if (selectedAccount) {
+      return h(AccountDetailView, {
+        key: `${selectedAccount.id}:${selectedAccount.updatedAt}`,
+        account: selectedAccount,
+        environmentId,
+        currentUrl: currentEnvUrl,
+        environments,
+        busy,
+        onEdit: () => {
+          setSaveError('');
+          setSelectedId(selectedAccount.id);
+          setMode('edit');
+        },
+        onTogglePin: (acc) => void handleTogglePin(acc),
+        onUpdateEnvIds: (acc, nextIds, msg) => void handleUpdateEnvIds(acc, nextIds, msg),
+        onTrash: (acc) => void handleTrash(acc),
+        onRestore: (acc) => void handleRestore(acc),
+        onPurge: (acc) => setPurgingTarget(acc),
+        onOpenAndFill: handleOpenAndFill,
+        onFillCurrent: handleFillCurrent,
+        onSelectTag: (tag) => {
+          if (filterMode === 'trash') setFilterMode('all');
+          setSelectedTag((prev) => (prev === tag ? '' : tag));
+        },
+      });
+    }
     return h(
-      AlertDialog,
-      { open: Boolean(target), onOpenChange: (open) => !open && onCancel() },
+      'div',
+      { className: 'flex h-full items-center justify-center p-6' },
       h(
-        AlertDialogContent,
+        Empty,
         null,
         h(
-          AlertDialogHeader,
+          EmptyHeader,
           null,
-          h(AlertDialogTitle, null, '确认跨站填充凭据？'),
+          h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Key' })),
+          h(EmptyTitle, null, activeAccounts.length === 0 ? '开始管理站点账号' : '选择一个账号查看详情'),
           h(
-            AlertDialogDescription,
+            EmptyDescription,
             null,
-            target
-              ? `账号「${target.account.name}」绑定域名为 ${target.boundText}，与当前页面域名 ${target.targetHost} 不一致。确认仍要向当前页面填入凭据吗？`
-              : '',
+            activeAccounts.length === 0
+              ? '点击右上角「新建账号」创建第一条凭据，或通过「导入 JSON / CSV」批量迁移；支持自动填充与实时 TOTP 动态码。'
+              : '在左侧列表中点选任意账号即可查看凭据、动态码、环境绑定与字段选择器模板。',
           ),
-        ),
-        h(
-          AlertDialogFooter,
-          null,
-          h(AlertDialogCancel, { onClick: onCancel }, '取消'),
-          h(AlertDialogAction, { variant: 'destructive', disabled: busy, onClick: onConfirm }, '仍要跨站填充'),
         ),
       ),
     );
@@ -421,8 +478,8 @@ export function createWorkbenchViews(ctx, views) {
               filled = true;
               break;
             }
-          } catch {
-            // 页面尚在加载，继续等待下一轮
+          } catch (err) {
+            console.warn('[account-manager] detectFields retry pending', err);
           }
         }
         if (!filled) {
@@ -493,71 +550,21 @@ export function createWorkbenchViews(ctx, views) {
         className: 'flex h-full min-h-0 flex-col overflow-hidden bg-canvas',
         'data-slot': 'account-manager-page',
       },
-      // 顶部工具栏
-      h(
-        'header',
-        { className: 'flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-divider px-5 py-3' },
-        h(
-          'div',
-          { className: 'flex min-w-0 items-center gap-2.5' },
-          PluginBrandGlyph
-            ? h(PluginBrandGlyph, { pluginId: 'com.warren.accounts', icon: 'User', variant: 'chip', size: 22 })
-            : h(
-                'span',
-                {
-                  'aria-hidden': true,
-                  style: { '--brand-hue': 35 },
-                  className:
-                    'plugin-brand-chip flex size-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)]',
-                },
-                h(Icon, { name: 'User', className: 'size-3.5' }),
-              ),
-          h('h1', { className: 'text-[16px] font-semibold tracking-tight text-foreground' }, '账号管理'),
-          h(
-            Badge,
-            { variant: 'secondary', className: 'tabular-nums' },
-            `${activeAccounts.length} 条 · ${activeSiteCount} 个站点`,
-          ),
-        ),
-        h(
-          'div',
-          { className: 'flex shrink-0 items-center gap-2' },
-          h(
-            Button,
-            { size: 'sm', variant: 'outline', onClick: () => setImportOpen(true) },
-            h(Icon, { name: 'FolderOpen', className: 'size-3.5' }),
-            '导入 JSON / CSV',
-          ),
-          h(
-            Button,
-            { size: 'sm', variant: 'outline', onClick: () => setExportOpen(true) },
-            h(Icon, { name: 'Download', className: 'size-3.5' }),
-            '明文备份导出…',
-          ),
-          h(
-            Button,
-            {
-              size: 'sm',
-              onClick: startCreate,
-            },
-            h(Icon, { name: 'Plus', className: 'size-3.5' }),
-            '新建账号',
-          ),
-        ),
-      ),
-
+      renderAccountsHeader({
+        activeAccounts,
+        activeSiteCount,
+        onImport: () => setImportOpen(true),
+        onExport: () => setExportOpen(true),
+        onCreate: startCreate,
+      }),
       // 常驻暖琥珀色明文警示条（AGENTS.md #8：禁止折叠、隐藏或移除）
       h(PlaintextWarning, { fullBleed: true }),
-
-      // 高信噪比 Master-Detail 双栏
       h(
         ResizablePanelGroup,
         { orientation: 'horizontal', className: 'min-h-0 min-w-0 flex-1' },
-        // 左侧列表栏（300–340px 默认 320px）
         h(
           ResizablePanel,
           { defaultSize: 320, minSize: 268, maxSize: 440, className: 'flex min-h-0 flex-col bg-sheet/35' },
-          // 搜索与紧凑筛选芯片区
           h(
             'div',
             { className: 'flex shrink-0 flex-col gap-2.5 border-b border-divider p-3' },
@@ -616,7 +623,6 @@ export function createWorkbenchViews(ctx, views) {
                 ),
               ),
             ),
-            // 筛选芯片
             h(
               'div',
               { className: 'flex flex-wrap items-center gap-1' },
@@ -678,7 +684,6 @@ export function createWorkbenchViews(ctx, views) {
                 )
               : null,
           ),
-
           error
             ? h(
                 'div',
@@ -691,298 +696,67 @@ export function createWorkbenchViews(ctx, views) {
                 h(Button, { size: 'xs', variant: 'outline', onClick: retryLoadAccounts }, '重试'),
               )
             : null,
-
-          // 按站点域名分组的账号列表
           h(
             ScrollArea,
             { className: 'min-h-0 flex-1' },
-            loading && allAccounts.length === 0 && !error
-              ? h(
-                  'div',
-                  { className: 'flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground' },
-                  h(Spinner),
-                  '正在加载账号…',
-                )
-              : error && allAccounts.length === 0
-                ? null
-                : visibleAccounts.length === 0
-                  ? h(
-                      'div',
-                      { className: 'flex flex-col items-center justify-center gap-2.5 px-5 py-16 text-center' },
-                      h(
-                        'span',
-                        {
-                          className:
-                            'flex size-9 items-center justify-center rounded-[var(--radius-md)] bg-muted text-muted-foreground',
-                        },
-                        h(Icon, { name: filterMode === 'trash' ? 'Trash' : 'Key', className: 'size-4' }),
-                      ),
-                      h(
-                        'p',
-                        { className: 'text-[13px] font-medium text-foreground' },
-                        filterMode === 'trash'
-                          ? '回收站是空的'
-                          : activeAccounts.length === 0
-                            ? '还没有保存任何账号'
-                            : '没有符合条件的账号',
-                      ),
-                      h(
-                        'p',
-                        { className: 'max-w-[220px] text-xs leading-relaxed text-muted-foreground' },
-                        filterMode === 'trash'
-                          ? '移入回收站的账号会暂时保存在这里，可随时恢复或彻底清除。'
-                          : activeAccounts.length === 0
-                            ? '点击右上角「新建账号」或「导入 JSON / CSV」开始使用。'
-                            : '试试调整搜索关键词，或清除当前筛选条件。',
-                      ),
-                      filterMode !== 'trash' && hasActiveFilter
-                        ? h(
-                            'div',
-                            { className: 'flex flex-wrap items-center justify-center gap-1.5 pt-1' },
-                            h(
-                              Button,
-                              {
-                                size: 'xs',
-                                variant: 'outline',
-                                onClick: () => {
-                                  setQuery('');
-                                  setSelectedTag('');
-                                  setFilterMode('all');
-                                },
-                              },
-                              '清除筛选',
-                            ),
-                          )
-                        : null,
-                    )
-                  : h(
-                      'div',
-                      { className: 'flex flex-col gap-3 p-2.5', 'data-slot': 'account-list' },
-                      ...groupedAccounts.map((group) =>
-                        h(
-                          'section',
-                          { key: group.domain, className: 'flex flex-col gap-0.5' },
-                          h(
-                            'div',
-                            {
-                              className:
-                                'flex items-center justify-between gap-2 px-2 pb-1 text-[11px] font-medium text-muted-foreground',
-                            },
-                            h(
-                              'span',
-                              { className: 'min-w-0 truncate font-mono' },
-                              `${group.domain} · ${group.items.length}`,
-                            ),
-                          ),
-                          ...group.items.map((account) => {
-                            const selected = mode !== 'create' && effectiveSelectedId === account.id;
-                            const envIds = Array.isArray(account.envIds) ? account.envIds : [];
-                            const matchInfo = accountMatchesEnv(account, environmentId, currentEnvUrl);
-                            const primaryEnvLabel = envIds.length > 0 ? envNameMap.get(envIds[0]) || envIds[0] : '';
-                            return h(
-                              'div',
-                              {
-                                key: account.id,
-                                'data-slot': 'account-card',
-                                'data-id': String(account.id),
-                                'data-selected': selected ? 'true' : undefined,
-                                className: cn(
-                                  'group/row flex w-full items-center gap-1 rounded-[var(--radius-md)] border transition-none',
-                                  selected
-                                    ? 'border-surface-selected-border bg-surface-selected'
-                                    : 'border-transparent hover:bg-surface-hover',
-                                ),
-                              },
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  onClick: () => selectAccount(account.id),
-                                  className:
-                                    'flex min-w-0 flex-1 items-center gap-2.5 rounded-[var(--radius-md)] px-2 py-2 text-left outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
-                                },
-                                h(SiteMonogram, { account, size: 'sm' }),
-                                h(
-                                  'div',
-                                  { className: 'flex min-w-0 flex-1 flex-col gap-0.5' },
-                                  h(
-                                    'div',
-                                    { className: 'flex min-w-0 items-center gap-1' },
-                                    account.pinned
-                                      ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-warning' })
-                                      : null,
-                                    h(
-                                      'span',
-                                      { className: 'min-w-0 flex-1 truncate text-[13px] font-medium text-foreground' },
-                                      account.name,
-                                    ),
-                                  ),
-                                  h(
-                                    'span',
-                                    { className: 'truncate font-mono text-[11px] text-muted-foreground' },
-                                    account.username || '（未填用户名）',
-                                  ),
-                                ),
-                                h(
-                                  'div',
-                                  { className: 'flex shrink-0 flex-col items-end gap-1' },
-                                  account.hasTotp
-                                    ? h(
-                                        Badge,
-                                        {
-                                          variant: 'primary-light',
-                                          className: 'h-4 px-1.5 font-mono text-[length:var(--font-size-micro)]',
-                                        },
-                                        'TOTP',
-                                      )
-                                    : null,
-                                  envIds.length > 0
-                                    ? h(
-                                        Badge,
-                                        {
-                                          variant: matchInfo.reason === 'bound' ? 'success' : 'outline',
-                                          className:
-                                            'h-4 max-w-[84px] truncate px-1.5 text-[length:var(--font-size-micro)]',
-                                          title: envIds.map((id) => envNameMap.get(id) || id).join(', '),
-                                        },
-                                        envIds.length > 1
-                                          ? `${primaryEnvLabel} +${envIds.length - 1}`
-                                          : primaryEnvLabel,
-                                      )
-                                    : null,
-                                ),
-                              ),
-                              filterMode === 'trash'
-                                ? h(
-                                    'div',
-                                    { className: 'flex shrink-0 items-center gap-0.5 pr-1.5' },
-                                    h(
-                                      IconButton,
-                                      {
-                                        size: 'icon-xs',
-                                        title: '恢复',
-                                        'aria-label': '恢复',
-                                        onClick: () => void handleRestore(account),
-                                      },
-                                      h(Icon, { name: 'RotateClockwise', className: 'size-3.5' }),
-                                    ),
-                                    h(
-                                      IconButton,
-                                      {
-                                        size: 'icon-xs',
-                                        variant: 'destructive-ghost',
-                                        title: '彻底删除',
-                                        'aria-label': '彻底删除',
-                                        onClick: () => setPurgingTarget(account),
-                                      },
-                                      h(Icon, { name: 'Trash', className: 'size-3.5' }),
-                                    ),
-                                  )
-                                : null,
-                            );
-                          }),
-                        ),
-                      ),
-                      remainingAccountCount > 0
-                        ? h(
-                            Button,
-                            {
-                              type: 'button',
-                              size: 'xs',
-                              variant: 'outline',
-                              'data-slot': 'account-list-load-more',
-                              className: 'w-full',
-                              onClick: () => setVisibleLimit((prev) => prev + LIST_PAGE_SIZE),
-                            },
-                            `显示更多（剩余 ${remainingAccountCount} 条）`,
-                          )
-                        : null,
-                    ),
+            renderAccountListBody({
+              loading,
+              error,
+              allAccounts,
+              visibleAccounts,
+              activeAccounts,
+              groupedAccounts,
+              remainingAccountCount,
+              filterMode,
+              hasActiveFilter,
+              mode,
+              effectiveSelectedId,
+              environmentId,
+              currentEnvUrl,
+              envNameMap,
+              selectAccount,
+              handleRestore,
+              setPurgingTarget,
+              setQuery,
+              setSelectedTag,
+              setFilterMode,
+              setVisibleLimit,
+            }),
           ),
         ),
-
         h(ResizableHandle),
-
-        // 右侧详情 / 编辑工作台
         h(
           ResizablePanel,
           { minSize: 380, className: 'flex min-h-0 min-w-0 flex-col bg-canvas' },
-          mode === 'create'
-            ? h(AccountEditorView, {
-                key: 'create',
-                editing: null,
-                environmentId,
-                space,
-                busy,
-                saveError,
-                onClearSaveError: () => setSaveError(''),
-                onDirtyChange: handleEditorDirtyChange,
-                onSave: handleSave,
-                onCancel: cancelEditor,
-              })
-            : mode === 'edit' && selectedAccount
-              ? h(AccountEditorView, {
-                  key: `edit:${selectedAccount.id}:${selectedAccount.updatedAt}`,
-                  editing: selectedAccount,
-                  environmentId,
-                  space,
-                  busy,
-                  saveError,
-                  onClearSaveError: () => setSaveError(''),
-                  onDirtyChange: handleEditorDirtyChange,
-                  onSave: handleSave,
-                  onCancel: cancelEditor,
-                })
-              : selectedAccount
-                ? h(AccountDetailView, {
-                    key: `${selectedAccount.id}:${selectedAccount.updatedAt}`,
-                    account: selectedAccount,
-                    environmentId,
-                    currentUrl: currentEnvUrl,
-                    environments,
-                    busy,
-                    onEdit: () => {
-                      setSaveError('');
-                      setSelectedId(selectedAccount.id);
-                      setMode('edit');
-                    },
-                    onTogglePin: (acc) => void handleTogglePin(acc),
-                    onUpdateEnvIds: (acc, nextIds, msg) => void handleUpdateEnvIds(acc, nextIds, msg),
-                    onTrash: (acc) => void handleTrash(acc),
-                    onRestore: (acc) => void handleRestore(acc),
-                    onPurge: (acc) => setPurgingTarget(acc),
-                    onOpenAndFill: handleOpenAndFill,
-                    onFillCurrent: handleFillCurrent,
-                    onSelectTag: (tag) => {
-                      if (filterMode === 'trash') setFilterMode('all');
-                      setSelectedTag((prev) => (prev === tag ? '' : tag));
-                    },
-                  })
-                : h(
-                    'div',
-                    { className: 'flex h-full items-center justify-center p-6' },
-                    h(
-                      Empty,
-                      null,
-                      h(
-                        EmptyHeader,
-                        null,
-                        h(EmptyMedia, { variant: 'icon' }, h(Icon, { name: 'Key' })),
-                        h(EmptyTitle, null, activeAccounts.length === 0 ? '开始管理站点账号' : '选择一个账号查看详情'),
-                        h(
-                          EmptyDescription,
-                          null,
-                          activeAccounts.length === 0
-                            ? '点击右上角「新建账号」创建第一条凭据，或通过「导入 JSON / CSV」批量迁移；支持自动填充与实时 TOTP 动态码。'
-                            : '在左侧列表中点选任意账号即可查看凭据、动态码、环境绑定与字段选择器模板。',
-                        ),
-                      ),
-                    ),
-                  ),
+          renderAccountRightPane({
+            mode,
+            selectedAccount,
+            activeAccounts,
+            environmentId,
+            space,
+            currentEnvUrl,
+            environments,
+            busy,
+            saveError,
+            setSaveError,
+            handleEditorDirtyChange,
+            handleSave,
+            cancelEditor,
+            setSelectedId,
+            setMode,
+            handleTogglePin,
+            handleUpdateEnvIds,
+            handleTrash,
+            handleRestore,
+            setPurgingTarget,
+            handleOpenAndFill,
+            handleFillCurrent,
+            filterMode,
+            setFilterMode,
+            setSelectedTag,
+          }),
         ),
       ),
-
-      // 导入导出弹窗
       h(ImportDialog, {
         open: importOpen,
         onOpenChange: setImportOpen,
@@ -992,11 +766,7 @@ export function createWorkbenchViews(ctx, views) {
         open: exportOpen,
         onOpenChange: setExportOpen,
       }),
-
-      // 未保存草稿拦截确认框
       h(DirtyGuardDialog, { guard: dirtyGuard }),
-
-      // 跨站填充二次确认框
       renderCrossOriginAlert(
         crossOriginTarget,
         busy,
@@ -1006,8 +776,6 @@ export function createWorkbenchViews(ctx, views) {
           if (target) void handleFillCurrent(target.account, true);
         },
       ),
-
-      // 彻底删除确认框
       h(
         AlertDialog,
         { open: Boolean(purgingTarget), onOpenChange: (open) => !open && setPurgingTarget(null) },

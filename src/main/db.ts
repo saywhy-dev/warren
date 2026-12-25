@@ -15,6 +15,7 @@
 import { mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { ignoreExpectedCleanupError } from '../shared/expected-error.ts';
 
 /**
  * 全库 schema。
@@ -242,8 +243,8 @@ export function openDatabase(file: string): DatabaseSync {
     for (const suffix of ['', '-wal', '-shm']) {
       try {
         renameSync(`${file}${suffix}`, `${aside}${suffix}`);
-      } catch {
-        // 不存在就算了
+      } catch (renameErr) {
+        ignoreExpectedCleanupError(renameErr, 'enoent', { context: 'db:moveCorruptAside' });
       }
     }
     db = create(file);
@@ -345,8 +346,8 @@ export function closeDatabases(): void {
   for (const [file, db] of connections) {
     try {
       db.close();
-    } catch {
-      // 已经关了
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-closed', { context: 'db:closeDatabases' });
     }
     connections.delete(file);
   }

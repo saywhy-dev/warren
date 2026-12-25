@@ -255,10 +255,15 @@ async function acquireExecLease(call, startLeaseRenewer, environmentId, flags) {
 
 async function loadExecState(call, environmentId, leaseId, session, resetState) {
   if (resetState) {
-    await call('exec.state.clear', { id: environmentId, leaseId, ...(session ? { session } : {}) }).catch(() => {});
+    await call('exec.state.clear', { id: environmentId, leaseId, ...(session ? { session } : {}) }).catch((err) => {
+      console.warn('[warren:exec] state.clear skipped:', err?.message || err);
+    });
     return { state: {}, initialStateJson: '{}' };
   }
-  const loaded = await call('exec.state.get', { id: environmentId, ...(session ? { session } : {}) }).catch(() => null);
+  const loaded = await call('exec.state.get', { id: environmentId, ...(session ? { session } : {}) }).catch((err) => {
+    console.warn('[warren:exec] state.get fallback empty:', err?.message || err);
+    return null;
+  });
   if (loaded?.state && typeof loaded.state === 'object' && !Array.isArray(loaded.state)) {
     let initialStateJson = '{}';
     try {
@@ -298,7 +303,10 @@ async function emitExecTailState(call, environmentId, tabRef, isError) {
   const params = isError
     ? { id: environmentId }
     : { id: environmentId, ...(tabRef !== undefined ? { tabId: tabRef } : {}) };
-  const info = await call('browser.info', params).catch(() => null);
+  const info = await call('browser.info', params).catch((err) => {
+    console.warn('[warren:exec] tail browser.info unavailable:', err?.message || err);
+    return null;
+  });
   if (!info) return;
   const dialogNote = info.dialog ? ` | [dialog: ${info.dialog.type}] ${JSON.stringify(info.dialog.message)}` : '';
   if (isError) {
@@ -433,6 +441,10 @@ export async function runExecCommand({ args, flags, asJson, call, readStdin, sta
     // 无论成功、失败或超时，只要 state 有变化即自动回写至环境内存态，支持下轮续跑
     await persistExecState(call, environmentId, leaseId, session, state, initialStateJson, asJson);
     stopRenewer();
-    if (autoLease) await call('env.release', { id: environmentId, leaseId }).catch(() => {});
+    if (autoLease) {
+      await call('env.release', { id: environmentId, leaseId }).catch((err) => {
+        console.warn('[warren:exec] autoLease release failed:', err?.message || err);
+      });
+    }
   }
 }

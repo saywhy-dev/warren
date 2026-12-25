@@ -21,6 +21,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import type { CliInstallResult, CliLauncherStatus } from '../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../shared/expected-error.ts';
 
 export const CLI_LAUNCHER_MARKER = '# managed-by: warren-cli-launcher';
 
@@ -53,8 +54,8 @@ export function resolveCurrentCliScriptPath(): string {
     const packagedEntry = path.join(resourcesPath, 'bin', 'warren.mjs');
     try {
       if (lstatSync(packagedEntry).isFile()) return packagedEntry;
-    } catch {
-      // 回退到仓库开发态路径
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'cli-launcher:packagedEntry' });
     }
   }
   return path.resolve(import.meta.dirname, '..', '..', 'bin', 'warren.mjs');
@@ -71,13 +72,18 @@ function parseShellSingleQuotedAssignment(content: string, key: string): string 
   return match[1]!.replaceAll("'\\''", "'");
 }
 
+const EXPECTED_FILE_PROBE_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR']);
+
 function isExecutableFile(target: string): boolean {
   if (!target) return false;
   try {
     if (!statSync(target).isFile()) return false;
     accessSync(target, constants.X_OK);
     return true;
-  } catch {
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code && EXPECTED_FILE_PROBE_CODES.has(code)) return false;
+    console.warn('[cli-launcher] isExecutableFile failed:', err);
     return false;
   }
 }
@@ -88,7 +94,10 @@ function isReadableFile(target: string): boolean {
     if (!statSync(target).isFile()) return false;
     accessSync(target, constants.R_OK);
     return true;
-  } catch {
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code && EXPECTED_FILE_PROBE_CODES.has(code)) return false;
+    console.warn('[cli-launcher] isReadableFile failed:', err);
     return false;
   }
 }
@@ -287,8 +296,8 @@ export function installCliLauncher(options?: CliLauncherOptions): CliInstallResu
   } catch (error) {
     try {
       unlinkSync(tmpPath);
-    } catch {
-      // 忽略临时文件不存在
+    } catch (cleanupErr) {
+      ignoreExpectedCleanupError(cleanupErr, 'enoent', { context: 'cli-launcher:unlinkTmp' });
     }
     const msg = error instanceof Error ? error.message : String(error);
     return {
