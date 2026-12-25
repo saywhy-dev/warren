@@ -155,51 +155,38 @@ export function requiresPluginApproval(input: ApprovalEvalInput): { required: bo
   };
 }
 
-export function buildApprovalRequest(
-  input: ApprovalEvalInput,
-  nonce: string,
-  mandatory: boolean,
-): PluginApprovalOverlayRequest {
-  const pluginLabel = input.pluginName ? `${input.pluginName} (${input.pluginId})` : input.pluginId;
+const CODE_EXEC_ACTIONS = new Set<PluginApprovalActionKind>(['install', 'enable', 'update', 'devLink', 'config.set']);
+const APP_REALM_ACTIONS = new Set<PluginApprovalActionKind>(['install', 'enable', 'update', 'devLink']);
+
+function collectApprovalRiskWarnings(input: ApprovalEvalInput): string[] {
   const riskWarnings: string[] = [];
   const isExecCode = input.runtime === 'host' || input.runtime === 'sandbox';
-  if (
-    isExecCode &&
-    (input.actionKind === 'install' ||
-      input.actionKind === 'enable' ||
-      input.actionKind === 'update' ||
-      input.actionKind === 'devLink' ||
-      input.actionKind === 'config.set')
-  ) {
+  if (isExecCode && CODE_EXEC_ACTIONS.has(input.actionKind)) {
     riskWarnings.push(CODE_EXEC_WARNING);
   }
-  if (
-    input.hasApp &&
-    (input.actionKind === 'install' ||
-      input.actionKind === 'enable' ||
-      input.actionKind === 'update' ||
-      input.actionKind === 'devLink')
-  ) {
+  if (input.hasApp && APP_REALM_ACTIONS.has(input.actionKind)) {
     riskWarnings.push(APP_REALM_WARNING);
   }
-  if (input.actionKind === 'devLink') {
-    riskWarnings.push(DEV_LINK_WARNING);
-  }
+  if (input.actionKind === 'devLink') riskWarnings.push(DEV_LINK_WARNING);
   if (input.actionKind === 'uninstall' && input.purgeData) {
     riskWarnings.push('此操作将永久销毁该插件的独立数据目录、KV 设置与日志，不可恢复');
   }
   if (input.actionKind === 'config.set' && input.runtime === 'host') {
     riskWarnings.push('修改全权 Node 插件配置可能改变其可执行路径或行为，请仔细核对参数值');
   }
+  return riskWarnings;
+}
 
+function buildApprovalDetails(
+  input: ApprovalEvalInput,
+  sourceChanged: boolean,
+): Array<{ label: string; value: string }> {
   const details: Array<{ label: string; value: string }> = [];
   if (input.source) details.push({ label: '来源', value: input.source });
-  const sourceChanged = Boolean(input.source && input.previousSource && input.source !== input.previousSource);
   if (input.actionKind === 'update') {
-    details.push({
-      label: '摘要变更',
-      value: `${(input.installedDigest || '(空)').slice(0, 12)} → ${(input.preparedDigest || '(空)').slice(0, 12)}`,
-    });
+    const oldDigest = (input.installedDigest || '(空)').slice(0, 12);
+    const newDigest = (input.preparedDigest || '(空)').slice(0, 12);
+    details.push({ label: '摘要变更', value: `${oldDigest} → ${newDigest}` });
     if (input.previousSource) {
       details.push({
         label: '来源一致性',
@@ -209,32 +196,43 @@ export function buildApprovalRequest(
   } else if (input.preparedDigest) {
     details.push({ label: '产物摘要', value: input.preparedDigest.slice(0, 16) });
   }
-  if (input.permissions?.length) {
-    details.push({ label: '权限', value: input.permissions.join(', ') });
-  }
+  if (input.permissions?.length) details.push({ label: '权限', value: input.permissions.join(', ') });
   if (input.settingKey) {
     details.push({ label: '配置项', value: `${input.settingLabel ?? input.settingKey} (${input.settingKey})` });
-    if (input.settingValuePreview !== undefined) {
-      details.push({ label: '新值', value: input.settingValuePreview });
-    }
+    if (input.settingValuePreview !== undefined) details.push({ label: '新值', value: input.settingValuePreview });
   }
-  if (input.devLinkPath) {
-    details.push({ label: '开发目录', value: input.devLinkPath });
-  }
+  if (input.devLinkPath) details.push({ label: '开发目录', value: input.devLinkPath });
+  return details;
+}
 
+function buildApprovalTitle(actionKind: PluginApprovalActionKind, pluginLabel: string, purgeData?: boolean): string {
   const titleByAction: Record<PluginApprovalActionKind, string> = {
     install: `批准安装插件「${pluginLabel}」`,
     enable: `批准启用插件「${pluginLabel}」`,
     disable: `批准停用插件「${pluginLabel}」`,
     update: `批准更新插件「${pluginLabel}」`,
     'config.set': `批准修改插件配置「${pluginLabel}」`,
-    uninstall: input.purgeData ? `批准彻底卸载并删除「${pluginLabel}」数据` : `批准卸载插件「${pluginLabel}」`,
+    uninstall: purgeData ? `批准彻底卸载并删除「${pluginLabel}」数据` : `批准卸载插件「${pluginLabel}」`,
     grant: `批准授予插件权限「${pluginLabel}」`,
     revoke: `批准撤销插件权限「${pluginLabel}」`,
     setSkillExposed: `批准变更插件 Skill 暴露「${pluginLabel}」`,
     devLink: `批准挂载开发目录「${pluginLabel}」`,
     'ui-governance': `二次确认敏感治理操作`,
   };
+  return titleByAction[actionKind];
+}
+
+export function buildApprovalRequest(
+  input: ApprovalEvalInput,
+  nonce: string,
+  mandatory: boolean,
+): PluginApprovalOverlayRequest {
+  const pluginLabel = input.pluginName ? `${input.pluginName} (${input.pluginId})` : input.pluginId;
+  const sourceChanged = Boolean(input.source && input.previousSource && input.source !== input.previousSource);
+  const summary =
+    input.actionKind === 'ui-governance'
+      ? `当前主窗口已挂载非官方前端插件，来自主窗的敏感治理请求需要你在独立确认层核准。`
+      : `外部 Agent 请求对 ${pluginLabel} 执行 ${input.actionKind}${mandatory ? '（高敏动作，无视 auto 策略）' : ''}。`;
 
   return {
     kind: 'pluginApproval',
@@ -242,19 +240,16 @@ export function buildApprovalRequest(
     actionKind: input.actionKind,
     pluginId: input.pluginId,
     pluginName: input.pluginName ?? input.pluginId,
-    title: titleByAction[input.actionKind],
-    summary:
-      input.actionKind === 'ui-governance'
-        ? `当前主窗口已挂载非官方前端插件，来自主窗的敏感治理请求需要你在独立确认层核准。`
-        : `外部 Agent 请求对 ${pluginLabel} 执行 ${input.actionKind}${mandatory ? '（高敏动作，无视 auto 策略）' : ''}。`,
-    riskWarnings,
+    title: buildApprovalTitle(input.actionKind, pluginLabel, input.purgeData),
+    summary,
+    riskWarnings: collectApprovalRiskWarnings(input),
     ...(input.source ? { source: input.source } : {}),
     ...(input.actionKind === 'update' ? { sourceChanged } : {}),
     ...(input.installedDigest ? { oldDigest: input.installedDigest } : {}),
     ...(input.preparedDigest ? { newDigest: input.preparedDigest } : {}),
     ...(input.permissions?.length ? { permissions: [...input.permissions] } : {}),
     ...(input.actionKind === 'devLink' ? { isDevLink: true } : {}),
-    details,
+    details: buildApprovalDetails(input, sourceChanged),
   };
 }
 

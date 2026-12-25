@@ -823,3 +823,168 @@ test('F07 单调时钟基准保护：非零启动耗时下从 ready 起算，缺
   );
   lifecycle.shutdown();
 });
+
+void test('G1-W3 EnvLifecycle 边界锁：冷启 abort 回滚、插件代理快照回退、sleepIdleTabs 与唤醒异常回滚保留快照', async () => {
+  const configs = new Map<string, EnvironmentConfig>();
+  const events: string[] = [];
+  const synced: Array<{ id: string; force?: boolean }> = [];
+  let detachedCount = 0;
+  let clock = 10_000;
+  let failWakePrepare = false;
+  let releasePrepare!: () => void;
+  const prepareGate = new Promise<void>((resolve) => {
+    releasePrepare = resolve;
+  });
+
+  const makeCfg = (id: string): EnvironmentConfig => ({
+    id,
+    name: id,
+    storagePath: `/tmp/g1w3-${id}`,
+    createdBy: 'human',
+    headed: false,
+    order: 0,
+    createdAt: new Date(clock).toISOString(),
+    updatedAt: new Date(clock).toISOString(),
+  });
+  configs.set('abort-env', makeCfg('abort-env'));
+  configs.set('reverted-env', makeCfg('reverted-env'));
+  configs.set('wake-env', makeCfg('wake-env'));
+  configs.set('sleep-env', makeCfg('sleep-env'));
+
+  const savedTabs = new Map<string, Array<{ space: 'person' | 'agent'; url: string; active: boolean }>>([
+    ['wake-env', [{ space: 'person', url: 'https://keep.test/page', active: true }]],
+  ]);
+  const sleptTabs: string[] = [];
+
+  const lifecycle = new EnvLifecycle({
+    store: {
+      create: () => {
+        throw new Error('unused');
+      },
+      remove: () => {},
+      update: (id: string) => configs.get(id)!,
+      revertPluginManagedConfigs: (pluginId: string) => (pluginId === 'com.test.proxy' ? ['reverted-env'] : []),
+      configFor: (id: string) => configs.get(id),
+      runningSnapshot: () => ({ running: [], dormant: ['wake-env'] }),
+      saveRunning: () => {},
+      tabsFor: (id: string) => savedTabs.get(id) ?? [],
+      saveTabs: (id: string, list: Array<{ space: 'person' | 'agent'; url: string; active: boolean }>) => {
+        savedTabs.set(id, list);
+      },
+      record: (e: { type: string }) => {
+        events.push(e.type);
+        return e;
+      },
+    } as never,
+    prepareSession: async (id) => {
+      if (id === 'abort-env') await prepareGate;
+      return { session: {} as never, trustedCa: undefined };
+    },
+    prepareWakeSession: () => {
+      if (failWakePrepare) throw new Error('WAKE_PROXY_ERR');
+      return { session: {} as never, trustedCa: undefined };
+    },
+    syncSessionNetwork: async (id, _cfg, options) => {
+      synced.push({ id, force: options?.forceCloseConnections });
+    },
+    clearStorageData: async () => {},
+    dropNet: () => {},
+    ensureDirectory: async () => {},
+    wireDownloads: () => {},
+    attachSessionTelemetry: () => {},
+    detachNet: () => {
+      detachedCount += 1;
+    },
+    detachTelemetry: () => {},
+    isNetBusy: () => false,
+    createSpaceManager: (id, space) => {
+      const items: TabState[] = [];
+      let activeId: string | undefined;
+      return {
+        get size() {
+          return items.length;
+        },
+        get activeId() {
+          return activeId;
+        },
+        list: () => items.map((t) => ({ ...t, active: t.id === activeId })),
+        create: (opts: { url?: string } = {}) => {
+          const tabId = `${id}-${space}-${items.length + 1}`;
+          const state: TabState = {
+            id: tabId,
+            space,
+            title: opts.url ?? '',
+            url: opts.url ?? 'https://example.test',
+            loading: false,
+            audible: false,
+            muted: false,
+            sleeping: false,
+            editDirtiness: 'clean',
+            createdAt: '',
+          };
+          items.push(state);
+          activeId = tabId;
+          return { id: tabId, state, loadURL: () => {} } as unknown as Tab;
+        },
+        sleepAllInactive: (opts?: { includeActiveIfHidden?: boolean }) => {
+          const label = `${id}:${space}:${Boolean(opts?.includeActiveIfHidden)}`;
+          sleptTabs.push(label);
+          return 1;
+        },
+        setThrottleBackgroundTabs: () => {},
+        setLeaseActive: () => {},
+        detach: () => {},
+        destroy: () => {
+          items.length = 0;
+        },
+      } as unknown as TabManager;
+    },
+    newTabUrl: (id) => `warren://newtab/?env=${id}`,
+    decorate: (env) => env,
+    selectEnv: () => {},
+    clearSelectedIf: () => {},
+    getSelectedId: () => undefined,
+    hasLiveLease: () => false,
+    clearLeaseAndShield: () => {},
+    closeEnvDevTools: () => {},
+    destroyAllDevTools: () => {},
+    onChange: () => {},
+    emitBusEvent: () => {},
+    maxRunning: 4,
+    idleMs: 0,
+    monoNow: () => clock,
+    waitForInitialLoad: async () => {},
+  });
+
+  // 1. 冷启 abort 回滚：prepareSession 阻塞期间 stop() 立即中止并摘除 netOps，收敛后零残留
+  const startPromise = lifecycle.start('abort-env');
+  await new Promise((r) => setImmediate(r));
+  lifecycle.stop('abort-env', 'user-stop');
+  releasePrepare();
+  await startPromise;
+  assert.equal(lifecycle.isRunning('abort-env'), false);
+  assert.equal(lifecycle.phaseOf('abort-env'), 'stopped');
+  assert.ok(detachedCount >= 1);
+
+  // 2. 插件代理快照回退：forceCloseConnections 强断复用连接并记 proxyReverted 事件
+  const reverted = await lifecycle.revertPluginManagedConfigs('com.test.proxy');
+  assert.deepEqual(reverted, ['reverted-env']);
+  assert.deepEqual(synced, [{ id: 'reverted-env', force: true }]);
+  assert.ok(events.includes('environment.proxyReverted'));
+
+  // 3. wake 同步准备异常回滚：标记 failed (stage=restore)，不覆盖既有标签快照
+  failWakePrepare = true;
+  assert.throws(() => lifecycle.wake('wake-env'), /WAKE_PROXY_ERR/);
+  assert.equal(lifecycle.isRunning('wake-env'), false);
+  assert.equal(lifecycle.runtimeOf('wake-env').phase, 'failed');
+  assert.equal(lifecycle.runtimeOf('wake-env').failureStage, 'restore');
+  assert.deepEqual(savedTabs.get('wake-env'), [{ space: 'person', url: 'https://keep.test/page', active: true }]);
+
+  // 4. sleepIdleTabs：对未持权运行环境的隐藏空间透传 includeActiveIfHidden: true
+  await lifecycle.start('sleep-env');
+  const sleptCount = lifecycle.sleepIdleTabs('sleep-env');
+  assert.equal(sleptCount, 2);
+  assert.deepEqual(sleptTabs, ['sleep-env:person:false', 'sleep-env:agent:true']);
+
+  lifecycle.shutdown();
+});

@@ -756,3 +756,142 @@ test('F20 熔断态清理与墓碑防复活：SQLITE_FULL 下仍直删释放空�
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+void test('G1-W3 遥测采集契约锁：attachSession/attachTab/detachTab 代际、事件对象与行参数双格式、inFlight 过滤与导航错', () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'warren-w3-telemetry-attach-'));
+  const dbPath = path.join(tmpDir, 'warren.db');
+  let clockMs = Date.parse('2026-12-26T00:00:00.000Z');
+  const handlers: {
+    onBefore: ((details: unknown, cb: (res: object) => void) => void) | null;
+    onCompleted: ((details: unknown) => void) | null;
+    onError: ((details: unknown) => void) | null;
+  } = { onBefore: null, onCompleted: null, onError: null };
+
+  const session = {
+    webRequest: {
+      onBeforeRequest: (
+        filterOrNull: unknown,
+        listener?: ((details: unknown, cb: (res: object) => void) => void) | null,
+      ) => {
+        handlers.onBefore = filterOrNull === null ? null : (listener ?? null);
+      },
+      onCompleted: (filterOrNull: unknown, listener?: ((details: unknown) => void) | null) => {
+        handlers.onCompleted = filterOrNull === null ? null : (listener ?? null);
+      },
+      onErrorOccurred: (filterOrNull: unknown, listener?: ((details: unknown) => void) | null) => {
+        handlers.onError = filterOrNull === null ? null : (listener ?? null);
+      },
+    },
+  } as unknown as Session;
+
+  try {
+    const db = openDatabase(dbPath);
+    const telemetry = new Telemetry(db, { now: () => clockMs, autoBackgroundSweep: false });
+    telemetry.attachSession(session);
+    // 重复绑定同一 session 幂等
+    telemetry.attachSession(session);
+
+    const wc = makeFakeWebContents(80_001);
+    telemetry.attachTab('attach-env', 'tab-a1', wc);
+
+    // 对象式 console-message（Electron 新版签名）与多级 level 归一化
+    wc.emit('console-message', {
+      level: 'warning',
+      message: 'obj-form https://u:pw@ex.test/p?secret=xyz',
+      lineNumber: 42,
+      sourceId: 'https://cdn.test/dir/main.js?token=abc',
+    });
+    // 位置参数式 console-message（旧版签名）
+    wc.emit('console-message', {}, '3', 'pos-error', 7, 'local/path/app.js');
+
+    // webRequest inFlight: 忽略 webSocket 与 favicon，统计 xhr，超过 1500ms 自动过期
+    let cbCalled = 0;
+    handlers.onBefore?.(
+      { id: 1, webContentsId: 80_001, resourceType: 'webSocket', url: 'wss://ex.test/ws' },
+      () => (cbCalled += 1),
+    );
+    handlers.onBefore?.(
+      { id: 2, webContentsId: 80_001, resourceType: 'image', url: 'https://ex.test/favicon.ico?v=1' },
+      () => (cbCalled += 1),
+    );
+    assert.equal(telemetry.inFlightCount('tab-a1'), 0);
+    handlers.onBefore?.(
+      { id: 3, webContentsId: 80_001, resourceType: 'xhr', url: 'https://ex.test/api/slow' },
+      () => (cbCalled += 1),
+    );
+    assert.equal(cbCalled, 3);
+    assert.equal(telemetry.inFlightCount('tab-a1'), 1);
+
+    // mainFrame 失败记入 lastNavigationError，ERR_ABORTED 不记录，新 mainFrame 请求清除旧错
+    handlers.onError?.({
+      id: 4,
+      webContentsId: 80_001,
+      method: 'GET',
+      url: 'https://ex.test/fail',
+      resourceType: 'mainFrame',
+      error: 'net::ERR_NAME_NOT_RESOLVED',
+    });
+    assert.equal(telemetry.lastNavigationError('tab-a1')?.error, 'net::ERR_NAME_NOT_RESOLVED');
+    handlers.onError?.({
+      id: 5,
+      webContentsId: 80_001,
+      method: 'GET',
+      url: 'https://ex.test/abort',
+      resourceType: 'mainFrame',
+      error: 'net::ERR_ABORTED',
+    });
+    assert.equal(telemetry.lastNavigationError('tab-a1')?.error, 'net::ERR_NAME_NOT_RESOLVED');
+    handlers.onBefore?.(
+      { id: 6, webContentsId: 80_001, resourceType: 'mainFrame', url: 'https://ex.test/retry' },
+      () => (cbCalled += 1),
+    );
+    assert.equal(telemetry.lastNavigationError('tab-a1'), null);
+
+    // 完成请求后 inFlight 递减；超时 1500ms 后自动清理残留
+    handlers.onCompleted?.({
+      id: 3,
+      webContentsId: 80_001,
+      method: 'GET',
+      url: 'https://ex.test/api/slow',
+      statusCode: 200,
+      resourceType: 'xhr',
+    });
+    clockMs += 1_600;
+    assert.equal(telemetry.inFlightCount('tab-a1'), 0);
+
+    telemetry.flush();
+    const consoleRows = telemetry.consoleEntries('attach-env');
+    assert.equal(consoleRows.length, 2);
+    assert.equal(consoleRows[0]?.level, 'warn');
+    assert.equal(consoleRows[0]?.message.includes('pw'), false);
+    assert.equal(consoleRows[0]?.message.includes('xyz'), false);
+    assert.equal(consoleRows[0]?.source, 'main.js');
+    assert.equal(consoleRows[1]?.level, 'error');
+    assert.equal(consoleRows[1]?.source, 'app.js');
+
+    // 重新 attachTab 到同一 tabId 替换旧监听（不重复写）
+    const wcNew = makeFakeWebContents(80_002);
+    telemetry.attachTab('attach-env', 'tab-a1', wcNew);
+    wc.emit('console-message', {}, 'info', 'old-wc-should-ignore', 1, 'a.js');
+    wcNew.emit('console-message', {}, 'info', 'new-wc-only', 1, 'b.js');
+    telemetry.flush();
+    assert.equal(
+      telemetry.consoleEntries('attach-env').some((r) => r.message === 'old-wc-should-ignore'),
+      false,
+    );
+    assert.equal(
+      telemetry.consoleEntries('attach-env').some((r) => r.message === 'new-wc-only'),
+      true,
+    );
+
+    telemetry.detachTab('tab-a1');
+    telemetry.detachSession(session);
+    assert.equal(handlers.onBefore, null);
+    assert.equal(handlers.onCompleted, null);
+    assert.equal(handlers.onError, null);
+    telemetry.dispose();
+  } finally {
+    closeDatabases();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

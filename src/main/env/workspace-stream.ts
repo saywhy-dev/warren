@@ -184,6 +184,66 @@ export function sanitizeWorkspaceGroupDto(group: Group): Group {
   };
 }
 
+interface StagedEntityDiff<T> {
+  upserts: T[];
+  removedIds: string[];
+  stagedUpserts: Array<readonly [string, { dto: T; json: string }]>;
+  stagedDeletes: string[];
+}
+
+function diffEntityMap<T extends { id: string }>(
+  lastMap: Map<string, { dto: T; json: string }>,
+  currentList: T[],
+  dirtyAll: boolean,
+  dirtyIds: Set<string>,
+  sanitize: (raw: T) => T,
+): StagedEntityDiff<T> {
+  const upserts: T[] = [];
+  const removedIds: string[] = [];
+  const stagedUpserts: Array<readonly [string, { dto: T; json: string }]> = [];
+  const stagedDeletes: string[] = [];
+  if (!dirtyAll && dirtyIds.size === 0) {
+    return { upserts, removedIds, stagedUpserts, stagedDeletes };
+  }
+
+  const currentMap = new Map<string, T>();
+  for (const item of currentList) currentMap.set(item.id, item);
+
+  const checkUpsert = (id: string, raw: T) => {
+    const dto = sanitize(raw);
+    const json = JSON.stringify(dto);
+    if (lastMap.get(id)?.json !== json) {
+      upserts.push(dto);
+      stagedUpserts.push([id, { dto, json }]);
+    }
+  };
+
+  if (dirtyAll) {
+    for (const [id, raw] of currentMap) checkUpsert(id, raw);
+    for (const id of lastMap.keys()) {
+      if (!currentMap.has(id)) {
+        removedIds.push(id);
+        stagedDeletes.push(id);
+      }
+    }
+  } else {
+    for (const id of dirtyIds) {
+      const raw = currentMap.get(id);
+      if (raw) checkUpsert(id, raw);
+      else if (lastMap.has(id)) {
+        removedIds.push(id);
+        stagedDeletes.push(id);
+      }
+    }
+  }
+  return { upserts, removedIds, stagedUpserts, stagedDeletes };
+}
+
+function applyStagedDiff<T>(target: Map<string, { dto: T; json: string }>, diff: StagedEntityDiff<T>): void {
+  for (const [id, entry] of diff.stagedUpserts) target.set(id, entry);
+  for (const id of diff.stagedDeletes) target.delete(id);
+}
+
 /**
  * 工作台单调版本实体增量流：
  * - 维护进程级唯一 `streamId` 与从 `1` 开始的单调 `revision`；
@@ -341,114 +401,35 @@ export class WorkspaceStream {
     this.#reasonMixed = false;
     this.#pendingEventCursor = null;
 
-    const upserts: Environment[] = [];
-    const removedEnvIds: string[] = [];
-    const stagedEnvUpserts: Array<readonly [string, { dto: Environment; json: string }]> = [];
-    const stagedEnvDeletes: string[] = [];
+    const envDiff = diffEntityMap(
+      this.#lastEnvs,
+      dirtyAll || dirtyEnvs.size > 0 ? this.#source.listEnvironments() : [],
+      dirtyAll,
+      dirtyEnvs,
+      sanitizeWorkspaceEnvDto,
+    );
+    const groupDiff = diffEntityMap(
+      this.#lastGroups,
+      dirtyAll || dirtyGroups.size > 0 ? this.#source.listGroups() : [],
+      dirtyAll,
+      dirtyGroups,
+      sanitizeWorkspaceGroupDto,
+    );
 
-    if (dirtyAll || dirtyEnvs.size > 0) {
-      const currentEnvs = new Map<string, Environment>();
-      for (const env of this.#source.listEnvironments()) {
-        currentEnvs.set(env.id, env);
-      }
-
-      if (dirtyAll) {
-        for (const [id, raw] of currentEnvs) {
-          const dto = sanitizeWorkspaceEnvDto(raw);
-          const json = JSON.stringify(dto);
-          if (this.#lastEnvs.get(id)?.json !== json) {
-            upserts.push(dto);
-            stagedEnvUpserts.push([id, { dto, json }]);
-          }
-        }
-        for (const id of this.#lastEnvs.keys()) {
-          if (!currentEnvs.has(id)) {
-            removedEnvIds.push(id);
-            stagedEnvDeletes.push(id);
-          }
-        }
-      } else {
-        for (const id of dirtyEnvs) {
-          const raw = currentEnvs.get(id);
-          if (raw) {
-            const dto = sanitizeWorkspaceEnvDto(raw);
-            const json = JSON.stringify(dto);
-            if (this.#lastEnvs.get(id)?.json !== json) {
-              upserts.push(dto);
-              stagedEnvUpserts.push([id, { dto, json }]);
-            }
-          } else if (this.#lastEnvs.has(id)) {
-            removedEnvIds.push(id);
-            stagedEnvDeletes.push(id);
-          }
-        }
-      }
-    }
-
-    const groupUpserts: Group[] = [];
-    const removedGroupIds: string[] = [];
-    const stagedGroupUpserts: Array<readonly [string, { dto: Group; json: string }]> = [];
-    const stagedGroupDeletes: string[] = [];
-
-    if (dirtyAll || dirtyGroups.size > 0) {
-      const currentGroups = new Map<string, Group>();
-      for (const group of this.#source.listGroups()) {
-        currentGroups.set(group.id, group);
-      }
-
-      if (dirtyAll) {
-        for (const [id, raw] of currentGroups) {
-          const dto = sanitizeWorkspaceGroupDto(raw);
-          const json = JSON.stringify(dto);
-          if (this.#lastGroups.get(id)?.json !== json) {
-            groupUpserts.push(dto);
-            stagedGroupUpserts.push([id, { dto, json }]);
-          }
-        }
-        for (const id of this.#lastGroups.keys()) {
-          if (!currentGroups.has(id)) {
-            removedGroupIds.push(id);
-            stagedGroupDeletes.push(id);
-          }
-        }
-      } else {
-        for (const id of dirtyGroups) {
-          const raw = currentGroups.get(id);
-          if (raw) {
-            const dto = sanitizeWorkspaceGroupDto(raw);
-            const json = JSON.stringify(dto);
-            if (this.#lastGroups.get(id)?.json !== json) {
-              groupUpserts.push(dto);
-              stagedGroupUpserts.push([id, { dto, json }]);
-            }
-          } else if (this.#lastGroups.has(id)) {
-            removedGroupIds.push(id);
-            stagedGroupDeletes.push(id);
-          }
-        }
-      }
-    }
-
-    let hasSelectionChange = false;
-    let nextSelectedId = this.#lastSelectedId;
-    const selectedWasRemoved = this.#lastSelectedId !== null && removedEnvIds.includes(this.#lastSelectedId);
-    if (dirtyAll || dirtySelection || selectedWasRemoved) {
-      const candidate = this.#source.getSelectedId() ?? null;
-      if (candidate !== this.#lastSelectedId) {
-        hasSelectionChange = true;
-        nextSelectedId = candidate;
-      }
-    }
-
+    const { hasSelectionChange, nextSelectedId } = this.#resolveSelectionChange(
+      dirtyAll,
+      dirtySelection,
+      envDiff.removedIds,
+    );
     const sourceCursor = this.#source.getLatestEventCursor?.() ?? this.#lastEventCursor;
     const candidateCursor = Math.max(sourceCursor, pendingEventCursor ?? this.#lastEventCursor);
     const hasEventCursorChange = candidateCursor > this.#lastEventCursor;
 
     const hasChanges =
-      upserts.length > 0 ||
-      removedEnvIds.length > 0 ||
-      groupUpserts.length > 0 ||
-      removedGroupIds.length > 0 ||
+      envDiff.upserts.length > 0 ||
+      envDiff.removedIds.length > 0 ||
+      groupDiff.upserts.length > 0 ||
+      groupDiff.removedIds.length > 0 ||
       hasSelectionChange ||
       hasEventCursorChange;
 
@@ -456,22 +437,10 @@ export class WorkspaceStream {
       return null;
     }
 
-    for (const [id, entry] of stagedEnvUpserts) {
-      this.#lastEnvs.set(id, entry);
-    }
-    for (const id of stagedEnvDeletes) {
-      this.#lastEnvs.delete(id);
-    }
-    for (const [id, entry] of stagedGroupUpserts) {
-      this.#lastGroups.set(id, entry);
-    }
-    for (const id of stagedGroupDeletes) {
-      this.#lastGroups.delete(id);
-    }
+    applyStagedDiff(this.#lastEnvs, envDiff);
+    applyStagedDiff(this.#lastGroups, groupDiff);
     this.#lastSelectedId = nextSelectedId;
-    if (hasEventCursorChange) {
-      this.#lastEventCursor = candidateCursor;
-    }
+    if (hasEventCursorChange) this.#lastEventCursor = candidateCursor;
 
     const fromRevision = this.#revision;
     const toRevision = ++this.#revision;
@@ -480,10 +449,10 @@ export class WorkspaceStream {
       streamId: this.#streamId,
       fromRevision,
       toRevision,
-      upserts,
-      removedEnvIds,
-      ...(groupUpserts.length > 0 ? { groupUpserts } : {}),
-      ...(removedGroupIds.length > 0 ? { removedGroupIds } : {}),
+      upserts: envDiff.upserts,
+      removedEnvIds: envDiff.removedIds,
+      ...(groupDiff.upserts.length > 0 ? { groupUpserts: groupDiff.upserts } : {}),
+      ...(groupDiff.removedIds.length > 0 ? { removedGroupIds: groupDiff.removedIds } : {}),
       ...(hasSelectionChange ? { selectedId: nextSelectedId, hasSelectionChange: true } : {}),
       ...(hasEventCursorChange ? { latestEventCursor: candidateCursor } : {}),
       ...(reason !== undefined ? { reason } : {}),
@@ -491,6 +460,21 @@ export class WorkspaceStream {
 
     this.#emitDelta(delta);
     return delta;
+  }
+
+  #resolveSelectionChange(
+    dirtyAll: boolean,
+    dirtySelection: boolean,
+    removedEnvIds: string[],
+  ): { hasSelectionChange: boolean; nextSelectedId: string | null } {
+    const selectedWasRemoved = this.#lastSelectedId !== null && removedEnvIds.includes(this.#lastSelectedId);
+    if (!dirtyAll && !dirtySelection && !selectedWasRemoved) {
+      return { hasSelectionChange: false, nextSelectedId: this.#lastSelectedId };
+    }
+    const candidate = this.#source.getSelectedId() ?? null;
+    return candidate !== this.#lastSelectedId
+      ? { hasSelectionChange: true, nextSelectedId: candidate }
+      : { hasSelectionChange: false, nextSelectedId: this.#lastSelectedId };
   }
 
   dispose(): void {

@@ -1115,3 +1115,150 @@ test('F10 EnvironmentManager 集成：runOnboardingDemo 成功闭环、CAPACITY_
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+void test('G1-W3 LeaseCoordinator 状态机锁：错误富化全分支、审批竞态、withInputContext 异常回收与自动接管', async () => {
+  const h = createF18Harness({ controlPolicy: 'ask' });
+
+  // 1. acquire / renew / assertWritable 全分支错误富化
+  assert.throws(
+    () => h.coordinator.assertWritable('alpha', undefined, 'agent'),
+    (err: Error & { code?: string; reason?: string; details?: { hint?: string; remedy?: string } }) =>
+      err.code === 'ENV_NOT_LEASED' &&
+      err.reason === 'never_leased' &&
+      err.details?.remedy === 'warren env acquire alpha',
+  );
+  assert.throws(
+    () => h.coordinator.acquire('alpha', 'agent', 'A', 'person'),
+    (err: Error & { code?: string }) => err.code === 'BAD_REQUEST',
+  );
+
+  const l1 = h.coordinator.acquire('alpha', 'agent', 'Agent-A', 'agent');
+  // 同一 owner 无匹配 leaseId 抢租 -> ENV_BUSY（附剩余秒数与提示）
+  assert.throws(
+    () => h.coordinator.acquire('alpha', 'agent', 'Agent-B', 'agent'),
+    (err: Error & { code?: string; details?: { data?: { holderLabel?: string; remainingSec?: number } } }) =>
+      err.code === 'ENV_BUSY' &&
+      err.details?.data?.holderLabel === 'Agent-A' &&
+      typeof err.details?.data?.remainingSec === 'number',
+  );
+  // 同一 owner 带匹配 leaseId 续租成功，leaseId 不变
+  const l1Renewed = h.coordinator.acquire('alpha', 'agent', 'Agent-A2', 'agent', l1.leaseId);
+  assert.equal(l1Renewed.leaseId, l1.leaseId);
+  assert.equal(l1Renewed.label, 'Agent-A2');
+
+  // 人工持锁与 assertHumanAgentWritable 冲突
+  assert.throws(
+    () => h.coordinator.assertHumanAgentWritable('alpha'),
+    (err: Error & { code?: string; details?: { data?: { holderOwner?: string } } }) =>
+      err.code === 'ENV_BUSY' && err.details?.data?.holderOwner === 'agent',
+  );
+
+  // 过期 lease 断言 -> reason='expired'
+  h.advanceMs(61_000);
+  assert.throws(
+    () => h.coordinator.assertWritable('alpha', l1.leaseId, 'agent'),
+    (err: Error & { code?: string; reason?: string; details?: { remedy?: string } }) =>
+      err.code === 'ENV_NOT_LEASED' && err.reason === 'expired' && err.details?.remedy === 'warren env acquire alpha',
+  );
+
+  // 仅剩托管会话（无写锁）时 assertHumanAgentWritable 仍报 sessionActive: true
+  assert.throws(
+    () => h.coordinator.assertHumanAgentWritable('alpha'),
+    (err: Error & { code?: string; details?: { data?: { sessionActive?: boolean } } }) =>
+      err.code === 'ENV_BUSY' && err.details?.data?.sessionActive === true,
+  );
+
+  // 人工接管跨 TTL 持久锁定：ask 拒 Agent 抢锁，auto 允许自动接管
+  h.coordinator.takeover('alpha', 'human', 'agent');
+  h.advanceMs(120_000);
+  assert.throws(
+    () => h.coordinator.acquire('alpha', 'agent', 'Retry', 'agent'),
+    (err: Error & { code?: string; reason?: string; details?: { data?: { persistentTakeover?: boolean } } }) =>
+      err.code === 'ENV_BUSY' && err.reason === 'user_takeover' && err.details?.data?.persistentTakeover === true,
+  );
+  h.setPolicy('auto');
+  const autoLease = h.coordinator.acquire('alpha', 'agent', 'AutoAgent', 'agent');
+  assert.equal(autoLease.owner, 'agent');
+  assert.equal(h.coordinator.isHumanTakeover('alpha'), false);
+
+  // 2. 审批等待竞态：新请求取消旧等待者，approveAgentControl 仅resolve新请求
+  const wait1 = h.coordinator.waitForControlApproval('alpha', { label: 'First', action: 'click' }, 5_000);
+  const wait2 = h.coordinator.waitForControlApproval('alpha', { label: 'Second', action: 'fill' }, 5_000);
+  await assert.rejects(() => wait1, { code: 'APPROVAL_REJECTED' });
+  assert.equal(h.coordinator.controlSummary('alpha').callerLabel, 'Second');
+  assert.deepEqual(h.coordinator.approveAgentControl('alpha'), { approved: true });
+  await wait2;
+
+  // 3. withInputContext 隔离：后台临时挂载 -> 执行抛错时仍必 clearEmulatedViewport + detachBelow
+  const steps: string[] = [];
+  const fakeTabs = {
+    showing: false,
+    viewVisible: true,
+    activeId: 't1',
+    attachedBelow: false,
+    attachBelow() {
+      steps.push('attachBelow');
+      return true;
+    },
+    detachBelow() {
+      steps.push('detachBelow');
+    },
+    resolveRef: (ref: unknown) => (ref === 't1' ? 't1' : undefined),
+    controller: () => ({
+      evaluate: async () => ({ width: 0, height: 0 }),
+      emulateViewport: async () => {
+        steps.push('emulateViewport');
+      },
+      clearEmulatedViewport: async () => {
+        steps.push('clearEmulatedViewport');
+      },
+    }),
+    active: () => undefined,
+  } as unknown as TabManager;
+  const ctxCoordinator = new LeaseCoordinator({
+    getEnvironment: () => undefined,
+    getConfig: () => undefined,
+    getControlPolicy: () => 'ask',
+    getSpaceManager: () => fakeTabs,
+    getSelectedId: () => 'other',
+    getActiveSpace: () => 'agent',
+    getViewVisible: () => true,
+    getPageBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
+    getViewportSize: () => ({ width: 1024, height: 768 }),
+    selectSpaceView: () => {},
+    restoreDisplayedFocus: () => steps.push('restoreFocus'),
+    touch: () => {},
+    recordEvent: () => {},
+    onChange: () => {},
+    emitBusEvent: () => {},
+    createShield: () => h.shield,
+    attachAndRaiseShield: () => {},
+    detachShield: () => {},
+  });
+
+  await assert.rejects(
+    () =>
+      ctxCoordinator.withInputContext(
+        'alpha',
+        'agent',
+        't1',
+        async () => {
+          steps.push('run');
+          throw new Error('BOOM');
+        },
+        { focusForInput: async () => void steps.push('focus') },
+      ),
+    /BOOM/,
+  );
+  assert.deepEqual(steps, [
+    'attachBelow',
+    'restoreFocus',
+    'focus',
+    'emulateViewport',
+    'run',
+    'clearEmulatedViewport',
+    'detachBelow',
+  ]);
+  ctxCoordinator.dispose();
+  h.coordinator.dispose();
+});

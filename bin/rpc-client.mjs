@@ -183,55 +183,64 @@ function buildProtocolMismatchError(compat, method) {
   });
 }
 
+const TAKEOVER_HINT = '当前环境已由人工接管，请停止写入并等待用户在桌面端交还控制权，切勿强抢。';
+
+function enrichEnvBusyDetails(existing, reason, environmentId) {
+  const hasAcquireRemedy = typeof existing.remedy === 'string' && /warren\s+env\s+acquire/i.test(existing.remedy);
+  const hasAcquireHint = typeof existing.hint === 'string' && /warren\s+env\s+acquire/i.test(existing.hint);
+  const remedy = !existing.remedy || hasAcquireRemedy ? 'warren env list' : existing.remedy;
+  if (reason === 'user_takeover') {
+    return {
+      ...existing,
+      hint: existing.hint && !hasAcquireHint ? existing.hint : TAKEOVER_HINT,
+      remedy,
+    };
+  }
+  const label = existing.data?.holderLabel;
+  const ttl = existing.data?.remainingSec;
+  const holderDesc = label ? `（标签：${label}${ttl ? `，剩余 ${ttl}s` : ''}）` : '';
+  const autoHint = `当前环境由显式或并发租约持有${holderDesc}：若正是你刚才 acquire 的锁，请传入 --lease=<leaseId> 或先 warren env release ${environmentId} --lease=<leaseId>；若是其他 Agent 正在操作，请等待或在桌面端核对，切勿强抢。`;
+  return {
+    ...existing,
+    hint: !existing.hint || hasAcquireHint ? autoHint : existing.hint,
+    remedy,
+  };
+}
+
 function enrichLeaseError(error, environmentId, { mode }) {
+  void mode;
   if (!error || typeof error !== 'object') return error;
-  const code = error.code;
-  const reason = error.reason;
+  const { code, reason } = error;
   const existing = error.details && typeof error.details === 'object' ? error.details : {};
   const hasAcquireRemedy = typeof existing.remedy === 'string' && /warren\s+env\s+acquire/i.test(existing.remedy);
   const hasAcquireHint = typeof existing.hint === 'string' && /warren\s+env\s+acquire/i.test(existing.hint);
 
   if (code === 'ENV_BUSY') {
-    if (reason === 'user_takeover') {
-      error.details = {
-        ...existing,
-        hint:
-          existing.hint && !hasAcquireHint
-            ? existing.hint
-            : '当前环境已由人工接管，请停止写入并等待用户在桌面端交还控制权，切勿强抢。',
-        remedy: !existing.remedy || hasAcquireRemedy ? 'warren env list' : existing.remedy,
-      };
-      return error;
-    }
-    const label = existing.data?.holderLabel;
-    const ttl = existing.data?.remainingSec;
-    const holderDesc = label ? `（标签：${label}${ttl ? `，剩余 ${ttl}s` : ''}）` : '';
-    const autoHint = `当前环境由显式或并发租约持有${holderDesc}：若正是你刚才 acquire 的锁，请传入 --lease=<leaseId> 或先 warren env release ${environmentId} --lease=<leaseId>；若是其他 Agent 正在操作，请等待或在桌面端核对，切勿强抢。`;
-    error.details = {
-      ...existing,
-      hint:
-        mode === 'auto' || !existing.hint || hasAcquireHint
-          ? !existing.hint || hasAcquireHint
-            ? autoHint
-            : existing.hint
-          : existing.hint,
-      remedy: !existing.remedy || hasAcquireRemedy ? 'warren env list' : existing.remedy,
-    };
+    error.details = enrichEnvBusyDetails(existing, reason, environmentId);
     return error;
   }
-
   if (code === 'CONTROL_REVOKED' && reason === 'user_takeover') {
     error.details = {
       ...existing,
-      hint:
-        existing.hint && !hasAcquireHint
-          ? existing.hint
-          : '当前环境已由人工接管，请停止写入并等待用户在桌面端交还控制权，切勿强抢。',
+      hint: existing.hint && !hasAcquireHint ? existing.hint : TAKEOVER_HINT,
       remedy: !existing.remedy || hasAcquireRemedy ? 'warren env list' : existing.remedy,
     };
     return error;
   }
-
+  const simpleFallbacks = {
+    PROTOCOL_MISMATCH: {
+      hint: '当前 warren CLI 与运行中的桌面端 RPC 协议不兼容，请在桌面端设置「Agent 接入」中修复命令行链接或升级桌面端。',
+      remedy: 'warren env status',
+    },
+    APPROVAL_TIMEOUT: {
+      hint: '等待人工批准超时；请在 Warren 窗口顶部横幅或巡检墙批准后再重试。',
+      remedy: 'warren env list',
+    },
+    APPROVAL_DENIED: {
+      hint: '人工拒绝了本次控制权请求；已立即退出，切勿反复抢锁。',
+      remedy: 'warren env list',
+    },
+  };
   if (code === 'ENV_NOT_LEASED' && reason === 'expired') {
     error.details = {
       ...existing,
@@ -242,28 +251,9 @@ function enrichLeaseError(error, environmentId, { mode }) {
     };
     return error;
   }
-
-  if (code === 'PROTOCOL_MISMATCH') {
-    error.details = {
-      ...existing,
-      hint:
-        existing.hint ??
-        '当前 warren CLI 与运行中的桌面端 RPC 协议不兼容，请在桌面端设置「Agent 接入」中修复命令行链接或升级桌面端。',
-      remedy: existing.remedy ?? 'warren env status',
-    };
-    return error;
-  }
-
-  if (code === 'APPROVAL_TIMEOUT' || code === 'APPROVAL_DENIED') {
-    error.details = {
-      ...existing,
-      hint:
-        existing.hint ??
-        (code === 'APPROVAL_TIMEOUT'
-          ? '等待人工批准超时；请在 Warren 窗口顶部横幅或巡检墙批准后再重试。'
-          : '人工拒绝了本次控制权请求；已立即退出，切勿反复抢锁。'),
-      remedy: existing.remedy ?? 'warren env list',
-    };
+  const fallback = simpleFallbacks[code];
+  if (fallback) {
+    error.details = { ...existing, hint: existing.hint ?? fallback.hint, remedy: existing.remedy ?? fallback.remedy };
   }
   return error;
 }

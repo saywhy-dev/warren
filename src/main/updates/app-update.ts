@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { promisify } from 'node:util';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { AppUpdateStatus } from '../../shared/types.ts';
 import {
   isNewerVersion,
@@ -164,7 +165,8 @@ async function resolveRunningAppTeamId(): Promise<string | undefined> {
   try {
     const details = await execFileAsync('/usr/bin/codesign', ['-dv', '--verbose=2', appPath], { timeout: 15_000 });
     return extractTeamIdentifier(`${details.stdout}\n${details.stderr}`);
-  } catch {
+  } catch (error) {
+    console.warn('[app-update] 读取当前运行应用 Team ID 失败:', errorMessage(error));
     return undefined;
   }
 }
@@ -199,7 +201,9 @@ async function verifyMacZipSignature(
   } catch (error) {
     return { ok: false, reason: errorMessage(error) };
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    await rm(tempDir, { recursive: true, force: true }).catch((err) => {
+      ignoreExpectedCleanupError(err, 'enoent', { context: 'app-update.verifyMacZipSignature.rmTemp' });
+    });
   }
 }
 
@@ -301,6 +305,19 @@ function downloadViaNodeHttp(options: {
     req.on('error', (err) => finish(err));
     req.end();
   });
+}
+
+interface DownloadSessionState {
+  partialCreated: boolean;
+  moved: boolean;
+  reader?: ReadableStreamDefaultReader<Uint8Array>;
+  writeStream?: Writable;
+  fileHandle?: FileHandle;
+  streamError?: Error;
+  expectedBytes?: number;
+  hash: ReturnType<typeof createHash>;
+  progressBytes: number;
+  lastEmitAt: number;
 }
 
 export class AppUpdate {
@@ -430,257 +447,260 @@ export class AppUpdate {
     this.#onProgress?.(next);
   }
 
-  async #downloadStream(
-    latest: NonNullable<AppUpdateStatus['latest']>,
-    controller: AbortController,
-    generation: number,
-  ): Promise<AppUpdateStatus> {
-    const expectedSha256 = latest.sha256!.toLowerCase();
-    const destination = path.join(this.#updatesDir, latest.zipName);
-    const partial = `${destination}.part-${randomUUID()}`;
-    let partialCreated = false;
-    let moved = false;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    let writeStream: Writable | undefined;
-    let fileHandle: FileHandle | undefined;
-    let streamError: Error | undefined;
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let totalTimer: ReturnType<typeof setTimeout> | undefined;
-    let lastEmitAt = 0;
+  #setDownloadingStatus(progressBytes: number, totalBytes: number | undefined): void {
+    this.#setStatus({
+      ...this.#status,
+      downloading: true,
+      cancelled: false,
+      progressBytes,
+      totalBytes,
+      error: undefined,
+    });
+  }
 
-    const clearTimers = () => {
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-        idleTimer = undefined;
-      }
-      if (totalTimer) {
-        clearTimeout(totalTimer);
-        totalTimer = undefined;
-      }
-    };
+  #throwIfAborted(signal: AbortSignal): void {
+    if (!signal.aborted) return;
+    throw signal.reason instanceof Error ? signal.reason : buildAbortError('下载更新包已中止');
+  }
 
+  #createIdleWatchdog(controller: AbortController): {
+    touch: () => void;
+    clear: () => void;
+  } {
     let lastDataAt = Date.now();
-    const scheduleIdleCheck = () => {
-      const elapsed = Date.now() - lastDataAt;
-      const waitMs = Math.max(1, this.#idleTimeoutMs - elapsed);
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      const waitMs = Math.max(1, this.#idleTimeoutMs - (Date.now() - lastDataAt));
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         if (Date.now() - lastDataAt >= this.#idleTimeoutMs) {
           controller.abort(buildAbortError(`下载更新包空闲超时（${this.#idleTimeoutMs}ms 无数据）`));
           return;
         }
-        scheduleIdleCheck();
+        schedule();
       }, waitMs);
+    };
+    schedule();
+    return {
+      touch: () => {
+        lastDataAt = Date.now();
+      },
+      clear: () => {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+        }
+      },
+    };
+  }
+
+  async #writeDownloadChunk(
+    state: DownloadSessionState,
+    value: Uint8Array,
+    signal: AbortSignal,
+    generation: number,
+    onData: () => void,
+  ): Promise<void> {
+    this.#throwIfAborted(signal);
+    if (state.streamError) throw state.streamError;
+    if (!value || value.byteLength === 0) return;
+    onData();
+    state.hash.update(value);
+    state.progressBytes += value.byteLength;
+    if (state.fileHandle) {
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const { bytesWritten } = await state.fileHandle.write(value, offset, value.byteLength - offset);
+        offset += bytesWritten;
+      }
+    } else if (state.writeStream) {
+      const drainPromise = writeChunkWithBackpressure(state.writeStream, value, () => state.streamError);
+      if (drainPromise) await drainPromise;
+    }
+    const now = Date.now();
+    if (this.#downloadGeneration === generation && now - state.lastEmitAt >= PROGRESS_THROTTLE_MS) {
+      state.lastEmitAt = now;
+      this.#setDownloadingStatus(state.progressBytes, state.expectedBytes);
+    }
+  }
+
+  async #initDownloadDestination(state: DownloadSessionState, partial: string): Promise<void> {
+    if (this.#createWriteStream) {
+      state.writeStream = this.#createWriteStream(partial);
+      state.partialCreated = true;
+      state.writeStream.on('error', (err) => {
+        if (!state.streamError) state.streamError = err;
+      });
+      return;
+    }
+    state.fileHandle = await open(partial, 'w');
+    state.partialCreated = true;
+  }
+
+  async #transferDownload(
+    state: DownloadSessionState,
+    url: string,
+    partial: string,
+    signal: AbortSignal,
+    generation: number,
+    onData: () => void,
+  ): Promise<void> {
+    const onResponse = async (len: number | undefined) => {
+      state.expectedBytes = len;
+      if (this.#downloadGeneration === generation) this.#setDownloadingStatus(0, state.expectedBytes);
+      await this.#initDownloadDestination(state, partial);
+    };
+    const onChunk = (chunk: Uint8Array) => this.#writeDownloadChunk(state, chunk, signal, generation, onData);
+
+    if (!this.#hasCustomFetch && !this.#createWriteStream) {
+      await downloadViaNodeHttp({ url, signal, onResponse, onChunk });
+      return;
+    }
+    const response = await raceWithAbort(this.#fetch(url, { redirect: 'follow', signal }), signal);
+    if (!response.ok || !response.body) throw new Error(`下载失败：HTTP ${response.status}`);
+    await onResponse(parseContentLength(response.headers.get('content-length')));
+    state.reader = response.body.getReader();
+    for (;;) {
+      this.#throwIfAborted(signal);
+      if (state.streamError) throw state.streamError;
+      const { done, value } = await state.reader.read();
+      this.#throwIfAborted(signal);
+      if (done) break;
+      await onChunk(value);
+    }
+  }
+
+  async #closeDownloadDestination(state: DownloadSessionState): Promise<void> {
+    if (state.fileHandle) {
+      await state.fileHandle.close();
+      state.fileHandle = undefined;
+    } else if (state.writeStream) {
+      await endWritable(state.writeStream, () => state.streamError);
+      state.writeStream = undefined;
+    }
+  }
+
+  async #verifyDownloadedArtifact(
+    latest: NonNullable<AppUpdateStatus['latest']>,
+    state: DownloadSessionState,
+    partial: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    if (state.expectedBytes !== undefined && state.progressBytes !== state.expectedBytes) {
+      throw new Error(`下载字节数与 Content-Length 不一致：期望 ${state.expectedBytes}，实际 ${state.progressBytes}`);
+    }
+    const digest = state.hash.digest('hex').toLowerCase();
+    if (digest !== latest.sha256!.toLowerCase()) {
+      throw new Error('下载的安装包 SHA256 与发布页不一致');
+    }
+    if (
+      !verifyDarwinArm64AssetName(latest.zipName, this.#channel) ||
+      !isNewerVersion(this.#currentVersion, latest.version)
+    ) {
+      throw new Error('下载的更新包架构或版本校验未通过');
+    }
+    return this.#verifyArtifactSignature(partial, signal);
+  }
+
+  async #verifyArtifactSignature(partial: string, signal: AbortSignal): Promise<string | undefined> {
+    const requireProdSig = process.platform === 'darwin' && this.#isPackaged && this.#channel === 'stable';
+    if (!this.#verifySignature && !this.#expectedTeamId && !requireProdSig) return undefined;
+    let requiredTeamId = this.#expectedTeamId;
+    if (requireProdSig && !requiredTeamId) {
+      const resolved = await raceWithAbort(this.#resolveRunningTeamId(), signal);
+      const normalized = resolved?.trim();
+      requiredTeamId = normalized && normalized !== 'not set' ? normalized : undefined;
+      if (!requiredTeamId) {
+        throw new Error(
+          '生产稳定版更新校验失败：缺少预期 Apple Team ID，且无法从当前运行的签名应用包解析有效 TeamIdentifier',
+        );
+      }
+    }
+    const verifier = this.#verifySignature ?? verifyMacZipSignature;
+    const sig = await raceWithAbort(verifier(partial, requiredTeamId), signal);
+    if (!sig.ok) throw new Error(`安装包签名校验未通过：${sig.reason ?? '未知原因'}`);
+    if (requiredTeamId && sig.teamId !== requiredTeamId) {
+      throw new Error(`安装包签名 Team ID 不符：期望 ${requiredTeamId}，实际 ${sig.teamId ?? '未设置'}`);
+    }
+    return sig.teamId;
+  }
+
+  async #cleanupDownloadResources(state: DownloadSessionState, partial: string): Promise<string> {
+    if (state.fileHandle) {
+      await state.fileHandle.close().catch((err) => {
+        ignoreExpectedCleanupError(err, 'already-closed', { context: 'app-update.closeHandle' });
+      });
+      state.fileHandle = undefined;
+    }
+    if (state.writeStream) {
+      state.writeStream.destroy();
+      state.writeStream = undefined;
+    }
+    if (state.reader) {
+      await state.reader.cancel().catch((err) => {
+        ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'app-update.cancelReader' });
+      });
+      state.reader = undefined;
+    }
+    if (state.partialCreated && !state.moved) {
+      try {
+        await rm(partial, { force: true });
+      } catch (rmErr) {
+        return `；临时文件清理失败，残留路径：${partial}（${errorMessage(rmErr)}）`;
+      }
+    }
+    return '';
+  }
+
+  async #downloadStream(
+    latest: NonNullable<AppUpdateStatus['latest']>,
+    controller: AbortController,
+    generation: number,
+  ): Promise<AppUpdateStatus> {
+    const destination = path.join(this.#updatesDir, latest.zipName);
+    const partial = `${destination}.part-${randomUUID()}`;
+    const state: DownloadSessionState = {
+      partialCreated: false,
+      moved: false,
+      hash: createHash('sha256'),
+      progressBytes: 0,
+      lastEmitAt: 0,
     };
 
     const onAbortCleanup = () => {
-      if (reader) {
-        void reader.cancel(controller.signal.reason).catch(() => undefined);
+      if (state.reader) {
+        void state.reader.cancel(controller.signal.reason).catch((err) => {
+          ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'app-update.onAbort.cancelReader' });
+        });
       }
-      if (writeStream) {
+      if (state.writeStream) {
         const reason = controller.signal.reason instanceof Error ? controller.signal.reason : undefined;
-        writeStream.destroy(reason);
+        state.writeStream.destroy(reason);
       }
     };
     controller.signal.addEventListener('abort', onAbortCleanup, { once: true });
 
-    totalTimer = setTimeout(() => {
+    const totalTimer = setTimeout(() => {
       controller.abort(buildAbortError(`下载更新包超时（超过总时长 ${this.#downloadTimeoutMs}ms）`));
     }, this.#downloadTimeoutMs);
-    scheduleIdleCheck();
+    const idle = this.#createIdleWatchdog(controller);
 
-    this.#setStatus({
-      ...this.#status,
-      downloading: true,
-      cancelled: false,
-      progressBytes: 0,
-      totalBytes: undefined,
-      error: undefined,
-    });
+    this.#setDownloadingStatus(0, undefined);
 
     try {
       await mkdir(this.#updatesDir, { recursive: true });
-      let expectedBytes: number | undefined;
-      const hash = createHash('sha256');
-      let progressBytes = 0;
+      await this.#transferDownload(state, latest.zipUrl, partial, controller.signal, generation, idle.touch);
+      idle.clear();
+      await this.#closeDownloadDestination(state);
+      this.#throwIfAborted(controller.signal);
 
-      const initDestination = async () => {
-        if (this.#createWriteStream) {
-          writeStream = this.#createWriteStream(partial);
-          partialCreated = true;
-          writeStream.on('error', (err) => {
-            if (!streamError) streamError = err;
-          });
-        } else {
-          fileHandle = await open(partial, 'w');
-          partialCreated = true;
-        }
-      };
-      const getStreamError = () => streamError;
-
-      const consumeChunk = async (value: Uint8Array) => {
-        if (controller.signal.aborted) {
-          throw controller.signal.reason instanceof Error
-            ? controller.signal.reason
-            : buildAbortError('下载更新包已中止');
-        }
-        if (streamError) throw streamError;
-        if (!value || value.byteLength === 0) return;
-        lastDataAt = Date.now();
-        hash.update(value);
-        progressBytes += value.byteLength;
-        if (fileHandle) {
-          let offset = 0;
-          while (offset < value.byteLength) {
-            const { bytesWritten } = await fileHandle.write(value, offset, value.byteLength - offset);
-            offset += bytesWritten;
-          }
-        } else if (writeStream) {
-          const drainPromise = writeChunkWithBackpressure(writeStream, value, getStreamError);
-          if (drainPromise) await drainPromise;
-        }
-
-        const now = Date.now();
-        if (this.#downloadGeneration === generation && now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
-          lastEmitAt = now;
-          this.#setStatus({
-            ...this.#status,
-            downloading: true,
-            cancelled: false,
-            progressBytes,
-            totalBytes: expectedBytes,
-            error: undefined,
-          });
-        }
-      };
-
-      if (!this.#hasCustomFetch && !this.#createWriteStream) {
-        await downloadViaNodeHttp({
-          url: latest.zipUrl,
-          signal: controller.signal,
-          onResponse: async (len) => {
-            expectedBytes = len;
-            if (this.#downloadGeneration === generation) {
-              this.#setStatus({
-                ...this.#status,
-                downloading: true,
-                cancelled: false,
-                progressBytes: 0,
-                totalBytes: expectedBytes,
-                error: undefined,
-              });
-            }
-            await initDestination();
-          },
-          onChunk: consumeChunk,
-        });
-      } else {
-        const response = await raceWithAbort(
-          this.#fetch(latest.zipUrl, { redirect: 'follow', signal: controller.signal }),
-          controller.signal,
-        );
-        if (!response.ok || !response.body) {
-          throw new Error(`下载失败：HTTP ${response.status}`);
-        }
-        expectedBytes = parseContentLength(response.headers.get('content-length'));
-        if (this.#downloadGeneration === generation) {
-          this.#setStatus({
-            ...this.#status,
-            downloading: true,
-            cancelled: false,
-            progressBytes: 0,
-            totalBytes: expectedBytes,
-            error: undefined,
-          });
-        }
-
-        await initDestination();
-        reader = response.body.getReader();
-        for (;;) {
-          if (controller.signal.aborted) {
-            throw controller.signal.reason instanceof Error
-              ? controller.signal.reason
-              : buildAbortError('下载更新包已中止');
-          }
-          if (streamError) throw streamError;
-          const { done, value } = await reader.read();
-          if (controller.signal.aborted) {
-            throw controller.signal.reason instanceof Error
-              ? controller.signal.reason
-              : buildAbortError('下载更新包已中止');
-          }
-          if (done) break;
-          await consumeChunk(value);
-        }
-      }
-
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-        idleTimer = undefined;
-      }
-
-      if (fileHandle) {
-        await fileHandle.close();
-        fileHandle = undefined;
-      } else if (writeStream) {
-        await endWritable(writeStream, getStreamError);
-        writeStream = undefined;
-      }
-
-      if (controller.signal.aborted) {
-        throw controller.signal.reason instanceof Error
-          ? controller.signal.reason
-          : buildAbortError('下载更新包已中止');
-      }
-
-      if (expectedBytes !== undefined && progressBytes !== expectedBytes) {
-        throw new Error(`下载字节数与 Content-Length 不一致：期望 ${expectedBytes}，实际 ${progressBytes}`);
-      }
-
-      const digest = hash.digest('hex').toLowerCase();
-      if (digest !== expectedSha256) {
-        throw new Error('下载的安装包 SHA256 与发布页不一致');
-      }
-
-      if (
-        !verifyDarwinArm64AssetName(latest.zipName, this.#channel) ||
-        !isNewerVersion(this.#currentVersion, latest.version)
-      ) {
-        throw new Error('下载的更新包架构或版本校验未通过');
-      }
-
-      const requireProductionMacStableSig =
-        process.platform === 'darwin' && this.#isPackaged && this.#channel === 'stable';
-      let verifiedTeamId: string | undefined;
-      if (this.#verifySignature || this.#expectedTeamId || requireProductionMacStableSig) {
-        let requiredTeamId = this.#expectedTeamId;
-        if (requireProductionMacStableSig && !requiredTeamId) {
-          const resolved = await raceWithAbort(this.#resolveRunningTeamId(), controller.signal);
-          const normalized = resolved?.trim();
-          requiredTeamId = normalized && normalized !== 'not set' ? normalized : undefined;
-          if (!requiredTeamId) {
-            throw new Error(
-              '生产稳定版更新校验失败：缺少预期 Apple Team ID，且无法从当前运行的签名应用包解析有效 TeamIdentifier',
-            );
-          }
-        }
-        const verifier = this.#verifySignature ?? verifyMacZipSignature;
-        const sig = await raceWithAbort(verifier(partial, requiredTeamId), controller.signal);
-        if (!sig.ok) {
-          throw new Error(`安装包签名校验未通过：${sig.reason ?? '未知原因'}`);
-        }
-        if (requiredTeamId && sig.teamId !== requiredTeamId) {
-          throw new Error(`安装包签名 Team ID 不符：期望 ${requiredTeamId}，实际 ${sig.teamId ?? '未设置'}`);
-        }
-        verifiedTeamId = sig.teamId;
-      }
-
+      const verifiedTeamId = await this.#verifyDownloadedArtifact(latest, state, partial, controller.signal);
       if (controller.signal.aborted || this.#downloadGeneration !== generation) {
         throw buildAbortError('已取消更新包下载');
       }
 
       await rename(partial, destination);
-      moved = true;
+      state.moved = true;
       const info = await stat(destination);
 
       if (this.#downloadGeneration === generation) {
@@ -688,37 +708,14 @@ export class AppUpdate {
           ...this.#status,
           downloading: false,
           cancelled: false,
-          progressBytes,
-          totalBytes: expectedBytes ?? info.size,
-          downloaded: {
-            path: destination,
-            bytes: info.size,
-            ...(verifiedTeamId ? { verifiedTeamId } : {}),
-          },
+          progressBytes: state.progressBytes,
+          totalBytes: state.expectedBytes ?? info.size,
+          downloaded: { path: destination, bytes: info.size, ...(verifiedTeamId ? { verifiedTeamId } : {}) },
           error: undefined,
         });
       }
     } catch (error) {
-      let cleanupResidualMessage = '';
-      if (fileHandle) {
-        await fileHandle.close().catch(() => undefined);
-        fileHandle = undefined;
-      }
-      if (writeStream) {
-        writeStream.destroy();
-        writeStream = undefined;
-      }
-      if (reader) {
-        await reader.cancel().catch(() => undefined);
-        reader = undefined;
-      }
-      if (partialCreated && !moved) {
-        try {
-          await rm(partial, { force: true });
-        } catch (rmErr) {
-          cleanupResidualMessage = `；临时文件清理失败，残留路径：${partial}（${errorMessage(rmErr)}）`;
-        }
-      }
+      const cleanupResidualMessage = await this.#cleanupDownloadResources(state, partial);
       if (this.#downloadGeneration === generation) {
         const msg = `${errorMessage(error)}${cleanupResidualMessage}`;
         this.#setStatus({
@@ -735,27 +732,14 @@ export class AppUpdate {
       }
     } finally {
       controller.signal.removeEventListener('abort', onAbortCleanup);
-      clearTimers();
-      if (fileHandle) {
-        await fileHandle.close().catch(() => undefined);
-      }
-      if (writeStream) {
-        writeStream.destroy();
-      }
-      if (reader) {
-        await reader.cancel().catch(() => undefined);
-      }
-      if (partialCreated && !moved) {
-        try {
-          await rm(partial, { force: true });
-        } catch (rmErr) {
-          if (this.#downloadGeneration === generation && !this.#status.error?.includes(partial)) {
-            this.#setStatus({
-              ...this.#status,
-              error: `${this.#status.error ? `${this.#status.error}；` : ''}临时文件清理失败，残留路径：${partial}（${errorMessage(rmErr)}）`,
-            });
-          }
-        }
+      idle.clear();
+      clearTimeout(totalTimer);
+      const residual = await this.#cleanupDownloadResources(state, partial);
+      if (residual && this.#downloadGeneration === generation && !this.#status.error?.includes(partial)) {
+        this.#setStatus({
+          ...this.#status,
+          error: `${this.#status.error ?? ''}${residual.replace(/^；/, this.#status.error ? '；' : '')}`,
+        });
       }
     }
 

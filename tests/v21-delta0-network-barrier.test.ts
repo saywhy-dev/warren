@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { BrowserController } from '../src/main/browser/controller.ts';
 import { fetchPage } from '../src/main/browser/escape.ts';
+import { EnvLifecycle } from '../src/main/env/lifecycle.ts';
 import { PageOps } from '../src/main/env/page-ops.ts';
 import {
   fetchCachedFavicon,
@@ -371,4 +372,135 @@ void test('loadUrlAfterNetworkSync 与 fetchFaviconAfterNetworkSync：同步前�
   assert.equal(fetchCalls, 1);
   assert.equal(retried, `data:image/png;base64,${Buffer.from([7, 8]).toString('base64')}`);
   assert.equal(cache.get('https://example.test/retry.png'), retried);
+});
+
+void test('EnvLifecycle.wake 完整保留 wake-sync 屏障与失败自动 stop(wake-network-sync-failed) 回滚', async () => {
+  let rejectSync!: (err: Error) => void;
+  const syncPromise = new Promise<void>((_resolve, reject) => {
+    rejectSync = reject;
+  });
+  const loadedUrls: string[] = [];
+  const emitted: Array<{ type: string; payload: Record<string, unknown> }> = [];
+  const recorded: string[] = [];
+  const cfg = {
+    id: 'wake-barrier',
+    name: 'wake-barrier',
+    storagePath: '/tmp/wake-barrier',
+    createdBy: 'human' as const,
+    headed: false,
+    order: 0,
+    createdAt: '2026-12-26T00:00:00.000Z',
+    updatedAt: '2026-12-26T00:00:00.000Z',
+  };
+
+  const lifecycle = new EnvLifecycle({
+    store: {
+      create: () => {
+        throw new Error('unused');
+      },
+      remove: () => {},
+      update: () => cfg,
+      configFor: (id: string) => (id === 'wake-barrier' ? cfg : undefined),
+      runningSnapshot: () => ({ running: [], dormant: ['wake-barrier'] }),
+      saveRunning: () => {},
+      tabsFor: () => [{ space: 'person' as const, url: 'https://deferred.test/home', active: true }],
+      saveTabs: () => {},
+      record: (e: { type: string }) => {
+        recorded.push(e.type);
+        return e;
+      },
+    } as never,
+    prepareSession: async () => ({ session: {} as never, trustedCa: undefined }),
+    prepareWakeSession: () => ({ session: {} as never, trustedCa: undefined }),
+    ensureNetworkSynced: () => syncPromise,
+    clearStorageData: async () => {},
+    dropNet: () => {},
+    wireDownloads: () => {},
+    attachSessionTelemetry: () => {},
+    detachNet: () => {},
+    detachTelemetry: () => {},
+    isNetBusy: () => false,
+    createSpaceManager: (id, space) => {
+      const items: Array<{
+        id: string;
+        space: 'person' | 'agent';
+        url: string;
+        active: boolean;
+        sleeping: boolean;
+        loading: boolean;
+        audible: boolean;
+        muted: boolean;
+        title: string;
+        createdAt: string;
+      }> = [];
+      let activeId: string | undefined;
+      return {
+        get size() {
+          return items.length;
+        },
+        get activeId() {
+          return activeId;
+        },
+        list: () => items.map((t) => ({ ...t, active: t.id === activeId })),
+        create: (opts: { url?: string; deferLoad?: boolean } = {}) => {
+          const tabId = `${id}-${space}-1`;
+          items.push({
+            id: tabId,
+            space,
+            title: '',
+            url: opts.url ?? '',
+            active: true,
+            sleeping: false,
+            loading: false,
+            audible: false,
+            muted: false,
+            createdAt: '',
+          });
+          activeId = tabId;
+          return {
+            id: tabId,
+            loadURL: (u: string) => {
+              loadedUrls.push(u);
+            },
+          } as never;
+        },
+        detach: () => {},
+        destroy: () => {
+          items.length = 0;
+        },
+      } as never;
+    },
+    newTabUrl: () => 'warren://newtab',
+    decorate: (env) => env,
+    selectEnv: () => {},
+    clearSelectedIf: () => {},
+    getSelectedId: () => undefined,
+    hasLiveLease: () => false,
+    clearLeaseAndShield: () => {},
+    closeEnvDevTools: () => {},
+    destroyAllDevTools: () => {},
+    onChange: () => {},
+    emitBusEvent: (type, _envId, payload) => {
+      emitted.push({ type, payload });
+    },
+    maxRunning: 4,
+    idleMs: 0,
+  });
+
+  assert.equal(lifecycle.wake('wake-barrier'), true);
+  assert.equal(lifecycle.isRunning('wake-barrier'), true);
+  assert.deepEqual(loadedUrls, [], '网络同步未完成前绝不发起首跳 loadURL');
+
+  rejectSync(new Error('WAKE_SYNC_TIMEOUT'));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(loadedUrls, [], '网络同步失败后严禁释放首跳 loadURL');
+  assert.equal(lifecycle.isRunning('wake-barrier'), false, '网络同步失败后必须自动回滚停机');
+  assert.ok(recorded.includes('environment.wakeNetworkSyncFailed'));
+  assert.ok(
+    emitted.some(
+      (e) =>
+        e.type === 'env.status' && e.payload.status === 'stopped' && e.payload.reason === 'wake-network-sync-failed',
+    ),
+  );
+  lifecycle.shutdown();
 });
