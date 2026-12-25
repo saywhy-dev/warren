@@ -32,6 +32,7 @@ import { MemoryMonitor } from './memory-monitor.ts';
 import { warrenPaths } from './paths.ts';
 import { registerPluginProtocol } from './plugin-protocol.ts';
 import { PluginApprovalGate } from './plugins/approval-gate.ts';
+import { recoverDeadWhistleProxies, WHISTLE_PLUGIN_ID } from './plugins/dead-proxy-recovery.ts';
 import { PluginHost } from './plugins/host';
 import { createSafeStorageCipher } from './plugins/secret-cipher.ts';
 import {
@@ -923,17 +924,51 @@ app.whenReady().then(async () => {
   }
 
   // 第二阶段：后台有界并发激活已启用插件，期间任何 plugin:rpc / run 均通过 waitReady 透明衔接
-  void plugins
+  const hasWhistleManaged = store
+    .listConfigs()
+    .some((env) => env.proxyOwnerPlugin === WHISTLE_PLUGIN_ID || env.caOwnerPlugin === WHISTLE_PLUGIN_ID);
+  const pluginBootTask = plugins
     .activateEnabled({ notify: true })
-    .then(() => {
+    .then(async () => {
       pluginProtocol.invalidate();
       scheduleSkillSync();
+      const recovered = await recoverDeadWhistleProxies({
+        safeMode: safeModeStatus.active,
+        listEnvironments: () => store.listConfigs(),
+        getPluginState: async () => {
+          const items = await plugins.list();
+          const whistle = items.find((item) => item.id === WHISTLE_PLUGIN_ID);
+          return {
+            installed: Boolean(whistle),
+            enabled: Boolean(whistle?.enabled),
+            status: whistle?.status ?? 'disabled',
+          };
+        },
+        revertManagedConfigs: (pluginId, envIds) => manager.revertPluginManagedConfigs(pluginId, envIds),
+        recordRecovered: (envIds, reason) => {
+          store.record(
+            makeEvent(
+              'plugin.proxyRecovered',
+              `冷恢复回退 ${WHISTLE_PLUGIN_ID} 托管代理（${reason}）: ${envIds.join('、')}`,
+              'system',
+            ),
+          );
+        },
+      });
+      if (recovered.length > 0) markWorkspaceDirty('dead-proxy-recovery');
     })
     .catch((error) => {
       console.error('[plugins] 后台激活异常:', error);
     });
 
-  void restoreRunningEnvironments();
+  // S2-P2-1：存在 Whistle 托管环境时先等冷恢复结算再恢复运行态环境，避免首屏 ERR_PROXY_CONNECTION_FAILED
+  if (hasWhistleManaged) {
+    void pluginBootTask.finally(() => {
+      void restoreRunningEnvironments();
+    });
+  } else {
+    void restoreRunningEnvironments();
+  }
 });
 
 async function restoreRunningEnvironments(): Promise<void> {

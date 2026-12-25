@@ -291,14 +291,15 @@ export function collectTabSnapshot(spaces: EnvironmentSpaces): {
 /** 批量回退插件接管的代理/CA 配置快照并强制切断旧代理复用连接。 */
 export async function runRevertPluginConfigs(
   pluginId: string,
-  revertFn: ((pluginId: string) => string[]) | undefined,
+  revertFn: ((pluginId: string, envIds?: ReadonlyArray<string>) => string[]) | undefined,
   syncSessionNetwork:
     | ((id: string, config?: EnvironmentConfig, options?: { forceCloseConnections?: boolean }) => Promise<void>)
     | undefined,
   recordEvent: (event: ReturnType<typeof makeEvent>) => void,
   onChange: () => void,
+  envIds?: ReadonlyArray<string>,
 ): Promise<string[]> {
-  const revertedIds = revertFn ? revertFn(pluginId) : [];
+  const revertedIds = revertFn ? revertFn(pluginId, envIds) : [];
   for (const envId of revertedIds) {
     await syncSessionNetwork?.(envId, undefined, { forceCloseConnections: true });
     recordEvent(

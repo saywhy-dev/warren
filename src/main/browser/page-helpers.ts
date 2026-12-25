@@ -40,7 +40,12 @@ export async function resolveTarget(
     ? await ctx.resolveTarget(target)
     : { backendNodeId: await ctx.backendIdFor(target) };
   const backendNodeId = resolved.backendNodeId;
-  const sessionId = resolved.sessionId ?? (await ctx.frameOf(backendNodeId))?.sessionId;
+  const hasLockedFrame = Boolean(
+    target && typeof target === 'object' && typeof (target as { frameId?: unknown }).frameId === 'string',
+  );
+  const sessionId = hasLockedFrame
+    ? resolved.sessionId
+    : (resolved.sessionId ?? (await ctx.frameOf(backendNodeId))?.sessionId);
   if (typeof target === 'string' && /^(@\d+|ref=\d+)$/.test(target.trim())) {
     const node = await ctx
       .sendOn<{ node?: { nodeType?: number; nodeName?: string } }>(sessionId, 'DOM.describeNode', { backendNodeId })

@@ -165,14 +165,15 @@ test('caller 权威透传与双 Space fillSecret：ui 可免 lease 填 Person Sp
     assert.equal(leaseAcquires.length, leasesBefore + 1);
     assert.equal(fillCalls.at(-1)?.space, 'agent');
 
-    // 4b. Agent-first：未配置域名名单时不再按 caller 强制 requireDomains，Agent 可直接填充
+    // 4b. OD-2：未配置域名名单（unrestricted）且无审批浮层时，Agent 必须 fail-closed 拒绝并报 PLUGIN_APPROVAL_REQUIRED_HEADLESS
     const agentNoDomains = await host.rpc(
       'com.test.dualspace',
       'doFill',
       { envId: 'env-a', options: {} },
       { caller: 'agent' },
     );
-    assert.equal(agentNoDomains.ok, true, agentNoDomains.message);
+    assert.equal(agentNoDomains.ok, false);
+    assert.equal(agentNoDomains.code, 'PLUGIN_APPROVAL_REQUIRED_HEADLESS');
 
     // 5. hostRead: environment.activeContext 返回当前选中环境、Space 与活跃 Tab
     const activeCtx = await dispatchHostRead(

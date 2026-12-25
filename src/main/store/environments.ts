@@ -102,6 +102,11 @@ export class EnvironmentRepository {
     return rows.map((row) => toEnvironment(rowToConfig(row)));
   }
 
+  listConfigs(): EnvironmentConfig[] {
+    const rows = this.#db().prepare('SELECT * FROM environments ORDER BY sort_order, rowid').all() as Row[];
+    return rows.map(rowToConfig);
+  }
+
   get(id: string): Environment | undefined {
     const config = this.configFor(id);
     return config ? toEnvironment(config) : undefined;
@@ -327,9 +332,11 @@ export class EnvironmentRepository {
     });
   }
 
-  /** 单事务回退指定插件托管的所有环境 proxy/trustedCa 至前置快照值，返回受影响环境 ID 列表。 */
-  revertPluginManagedConfigs(pluginId: string): string[] {
+  /** 单事务回退指定插件托管的环境 proxy/trustedCa 至前置快照值；传 `envIds` 时仅回退子集。 */
+  revertPluginManagedConfigs(pluginId: string, envIds?: ReadonlyArray<string>): string[] {
     const db = this.#db();
+    const filterSet = envIds ? new Set(envIds) : undefined;
+    if (filterSet && filterSet.size === 0) return [];
     return tx(db, () => {
       const rows = db
         .prepare('SELECT * FROM environments WHERE proxy_owner_plugin = ? OR ca_owner_plugin = ?')
@@ -338,6 +345,7 @@ export class EnvironmentRepository {
       const now = new Date().toISOString();
       for (const row of rows) {
         const config = rowToConfig(row);
+        if (filterSet && !filterSet.has(config.id)) continue;
         let nextProxy = config.proxy;
         let proxyOwnerPlugin = config.proxyOwnerPlugin;
         let proxyBeforePlugin = config.proxyBeforePlugin;

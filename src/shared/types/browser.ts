@@ -158,12 +158,13 @@ export type NavigationAction =
 
 /** Agent 元素定位。老对象形式全保留；字符串走选择器解析（见 `browser/target.ts`）。 */
 export type TargetInput =
-  | { kind: 'role'; role: string; name?: string }
-  | { kind: 'text'; text: string }
-  | { kind: 'label'; text: string }
-  | { kind: 'selector'; selector: string }
-  | { kind: 'ref'; ref: string }
-  | { kind: 'xpath'; xpath: string }
+  | { kind: 'role'; role: string; name?: string; frameId?: string; frameOrigin?: string }
+  | { kind: 'text'; text: string; frameId?: string; frameOrigin?: string }
+  | { kind: 'label'; text: string; frameId?: string; frameOrigin?: string }
+  | { kind: 'selector'; selector: string; frameId?: string; frameOrigin?: string }
+  | { kind: 'ref'; ref: string; frameId?: string; frameOrigin?: string }
+  | { kind: 'xpath'; xpath: string; frameId?: string; frameOrigin?: string }
+  | { kind: 'backendNode'; backendNodeId: number; frameId?: string; frameOrigin?: string }
   | string;
 
 export type SnapshotScope = 'viewport' | 'full_page' | 'subtree';
@@ -293,8 +294,20 @@ export interface FillOptions {
   timeoutMs?: number;
   /** 填完后立即按 Enter 提交。 */
   submit?: boolean;
-  /** 是否为凭据/秘密填充（跳过回读校验与尾字符拆分）。 */
+  /** 是否为凭据/秘密填充（仅长度回读校验、零明文读取、禁用尾字符拆分）。 */
   isSecret?: boolean;
+  /** 锁定目标所属 frameId（防止跨会话/跨帧漂移）。 */
+  expectedFrameId?: string;
+  /** 锁定目标所属权威 frameOrigin（输入前一瞬间复核）。 */
+  expectedFrameOrigin?: string;
+  /** 锁定目标所属文档 loaderId（审批后到输入前防同源/跨源导航 TOCTOU）。 */
+  expectedLoaderId?: string;
+  /** 禁止向带 sandbox 属性或其祖先带 sandbox 的 iframe 填密（默认 secrets 开启）。 */
+  forbidSandboxFrame?: boolean;
+  /** 标记目标为可见防自动填充 readonly 输入框（聚焦后短等页面自行解锁）。 */
+  readOnlyAntiAutofill?: boolean;
+  /** 分段 OTP/TOTP 逐格目标列表（按顺序填入单字符）。 */
+  segmentedTargets?: TargetInput[];
 }
 
 export interface FillWarning {
@@ -573,6 +586,10 @@ export type LoginFieldKind = 'username' | 'password' | 'totp' | 'submit';
 
 export type LoginStepKind = 'single' | 'username-only' | 'password-only' | 'totp-only' | 'none';
 
+export type CaptchaKind = 'recaptcha' | 'hcaptcha' | 'turnstile' | 'geetest' | 'slider' | 'image';
+
+export type LoginFormKind = 'login' | 'signup' | 'change-password' | 'mfa' | 'unknown';
+
 /** 隔离世界探测到的登录相关控件（只含定位与元数据，不含输入值）。 */
 export interface DetectedLoginField {
   kind: LoginFieldKind;
@@ -584,9 +601,14 @@ export interface DetectedLoginField {
   autocomplete?: string;
   inputType?: string;
   frameId?: string;
+  frameOrigin?: string;
+  frameUrl?: string;
   inShadow?: boolean;
   inSameOriginFrame?: boolean;
   inCrossOriginFrame?: boolean;
+  isSandboxed?: boolean;
+  readOnlyAntiAutofill?: boolean;
+  segmentedTargets?: TargetInput[];
   rect: { x: number; y: number; width: number; height: number };
 }
 
@@ -594,6 +616,9 @@ export interface DetectedLoginFieldsResult {
   url: string;
   host: string;
   step: LoginStepKind;
+  hasCaptcha: boolean;
+  captchaKind?: CaptchaKind;
+  formKind?: LoginFormKind;
   fields: {
     username?: DetectedLoginField;
     password?: DetectedLoginField;

@@ -221,7 +221,8 @@ export type PluginApprovalActionKind =
   | 'revoke'
   | 'setSkillExposed'
   | 'devLink'
-  | 'ui-governance';
+  | 'ui-governance'
+  | 'account.unrestrictedFill';
 
 export type PluginBusEventType =
   | 'nav.committed'

@@ -1,12 +1,20 @@
 /**
  * 表单填值辅助：控件解包（`<label>`/包装器）、DataGrid 单元格内联激活、视口中心可见性与键入/回读校验。
  */
-import type { ActionReceipt, FillWarning } from '../../shared/types.ts';
+import type { ActionReceipt, FillWarning, TargetInput } from '../../shared/types.ts';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { abortableSleep, type PageContext } from './ctx.ts';
 import { dispatchMouseClick } from './actions.ts';
 import { ACTIVE_READBACK_JS, RESOLVE_FILL_CONTROL_FN } from './dom-scripts.ts';
 import { richErr } from './errors.ts';
+import { checkActionable, requiredStates } from './actionability.ts';
+import {
+  inspectAuthoritativeFrame,
+  isNodeInSandboxedFrame,
+  resolveNodeFrameId,
+  sandboxDeniedError,
+  type AuthoritativeFrameInfo,
+} from './frame-security.ts';
 import { isMac, keyEvents } from './input.ts';
 import { boxCenter } from './locator.ts';
 import { evalOnNode, nodeIdFor, scrollIntoView } from './page-helpers.ts';
@@ -235,6 +243,15 @@ export async function ensureFillCenterVisible(
           if (!inner || inner === hit) break;
           hit = inner;
         }
+        const root = el.getRootNode ? el.getRootNode() : null;
+        // Closed Shadow DOM 兼容：el 位于闭合影子根时，elementFromPoint 仅能命中 shadow host
+        if (root && root.host && !root.host.shadowRoot) {
+          let hostCur = hit;
+          while (hostCur) {
+            if (hostCur === root.host) return true;
+            hostCur = hostCur.assignedSlot || hostCur.parentElement || (hostCur.getRootNode && hostCur.getRootNode().host) || null;
+          }
+        }
         const parentOf = (n) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
         let cur = hit;
         while (cur) {
@@ -262,9 +279,10 @@ export async function dispatchFillKeyInput(
   clearFirst: boolean,
   isSecretFill: boolean,
   outcome: FillOutcome | null,
+  options?: { skipBackspace?: boolean },
 ): Promise<void> {
   if (clearFirst) {
-    // 对富文本编辑器或未选中成功的控件，走 Chromium 原生 editing command `selectAll` + Backspace
+    // 对富文本编辑器或未选中成功的控件，走 Chromium 原生 editing command `selectAll`
     if (!outcome?.selectedAll || outcome?.isContentEditable) {
       const modifiers = isMac() ? 4 : 2;
       await ctx.sendInput('Input.dispatchKeyEvent', {
@@ -283,7 +301,8 @@ export async function dispatchFillKeyInput(
         modifiers,
       });
     }
-    if (value === '' || (outcome?.prevLength ?? 0) > 0) {
+    const shouldBackspace = !options?.skipBackspace && (value === '' || (outcome?.prevLength ?? 0) > 0);
+    if (shouldBackspace) {
       const [bsDown, bsUp] = keyEvents('Backspace');
       await ctx.sendInput('Input.dispatchKeyEvent', bsDown!);
       await ctx.sendInput('Input.dispatchKeyEvent', bsUp!);
@@ -357,3 +376,273 @@ export async function verifyFillReadback(
   }
   return { focusMoved };
 }
+
+/**
+ * 输入前一瞬间权威双闸门（A-01，严格 fail-closed）：
+ * 1. 重新查询目标会话 `Page.getFrameTree` 校验 `frameId` / `securityOrigin` / `loaderId` 未漂移、
+ *    `!isSandboxed` 且子帧 owner 链完整核验；
+ * 2. 在目标节点上校验 `document.hasFocus()` 与最深活动元素 `activeLeaf === target`。
+ * 任一异常或失配立即在零字节发送 `Input.insertText` 之前中止。
+ */
+export async function assertPreInputFocusAndFrame(
+  ctx: PageContext,
+  nodeId: number,
+  sessionId: string | undefined,
+  baselineFrame: AuthoritativeFrameInfo | null,
+  expected?: { frameId?: string; frameOrigin?: string; loaderId?: string },
+): Promise<void> {
+  if (!baselineFrame) {
+    throw richErr('PATH_DENIED', '输入前缺少目标帧权威基线（fail-closed 拦截）');
+  }
+  const latest = await inspectAuthoritativeFrame(ctx, sessionId, expected?.frameId ?? baselineFrame.frameId);
+  if (!latest) {
+    throw richErr('PATH_DENIED', '输入前无法获取目标帧权威信息（fail-closed 拦截）');
+  }
+  if (latest.isSandboxed) throw sandboxDeniedError();
+  const nodeSandboxed = await isNodeInSandboxedFrame(ctx, nodeId, sessionId);
+  if (nodeSandboxed === true) throw sandboxDeniedError();
+  if (latest.isSubframe && !latest.ownerChainVerified && (sessionId !== undefined || nodeSandboxed !== false)) {
+    throw richErr('PATH_DENIED', '输入前无法证实子帧不含 sandbox（fail-closed 拦截）');
+  }
+  const expectedFrameId = expected?.frameId ?? baselineFrame.frameId;
+  const expectedOrigin = expected?.frameOrigin ?? baselineFrame.securityOrigin;
+  const expectedLoader = expected?.loaderId ?? baselineFrame.loaderId;
+  if (
+    (expectedFrameId && latest.frameId !== expectedFrameId) ||
+    (expectedOrigin && latest.securityOrigin !== expectedOrigin) ||
+    (expectedLoader && latest.loaderId && latest.loaderId !== expectedLoader)
+  ) {
+    throw richErr('PATH_DENIED', '输入前目标帧来源或文档已变化（TOCTOU 拦截），已中止输入');
+  }
+
+  let focusState: { docFocused?: boolean; hasActive?: boolean; targetFocused?: boolean } | null = null;
+  try {
+    focusState = (await evalOnNode(
+      ctx,
+      nodeId,
+      `(el) => {
+        const doc = el.ownerDocument || document;
+        const docFocused = typeof doc.hasFocus === 'function' ? Boolean(doc.hasFocus()) : true;
+        let active = doc.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+          active = active.shadowRoot.activeElement;
+        }
+        const target = el.tagName?.toLowerCase() === 'label' && el.control ? el.control : el;
+        const hasActive = Boolean('activeElement' in doc && doc.activeElement);
+        return {
+          docFocused,
+          hasActive,
+          targetFocused: hasActive ? active === target : true,
+        };
+      }`,
+      sessionId,
+    )) as { docFocused?: boolean; hasActive?: boolean; targetFocused?: boolean } | null;
+  } catch (err) {
+    console.warn('[browser:preInputFocus] check failed:', err instanceof Error ? err.message : String(err));
+    throw richErr('FILL_UNCONFIRMED', '输入前焦点核验异常（节点可能已销毁或导航），已零字节中止输入');
+  }
+
+  if (
+    !focusState ||
+    typeof focusState.docFocused !== 'boolean' ||
+    focusState.docFocused === false ||
+    (focusState.hasActive && !focusState.targetFocused)
+  ) {
+    throw richErr('FILL_UNCONFIRMED', '焦点在输入前被转移或未命中目标输入框', {
+      data: {
+        docFocused: Boolean(focusState?.docFocused),
+        targetFocused: Boolean(focusState?.targetFocused),
+      },
+    });
+  }
+}
+
+/**
+ * 秘密/密码零明文仅长度回读校验（A-05）：
+ * 页面内脚本严格只返回 `{ length, moved }`，绝不读取/回传 `el.value` 或任何字符片段。
+ */
+export async function verifySecretLength(
+  ctx: PageContext,
+  nodeId: number,
+  expectedLength: number,
+  outcome: FillOutcome | null,
+  sessionId?: string,
+): Promise<{ warning?: FillWarning; focusMoved: boolean }> {
+  const readInfo = (await evalOnNode(
+    ctx,
+    nodeId,
+    `(el) => {
+      const doc = el.ownerDocument || document;
+      const target = el.tagName?.toLowerCase() === 'label' && el.control ? el.control : el;
+      let active = doc.activeElement;
+      while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      const length =
+        target && typeof target.value === 'string'
+          ? target.value.length
+          : target?.isContentEditable && typeof target.textContent === 'string'
+            ? target.textContent.length
+            : -1;
+      const moved = Boolean(active && active !== target);
+      return { length, moved };
+    }`,
+    sessionId,
+  ).catch((err: unknown) => {
+    console.warn('[browser:verifySecretLength] check failed:', err instanceof Error ? err.message : String(err));
+    return null;
+  })) as { length?: number; moved?: boolean } | null;
+
+  if (!readInfo || typeof readInfo.length !== 'number' || readInfo.length < 0) {
+    return { focusMoved: false };
+  }
+  const actualLength = readInfo.length;
+  const focusMoved = Boolean(readInfo.moved);
+  if (actualLength === expectedLength) return { focusMoved };
+
+  const maxLen = outcome?.maxLength ?? -1;
+  if (maxLen > 0 && actualLength === Math.min(expectedLength, maxLen)) {
+    return {
+      focusMoved,
+      warning: {
+        kind: 'truncated',
+        expectedLength,
+        actualLength,
+        message: `输入达到字段 maxLength=${maxLen} 限制，已截断为 ${actualLength} 字符`,
+      },
+    };
+  }
+  throw richErr('FILL_UNCONFIRMED', `FILL_UNCONFIRMED 期望 ${expectedLength} 字，读回 ${actualLength} 字`, {
+    hint: '秘密填充长度校验未通过，页面可能拦截或清空了输入（零明文回读）',
+    data: { expectedLength, actualLength, focusMoved },
+  });
+}
+
+/** 分段 OTP/TOTP 逐格安全填写：动作门控、帧/sandbox 全量复核、禁 Backspace 防逆向跳焦且不 blur 中间格。 */
+export async function fillSegmentedSecretCells(
+  ctx: PageContext,
+  targets: readonly TargetInput[],
+  value: string,
+  clearFirst: boolean,
+  resolveCell: (t: TargetInput) => Promise<{ backendNodeId: number; sessionId?: string }>,
+  expectedFrameId?: string,
+  expectedFrameOrigin?: string,
+  expectedLoaderId?: string,
+): Promise<{ ok: true; focusMoved?: boolean }> {
+  const chars = Array.from(value);
+  const cellCount = Math.min(targets.length, chars.length);
+  let focusMoved = false;
+  let lastCell: { nodeId: number; sessionId?: string } | null = null;
+
+  for (let i = 0; i < cellCount; i += 1) {
+    const ch = chars[i]!;
+    const { backendNodeId, sessionId } = await resolveCell(targets[i]!);
+    await scrollIntoView(ctx, backendNodeId, 0, sessionId);
+    await checkActionable(ctx, backendNodeId, requiredStates('fill'), sessionId);
+
+    const nodeFrameId = await resolveNodeFrameId(ctx, backendNodeId, sessionId);
+    const effectiveFrameId = expectedFrameId ?? nodeFrameId;
+    const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
+    const nodeSandboxed = await isNodeInSandboxedFrame(ctx, nodeId, sessionId);
+    if (nodeSandboxed === true) throw sandboxDeniedError();
+
+    const baselineFrame = await inspectAuthoritativeFrame(ctx, sessionId, nodeFrameId ?? effectiveFrameId);
+    if (!baselineFrame) throw richErr('PATH_DENIED', '分段 OTP 无法获取目标帧权威信息（fail-closed）');
+    if (baselineFrame.isSandboxed) throw sandboxDeniedError();
+    if (
+      baselineFrame.isSubframe &&
+      !baselineFrame.ownerChainVerified &&
+      (sessionId !== undefined || nodeSandboxed !== false)
+    ) {
+      throw richErr('PATH_DENIED', '分段 OTP 无法证实子帧不含 sandbox（fail-closed）');
+    }
+    if (expectedFrameId && baselineFrame.frameId !== expectedFrameId) {
+      throw richErr('PATH_DENIED', '分段 OTP 目标帧 ID 与期望不一致（TOCTOU 拦截）');
+    }
+    if (expectedFrameOrigin && baselineFrame.securityOrigin !== expectedFrameOrigin) {
+      throw richErr('PATH_DENIED', '分段 OTP 目标帧来源在输入前已变化（TOCTOU 拦截）');
+    }
+    if (expectedLoaderId && baselineFrame.loaderId && baselineFrame.loaderId !== expectedLoaderId) {
+      throw richErr('PATH_DENIED', '分段 OTP 目标文档 loaderId 已变化（TOCTOU 拦截）');
+    }
+
+    // 若页面 onInput 已自动跳焦至本单元格，绝不重复 DOM.focus（防双写）
+    const alreadyFocused = await evalOnNode(
+      ctx,
+      nodeId,
+      `(el) => {
+        const doc = el.ownerDocument || document;
+        let active = doc.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+          active = active.shadowRoot.activeElement;
+        }
+        return active === el;
+      }`,
+      sessionId,
+    ).catch((err: unknown) => {
+      console.warn('[browser:otpFocus] activeElement probe failed:', err instanceof Error ? err.message : String(err));
+      return false;
+    });
+
+    if (alreadyFocused !== true) {
+      await ctx.sendOn(sessionId, 'DOM.focus', { nodeId }).catch((err: unknown) => {
+        console.warn('[browser:otpFocus] focus skipped:', err instanceof Error ? err.message : String(err));
+      });
+    }
+
+    const outcome = (await evalOnNode(ctx, nodeId, FILL_PREPARE_JS_FOR_OTP, sessionId, [
+      clearFirst,
+    ])) as FillOutcome | null;
+    if (outcome?.status === 'error') throw richErr('TARGET_NOT_FILLABLE', outcome.message ?? 'OTP 单元格不可编辑');
+
+    await assertPreInputFocusAndFrame(ctx, nodeId, sessionId, baselineFrame, {
+      frameId: expectedFrameId ?? baselineFrame.frameId,
+      frameOrigin: expectedFrameOrigin ?? baselineFrame.securityOrigin,
+      loaderId: expectedLoaderId ?? baselineFrame.loaderId,
+    });
+    // 有字符写入时绝不发 Backspace，避免触发 react-otp-input 等组件的逆向跳焦（S2-P1-2）
+    await dispatchFillKeyInput(ctx, ch, clearFirst, true, outcome, { skipBackspace: ch.length > 0 });
+
+    const checked = await verifySecretLength(ctx, nodeId, ch.length, outcome, sessionId);
+    if (checked.focusMoved) focusMoved = true;
+    lastCell = { nodeId, sessionId };
+  }
+
+  if (lastCell) {
+    await evalOnNode(
+      ctx,
+      lastCell.nodeId,
+      `(el) => { el.dispatchEvent(new Event('change', { bubbles: true })); }`,
+      lastCell.sessionId,
+    ).catch((err: unknown) => {
+      console.warn('[browser:otpChange] dispatch skipped:', err instanceof Error ? err.message : String(err));
+    });
+  }
+
+  ctx.onEditDirty?.();
+  return { ok: true, ...(focusMoved ? { focusMoved: true } : {}) };
+}
+
+const FILL_PREPARE_JS_FOR_OTP = `(el, clearFirst) => {
+  if (!el || el.disabled === true || el.readOnly === true || el.getAttribute?.('aria-disabled') === 'true') {
+    return { status: 'error', message: 'OTP 输入格处于禁用或只读状态' };
+  }
+  const prevLen = typeof el.value === 'string' ? el.value.length : 0;
+  let selectedAll = false;
+  if (clearFirst && prevLen > 0) {
+    try {
+      if (typeof el.setSelectionRange === 'function') el.setSelectionRange(0, prevLen);
+      else if (typeof el.select === 'function') el.select();
+      selectedAll = el.selectionStart === 0 && el.selectionEnd === prevLen;
+    } catch {}
+  }
+  return {
+    status: 'needsinput',
+    type: String(el.type || 'text').toLowerCase(),
+    isPassword: el.type === 'password',
+    isContentEditable: false,
+    selectedAll,
+    prevLength: prevLen,
+    maxLength: typeof el.maxLength === 'number' && el.maxLength > 0 ? el.maxLength : 1,
+  };
+}`;

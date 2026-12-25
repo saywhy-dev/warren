@@ -1,16 +1,8 @@
 import { hostEnvApi } from '@/lib/host-bridge';
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-} from 'react';
-import { Icon } from '@/components/icons';
-import { Button, IconButton } from '@/components/ui/button';
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { OverlayCard } from '@/app/overlay-card';
+import { Button } from '@/components/ui/button';
+import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
@@ -18,16 +10,8 @@ import { ProxyField, getProxyFieldState } from '@/app/overlay-proxy-field';
 import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { getEnvironmentSnapshot } from '@/state/environment-store';
-import { elevatedDialogSurfaceClass } from '@/theme/surface';
 import { hasProxyCredentials, stripProxyCredentials } from '@shared/redact';
-import {
-  nextAvailableEnvironmentId,
-  suggestEnvironmentId,
-  type Environment,
-  type Group,
-  type PluginApprovalOverlayRequest,
-  type SecretInputOverlayRequest,
-} from '@shared/types';
+import { nextAvailableEnvironmentId, suggestEnvironmentId, type Environment, type Group } from '@shared/types';
 import { ENVIRONMENT_ID_MAX, ENVIRONMENT_ID_RE, ENVIRONMENT_NAME_MAX, START_URL_MAX } from '@shared/validation';
 
 const DEFAULT_START_URL = '';
@@ -60,85 +44,7 @@ function blockImeEnter(event: ReactKeyboardEvent<HTMLInputElement>): void {
   }
 }
 
-export function OverlayCard({
-  title,
-  description,
-  onClose,
-  footer,
-  onSubmit,
-  className,
-  children,
-}: {
-  title: string;
-  description?: ReactNode;
-  onClose: () => void;
-  footer?: ReactNode;
-  onSubmit?: (event: FormEvent<HTMLFormElement>) => void;
-  className?: string;
-  children?: ReactNode;
-}) {
-  const titleId = useId();
-  const descriptionId = useId();
-  const body =
-    children !== undefined && children !== null ? (
-      <div data-slot="overlay-card-body" className="min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-4">
-        {children}
-      </div>
-    ) : null;
-  const footerNode = footer ? (
-    <div
-      data-slot="overlay-card-footer"
-      className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-sheet px-5 py-3.5"
-    >
-      {footer}
-    </div>
-  ) : null;
-
-  return (
-    <dialog
-      open
-      aria-modal="true"
-      aria-labelledby={titleId}
-      aria-describedby={description ? descriptionId : undefined}
-      className={cn(
-        elevatedDialogSurfaceClass,
-        'warren-dialog-enter relative z-10 m-0 flex max-h-[calc(100vh-32px)] w-full max-w-[440px] flex-col overflow-hidden border-0 p-0 text-[13px] outline-none',
-        className,
-      )}
-    >
-      <div className="flex shrink-0 flex-col gap-1 px-5 pt-5 pb-3.5 pr-12">
-        <h2 id={titleId} className="text-[15px] leading-snug font-semibold text-foreground">
-          {title}
-        </h2>
-        {description ? (
-          <p id={descriptionId} className="text-xs leading-relaxed text-muted-foreground">
-            {description}
-          </p>
-        ) : null}
-      </div>
-      <IconButton
-        type="button"
-        className="absolute top-3.5 right-3.5 text-subtle-foreground hover:bg-surface-hover hover:text-foreground"
-        title="关闭"
-        aria-label="关闭弹窗"
-        onClick={onClose}
-      >
-        <Icon name="X" />
-      </IconButton>
-      {onSubmit ? (
-        <form className="flex min-h-0 flex-1 flex-col overflow-hidden" onSubmit={onSubmit}>
-          {body}
-          {footerNode}
-        </form>
-      ) : (
-        <>
-          {body}
-          {footerNode}
-        </>
-      )}
-    </dialog>
-  );
-}
+export { OverlayCard };
 
 function validateCreateEnvFields(input: {
   name: string;
@@ -809,165 +715,4 @@ export function ConfirmCard({
   );
 }
 
-/**
- * 系统安全审批卡（PA1 / B1 / B2 / H1 / M10）：
- * 仅能经 `overlay:approvalResolve` 专属 IPC + 一次性 `approvalNonce` 回传裁决，
- * 顶部不可折叠红色风险揭示文案与插件表单严格视觉区分。
- */
-export function ApprovalCard({ request }: { request: PluginApprovalOverlayRequest }) {
-  const [submitting, setSubmitting] = useState(false);
-  const submittingRef = useRef(false);
-
-  const resolve = (approved: boolean) => {
-    if (submittingRef.current) return;
-    submittingRef.current = true;
-    setSubmitting(true);
-    void Promise.resolve(hostEnvApi.resolvePluginApproval(request.approvalNonce, approved)).finally(() => {
-      submittingRef.current = false;
-      setSubmitting(false);
-    });
-  };
-
-  return (
-    <OverlayCard
-      title={request.title}
-      description={request.summary}
-      onClose={() => resolve(false)}
-      className="max-w-[500px]"
-      footer={
-        <>
-          <Button type="button" variant="ghost" onClick={() => resolve(false)} disabled={submitting}>
-            拒绝
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            data-slot="plugin-approval-approve"
-            disabled={submitting}
-            onClick={() => resolve(true)}
-          >
-            批准执行
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3 py-1">
-        {request.riskWarnings.length > 0 && (
-          <div
-            role="alert"
-            data-slot="plugin-approval-risk-banner"
-            className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-destructive/60 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
-          >
-            {request.riskWarnings.map((warning, idx) => (
-              <p key={idx} className="leading-relaxed font-medium">
-                {warning}
-              </p>
-            ))}
-          </div>
-        )}
-        {request.details.length > 0 && (
-          <dl className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-border bg-muted/20 px-3 py-2.5 text-xs">
-            {request.details.map((item, idx) => (
-              <div key={idx} className="flex items-start justify-between gap-3">
-                <dt className="shrink-0 text-muted-foreground">{item.label}</dt>
-                <dd className="min-w-0 break-all text-right font-mono text-foreground">{item.value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-      </div>
-    </OverlayCard>
-  );
-}
-
-/**
- * 独立 `OverlayHost` 秘密录入表单（M8）：
- * 明文仅存在于本独立 `webContents`，直接经 `overlay:submitSecret` 提交主进程，零字节经过主窗 JS。
- */
-export function SecretInputCard({ request }: { request: SecretInputOverlayRequest }) {
-  const [value, setValue] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, []);
-
-  const cancel = () => {
-    if (submitting) return;
-    void hostEnvApi.resolveOverlay(null);
-  };
-
-  const submit = async (clear = false) => {
-    if (submitting) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      await hostEnvApi.submitSecretFromOverlay(request.target, clear ? '' : value);
-      await hostEnvApi.resolveOverlay(true);
-    } catch (err) {
-      setError(formatUiError(err, '保存秘密失败'));
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <OverlayCard
-      title={request.title}
-      description={request.description}
-      onClose={cancel}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!value) return;
-        void submit(false);
-      }}
-      footer={
-        <>
-          {request.configured && (
-            <Button type="button" variant="destructive" onClick={() => void submit(true)} disabled={submitting}>
-              清除已存秘密
-            </Button>
-          )}
-          <Button type="button" variant="ghost" onClick={cancel} disabled={submitting}>
-            取消
-          </Button>
-          <Button type="submit" disabled={!value || submitting}>
-            {submitting ? '保存中…' : '安全保存'}
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3 py-1">
-        <Field>
-          <FieldLabel htmlFor="overlay-secret-input">{request.label}</FieldLabel>
-          <Input
-            ref={inputRef}
-            id="overlay-secret-input"
-            type="password"
-            autoComplete="new-password"
-            value={value}
-            onKeyDown={blockImeEnter}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder={
-              request.decryptionFailed
-                ? '原密文解密失败，请输入新值覆盖'
-                : request.configured
-                  ? '输入新值覆盖现有加密秘密'
-                  : '请输入秘密值'
-            }
-          />
-          <FieldDescription>
-            此输入框运行在独立原生浮层进程中，明文不经过主窗口，并由系统 safeStorage 加密落盘。
-          </FieldDescription>
-        </Field>
-        {error && (
-          <p role="alert" className="text-xs text-destructive">
-            {error}
-          </p>
-        )}
-      </div>
-    </OverlayCard>
-  );
-}
+export { ApprovalCard, SecretInputCard } from '@/app/overlay-security-cards';

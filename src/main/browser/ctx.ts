@@ -96,7 +96,14 @@ export interface PageContext {
    */
   sendOn<T = unknown>(sessionId: string | undefined, method: string, params?: Record<string, unknown>): Promise<T>;
   /** 当前挂着的 OOPIF 子会话。 */
-  childSessions(): Array<{ sessionId: string; frameId?: string; url: string }>;
+  childSessions(): Array<{
+    sessionId: string;
+    frameId?: string;
+    url: string;
+    securityOrigin?: string;
+    loaderId?: string;
+    isSandboxed?: boolean;
+  }>;
   /** 输入类命令与「dialog 是否已打开」赛跑，见 controller 的注释。 */
   sendInput(method: string, params: Record<string, unknown>): Promise<void>;
   refs: RefTable;

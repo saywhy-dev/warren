@@ -7,6 +7,7 @@
  */
 import type { WebContents } from 'electron';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
+import { isFrameChainSandboxed, isOpaqueSecurityOrigin, normalizeFrameOrigin } from './frame-security.ts';
 
 export interface DialogInfo {
   type: string;
@@ -54,6 +55,12 @@ export interface ChildSession {
    */
   frameId?: string;
   url: string;
+  /** 实时权威安全来源（`Page.getFrameTree` / `Page.frameNavigated` 刷新，不信 attach 旧缓存）。 */
+  securityOrigin?: string;
+  /** 实时文档 loaderId（导航变化时刷新，用于 TOCTOU 校验）。 */
+  loaderId?: string;
+  /** owner <iframe> 或其祖先链含 `sandbox` 属性，或 `securityOrigin` 为 opaque (`'null'`/`'://'`)。 */
+  isSandboxed?: boolean;
 }
 
 interface WcState {
@@ -89,6 +96,111 @@ function stateFor(wc: WebContents): WcState {
   return s;
 }
 
+function handleTargetAttached(wc: WebContents, s: WcState, params: unknown): void {
+  const p = (params ?? {}) as {
+    sessionId?: string;
+    targetInfo?: { targetId?: string; type?: string; url?: string };
+  };
+  if (!p.sessionId || !p.targetInfo?.targetId) return;
+  const targetType = p.targetInfo.type ?? 'iframe';
+  if (targetType !== 'iframe' && targetType !== 'page') return;
+  s.children.set(p.sessionId, {
+    sessionId: p.sessionId,
+    targetId: p.targetInfo.targetId,
+    url: String(p.targetInfo.url ?? ''),
+  });
+  void primeChild(wc, s, p.sessionId);
+}
+
+function handleTargetInfoChanged(s: WcState, params: unknown): void {
+  const p = (params ?? {}) as { targetInfo?: { targetId?: string; url?: string } };
+  const targetId = p.targetInfo?.targetId;
+  if (!targetId || typeof p.targetInfo?.url !== 'string') return;
+  for (const child of s.children.values()) {
+    if (child.targetId === targetId) child.url = p.targetInfo.url;
+  }
+}
+
+function handleChildFrameNavigated(wc: WebContents, s: WcState, params: unknown, sessionId: string): void {
+  const p = (params ?? {}) as {
+    frame?: { id?: string; parentId?: string; url?: string; securityOrigin?: string; loaderId?: string };
+  };
+  const child = s.children.get(sessionId);
+  const frame = p.frame;
+  // OOPIF 根帧自身的 Page.frameNavigated 通常带非空 parentId（指向父进程帧），故仅在已锁定其他子帧时跳过
+  if (!child || !frame || (child.frameId && frame.id && frame.id !== child.frameId)) return;
+  if (frame.id) child.frameId = frame.id;
+  if (typeof frame.url === 'string') child.url = frame.url;
+  if (typeof frame.loaderId === 'string') child.loaderId = frame.loaderId;
+  const nextOrigin = normalizeFrameOrigin(frame.securityOrigin, frame.url ?? child.url);
+  child.securityOrigin = nextOrigin || undefined;
+  if (isOpaqueSecurityOrigin(frame.securityOrigin) || nextOrigin === 'null') {
+    child.isSandboxed = true;
+  }
+  if (child.frameId && !child.isSandboxed) {
+    void refreshChildSandbox(wc, s, sessionId, child.frameId);
+  }
+}
+
+function handleDialogOpening(s: WcState, params: unknown, sessionId: string): void {
+  const p = (params ?? {}) as {
+    type?: string;
+    message?: string;
+    defaultPrompt?: string;
+    url?: string;
+  };
+  s.dialog = {
+    type: String(p.type ?? 'alert'),
+    message: String(p.message ?? ''),
+    defaultPrompt: p.defaultPrompt,
+    url: String(p.url ?? ''),
+    hasDialog: true,
+    sessionId: sessionId || undefined,
+  };
+  s.dialogQueued = true;
+  for (const h of [...s.handlers]) {
+    try {
+      h({ type: s.dialog.type, message: s.dialog.message, url: s.dialog.url });
+    } catch (err) {
+      console.warn('[browser:session] dialog handler failed:', err);
+    }
+  }
+}
+
+function handleDebuggerMessage(wc: WebContents, s: WcState, method: string, params: unknown, sessionId: string): void {
+  if (method === 'Target.attachedToTarget') {
+    handleTargetAttached(wc, s, params);
+    return;
+  }
+  if (method === 'Target.detachedFromTarget') {
+    const p = (params ?? {}) as { sessionId?: string };
+    if (p.sessionId) s.children.delete(p.sessionId);
+    return;
+  }
+  if (method === 'Target.targetInfoChanged') {
+    handleTargetInfoChanged(s, params);
+    return;
+  }
+  if (method === 'Page.frameNavigated' && sessionId) {
+    handleChildFrameNavigated(wc, s, params, sessionId);
+    return;
+  }
+  if (method === 'Page.javascriptDialogOpening') {
+    handleDialogOpening(s, params, sessionId);
+    return;
+  }
+  if (sessionId) return;
+  if (method === 'Page.fileChooserOpened') {
+    const p = (params ?? {}) as { frameId?: string; mode?: string; backendNodeId?: number };
+    s.fileChoosers.push({
+      frameId: p.frameId,
+      mode: p.mode,
+      backendNodeId: p.backendNodeId,
+      at: new Date().toISOString(),
+    });
+  }
+}
+
 /** controller 长期持有：构造/首次使用时拿（并发调用共享同一 attachPromise，幂等不竞态）。 */
 export async function attachSession(wc: WebContents): Promise<void> {
   const s = stateFor(wc);
@@ -114,73 +226,7 @@ export async function attachSession(wc: WebContents): Promise<void> {
     });
     // 每个 webContents 只接一次 message（controller 换代不重复接）
     wc.debugger.on('message', (_event, method, params, sessionId) => {
-      // 子会话的 attach / detach：仅收纳跨源 iframe，过滤 worker / service_worker
-      if (method === 'Target.attachedToTarget') {
-        const p = (params ?? {}) as {
-          sessionId?: string;
-          targetInfo?: { targetId?: string; type?: string; url?: string };
-        };
-        if (!p.sessionId || !p.targetInfo?.targetId) return;
-        const targetType = p.targetInfo.type ?? 'iframe';
-        if (targetType !== 'iframe' && targetType !== 'page') return;
-        s.children.set(p.sessionId, {
-          sessionId: p.sessionId,
-          targetId: p.targetInfo.targetId,
-          url: String(p.targetInfo.url ?? ''),
-        });
-        void primeChild(wc, s, p.sessionId);
-        return;
-      }
-      if (method === 'Target.detachedFromTarget') {
-        const p = (params ?? {}) as { sessionId?: string };
-        if (p.sessionId) s.children.delete(p.sessionId);
-        return;
-      }
-      if (method === 'Page.javascriptDialogOpening') {
-        const p = (params ?? {}) as {
-          type?: string;
-          message?: string;
-          defaultPrompt?: string;
-          url?: string;
-        };
-        s.dialog = {
-          type: String(p.type ?? 'alert'),
-          message: String(p.message ?? ''),
-          defaultPrompt: p.defaultPrompt,
-          url: String(p.url ?? ''),
-          hasDialog: true,
-          /*
-           * dialog 开在哪个会话里。**主会话的事件这里给的是空字符串**（不是 undefined），
-           * 而 Electron 对 `sendCommand(…, '')` 直接报 "Empty session id is not allowed"，
-           * 所以空串一律归一成 undefined。
-           * 实测：跨源 iframe 里弹的 alert 走的还是**主会话**（url 是内层的），
-           * 这个字段是给别的路径兜底的。
-           */
-          sessionId: sessionId || undefined,
-        };
-        s.dialogQueued = true;
-        for (const h of [...s.handlers]) {
-          try {
-            h({ type: s.dialog.type, message: s.dialog.message, url: s.dialog.url });
-          } catch (err) {
-            // 遥测式分发不能影响页面
-            console.warn('[browser:session] dialog handler failed:', err);
-          }
-        }
-        return;
-      }
-      // 子会话的其它事件不处理：fileChooser 只看主会话
-      if (sessionId) return;
-      if (method === 'Page.fileChooserOpened') {
-        const p = (params ?? {}) as { frameId?: string; mode?: string; backendNodeId?: number };
-        s.fileChoosers.push({
-          frameId: p.frameId,
-          mode: p.mode,
-          backendNodeId: p.backendNodeId,
-          at: new Date().toISOString(),
-        });
-        return;
-      }
+      handleDebuggerMessage(wc, s, method, params, sessionId);
     });
   }
   s.attachPromise = (async () => {
@@ -206,15 +252,46 @@ export async function attachSession(wc: WebContents): Promise<void> {
   await s.attachPromise;
 }
 
-/** 子会话 attach 之后问出它自己的根 frame id（attach 事件里没有这个信息）。 */
+async function refreshChildSandbox(wc: WebContents, s: WcState, sessionId: string, frameId: string): Promise<void> {
+  try {
+    const res = await isFrameChainSandboxed(
+      {
+        sendOn: (sid, method, params = {}) => wc.debugger.sendCommand(method, params, sid || undefined),
+        childSessions: () => [...s.children.values()],
+      },
+      frameId,
+      undefined,
+      sessionId,
+    );
+    const child = s.children.get(sessionId);
+    if (child && res.sandboxed) child.isSandboxed = true;
+  } catch (err) {
+    console.warn('[browser:session] refreshChildSandbox skipped:', err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** 子会话 attach 之后问出它自己的根 frame 元数据（`frameId` / `url` / `securityOrigin` / `loaderId` / `isSandboxed`）。 */
 async function primeChild(wc: WebContents, s: WcState, sessionId: string): Promise<void> {
   try {
     await wc.debugger.sendCommand('Page.enable', {}, sessionId);
     const tree = (await wc.debugger.sendCommand('Page.getFrameTree', {}, sessionId)) as {
-      frameTree?: { frame?: { id?: string } };
+      frameTree?: {
+        frame?: { id?: string; url?: string; securityOrigin?: string; loaderId?: string };
+      };
     };
+    const frame = tree?.frameTree?.frame;
     const child = s.children.get(sessionId);
-    if (child) child.frameId = tree?.frameTree?.frame?.id;
+    if (!child || !frame) return;
+    if (frame.id) child.frameId = frame.id;
+    if (typeof frame.url === 'string') child.url = frame.url;
+    if (typeof frame.loaderId === 'string') child.loaderId = frame.loaderId;
+    const origin = normalizeFrameOrigin(frame.securityOrigin, child.url);
+    if (origin) child.securityOrigin = origin;
+    if (isOpaqueSecurityOrigin(frame.securityOrigin) || origin === 'null') {
+      child.isSandboxed = true;
+    } else if (child.frameId) {
+      await refreshChildSandbox(wc, s, sessionId, child.frameId);
+    }
   } catch (err) {
     // 子 frame 可能在问的过程中就没了
     ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:primeChild' });

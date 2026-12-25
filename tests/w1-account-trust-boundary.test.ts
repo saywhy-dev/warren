@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { closeDatabases, openDatabase } from '../src/main/db.ts';
 import { fillSecretInto } from '../src/main/browser/fill-secret.ts';
+import { PluginApprovalGate } from '../src/main/plugins/approval-gate.ts';
 import { createHandlers, dispatchHostCall } from '../src/main/plugins/api/index.ts';
 import { currentCaller, runWithPluginContext } from '../src/main/plugins/call-context.ts';
 import { SandboxRuntime } from '../src/main/plugins/runtime-sandbox.ts';
@@ -57,6 +58,7 @@ interface HarnessOptions {
   onBeforeFill?: (space: 'person' | 'agent') => void;
   onHandleDialog?: (space: 'person' | 'agent') => Promise<void> | void;
   onWithInputContext?: (space: 'person' | 'agent') => Promise<void> | void;
+  approvalGate?: PluginApprovalGate;
 }
 
 async function withTrustHarness(
@@ -90,6 +92,7 @@ async function withTrustHarness(
       currentEnvironmentId: () => ENV,
       currentCaller,
       require: () => undefined,
+      approvalGate: options.approvalGate,
       manager: {
         get: () => ({ id: ENV, activeSpaceId: 'person' }),
         assertWritable: () => ({ leaseId: 'lease-f21' }),
@@ -410,6 +413,14 @@ test('F21 三维权限矩阵：{域名状态 × TOCTOU} × {ui, agent, 伪造 in
   let activeUrl = 'https://allowed.example.test/login';
   let detectUrlOverride: string | null = null;
   let jumpOnDialogTo: string | null = null;
+  const approvalRequests: string[] = [];
+  const approvalGate = new PluginApprovalGate({
+    isHeadless: () => false,
+    openApprovalOverlay: async (req) => {
+      approvalRequests.push(req.actionKind);
+      return true;
+    },
+  });
 
   await withTrustHarness(
     async ({ runtime, storage, fills, events, logs }) => {
@@ -532,7 +543,6 @@ test('F21 三维权限矩阵：{域名状态 × TOCTOU} × {ui, agent, 伪造 in
               id: scenario.accountId,
               environmentId: ENV,
               space,
-              allowCrossOrigin: !isUi ? true : undefined,
               ...(callerCase.spoofInputCaller ? { caller: callerCase.spoofInputCaller } : {}),
             };
             const caseLabel = `${scenario.name} × ${callerCase.label} × ${space}`;
@@ -595,10 +605,15 @@ test('F21 三维权限矩阵：{域名状态 × TOCTOU} × {ui, agent, 伪造 in
 
       assertNoSecretLeak(JSON.stringify(events), '全矩阵 events');
       assertNoSecretLeak(JSON.stringify(logs), '全矩阵 logs');
+      assert.ok(
+        approvalRequests.length > 0 && approvalRequests.every((k) => k === 'account.unrestrictedFill'),
+        'unrestricted 账号每次填密必须经 account.unrestrictedFill 强制审批',
+      );
     },
     {
       currentUrl: () => activeUrl,
       detectUrl: () => detectUrlOverride ?? activeUrl,
+      approvalGate,
       onHandleDialog: () => {
         if (jumpOnDialogTo) {
           activeUrl = jumpOnDialogTo;
@@ -678,11 +693,19 @@ test('F21 fillSecretInto 原生 TOCTOU 护栏：跨源跳变与非法 expectedOr
   const recorded: Array<{ type: string; message: string }> = [];
   let hostUrl = 'https://a.example.test/login';
   let hostFilled = 0;
+  let hostApprovals = 0;
   const hostHandlers = createHandlers({
     pluginId: 'com.warren.accounts',
     currentEnvironmentId: () => ENV,
     currentCaller: () => 'agent',
     require: () => undefined,
+    approvalGate: new PluginApprovalGate({
+      isHeadless: () => false,
+      openApprovalOverlay: async () => {
+        hostApprovals += 1;
+        return true;
+      },
+    }),
     manager: {
       get: () => ({ id: ENV, activeSpaceId: 'agent' }),
       assertWritable: () => ({ leaseId: 'lease-host' }),
@@ -719,6 +742,7 @@ test('F21 fillSecretInto 原生 TOCTOU 护栏：跨源跳变与非法 expectedOr
     );
   }
   assert.equal(hostFilled, 0);
+  assert.equal(hostApprovals, 0, 'expectedOrigin/expectedUrl 已失配时绝不应弹窗打扰用户');
   assert.equal(recorded.filter((e) => e.type === 'plugin.fillDenied').length, badHostOpts.length);
   hostUrl = 'https://a.example.test/login';
   const ok = await dispatchHostCall(hostHandlers, 'browser.fillSecret', [
@@ -729,4 +753,5 @@ test('F21 fillSecretInto 原生 TOCTOU 护栏：跨源跳变与非法 expectedOr
   ]);
   assert.deepEqual(ok, { filled: true, space: 'agent' });
   assert.equal(hostFilled, 1);
+  assert.equal(hostApprovals, 1);
 });

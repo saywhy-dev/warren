@@ -235,8 +235,8 @@ ${SAFE_DOM_PREAMBLE}
   return null;
 }`;
 
-/** fill 前置检查与全选（绝不将明文 value 拼进脚本源码）。 */
-export const FILL_PREPARE_JS = `(el, clearFirst, numberInvalid) => {
+/** fill 前置检查与全选（绝不将明文 value 拼进脚本源码；`forceMaskPrev=true` 时严禁回传 `prevValue`）。 */
+export const FILL_PREPARE_JS = `(el, clearFirst, numberInvalid, forceMaskPrev = false) => {
 ${SAFE_DOM_PREAMBLE}
   let target = el;
   const initialTag = safeTag(target);
@@ -249,7 +249,8 @@ ${SAFE_DOM_PREAMBLE}
   const tag = safeTag(target);
   const type = tag === 'input' ? String(target.type || 'text').toLowerCase() : tag;
   const isPassword = tag === 'input' && type === 'password';
-  const prevValue = 'value' in target ? String(target.value ?? '') : String(target.textContent ?? '');
+  const maskPrev = isPassword || Boolean(forceMaskPrev);
+  const rawPrev = 'value' in target ? String(target.value ?? '') : String(target.textContent ?? '');
   const maxLength = typeof target.maxLength === 'number' && target.maxLength > 0 ? target.maxLength : -1;
 
   if (tag === 'input') {
@@ -262,7 +263,7 @@ ${SAFE_DOM_PREAMBLE}
       return { status: 'error', message: 'number 输入框不接受非数字（请传入合法数字）' };
     }
     if (byAssign.includes(type)) {
-      return { status: 'assign', type, isPassword: false, prevValue, maxLength };
+      return { status: 'assign', type, isPassword: false, prevValue: maskPrev ? '' : rawPrev, maxLength };
     }
   } else if (tag !== 'textarea' && !target.isContentEditable) {
     return { status: 'error', message: '不是 input/textarea/contenteditable' };
@@ -296,8 +297,8 @@ ${SAFE_DOM_PREAMBLE}
     isPassword,
     isContentEditable: Boolean(target.isContentEditable),
     selectedAll,
-    prevValue: isPassword ? '' : prevValue,
-    prevLength: prevValue.length,
+    prevValue: maskPrev ? '' : rawPrev,
+    prevLength: rawPrev.length,
     maxLength,
   };
 }`;

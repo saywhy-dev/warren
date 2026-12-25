@@ -101,6 +101,18 @@ export interface OverlayFormRequest {
   fields: OverlayFormField[];
 }
 
+export interface UnrestrictedFillApprovalMeta {
+  origin: string;
+  frameOrigin?: string;
+  frameId?: string;
+  accountId?: string;
+  accountName?: string;
+  space: SpaceId;
+  tabId?: string;
+  documentVersion?: number;
+  fieldKinds?: string[];
+}
+
 export interface PluginApprovalOverlayRequest {
   kind: 'pluginApproval';
   approvalNonce: string;
@@ -117,6 +129,7 @@ export interface PluginApprovalOverlayRequest {
   newDigest?: string;
   permissions?: string[];
   isDevLink?: boolean;
+  unrestrictedFillMeta?: UnrestrictedFillApprovalMeta;
   details: Array<{ label: string; value: string }>;
 }
 

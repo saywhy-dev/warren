@@ -208,6 +208,7 @@ export class PluginHost {
       crashWindowMs: options.crashWindowMs,
       crashThreshold: options.crashThreshold,
       readProcessTable: options.readProcessTable,
+      approvalGate: this.#approvalGate,
       netGuard:
         options.netGuard || options.allowLoopbackPortsForTests
           ? {

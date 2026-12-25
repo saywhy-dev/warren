@@ -488,8 +488,8 @@ export class EnvironmentManager {
   ): Promise<Environment> {
     return this.#lifecycle.updateByPlugin(id, pluginId, patch);
   }
-  revertPluginManagedConfigs(pluginId: string): Promise<string[]> {
-    return this.#lifecycle.revertPluginManagedConfigs(pluginId);
+  revertPluginManagedConfigs(pluginId: string, envIds?: ReadonlyArray<string>): Promise<string[]> {
+    return this.#lifecycle.revertPluginManagedConfigs(pluginId, envIds);
   }
   start(id: string): Promise<Environment> {
     return this.#lifecycle.start(id);

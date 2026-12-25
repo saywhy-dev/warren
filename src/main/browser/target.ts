@@ -6,13 +6,30 @@
  * 解析失败抛 BAD_SELECTOR，不猜。
  */
 export type NormalizedTarget =
-  | { kind: 'ref'; ref: string; nth?: number }
-  | { kind: 'role'; role: string; name?: string; nameExact?: boolean; nth?: number }
-  | { kind: 'text'; text: string; exact?: boolean; nth?: number }
-  | { kind: 'label'; text: string; nth?: number }
-  | { kind: 'selector'; selector: string; hasText?: string; textIs?: string; nth?: number }
-  | { kind: 'xpath'; xpath: string; nth?: number }
-  | { kind: 'href'; href: string; nth?: number };
+  | { kind: 'ref'; ref: string; nth?: number; frameId?: string; frameOrigin?: string }
+  | {
+      kind: 'role';
+      role: string;
+      name?: string;
+      nameExact?: boolean;
+      nth?: number;
+      frameId?: string;
+      frameOrigin?: string;
+    }
+  | { kind: 'text'; text: string; exact?: boolean; nth?: number; frameId?: string; frameOrigin?: string }
+  | { kind: 'label'; text: string; nth?: number; frameId?: string; frameOrigin?: string }
+  | {
+      kind: 'selector';
+      selector: string;
+      hasText?: string;
+      textIs?: string;
+      nth?: number;
+      frameId?: string;
+      frameOrigin?: string;
+    }
+  | { kind: 'xpath'; xpath: string; nth?: number; frameId?: string; frameOrigin?: string }
+  | { kind: 'href'; href: string; nth?: number; frameId?: string; frameOrigin?: string }
+  | { kind: 'backendNode'; backendNodeId: number; nth?: number; frameId?: string; frameOrigin?: string };
 
 function fail(input: string, reason: string): never {
   throw Object.assign(new Error(`BAD_SELECTOR ${reason}: ${input}`), { code: 'BAD_SELECTOR' });
@@ -109,23 +126,35 @@ export function parseSelector(input: string): NormalizedTarget {
 }
 
 /**
- * 老 Target 对象归一：`{kind:role/text/label/selector/ref/xpath}` 原样过；
+ * 老 Target 对象归一：`{kind:role/text/label/selector/ref/xpath/backendNode}` 原样过（保留 frameId/frameOrigin）；
  * 字符串走 parseSelector。
  */
 export function normalizeTarget(input: unknown): NormalizedTarget {
   if (typeof input === 'string') return parseSelector(input);
   if (input && typeof input === 'object') {
     const t = input as Record<string, unknown>;
+    const frameMeta: { frameId?: string; frameOrigin?: string } = {
+      ...(typeof t.frameId === 'string' && t.frameId.trim() ? { frameId: t.frameId.trim() } : {}),
+      ...(typeof t.frameOrigin === 'string' && t.frameOrigin.trim() ? { frameOrigin: t.frameOrigin.trim() } : {}),
+    };
     if (t.kind === 'role' && typeof t.role === 'string') {
-      return { kind: 'role', role: t.role, name: typeof t.name === 'string' ? t.name : undefined };
+      return { kind: 'role', role: t.role, name: typeof t.name === 'string' ? t.name : undefined, ...frameMeta };
     }
-    if (t.kind === 'text' && typeof t.text === 'string') return { kind: 'text', text: t.text };
-    if (t.kind === 'label' && typeof t.text === 'string') return { kind: 'label', text: t.text };
+    if (t.kind === 'text' && typeof t.text === 'string') return { kind: 'text', text: t.text, ...frameMeta };
+    if (t.kind === 'label' && typeof t.text === 'string') return { kind: 'label', text: t.text, ...frameMeta };
     if (t.kind === 'selector' && typeof t.selector === 'string') {
-      return { kind: 'selector', selector: t.selector };
+      return { kind: 'selector', selector: t.selector, ...frameMeta };
     }
-    if (t.kind === 'ref' && typeof t.ref === 'string') return parseSelector(t.ref);
-    if (t.kind === 'xpath' && typeof t.xpath === 'string') return { kind: 'xpath', xpath: t.xpath };
+    if (t.kind === 'ref' && typeof t.ref === 'string') return { ...parseSelector(t.ref), ...frameMeta };
+    if (t.kind === 'xpath' && typeof t.xpath === 'string') return { kind: 'xpath', xpath: t.xpath, ...frameMeta };
+    if (
+      t.kind === 'backendNode' &&
+      typeof t.backendNodeId === 'number' &&
+      Number.isInteger(t.backendNodeId) &&
+      t.backendNodeId > 0
+    ) {
+      return { kind: 'backendNode', backendNodeId: t.backendNodeId, ...frameMeta };
+    }
   }
   return fail(JSON.stringify(input), 'Target 非法');
 }

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/main/db.ts';
 import { createHandlers, dispatchHostCall } from '../src/main/plugins/api/index.ts';
+import { PluginApprovalGate } from '../src/main/plugins/approval-gate.ts';
 import { runWithPluginContext } from '../src/main/plugins/call-context.ts';
 import { dispatchHostRead } from '../src/main/plugins/host-read.ts';
 import { SandboxRuntime } from '../src/main/plugins/runtime-sandbox.ts';
@@ -278,6 +279,10 @@ test('PB1: 31 项页面级方法 × 4 组合矩阵 + withInputContext + 2 环境
         pluginId: 'com.test.pb1',
         currentEnvironmentId: () => 'env-1',
         currentCaller: () => sc.caller,
+        approvalGate: new PluginApprovalGate({
+          isHeadless: () => false,
+          openApprovalOverlay: async () => true,
+        }),
         require: (perm) => {
           if (perm === 'browser.evaluate') {
             throw Object.assign(new Error('denied'), { code: 'PLUGIN_PERMISSION_DENIED' });

@@ -489,13 +489,14 @@ export class EnvLifecycle {
     return this.#deps.decorate(updated);
   }
 
-  async revertPluginManagedConfigs(pluginId: string): Promise<string[]> {
+  async revertPluginManagedConfigs(pluginId: string, envIds?: ReadonlyArray<string>): Promise<string[]> {
     return runRevertPluginConfigs(
       pluginId,
-      (pid) => this.#deps.store.revertPluginManagedConfigs?.(pid) ?? [],
+      (pid, ids) => this.#deps.store.revertPluginManagedConfigs?.(pid, ids) ?? [],
       this.#deps.syncSessionNetwork,
       (e) => this.#deps.store.record(e),
       () => this.#deps.onChange(),
+      envIds,
     );
   }
 

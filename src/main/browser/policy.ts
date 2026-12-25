@@ -7,6 +7,7 @@
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parse as parseTld } from 'tldts';
 import { warrenHome } from '../paths.ts';
 
 /** 允许的 CDP 域。域外一切方法直接 CDP_BLOCKED。 */
@@ -170,20 +171,200 @@ export function sanitizeFilename(name: string): string {
   return base || 'download';
 }
 
-/**
- * `vault.fill` 的域名名单（抄 Browser Use `secret_bindings.allowedDomains`）：
- * 裸 host，子域继承（`example.com` 放行 `a.example.com`）。不传名单 = 不限。
- */
-export function hostAllowed(host: string, domains?: string[]): boolean {
-  if (!domains || domains.length === 0) return true;
-  const h = String(host || '').toLowerCase();
-  if (!h) return false;
-  return domains.some((raw) => {
-    const d = String(raw || '')
+function stripSingleTrailingDot(host: string): string | null {
+  if (!host || host.includes('..')) return null;
+  const cleaned = host.endsWith('.') ? host.slice(0, -1) : host;
+  return cleaned || null;
+}
+
+function parseHostPort(raw: string): { host: string; port?: string; protocol?: string; origin?: string } | null {
+  const trimmed = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(trimmed)) {
+    if (!URL.canParse(trimmed)) return null;
+    const u = new URL(trimmed);
+    const normHost = stripSingleTrailingDot(u.hostname.toLowerCase());
+    if (!normHost) return null;
+    const port = u.port || undefined;
+    const origin =
+      u.origin === 'null' ? undefined : `${u.protocol.toLowerCase()}//${normHost}${port ? `:${port}` : ''}`;
+    return {
+      host: normHost,
+      port,
+      protocol: u.protocol.toLowerCase(),
+      origin,
+    };
+  }
+  const stripped = trimmed.replace(/^\*\./, '').replace(/^\./, '');
+  if (!stripped || stripped.includes('*') || stripped.includes('/')) return null;
+  if (stripped.startsWith('[')) {
+    const closeIdx = stripped.indexOf(']');
+    if (closeIdx < 0) return null;
+    const ipv6 = stripped.slice(0, closeIdx + 1);
+    const rest = stripped.slice(closeIdx + 1);
+    if (rest && !/^:\d{1,5}$/.test(rest)) return null;
+    const port = rest ? rest.slice(1) : undefined;
+    if (port && (Number(port) < 1 || Number(port) > 65535)) return null;
+    return { host: ipv6, port };
+  }
+  const colonIdx = stripped.lastIndexOf(':');
+  if (colonIdx > 0 && stripped.indexOf(':') === colonIdx) {
+    const host = stripSingleTrailingDot(stripped.slice(0, colonIdx));
+    const port = stripped.slice(colonIdx + 1);
+    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return null;
+    return host ? { host, port } : null;
+  }
+  const host = stripSingleTrailingDot(stripped);
+  return host ? { host } : null;
+}
+
+const RESERVED_BARE_SUFFIXES = new Set(['local', 'internal', 'test', 'invalid', 'example', 'onion']);
+
+function unbracketIp(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+/** 判定本地 / IP / 内网单标签主机（严禁按公共后缀误拒，且支持 `host:port` 严格端口隔离）。 */
+function isBoundaryLocalHost(rawHost: string): boolean {
+  const host = unbracketIp(
+    String(rawHost || '')
       .trim()
-      .toLowerCase()
-      .replace(/^\./, '');
-    if (!d) return false;
+      .toLowerCase(),
+  );
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true;
+  }
+  if (!host.includes('.')) return true;
+  const parsed = parseTld(host, { allowPrivateDomains: true });
+  return Boolean(parsed.isIp);
+}
+
+/**
+ * 基于 `tldts`（含 ICANN 与 Private Domains）判定是否为裸公共后缀或公共后缀通配：
+ * - `localhost` / `intranet` / `127.0.0.1` / `intranet.local` 返回 `false`；
+ * - 裸保留伪顶级后缀（`local`/`internal`/`test` 等）及 ICANN TLD（`com`/`org`/`io`）返回 `true`；
+ * - 多标签公共后缀（`co.uk`/`github.io`/`vercel.app`/`cloudfront.net`）返回 `true`。
+ */
+export function isBarePublicSuffix(rawDomain: string): boolean {
+  const trimmed = String(rawDomain || '')
+    .trim()
+    .toLowerCase();
+  if (!trimmed || trimmed === '*' || trimmed === '*.*') return true;
+  const parsedInput = parseHostPort(trimmed);
+  if (!parsedInput) return true;
+  const host = unbracketIp(parsedInput.host);
+  if (!host || host.includes('*')) return true;
+  if (host === 'localhost') return false;
+  if (RESERVED_BARE_SUFFIXES.has(host)) return true;
+  const parsed = parseTld(host, { allowPrivateDomains: true });
+  if (parsed.isIp) return false;
+  if (!host.includes('.')) return Boolean(parsed.isIcann);
+  return Boolean(parsed.publicSuffix && parsed.publicSuffix === host && !parsed.domain);
+}
+
+/** 检查 `allowedDomains` 是否包含任何裸公共后缀或非法通配项（如 `github.io`、`*.vercel.app`、`com`）。 */
+export function findInvalidSecretDomain(domains?: string[]): string | null {
+  if (!domains || domains.length === 0) return null;
+  for (const raw of domains) {
+    const trimmed = String(raw || '')
+      .trim()
+      .toLowerCase();
+    if (!trimmed) continue;
+    if (isBarePublicSuffix(trimmed)) return trimmed;
+  }
+  return null;
+}
+
+function defaultPortForProtocol(protocol?: string): string | undefined {
+  if (protocol === 'http:') return '80';
+  if (protocol === 'https:') return '443';
+  return undefined;
+}
+
+function hostMatchesOriginEntry(targetHost: string, entryHost: string): boolean {
+  if (targetHost === entryHost) return true;
+  if (!entryHost.includes('.') || isBoundaryLocalHost(entryHost)) return false;
+  return targetHost.endsWith(`.${entryHost}`);
+}
+
+/** 判定当前 HTTP 目标是否构成 HTTPS → HTTP 协议降级（支持 FQDN 尾点归一化与常规域名子域继承）。 */
+export function isHttpDowngrade(
+  targetUrlOrOrigin: string,
+  _allowedDomains?: string[],
+  allowedOrigins?: string[],
+  blockHttpDowngrade?: boolean,
+): boolean {
+  const target = parseHostPort(targetUrlOrOrigin);
+  if (!target || target.protocol !== 'http:') return false;
+  if (blockHttpDowngrade === true) return true;
+  if (allowedOrigins && allowedOrigins.length > 0) {
+    const targetPort = target.port ?? defaultPortForProtocol(target.protocol);
+    const hasHttpMatch = allowedOrigins.some((raw) => {
+      const entry = parseHostPort(raw);
+      if (!entry || entry.protocol !== 'http:') return false;
+      const entryPort = entry.port ?? defaultPortForProtocol(entry.protocol);
+      return entry.host === target.host && entryPort === targetPort;
+    });
+    if (hasHttpMatch) return false;
+    const hasHttpsMatch = allowedOrigins.some((raw) => {
+      const entry = parseHostPort(raw);
+      if (!entry || entry.protocol !== 'https:' || isBarePublicSuffix(entry.host)) return false;
+      return hostMatchesOriginEntry(target.host, entry.host);
+    });
+    if (hasHttpsMatch) return true;
+  }
+  return false;
+}
+
+/**
+ * `vault.fill` / `browser.fillSecret` 的域名名单校验：
+ * - 基于 `tldts`（含 Private Domains）硬拒裸公共后缀、尾点绕过与公共后缀通配；
+ * - 本地 / IP / 内网单标签主机及显式 `host:port` / `allowedOrigins` 执行严格隔离；
+ * - 普通可注册域名支持子域继承（`example.com` 放行 `a.example.com`，`alice.github.io` 不放行 `bob.github.io`）。
+ */
+export function hostAllowed(
+  hostOrUrl: string,
+  domains?: string[],
+  opts?: { port?: string; origin?: string; allowedOrigins?: string[] },
+): boolean {
+  const hasDomains = Boolean(domains && domains.length > 0);
+  const hasOrigins = Boolean(opts?.allowedOrigins && opts.allowedOrigins.length > 0);
+  if (!hasDomains && !hasOrigins) return true;
+
+  const target = parseHostPort(opts?.origin || hostOrUrl);
+  if (!target?.host) return false;
+  const h = target.host;
+  const targetPort = opts?.port ?? target.port ?? defaultPortForProtocol(target.protocol);
+
+  if (hasOrigins) {
+    const originMatched = (opts!.allowedOrigins ?? []).some((raw) => {
+      const entry = parseHostPort(raw);
+      if (!entry || !entry.origin || isBarePublicSuffix(entry.host)) return false;
+      if (target.origin) return target.origin === entry.origin;
+      const entryPort = entry.port ?? defaultPortForProtocol(entry.protocol);
+      return entry.host === h && entryPort === targetPort;
+    });
+    if (originMatched) return true;
+    if (!hasDomains) return false;
+  }
+
+  return (domains ?? []).some((raw) => {
+    const trimmed = String(raw || '')
+      .trim()
+      .toLowerCase();
+    if (!trimmed || trimmed === '*' || trimmed === '*.*' || /\s/.test(trimmed)) return false;
+    const entry = parseHostPort(trimmed);
+    if (!entry || isBarePublicSuffix(entry.host)) return false;
+    const d = entry.host;
+    if (entry.port !== undefined) {
+      return h === d && targetPort === entry.port;
+    }
+    if (!d.includes('.') || isBoundaryLocalHost(d)) {
+      return h === d;
+    }
     return h === d || h.endsWith(`.${d}`);
   });
 }

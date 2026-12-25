@@ -34,12 +34,21 @@ test('form-actions：fill 输入明文绝不进视觉轨迹，且不可编辑目
       if (method === 'Runtime.callFunctionOn') {
         if (params?.returnByValue === false) return { result: {} };
         const decl = typeof params?.functionDeclaration === 'string' ? params.functionDeclaration : '';
+        if (decl.includes('win.frameElement')) {
+          return { result: { value: false } };
+        }
+        if (decl.includes('docFocused') && decl.includes('targetFocused')) {
+          return { result: { value: { docFocused: true, hasActive: true, targetFocused: true } } };
+        }
         if (decl.includes('numberInvalid')) {
           return {
             result: {
               value: { status: 'needsinput', selectedAll: true, isPassword: true, prevLength: 0 },
             },
           };
+        }
+        if (decl.includes('isContentEditable') && decl.includes('length') && decl.includes('moved')) {
+          return { result: { value: { length: 'my-secret-pw-123'.length, moved: false } } };
         }
         if (decl.includes('activeElement')) {
           return { result: { value: { value: 'ok', moved: false } } };

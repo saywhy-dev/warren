@@ -15,14 +15,23 @@ import { checkActionable, requiredStates, runAction } from './actionability.ts';
 import { dispatchMouseClick, emitVisualAction, tname } from './actions.ts';
 import { FILL_ASSIGN_JS, FILL_PREPARE_JS } from './dom-scripts.ts';
 import {
+  assertPreInputFocusAndFrame,
   dispatchFillKeyInput,
   ensureFillCenterVisible,
+  fillSegmentedSecretCells,
   resolveFillControl,
   tryFillGridCell,
   verifyFillReadback,
+  verifySecretLength,
   type FillOutcome,
 } from './form-fill-helpers.ts';
 import { richErr } from './errors.ts';
+import {
+  inspectAuthoritativeFrame,
+  isNodeInSandboxedFrame,
+  resolveNodeFrameId,
+  sandboxDeniedError,
+} from './frame-security.ts';
 import { keyEvents } from './input.ts';
 import { boxCenter, boxRect, frameOffsetFor } from './locator.ts';
 import { heldModifiers } from './mouse-state.ts';
@@ -67,6 +76,85 @@ export function matchAriaOption<T extends { label: string; value: string; disabl
   return { status: 'not_found' };
 }
 
+async function waitForReadOnlyUnlock(ctx: PageContext, nodeId: number, sessionId?: string): Promise<void> {
+  // 兼容 readonly onfocus="this.removeAttribute('readonly')"：若已获焦且仍 readonly，先走一次原生 blur→focus（零属性篡改）
+  await abortableSleep(40);
+  const unlocked = await evalOnNode(
+    ctx,
+    nodeId,
+    `(el) => new Promise((resolve) => {
+      const check = () => !el.readOnly && el.getAttribute?.('aria-readonly') !== 'true';
+      if (check()) { resolve(true); return; }
+      const doc = el.ownerDocument || document;
+      if (doc.activeElement === el && typeof el.blur === 'function' && typeof el.focus === 'function') {
+        el.blur();
+        el.focus();
+      }
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve(check()));
+      else resolve(check());
+    })`,
+    sessionId,
+  ).catch((err: unknown) => {
+    console.warn('[browser:fill:readOnlyUnlock] probe failed:', err instanceof Error ? err.message : String(err));
+    return false;
+  });
+  if (unlocked !== true) {
+    throw richErr('TARGET_NOT_FILLABLE', 'readOnly 防自动填充输入框在聚焦后仍为只读状态');
+  }
+}
+
+async function assertFillBaselineFrame(
+  ctx: PageContext,
+  backendNodeId: number,
+  sessionId: string | undefined,
+  opts: FillOptions,
+  isRequestedSecret: boolean,
+) {
+  const needsFrameCheck = Boolean(
+    isRequestedSecret ||
+    opts.forbidSandboxFrame ||
+    opts.expectedFrameId ||
+    opts.expectedFrameOrigin ||
+    opts.expectedLoaderId,
+  );
+  if (!needsFrameCheck) return null;
+  const nodeFrameId = await resolveNodeFrameId(ctx, backendNodeId, sessionId);
+  const baselineFrame = await inspectAuthoritativeFrame(ctx, sessionId, nodeFrameId ?? opts.expectedFrameId);
+  if (!baselineFrame) {
+    throw richErr('PATH_DENIED', '无法获取目标帧权威元数据（fail-closed 拦截）');
+  }
+  if (baselineFrame.isSandboxed && (isRequestedSecret || opts.forbidSandboxFrame)) {
+    throw sandboxDeniedError();
+  }
+  if (opts.expectedFrameId && baselineFrame.frameId !== opts.expectedFrameId) {
+    throw richErr('PATH_DENIED', '目标帧 ID 与期望不一致（TOCTOU 拦截），已中止输入');
+  }
+  if (opts.expectedFrameOrigin && baselineFrame.securityOrigin !== opts.expectedFrameOrigin) {
+    throw richErr('PATH_DENIED', '目标帧来源与期望不一致（TOCTOU 拦截），已中止输入');
+  }
+  if (opts.expectedLoaderId && baselineFrame.loaderId && baselineFrame.loaderId !== opts.expectedLoaderId) {
+    throw richErr('PATH_DENIED', '目标文档 loaderId 已变化（TOCTOU 拦截），已中止输入');
+  }
+  return baselineFrame;
+}
+
+async function assertNodeSandboxBeforeFocus(
+  ctx: PageContext,
+  nodeId: number,
+  sessionId: string | undefined,
+  baselineFrame: { isSubframe: boolean; ownerChainVerified: boolean } | null,
+): Promise<void> {
+  const nodeSandboxed = await isNodeInSandboxedFrame(ctx, nodeId, sessionId);
+  if (nodeSandboxed === true) throw sandboxDeniedError();
+  if (
+    baselineFrame?.isSubframe &&
+    !baselineFrame.ownerChainVerified &&
+    (sessionId !== undefined || nodeSandboxed !== false)
+  ) {
+    throw richErr('PATH_DENIED', '无法证实目标子帧不含 sandbox（fail-closed 拦截）');
+  }
+}
+
 export async function fill(
   ctx: PageContext,
   target: TargetInput,
@@ -86,11 +174,28 @@ export async function fill(
     name: `fill ${tname(target)}`,
     timeoutMs: opts.timeoutMs,
     attempt: async (retry) => {
+      const isRequestedSecret = Boolean(opts.isSecret);
+      if (isRequestedSecret && opts.segmentedTargets && opts.segmentedTargets.length >= 4) {
+        const segRes = await fillSegmentedSecretCells(
+          ctx,
+          opts.segmentedTargets,
+          value,
+          opts.clearFirst !== false,
+          (t) => resolveTarget(ctx, t),
+          opts.expectedFrameId,
+          opts.expectedFrameOrigin,
+          opts.expectedLoaderId,
+        );
+        return { ...segRes, ...ctx.pending.receiptSince(since) };
+      }
+
       const { backendNodeId: initialBackendId, sessionId } = await resolveTarget(ctx, target);
       const backendNodeId = await resolveFillControl(ctx, initialBackendId, sessionId);
+      const baselineFrame = await assertFillBaselineFrame(ctx, backendNodeId, sessionId, opts, isRequestedSecret);
+
       await scrollIntoView(ctx, backendNodeId, retry, sessionId);
-      // 若目标是尚未展开编辑器的 DataGrid 单元格（gridcell/cell/td），优先走单元格激活协议
-      if (backendNodeId === initialBackendId) {
+      // 若目标是尚未展开编辑器的 DataGrid 单元格（非秘密填值时才走单元格激活协议，F-09）
+      if (!isRequestedSecret && backendNodeId === initialBackendId) {
         const maybeNodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch((err: unknown) => {
           ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:fill:gridNodeId' });
           return 0;
@@ -103,7 +208,11 @@ export async function fill(
           }
         }
       }
-      await checkActionable(ctx, backendNodeId, requiredStates('fill'), sessionId);
+      if (!opts.readOnlyAntiAutofill) {
+        await checkActionable(ctx, backendNodeId, requiredStates('fill'), sessionId);
+      } else {
+        await checkActionable(ctx, backendNodeId, ['visible', 'stable', 'enabled'], sessionId);
+      }
       await ensureFillCenterVisible(ctx, backendNodeId, sessionId);
       const fillRect = await boxRect(ctx, backendNodeId, sessionId).catch((err: unknown) => {
         ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:fill:boxRect' });
@@ -121,15 +230,23 @@ export async function fill(
         );
       }
       const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
+      if (isRequestedSecret || opts.forbidSandboxFrame) {
+        await assertNodeSandboxBeforeFocus(ctx, nodeId, sessionId, baselineFrame);
+      }
       await ctx
         .sendOn(sessionId, 'DOM.focus', { nodeId })
         .catch((err: unknown) => ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:fill:focus' }));
 
+      if (opts.readOnlyAntiAutofill) {
+        await waitForReadOnlyUnlock(ctx, nodeId, sessionId);
+      }
+
       const clearFirst = opts.clearFirst !== false;
-      const numberInvalid = value.trim() !== '' && Number.isNaN(Number(value.trim()));
+      const numberInvalid = !isRequestedSecret && value.trim() !== '' && Number.isNaN(Number(value.trim()));
       const outcome = (await evalOnNode(ctx, nodeId, FILL_PREPARE_JS, sessionId, [
         clearFirst,
         numberInvalid,
+        isRequestedSecret,
       ])) as FillOutcome | null;
       if (outcome?.status === 'error') throw richErr('TARGET_NOT_FILLABLE', outcome.message ?? 'fill 失败');
       if (outcome?.status === 'assign') {
@@ -140,13 +257,35 @@ export async function fill(
         if (assigned?.status === 'error') throw richErr('TARGET_NOT_FILLABLE', assigned.message ?? 'fill 失败');
         outcome.status = 'done';
       }
-      const isSecretFill = Boolean(opts.isSecret || outcome?.isPassword);
+      const isSecretFill = Boolean(isRequestedSecret || outcome?.isPassword);
+      if (isSecretFill && outcome?.status !== 'done') {
+        const guardBaseline =
+          baselineFrame ??
+          (await assertFillBaselineFrame(ctx, backendNodeId, sessionId, { ...opts, forbidSandboxFrame: true }, true));
+        await assertPreInputFocusAndFrame(ctx, nodeId, sessionId, guardBaseline, {
+          frameId: opts.expectedFrameId ?? guardBaseline?.frameId,
+          frameOrigin: opts.expectedFrameOrigin ?? guardBaseline?.securityOrigin,
+          loaderId: opts.expectedLoaderId ?? guardBaseline?.loaderId,
+        });
+      }
       if (outcome?.status !== 'done') await dispatchFillKeyInput(ctx, value, clearFirst, isSecretFill, outcome);
+      if (isSecretFill && outcome?.status !== 'done') {
+        await evalOnNode(
+          ctx,
+          nodeId,
+          `(el) => { el.dispatchEvent(new Event('change', { bubbles: true })); }`,
+          sessionId,
+        ).catch((err: unknown) => {
+          console.warn('[browser:fill:change] dispatch skipped:', err instanceof Error ? err.message : String(err));
+        });
+      }
 
       const readback =
-        !isSecretFill && outcome?.status !== 'done'
-          ? await verifyFillReadback(ctx, nodeId, value, outcome, sessionId)
-          : { focusMoved: false };
+        outcome?.status === 'done'
+          ? { focusMoved: false }
+          : isSecretFill
+            ? await verifySecretLength(ctx, nodeId, value.length, outcome, sessionId)
+            : await verifyFillReadback(ctx, nodeId, value, outcome, sessionId);
 
       if (opts.submit) {
         const [enterDown, enterUp] = keyEvents('Enter');

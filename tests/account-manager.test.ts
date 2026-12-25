@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/main/db.ts';
 import { createHandlers, dispatchHostCall } from '../src/main/plugins/api/index.ts';
+import { PluginApprovalGate } from '../src/main/plugins/approval-gate.ts';
 import { currentCaller, runWithPluginContext } from '../src/main/plugins/call-context.ts';
 import { SandboxRuntime } from '../src/main/plugins/runtime-sandbox.ts';
 import { PluginStorage } from '../src/main/plugins/storage.ts';
@@ -67,6 +68,10 @@ async function withPlugin(
       currentEnvironmentId: () => ENV,
       currentCaller,
       require: () => undefined,
+      approvalGate: new PluginApprovalGate({
+        isHeadless: () => false,
+        openApprovalOverlay: async () => true,
+      }),
       manager: {
         get: () => ({ id: ENV, activeSpaceId: options.activeSpaceId ?? 'person' }),
         assertWritable: () => ({ leaseId: 'lease' }),

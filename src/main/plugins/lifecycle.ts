@@ -25,6 +25,7 @@ import type { LogLevel, PluginCrashInfo, PluginRuntimeAdapter } from './runtime-
 import { HOST_BOOTSTRAP, HostRuntime } from './runtime-host.ts';
 import { SANDBOX_BOOTSTRAP, SandboxRuntime } from './runtime-sandbox.ts';
 import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from './net-guard.ts';
+import type { PluginApprovalGate } from './approval-gate.ts';
 import type { PluginSettings } from './settings.ts';
 import { PluginStorage } from './storage.ts';
 import type { InstalledPlugin, PluginDisposeReason, PluginStatus } from '../../shared/types.ts';
@@ -91,6 +92,8 @@ export interface LifecycleDeps {
   /** 单插件连续崩溃熔断窗口与阈值（默认 10s / 2 次）。 */
   crashWindowMs?: number;
   crashThreshold?: number;
+  /** OD-2：宿主审批门实例（透传给 `createHandlers`）。 */
+  approvalGate?: PluginApprovalGate;
   /** PB2：受控网络守卫与可注入代理会话请求通道。 */
   netGuard?: NetGuardOptions;
   proxyFetch?: (
@@ -680,6 +683,7 @@ export class PluginLifecycle {
           this.#deps.eventBus.unsubscribe(id, subscriptionId);
         },
         reportExternalPids: (rawPids) => this.reportExternalPids(id, pkg.runtime, rawPids),
+        approvalGate: this.#deps.approvalGate,
         netGuard: this.#deps.netGuard,
         proxyFetch: this.#deps.proxyFetch,
       });

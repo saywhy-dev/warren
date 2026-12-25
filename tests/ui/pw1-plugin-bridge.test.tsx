@@ -143,6 +143,38 @@ describe('PW1 前端安全契约（PA2 / PA3 / M8 / M11）', () => {
     expect(resolveOverlay).not.toHaveBeenCalled();
     unmount();
 
+    // OD-2：unrestrictedFillMeta 主显完整 scheme://host[:port] 与跨源子帧 frameOrigin
+    const { unmount: unmountUnrestricted } = render(
+      <ApprovalCard
+        request={{
+          kind: 'pluginApproval',
+          approvalNonce: 'nonce-od2',
+          actionKind: 'account.unrestrictedFill',
+          pluginId: 'com.warren.accounts',
+          pluginName: '账号管理',
+          title: '批准向站点填充未限域账号「测试号」',
+          summary: '请求向 http://127.0.0.1:18901 填充未绑定域名的账号凭据',
+          riskWarnings: ['该账号未绑定允许域名（unrestricted）'],
+          unrestrictedFillMeta: {
+            origin: 'http://127.0.0.1:18901',
+            frameOrigin: 'https://auth.partner.test:8443',
+            frameId: 'frame-auth',
+            accountId: '42',
+            accountName: '测试号',
+            space: 'person',
+            tabId: 'tab-1',
+            documentVersion: 3,
+          },
+          details: [{ label: '目标站点 Origin', value: 'http://127.0.0.1:18901' }],
+        }}
+      />,
+    );
+    const metaBox = document.querySelector('[data-slot="unrestricted-fill-meta"]');
+    expect(metaBox).toBeTruthy();
+    expect(metaBox?.textContent).toContain('http://127.0.0.1:18901');
+    expect(metaBox?.textContent).toContain('https://auth.partner.test:8443');
+    unmountUnrestricted();
+
     const { unmount: unmountSecret } = render(
       <SecretInputCard
         request={{

@@ -43,21 +43,45 @@ function asStringMap(value: unknown): Record<string, string> | undefined {
   return out;
 }
 
+function frameMetaOf(raw: Record<string, unknown>): { frameId?: string; frameOrigin?: string } {
+  const frameId = typeof raw.frameId === 'string' && raw.frameId.trim() ? raw.frameId.trim() : undefined;
+  const frameOrigin =
+    typeof raw.frameOrigin === 'string' && raw.frameOrigin.trim() ? raw.frameOrigin.trim() : undefined;
+  return {
+    ...(frameId ? { frameId } : {}),
+    ...(frameOrigin ? { frameOrigin } : {}),
+  };
+}
+
 /** 校验并归一元素定位目标（兼容历史上 RPC 对象传递的 `kind: 'css'`）。 */
 export function asTargetInput(raw: unknown): TargetInput {
   if (typeof raw === 'string') return raw;
   if (isRecord(raw)) {
     const kind = raw.kind;
+    const frameMeta = frameMetaOf(raw);
     if (kind === 'role' && typeof raw.role === 'string') {
-      return { kind: 'role', role: raw.role, ...(typeof raw.name === 'string' ? { name: raw.name } : {}) };
+      return {
+        kind: 'role',
+        role: raw.role,
+        ...(typeof raw.name === 'string' ? { name: raw.name } : {}),
+        ...frameMeta,
+      };
     }
-    if (kind === 'text' && typeof raw.text === 'string') return { kind: 'text', text: raw.text };
-    if (kind === 'label' && typeof raw.text === 'string') return { kind: 'label', text: raw.text };
+    if (kind === 'text' && typeof raw.text === 'string') return { kind: 'text', text: raw.text, ...frameMeta };
+    if (kind === 'label' && typeof raw.text === 'string') return { kind: 'label', text: raw.text, ...frameMeta };
     if ((kind === 'selector' || kind === 'css') && typeof raw.selector === 'string') {
-      return { kind: 'selector', selector: raw.selector };
+      return { kind: 'selector', selector: raw.selector, ...frameMeta };
     }
-    if (kind === 'ref' && typeof raw.ref === 'string') return { kind: 'ref', ref: raw.ref };
-    if (kind === 'xpath' && typeof raw.xpath === 'string') return { kind: 'xpath', xpath: raw.xpath };
+    if (kind === 'ref' && typeof raw.ref === 'string') return { kind: 'ref', ref: raw.ref, ...frameMeta };
+    if (kind === 'xpath' && typeof raw.xpath === 'string') return { kind: 'xpath', xpath: raw.xpath, ...frameMeta };
+    if (
+      kind === 'backendNode' &&
+      typeof raw.backendNodeId === 'number' &&
+      Number.isInteger(raw.backendNodeId) &&
+      raw.backendNodeId > 0
+    ) {
+      return { kind: 'backendNode', backendNodeId: raw.backendNodeId, ...frameMeta };
+    }
   }
   throw richErr('BAD_SELECTOR', `非法的目标定位器: ${JSON.stringify(raw)}`);
 }
@@ -117,6 +141,20 @@ export function asFillOptions(raw: unknown): FillOptions {
     timeoutMs: asFiniteNumber(raw.timeoutMs),
     submit: Boolean(raw.submit),
     ...(raw.isSecret !== undefined ? { isSecret: Boolean(raw.isSecret) } : {}),
+    ...(typeof raw.expectedFrameId === 'string' && raw.expectedFrameId.trim()
+      ? { expectedFrameId: raw.expectedFrameId.trim() }
+      : {}),
+    ...(typeof raw.expectedFrameOrigin === 'string' && raw.expectedFrameOrigin.trim()
+      ? { expectedFrameOrigin: raw.expectedFrameOrigin.trim() }
+      : {}),
+    ...(typeof raw.expectedLoaderId === 'string' && raw.expectedLoaderId.trim()
+      ? { expectedLoaderId: raw.expectedLoaderId.trim() }
+      : {}),
+    ...(raw.forbidSandboxFrame !== undefined ? { forbidSandboxFrame: Boolean(raw.forbidSandboxFrame) } : {}),
+    ...(raw.readOnlyAntiAutofill !== undefined ? { readOnlyAntiAutofill: Boolean(raw.readOnlyAntiAutofill) } : {}),
+    ...(Array.isArray(raw.segmentedTargets)
+      ? { segmentedTargets: raw.segmentedTargets.map((item) => asTargetInput(item)) }
+      : {}),
   };
 }
 

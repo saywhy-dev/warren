@@ -85,6 +85,7 @@ export class Store {
   // ── 环境 / 分组 / 运行态 / 标签快照 ─────────────────────────────
 
   storagePathFor = (id: string): string => this.#envs.storagePathFor(id);
+  listConfigs = (): EnvironmentConfig[] => this.#envs.listConfigs();
   list = (): Environment[] => this.#envs.list();
   get = (id: string): Environment | undefined => this.#envs.get(id);
   configFor = (id: string): EnvironmentConfig | undefined => this.#envs.configFor(id);
@@ -114,7 +115,8 @@ export class Store {
     pluginId: string,
     patch: { proxy?: string | null; trustedCa?: string | null },
   ): Environment => this.#envs.updateByPlugin(id, pluginId, patch);
-  revertPluginManagedConfigs = (pluginId: string): string[] => this.#envs.revertPluginManagedConfigs(pluginId);
+  revertPluginManagedConfigs = (pluginId: string, envIds?: ReadonlyArray<string>): string[] =>
+    this.#envs.revertPluginManagedConfigs(pluginId, envIds);
   remove = (id: string): void => this.#envs.remove(id);
   moveToGroup = (id: string, groupId: string | undefined): Environment => this.#envs.moveToGroup(id, groupId);
   reorderEnvironments = (groupId: string | undefined, orderedIds: string[]): void =>

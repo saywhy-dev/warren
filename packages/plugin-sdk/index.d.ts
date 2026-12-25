@@ -341,7 +341,20 @@ export interface PluginHost {
       environmentId?: string,
       options?: PluginBrowserTargetOptions,
     ): Promise<{ url: string; title: string; loading: boolean; pageKey?: PageKey }>;
-    detectLoginFields(environmentId?: string, options?: PluginBrowserTargetOptions): Promise<unknown>;
+    detectLoginFields(
+      environmentId?: string,
+      options?: PluginBrowserTargetOptions,
+    ): Promise<{
+      url: string;
+      host: string;
+      step: 'single' | 'username-only' | 'password-only' | 'totp-only' | 'none';
+      hasCaptcha: boolean;
+      captchaKind?: 'recaptcha' | 'hcaptcha' | 'turnstile' | 'geetest' | 'slider' | 'image';
+      formKind?: 'login' | 'signup' | 'change-password' | 'mfa' | 'unknown';
+      fields: Record<string, unknown>;
+      candidates: unknown[];
+      pageKey?: PageKey;
+    }>;
     events(options?: PluginBrowserTargetOptions): Promise<unknown[]>;
     snapshot(
       options?: PluginBrowserTargetOptions,
@@ -411,9 +424,24 @@ export interface PluginHost {
       options?: {
         space?: SpaceId;
         allowedDomains?: string[];
+        allowedOrigins?: string[];
         requireDomains?: boolean;
         expectedOrigin?: string;
         expectedUrl?: string;
+        expectedFrameId?: string;
+        expectedFrameOrigin?: string;
+        allowCrossOrigin?: boolean;
+        allowCrossOriginPage?: boolean;
+        allowCrossOriginFrame?: boolean;
+        blockHttpDowngrade?: boolean;
+        forbidSandboxFrame?: boolean;
+        readOnlyAntiAutofill?: boolean;
+        segmentedTargets?: unknown[];
+        accountId?: string;
+        accountName?: string;
+        unrestrictedBatchId?: string;
+        secretFieldKind?: 'username' | 'password' | 'totp' | 'extra';
+        fieldKinds?: string[];
       } & PluginBrowserTargetOptions,
     ): Promise<{ filled: boolean; space: SpaceId }>;
   };

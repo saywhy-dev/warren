@@ -117,15 +117,54 @@ function selectorWalkScript(selector: string, filter?: { hasText?: string; textI
   })()`;
 }
 
-function targetSessions(ctx: PageContext): Array<string | undefined> {
+async function mainFrameIdOf(ctx: PageContext): Promise<string | undefined> {
+  try {
+    const tree = await ctx.sendOn<{ frameTree?: { frame?: { id?: string } } }>(undefined, 'Page.getFrameTree');
+    return tree?.frameTree?.frame?.id;
+  } catch (err) {
+    console.warn('[browser:locator] mainFrameId unavailable:', err instanceof Error ? err.message : String(err));
+    return undefined;
+  }
+}
+
+function targetSessions(ctx: PageContext, lockedFrameId?: string): Array<string | undefined> {
   const children = ctx.childSessions();
-  const activeFrameId = ctx.activeFrameId?.();
-  if (activeFrameId) {
-    const matchedChild = children.find((c) => c.frameId === activeFrameId);
+  const effectiveFrameId = lockedFrameId ?? ctx.activeFrameId?.();
+  if (effectiveFrameId) {
+    const matchedChild = children.find((c) => c.frameId === effectiveFrameId);
     if (matchedChild) return [matchedChild.sessionId];
     return [undefined];
   }
   return [undefined, ...children.map((c) => c.sessionId)];
+}
+
+async function strictSessionForFrameId(ctx: PageContext, frameId: string): Promise<string | undefined> {
+  const matchedChild = ctx.childSessions().find((c) => c.frameId === frameId);
+  if (matchedChild) return matchedChild.sessionId;
+  const mainId = await mainFrameIdOf(ctx);
+  if (mainId && mainId === frameId) return undefined;
+  // 也兼容同源子 iframe（存在于主会话 Page.getFrameTree 中）
+  const tree = await ctx
+    .sendOn<{
+      frameTree?: {
+        frame?: { id?: string };
+        childFrames?: Array<{ frame?: { id?: string }; childFrames?: unknown[] }>;
+      };
+    }>(undefined, 'Page.getFrameTree')
+    .catch((err: unknown) => {
+      console.warn('[browser:locator] frameTree lookup failed:', err instanceof Error ? err.message : String(err));
+      return null;
+    });
+  const containsFrame = (node: { frame?: { id?: string }; childFrames?: unknown[] } | undefined): boolean => {
+    if (!node) return false;
+    if (node.frame?.id === frameId) return true;
+    for (const child of node.childFrames ?? []) {
+      if (containsFrame(child as { frame?: { id?: string }; childFrames?: unknown[] })) return true;
+    }
+    return false;
+  };
+  if (containsFrame(tree?.frameTree)) return undefined;
+  throw richErr('TARGET_NOT_FOUND', `找不到目标 frameId=${frameId}（已禁止跨帧回退）`);
 }
 
 async function isolatedContext(ctx: PageContext, sessionId?: string): Promise<number> {
@@ -266,6 +305,7 @@ async function runSelectorWalk(
 async function pierceClosedShadowSelector(
   ctx: PageContext,
   selector: string,
+  lockedSessions?: Array<string | undefined>,
 ): Promise<Array<{ backendNodeId: number; sessionId?: string }>> {
   const trimmed = selector.trim();
   if (!trimmed || /[\s>+~:,]/.test(trimmed)) return [];
@@ -276,7 +316,7 @@ async function pierceClosedShadowSelector(
   if (!idMatch && !classMatch && !attrMatch && !tagMatch) return [];
 
   const out: Array<{ backendNodeId: number; sessionId?: string }> = [];
-  for (const sessionId of targetSessions(ctx)) {
+  for (const sessionId of lockedSessions ?? targetSessions(ctx)) {
     const doc = await ctx
       .sendOn<{ root?: Record<string, unknown> }>(sessionId, 'DOM.getDocument', { depth: -1, pierce: true })
       .catch((err: unknown) => {
@@ -325,10 +365,11 @@ async function backendIdsBySelector(
   ctx: PageContext,
   selector: string,
   filter?: { hasText?: string; textIs?: string },
+  lockedSessions?: Array<string | undefined>,
 ): Promise<{ items: Array<{ backendNodeId: number; sessionId?: string }>; fromClosedShadow: boolean }> {
   const all: Array<{ backendNodeId: number; sessionId?: string }> = [];
   let firstSyntaxError: unknown;
-  for (const sessionId of targetSessions(ctx)) {
+  for (const sessionId of lockedSessions ?? targetSessions(ctx)) {
     try {
       const ids = await runSelectorWalk(ctx, selector, filter, true, sessionId);
       for (const backendNodeId of ids) all.push({ backendNodeId, sessionId });
@@ -343,7 +384,7 @@ async function backendIdsBySelector(
   }
   if (firstSyntaxError) throw firstSyntaxError;
   if (all.length === 0) {
-    const pierced = await pierceClosedShadowSelector(ctx, selector);
+    const pierced = await pierceClosedShadowSelector(ctx, selector, lockedSessions);
     if (pierced.length > 0) return { items: pierced, fromClosedShadow: true };
   }
   return { items: all, fromClosedShadow: false };
@@ -351,12 +392,13 @@ async function backendIdsBySelector(
 
 async function backendIdForCss(
   ctx: PageContext,
-  norm: { selector?: string; href?: string; hasText?: string; textIs?: string; nth?: number },
+  norm: { selector?: string; href?: string; hasText?: string; textIs?: string; nth?: number; frameId?: string },
+  lockedSessions?: Array<string | undefined>,
 ): Promise<{ backendNodeId: number; sessionId?: string }> {
   let selector = norm.selector ?? '';
   if (norm.href !== undefined) selector = `a[href*="${norm.href.replace(/"/g, '\\"')}"]`;
   const textFilter = norm.hasText || norm.textIs ? { hasText: norm.hasText, textIs: norm.textIs } : undefined;
-  const { items: candidates, fromClosedShadow } = await backendIdsBySelector(ctx, selector, textFilter);
+  const { items: candidates, fromClosedShadow } = await backendIdsBySelector(ctx, selector, textFilter, lockedSessions);
   if (candidates.length === 0) {
     if (textFilter) throw richErr('TARGET_NOT_FOUND', `selector 文本过滤无匹配: ${selector}`);
     throw richErr('TARGET_NOT_FOUND', `selector not found: ${selector}`);
@@ -410,9 +452,10 @@ async function backendIdForCss(
 async function xpathBackendIds(
   ctx: PageContext,
   xpath: string,
+  lockedSessions?: Array<string | undefined>,
 ): Promise<Array<{ backendNodeId: number; sessionId?: string }>> {
   const all: Array<{ backendNodeId: number; sessionId?: string }> = [];
-  for (const sessionId of targetSessions(ctx)) {
+  for (const sessionId of lockedSessions ?? targetSessions(ctx)) {
     let contextId: number;
     try {
       contextId = await isolatedContext(ctx, sessionId);
@@ -455,8 +498,9 @@ async function backendIdForXpath(
   ctx: PageContext,
   xpath: string,
   nth?: number,
+  lockedSessions?: Array<string | undefined>,
 ): Promise<{ backendNodeId: number; sessionId?: string }> {
-  const ids = await xpathBackendIds(ctx, xpath);
+  const ids = await xpathBackendIds(ctx, xpath, lockedSessions);
   if (ids.length === 0) throw richErr('TARGET_NOT_FOUND', `xpath not found: ${xpath}`);
   if (ids.length > 1 && nth === undefined) {
     throw Object.assign(new Error(`target ambiguous: ${ids.length} 个匹配，加 >> nth=N：${xpath}`), {
@@ -498,6 +542,7 @@ async function backendIdForAria(
   const nth = (norm as { nth?: number }).nth;
   const raw = nodes.filter((node) => {
     if (!node.backendNodeId) return false;
+    if (norm.frameId && node.frameId !== norm.frameId) return false;
     const nodeName = normText(node.name);
     if (isRole) {
       if (node.role.toLowerCase() !== (norm as { role: string }).role.toLowerCase()) return false;
@@ -530,13 +575,19 @@ async function backendIdForAria(
 }
 
 /**
- * 把 `@N` / `css` / `xpath` / `href` / `role` / `text` / `label` 目标解析成 `{ backendNodeId, sessionId }`。
+ * 把 `@N` / `css` / `xpath` / `href` / `role` / `text` / `label` / `backendNode` 目标解析成 `{ backendNodeId, sessionId }`。
+ * 若目标携带 `frameId`，严格只在匹配的会话/帧内解析，绝不跨 `childSessions` 回退。
  */
 export async function resolveLocatorTarget(
   ctx: PageContext,
   target: TargetInput,
 ): Promise<{ backendNodeId: number; sessionId?: string }> {
   const norm = normalizeTarget(target);
+  if (norm.kind === 'backendNode') {
+    const sessionId = norm.frameId ? await strictSessionForFrameId(ctx, norm.frameId) : undefined;
+    return { backendNodeId: norm.backendNodeId, sessionId };
+  }
+  const lockedSessions = norm.frameId ? [await strictSessionForFrameId(ctx, norm.frameId)] : undefined;
   if (norm.kind === 'ref') {
     const resolved = ctx.refs.resolve(norm.ref);
     const sessionId =
@@ -581,8 +632,8 @@ export async function resolveLocatorTarget(
     }
     return { backendNodeId: resolved.backendId, sessionId };
   }
-  if (norm.kind === 'xpath') return backendIdForXpath(ctx, norm.xpath, norm.nth);
-  if (norm.kind === 'selector' || norm.kind === 'href') return backendIdForCss(ctx, norm);
+  if (norm.kind === 'xpath') return backendIdForXpath(ctx, norm.xpath, norm.nth, lockedSessions);
+  if (norm.kind === 'selector' || norm.kind === 'href') return backendIdForCss(ctx, norm, lockedSessions);
   if (norm.kind === 'role' || norm.kind === 'text' || norm.kind === 'label') return backendIdForAria(ctx, norm);
   throw richErr('BAD_SELECTOR', `未知 Target: ${JSON.stringify(target)}`);
 }

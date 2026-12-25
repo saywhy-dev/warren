@@ -5,6 +5,7 @@ import type { Permission } from '../../../shared/permissions.ts';
 import type { PluginRpcCaller, PluginSettingDescriptor } from '../../../shared/types.ts';
 import type { EnvironmentManager } from '../../environments';
 import type { PluginSettings } from '../settings.ts';
+import type { PluginApprovalGate } from '../approval-gate.ts';
 import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from '../net-guard.ts';
 import type { PluginStorage } from '../storage.ts';
 
@@ -33,6 +34,8 @@ export interface HostApiDeps {
   unsubscribeEvents?: (subscriptionId: string) => void | Promise<void>;
   /** PC2：仅 `runtime: 'host'` 上报外部守护进程 PID（经 UID 与存活核验）。 */
   reportExternalPids?: (pids: unknown) => Promise<{ accepted: number[]; rejected: unknown[] }>;
+  /** OD-2：宿主审批门实例（未限域 `browser.fillSecret` 必审且 fail-closed）。 */
+  approvalGate?: PluginApprovalGate;
   /** PB2：受控网络守卫选项（含纯代码级 `allowLoopbackPortsForTests`）。 */
   netGuard?: NetGuardOptions;
   /** PB2：可注入代理会话请求通道（单测可替换；默认委托 `manager.pluginFetchInProxySession`）。 */

@@ -14,6 +14,7 @@ import type {
   PluginApprovalOverlayRequest,
   PluginPolicy,
   PluginRuntime,
+  UnrestrictedFillApprovalMeta,
 } from '../../shared/types.ts';
 
 export interface ApprovalFingerprint {
@@ -49,6 +50,8 @@ export interface ApprovalEvalInput {
   settingLabel?: string;
   settingValuePreview?: string;
   devLinkPath?: string;
+  /** OD-2：未限域账号凭据填充的结构化来源元信息（主显完整 Origin 与子帧 Origin）。 */
+  unrestrictedFillMeta?: UnrestrictedFillApprovalMeta;
   /** P1-3 / P2-3：当 git: 同名引用提交 SHA 漂移时透传至审批卡风险提示。 */
   gitTagMoved?: { previousSha: string; nextSha: string; ref?: string };
   /** 仅原生 `dialog.showOpenDialog` 且未挂载非官方前端时可跳过二次 `devLink` 审批卡。 */
@@ -82,6 +85,21 @@ const CODE_EXEC_WARNING = '此插件的代码将以你的系统账户身份运�
 const APP_REALM_WARNING = '其界面代码运行在 Warren 主界面上下文中，可调用界面能力';
 const DEV_LINK_WARNING =
   '警告：关联开发目录是持久代码执行通道！批准后，该本地目录未来的任何代码修改都将被自动热加载并以你的系统账户身份运行';
+const UNRESTRICTED_FILL_WARNING =
+  '该账号未绑定允许域名（unrestricted），请仔细核对下方完整目标站点 Origin（含协议 http/https 与端口）及子帧来源，谨防钓鱼或协议降级窃密';
+const WHISTLE_LAN_LISTEN_WARNING =
+  '高危风险：开启 LAN 监听将允许局域网设备连接 Whistle 端口，即使启用强随机认证与宿主机回环 SSRF 拦截仍存在内网暴露面，仅应在受控调试网络临时开启';
+
+/** 判定是否为 `com.warren.whistle::allowLanListen` 开启高危设置动作（W-01 必审门）。 */
+export function isHighRiskSettingEnable(input: ApprovalEvalInput): boolean {
+  if (input.actionKind !== 'config.set') return false;
+  if (input.pluginId !== 'com.warren.whistle' || input.settingKey !== 'allowLanListen') return false;
+  const raw = String(input.settingValuePreview ?? '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on';
+}
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_HIDDEN_TIMEOUT_MS = 15_000;
@@ -114,8 +132,14 @@ export function isSameFingerprint(a: ApprovalFingerprint, b: ApprovalFingerprint
   return sortStr(a.granted) === sortStr(b.granted) && sortStr(a.revoked) === sortStr(b.revoked);
 }
 
-/** 判定本次操作是否需要人工审批（`agent-rpc` 可执行代码路径无条件必审，无视 `auto`）。 */
+/** 判定本次操作是否需要人工审批（`account.unrestrictedFill` / `allowLanListen=true` / `agent-rpc` 可执行代码路径无条件必审）。 */
 export function requiresPluginApproval(input: ApprovalEvalInput): { required: boolean; mandatory: boolean } {
+  if (input.actionKind === 'account.unrestrictedFill') {
+    return { required: true, mandatory: true };
+  }
+  if (isHighRiskSettingEnable(input)) {
+    return { required: true, mandatory: true };
+  }
   if (input.actionKind === 'devLink' && !input.skipNativeDialogApproval) {
     return { required: true, mandatory: true };
   }
@@ -170,6 +194,19 @@ function collectApprovalRiskWarnings(input: ApprovalEvalInput): string[] {
     riskWarnings.push(APP_REALM_WARNING);
   }
   if (input.actionKind === 'devLink') riskWarnings.push(DEV_LINK_WARNING);
+  if (input.actionKind === 'account.unrestrictedFill') {
+    riskWarnings.push(UNRESTRICTED_FILL_WARNING);
+    const meta = input.unrestrictedFillMeta;
+    if (meta?.origin.startsWith('http://') || meta?.frameOrigin?.startsWith('http://')) {
+      riskWarnings.push('警告：目标页面或目标子帧使用非加密 HTTP 协议，凭据可能以明文在网络中传输！');
+    }
+    if (meta?.frameOrigin && meta.frameOrigin !== meta.origin) {
+      riskWarnings.push('警告：目标输入框位于跨源子帧内，请同时核对顶层站点 Origin 与目标子帧 Origin');
+    }
+  }
+  if (isHighRiskSettingEnable(input)) {
+    riskWarnings.push(WHISTLE_LAN_LISTEN_WARNING);
+  }
   if (input.actionKind === 'uninstall' && input.purgeData) {
     riskWarnings.push('此操作将永久销毁该插件的独立数据目录、KV 设置与日志，不可恢复');
   }
@@ -190,6 +227,27 @@ function buildApprovalDetails(
   sourceChanged: boolean,
 ): Array<{ label: string; value: string }> {
   const details: Array<{ label: string; value: string }> = [];
+  if (input.unrestrictedFillMeta) {
+    const meta = input.unrestrictedFillMeta;
+    details.push({ label: '目标站点 Origin', value: meta.origin });
+    if (meta.frameOrigin && meta.frameOrigin !== meta.origin) {
+      details.push({ label: '目标子帧 Origin', value: meta.frameOrigin });
+    } else if (meta.frameOrigin) {
+      details.push({ label: '目标帧 Origin', value: meta.frameOrigin });
+    }
+    if (meta.frameId) details.push({ label: '目标帧 ID', value: meta.frameId });
+    if (meta.accountName || meta.accountId) {
+      const label = meta.accountName
+        ? meta.accountId
+          ? `${meta.accountName} (#${meta.accountId})`
+          : meta.accountName
+        : `#${meta.accountId}`;
+      details.push({ label: '账号', value: label });
+    }
+    details.push({ label: '目标空间', value: meta.space });
+    if (meta.tabId) details.push({ label: '标签 ID', value: meta.tabId });
+    if (meta.fieldKinds?.length) details.push({ label: '填充字段', value: meta.fieldKinds.join(', ') });
+  }
   if (input.source) details.push({ label: '来源', value: input.source });
   if (input.actionKind === 'update') {
     const oldDigest = (input.installedDigest || '(空)').slice(0, 12);
@@ -213,7 +271,12 @@ function buildApprovalDetails(
   return details;
 }
 
-function buildApprovalTitle(actionKind: PluginApprovalActionKind, pluginLabel: string, purgeData?: boolean): string {
+function buildApprovalTitle(
+  actionKind: PluginApprovalActionKind,
+  pluginLabel: string,
+  purgeData?: boolean,
+  unrestrictedFillMeta?: UnrestrictedFillApprovalMeta,
+): string {
   const titleByAction: Record<PluginApprovalActionKind, string> = {
     install: `批准安装插件「${pluginLabel}」`,
     enable: `批准启用插件「${pluginLabel}」`,
@@ -226,6 +289,9 @@ function buildApprovalTitle(actionKind: PluginApprovalActionKind, pluginLabel: s
     setSkillExposed: `批准变更插件 Skill 暴露「${pluginLabel}」`,
     devLink: `批准挂载开发目录「${pluginLabel}」`,
     'ui-governance': `二次确认敏感治理操作`,
+    'account.unrestrictedFill': unrestrictedFillMeta?.accountName
+      ? `批准向站点填充未限域账号「${unrestrictedFillMeta.accountName}」`
+      : '批准向站点填充未限域账号凭据',
   };
   return titleByAction[actionKind];
 }
@@ -240,7 +306,11 @@ export function buildApprovalRequest(
   const summary =
     input.actionKind === 'ui-governance'
       ? `当前主窗口已挂载非官方前端插件，来自主窗的敏感治理请求需要你在独立确认层核准。`
-      : `外部 Agent 请求对 ${pluginLabel} 执行 ${input.actionKind}${mandatory ? '（高敏动作，无视 auto 策略）' : ''}。`;
+      : input.actionKind === 'account.unrestrictedFill'
+        ? `请求向 ${input.unrestrictedFillMeta?.origin ?? '当前站点'} 填充未绑定域名的账号凭据（无视 auto 与 trusted-ui，逐次独立核准）。`
+        : isHighRiskSettingEnable(input)
+          ? `请求开启 ${pluginLabel} 的局域网监听（allowLanListen），此为高危网络暴露设置，须人工核准。`
+          : `外部 Agent 请求对 ${pluginLabel} 执行 ${input.actionKind}${mandatory ? '（高敏动作，无视 auto 策略）' : ''}。`;
 
   return {
     kind: 'pluginApproval',
@@ -248,7 +318,7 @@ export function buildApprovalRequest(
     actionKind: input.actionKind,
     pluginId: input.pluginId,
     pluginName: input.pluginName ?? input.pluginId,
-    title: buildApprovalTitle(input.actionKind, pluginLabel, input.purgeData),
+    title: buildApprovalTitle(input.actionKind, pluginLabel, input.purgeData, input.unrestrictedFillMeta),
     summary,
     riskWarnings: collectApprovalRiskWarnings(input),
     ...(input.source ? { source: input.source } : {}),
@@ -257,6 +327,7 @@ export function buildApprovalRequest(
     ...(input.preparedDigest ? { newDigest: input.preparedDigest } : {}),
     ...(input.permissions?.length ? { permissions: [...input.permissions] } : {}),
     ...(input.actionKind === 'devLink' ? { isDevLink: true } : {}),
+    ...(input.unrestrictedFillMeta ? { unrestrictedFillMeta: input.unrestrictedFillMeta } : {}),
     details: buildApprovalDetails(input, sourceChanged),
   };
 }
@@ -333,12 +404,16 @@ export class PluginApprovalGate {
       throw approvalError('PLUGIN_APPROVAL_DENIED', `请求方连接已断开，已取消审批 ${input.actionKind}`);
     }
 
-    const key = JSON.stringify([
-      input.actionKind,
-      input.pluginId,
-      canonicalize(input.canonicalArgs ?? {}),
-      input.preparedDigest ?? '',
-    ]);
+    // OD-2：`account.unrestrictedFill` 强制禁用并发合并，确保两次请求绝不合并成一次点击
+    const disableMerge = input.actionKind === 'account.unrestrictedFill';
+    const key = disableMerge
+      ? `unrestricted:${crypto.randomUUID()}`
+      : JSON.stringify([
+          input.actionKind,
+          input.pluginId,
+          canonicalize(input.canonicalArgs ?? {}),
+          input.preparedDigest ?? '',
+        ]);
 
     let flight = this.#flights.get(key);
     if (!flight || flight.settled || flight.cancelled) {

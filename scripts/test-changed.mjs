@@ -69,14 +69,16 @@ const PATH_RULES = [
   {
     match: /^src\/main\/browser\//,
     unit: allUnitTests.filter((t) =>
-      /browser|input|snapshot|refs|target|login|batch|ops|remedy|page-contract|exec|paths|pending|wave0/.test(t),
+      /browser|input|snapshot|refs|target|login|batch|ops|remedy|page-contract|exec|paths|pending|wave0|w1-host-plugin-security|w1-account-trust-boundary/.test(
+        t,
+      ),
     ),
   },
   { match: /^src\/main\/net\//, unit: allUnitTests.filter((t) => /net-|trusted-ca/.test(t)) },
   {
     match:
       /^src\/main\/(plugins\/|plugin-protocol\.ts|skills\/|agent-integration\.ts|startup-safety\.ts)|^packages\/plugin-sdk\//,
-    unit: allUnitTests.filter((t) => /plugin|skill|account-manager|eco-w1|wave0/.test(t)),
+    unit: allUnitTests.filter((t) => /plugin|skill|account-manager|eco-w1|wave0|w1-host-plugin-security/.test(t)),
   },
   {
     match: /^plugins\/(whistle|account-manager)\//,
