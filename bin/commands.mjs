@@ -173,7 +173,7 @@ export const usageOf = (group, tail = '') => `用法: warren ${group} [${SUBS[gr
 const GROUP_DETAIL_LINES = {
   env: [
     'warren env list',
-    'warren env create <name> [--proxy=URL] [--start-url=URL] [--headed=false]',
+    'warren env create <name> [--group=<分组ID>] [--proxy=URL] [--start-url=URL] [--headed=false]',
     'warren env start|stop|hibernate|wake|remove|select <name>   # hibernate --idle 一键休眠全部后台环境',
     'warren env clear-cache [name]            # 清理 HTTP 磁盘缓存（保留登录态）',
     'warren env update <name> [--name=新名字] [--proxy=URL] [--trusted-ca=PEM|none] [--start-url=URL] [--headed=false]',
@@ -376,14 +376,162 @@ export function parseCliFlags(args) {
   return { flags, rest };
 }
 
-/** 校验一条 CLI 参数向量是否命中合法命令组与子命令（供文档与 Remedy 防漂移测试使用）。 */
+const GLOBAL_FLAGS = new Set([
+  'json',
+  'help',
+  'h',
+  'lease',
+  'label',
+  'wait',
+  'space',
+  'tab',
+  'pin-tab',
+  'max-output',
+  'content-boundaries',
+]);
+
+const SKILL_FLAGS = new Set(['skill', 'full', 'base-only', 'plugin', 'json', 'help', 'h']);
+
+const GROUP_FLAGS = {
+  env: new Set(['id', 'name', 'group', 'proxy', 'start-url', 'headed', 'idle', 'trusted-ca', 'ports']),
+  group: new Set(['expand']),
+  tab: new Set(['background', 'agent-only']),
+  browser: new Set([
+    'no-changes',
+    'no-text',
+    'auto-dialog',
+    'timeout',
+    'wait-until',
+    'read',
+    'selector',
+    'outline',
+    'filter',
+    'button',
+    'new-tab',
+    'humanize',
+    'no-wait',
+    'submit',
+    'clear',
+    'delay',
+    'by',
+    'placement',
+    'steps',
+    'text',
+    'url',
+    'load',
+    'fn',
+    'event',
+    'state',
+    'output',
+    'landscape',
+    'no-background',
+    'scale',
+    'dpr',
+    'mobile',
+    'args',
+    'max-nodes',
+    'interactive',
+    'compact',
+    'scope',
+    'viewport',
+    'full-page',
+    'limit',
+    'depth',
+    'max-tokens',
+    'urls',
+    'boxes',
+    'cursor',
+    'no-fold',
+    'action-marks',
+    'locator',
+    'stdin',
+    'data',
+    'links',
+    'scroll',
+    'match',
+    'llms',
+    'block',
+    'fields',
+    'where',
+    'out',
+    'concurrency',
+    'list',
+    'name',
+    'attr',
+    'threshold',
+    'format',
+    'base64',
+    'annotate',
+  ]),
+  batch: new Set(['bail', 'no-changes', 'no-text', 'auto-dialog', 'timeout']),
+  exec: new Set(['capabilities', 'detailed', 'expires', 'session', 'reset-state', 'timeout', 'out', 'no-tail-state']),
+  net: new Set([
+    'mock',
+    'status',
+    'content-type',
+    'block',
+    'redirect',
+    'delay',
+    'request-header',
+    'response-header',
+    'match',
+    'regex',
+    'method',
+    'priority',
+    'limit',
+    'for',
+    'output',
+    'offline',
+  ]),
+  extension: new Set(['name']),
+  shot: new Set([]),
+  notes: new Set([]),
+  flow: new Set(['output', 'env', 'fields', 'param', 'extract', 'desc', 'where', 'limit', 'out']),
+  skills: new Set(['plugin', 'base-only', 'full']),
+  plugin: new Set(['env', 'input', 'dir', 'name', 'purge-data', 'n']),
+  system: new Set([]),
+  events: new Set(['follow']),
+  evidence: new Set(['name', 'no-screenshot']),
+  methods: new Set([]),
+  call: new Set([]),
+  help: new Set([]),
+};
+
+function findUnknownFlag(flags, allowed, groupLabel) {
+  for (const key of Object.keys(flags)) {
+    if (!GLOBAL_FLAGS.has(key) && !allowed?.has(key)) {
+      return groupLabel ? `未知选项: ${groupLabel} --${key}` : `未知选项: --${key}`;
+    }
+  }
+  return null;
+}
+
+/** 校验一条 CLI 参数向量是否命中合法命令组、子命令与已知选项白名单（供文档与 Remedy 防漂移测试使用）。 */
 export function validateCliInvocation(argv) {
   const { flags, rest } = parseCliFlags(argv);
-  if (flags.skill || flags.help || rest.length === 0) return { ok: true, group: flags.skill ? '--skill' : 'help' };
+  if (flags.skill) {
+    for (const key of Object.keys(flags)) {
+      if (!SKILL_FLAGS.has(key)) return { ok: false, reason: `未知选项: --${key}` };
+    }
+    return { ok: true, group: '--skill' };
+  }
+  if (flags.help || flags.h || rest.length === 0) {
+    const unknown = findUnknownFlag(flags, flags.help || flags.h ? SKILL_FLAGS : undefined);
+    if (unknown) return { ok: false, reason: unknown };
+    return { ok: true, group: 'help' };
+  }
   const [group, sub] = rest;
-  if (TOP_LEVEL.includes(group)) return { ok: true, group, sub };
+  if (TOP_LEVEL.includes(group)) {
+    const unknown = findUnknownFlag(flags, GROUP_FLAGS[group], group);
+    if (unknown) return { ok: false, reason: unknown };
+    return { ok: true, group, sub };
+  }
   if (group in SUBS) {
-    if (sub && SUBS[group].includes(sub)) return { ok: true, group, sub };
+    if (sub && SUBS[group].includes(sub)) {
+      const unknown = findUnknownFlag(flags, GROUP_FLAGS[group], group);
+      if (unknown) return { ok: false, reason: unknown };
+      return { ok: true, group, sub };
+    }
     return { ok: false, reason: `未知子命令: ${group} ${sub ?? '(missing)'}` };
   }
   return { ok: false, reason: `未知命令组: ${group}` };

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "envId": "quickstart",
+  "startUrl": "warren://newtab",
+  "autoLease": {
+    "summaryZh": "默认 30 秒快速开始：自动租约闭环（省略 --lease，单命令结束释放写锁并保留无闪烁托管会话，最后用 env finish 收尾）。",
+    "summaryEn": "Default 30-second quickstart: automatic lease loop (omit --lease; each command releases the write lock while keeping the flicker-free managed session until env finish).",
+    "approvalNoteZh": "首次需要人工批准时，请在 Warren 窗口顶部横幅或巡检墙点击批准（拒绝后命令将立即退出）。",
+    "approvalNoteEn": "When first-time approval is required, approve from the top banner or fleet wall in the Warren window (denial exits immediately).",
+    "commands": [
+      "warren env create quickstart --start-url=warren://newtab",
+      "warren env start quickstart",
+      "warren browser open quickstart warren://newtab --read",
+      "warren browser snapshot quickstart -i",
+      "warren env finish quickstart"
+    ]
+  },
+  "explicitLease": {
+    "summaryZh": "进阶：显式租约多步独占任务（先 acquire --json 获取 leaseId，后续每步写命令包括 batch/exec 显式传 --lease，长任务 renew，结束 release）。",
+    "summaryEn": "Advanced: explicit lease for multi-step exclusive tasks (capture leaseId from acquire --json, pass --lease on every write step including batch/exec, renew on long tasks, and release when done).",
+    "commands": [
+      "LEASE_ID=$(warren env acquire quickstart --json | node -e \"process.stdin.toArray().then(c=>console.log(JSON.parse(Buffer.concat(c)).leaseId))\")",
+      "warren browser open quickstart warren://newtab --lease=\"$LEASE_ID\"",
+      "warren batch quickstart --lease=\"$LEASE_ID\" --bail",
+      "warren exec quickstart --lease=\"$LEASE_ID\"",
+      "warren env renew quickstart --lease=\"$LEASE_ID\"",
+      "warren env release quickstart --lease=\"$LEASE_ID\""
+    ]
+  }
+}

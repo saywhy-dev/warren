@@ -149,9 +149,20 @@ export class Store {
     proxy?: string;
     startUrl?: string;
     headed?: boolean;
-    groupId?: string;
+    groupId?: string | null;
+    operationId?: string;
     createdBy?: Creator;
   }): Environment => this.#envs.create(input);
+  createWithStatus = (input: {
+    id: string;
+    name?: string;
+    proxy?: string | null;
+    startUrl?: string;
+    headed?: boolean;
+    groupId?: string | null;
+    operationId?: string;
+    createdBy?: Creator;
+  }): { environment: Environment; created: boolean } => this.#envs.createWithStatus(input);
   update = (id: string, patch: EnvironmentPatch): Environment => this.#envs.update(id, patch);
   remove = (id: string): void => this.#envs.remove(id);
   moveToGroup = (id: string, groupId: string | undefined): Environment => this.#envs.moveToGroup(id, groupId);

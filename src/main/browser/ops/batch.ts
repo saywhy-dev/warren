@@ -1,6 +1,10 @@
 import type {
   ActionDelta,
   ActionSideEffects,
+  BatchResult,
+  BatchStepOutcome,
+  BatchStopReason,
+  BatchSummary,
   NetworkEntry,
   RefHealNotice,
   SiteNote,
@@ -61,6 +65,7 @@ export interface BatchStepResult {
   step: number;
   cmd: string;
   ok: boolean;
+  outcome?: BatchStepOutcome;
   result?: unknown;
   error?: { code: string; message: string; details?: unknown };
 }
@@ -602,10 +607,46 @@ async function runBatchStep(
 }
 
 const HARD_STOP_CODES = new Set(['CONTROL_REVOKED', 'ENV_BUSY', 'SPACE_FORBIDDEN']);
+const UNKNOWN_OUTCOME_CODES = new Set([
+  'TIMEOUT',
+  'CONNECTION_CLOSED',
+  'RPC_TIMEOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'TARGET_CRASHED',
+]);
+
+function formatStepRefs(steps: number[]): string {
+  return steps.map((step) => `#${step}`).join(', ');
+}
+
+function buildBatchRecoveryHint(summary: Omit<BatchSummary, 'recoveryHint'>): string | undefined {
+  if (summary.stopReason === 'completed') return undefined;
+  const doneNote =
+    summary.succeededSteps.length > 0
+      ? `已完成步骤（${formatStepRefs(summary.succeededSteps)}）已实际作用于页面且不会回滚`
+      : '尚无已确认完成的步骤';
+  if (summary.unknownSteps.length > 0) {
+    return (
+      `步骤 ${formatStepRefs(summary.unknownSteps)} 结果未知（超时或连接断开，可能已产生页面或服务端副作用）；` +
+      `${doneNote}。重试前请先执行 warren browser snapshot 或 warren browser read 核对当前页面与外部状态，` +
+      `仅续跑剩余未执行步骤，切勿盲目重放含提交/上传/支付的整批写操作。`
+    );
+  }
+  const firstIssue = summary.failedSteps[0];
+  const issueLabel = firstIssue !== undefined ? `步骤 #${firstIssue} 失败` : '批次未全部完成';
+  return (
+    `${issueLabel}；${doneNote}。` +
+    `重试前请先执行 warren browser snapshot 或 warren browser read 核对当前页面状态，` +
+    `仅续跑剩余未执行步骤，切勿盲目重放含提交/上传/支付的整批写操作。`
+  );
+}
 
 /**
- * 批量顺序执行多个浏览器/笔记步骤；支持 `--bail` 遇错立即中止，
- * 使用事件驱动 `smartSettle` 收敛后以 `snapshotWithRefs` 产出自带 `@N` 的 Delta Receipt。
+ * 顺序互斥批处理（非原子，失败不回滚已执行的页面/网络副作用）：
+ * 支持 `--bail` 遇错立即中止，`hardStop` 无论是否传 `--bail` 一律立即中止，
+ * 使用事件驱动 `smartSettle` 收敛后返回四态 `summary` 与自带 `@N` 的 Delta Receipt。
  */
 export async function executeBatch(options: {
   steps: BatchStep[];
@@ -619,13 +660,12 @@ export async function executeBatch(options: {
   prepareInput?: <T>(fn: () => Promise<T>) => Promise<T>;
   prepareScreenshot?: <T>(fn: () => Promise<T>) => Promise<T>;
   settleMs?: number;
-}): Promise<{
-  ok: boolean;
-  abortedAt?: number;
-  hardStop?: BatchHardStop;
-  results: BatchStepResult[];
-  delta: BatchDeltaReceipt;
-}> {
+}): Promise<
+  Omit<BatchResult, 'delta' | 'results'> & {
+    results: BatchStepResult[];
+    delta: BatchDeltaReceipt;
+  }
+> {
   const bail = Boolean(options.bail);
   const runInput = options.prepareInput ?? ((fn) => fn());
   const runScreenshot = options.prepareScreenshot ?? ((fn) => fn());
@@ -642,24 +682,33 @@ export async function executeBatch(options: {
   const beforeSnap: SnapshotResult = { url: beforeUrl, title: beforeTitle, nodes: beforeNodes };
 
   const results: BatchStepResult[] = [];
+  const succeededSteps: number[] = [];
+  const failedSteps: number[] = [];
+  const unknownSteps: number[] = [];
   let ok = true;
   let abortedAt: number | undefined;
   let hardStop: BatchHardStop | undefined;
 
   for (let i = 0; i < options.steps.length; i += 1) {
     const step = options.steps[i]!;
+    const stepNumber = i + 1;
     try {
       const out = await runBatchStep(step, options, runInput, runScreenshot);
-      results.push({ step: i + 1, cmd: step.cmd, ok: true, result: out });
+      succeededSteps.push(stepNumber);
+      results.push({ step: stepNumber, cmd: step.cmd, ok: true, outcome: 'succeeded', result: out });
     } catch (error) {
       ok = false;
       const errObj = error as { code?: string; message?: string; details?: unknown };
       const code = errObj.code ?? 'ERROR';
       const message = errObj.message ?? String(error);
+      const outcome: BatchStepOutcome = UNKNOWN_OUTCOME_CODES.has(code) ? 'unknown' : 'failed';
+      if (outcome === 'unknown') unknownSteps.push(stepNumber);
+      else failedSteps.push(stepNumber);
       results.push({
-        step: i + 1,
+        step: stepNumber,
         cmd: step.cmd,
         ok: false,
+        outcome,
         error: {
           code,
           message,
@@ -667,22 +716,47 @@ export async function executeBatch(options: {
         },
       });
       if (HARD_STOP_CODES.has(code) || (bail && code === 'DIALOG_OPEN')) {
-        abortedAt = i + 1;
+        abortedAt = stepNumber;
         hardStop = {
           code,
-          step: i + 1,
-          completedSteps: results.filter((r) => r.ok).length,
+          step: stepNumber,
+          completedSteps: succeededSteps.length,
           message,
           ...(errObj.details ? { details: errObj.details } : {}),
         };
         break;
       }
       if (bail) {
-        abortedAt = i + 1;
+        abortedAt = stepNumber;
         break;
       }
     }
   }
+
+  const skippedSteps: number[] = [];
+  for (let i = results.length; i < options.steps.length; i += 1) {
+    skippedSteps.push(i + 1);
+  }
+  const stopReason: BatchStopReason = hardStop
+    ? 'hard-stop'
+    : abortedAt !== undefined
+      ? 'bail'
+      : failedSteps.length > 0 || unknownSteps.length > 0
+        ? 'completed-with-errors'
+        : 'completed';
+  const summaryBase: Omit<BatchSummary, 'recoveryHint'> = {
+    totalSteps: options.steps.length,
+    succeededSteps,
+    failedSteps,
+    skippedSteps,
+    unknownSteps,
+    stopReason,
+  };
+  const recoveryHint = buildBatchRecoveryHint(summaryBase);
+  const summary: BatchSummary = {
+    ...summaryBase,
+    ...(recoveryHint ? { recoveryHint } : {}),
+  };
 
   if (options.settleMs !== 0) {
     if (options.controller.smartSettle) {
@@ -695,6 +769,14 @@ export async function executeBatch(options: {
 
   const afterUrl = options.controller.currentUrl();
   const afterTitle = await options.controller.title().catch(() => '');
+  const finalTarget =
+    afterUrl || afterTitle
+      ? { ...(afterUrl ? { url: afterUrl } : {}), ...(afterTitle ? { title: afterTitle } : {}) }
+      : undefined;
+  const summaryWithTarget: BatchSummary = {
+    ...summary,
+    ...(finalTarget ? { finalTarget } : {}),
+  };
   const afterNodes = options.noChanges
     ? []
     : await options.controller.snapshotWithRefs({ interactiveOnly: true }).catch(() => []);
@@ -786,6 +868,7 @@ export async function executeBatch(options: {
     ...(abortedAt !== undefined ? { abortedAt } : {}),
     ...(hardStop ? { hardStop } : {}),
     results,
+    summary: summaryWithTarget,
     delta: {
       urlChanged: beforeUrl !== afterUrl,
       titleChanged: beforeTitle !== afterTitle,

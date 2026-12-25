@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
+import { formatUiError } from '@/lib/labels';
 import type {
   ConsoleEntry,
   CookieSummary,
@@ -7,8 +8,9 @@ import type {
   NetHit,
   NetRule,
   NetworkEntry,
-  SnapshotResult,
+  PageKey,
   SpaceId,
+  VersionedSnapshotResult,
 } from '@shared/types';
 
 const TELEMETRY_POLL_MS = 1500;
@@ -16,13 +18,16 @@ const TELEMETRY_POLL_MS = 1500;
 export interface TelemetrySnapshot {
   envId?: string;
   space: SpaceId;
+  activeTabId?: string;
+  documentVersion?: number;
   logs: ConsoleEntry[];
   requests: NetworkEntry[];
   rules: NetRule[];
   hits: NetHit[];
   nav?: NavigationState;
-  snapshot?: SnapshotResult;
+  snapshot?: VersionedSnapshotResult;
   snapshotLoading: boolean;
+  snapshotError?: string;
   cookies?: CookieSummary[];
 }
 
@@ -31,6 +36,7 @@ interface TargetConfig {
   running: boolean;
   space: SpaceId;
   activeTabId?: string;
+  documentVersion?: number;
   inspectorOpen: boolean;
   inspectorTab: string;
 }
@@ -40,6 +46,7 @@ let target: TargetConfig = {
   running: false,
   space: 'person',
   activeTabId: undefined,
+  documentVersion: undefined,
   inspectorOpen: false,
   inspectorTab: 'events',
 };
@@ -47,6 +54,8 @@ let target: TargetConfig = {
 let state: TelemetrySnapshot = {
   envId: undefined,
   space: 'person',
+  activeTabId: undefined,
+  documentVersion: undefined,
   logs: [],
   requests: [],
   rules: [],
@@ -54,13 +63,37 @@ let state: TelemetrySnapshot = {
   nav: undefined,
   snapshot: undefined,
   snapshotLoading: false,
+  snapshotError: undefined,
   cookies: undefined,
 };
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let started = false;
 let pullSeq = 0;
+let snapshotRequestSeq = 0;
 const listeners = new Set<() => void>();
+
+function snapshotTargetKey(
+  envId: string | undefined,
+  space: SpaceId,
+  tabId: string | undefined,
+  documentVersion: number | undefined,
+): string {
+  return `${envId ?? ''}|${space}|${tabId ?? ''}|${documentVersion ?? ''}`;
+}
+
+function matchesSnapshotTarget(
+  actualKey: PageKey | undefined,
+  expected: { envId: string; space: SpaceId; tabId?: string; documentVersion?: number },
+  requireActualKey = false,
+): boolean {
+  if (!actualKey) return !requireActualKey;
+  if (actualKey.envId !== expected.envId) return false;
+  if (actualKey.spaceId !== expected.space) return false;
+  if (expected.tabId !== undefined && actualKey.tabId !== expected.tabId) return false;
+  if (expected.documentVersion !== undefined && actualKey.documentVersion !== expected.documentVersion) return false;
+  return true;
+}
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -110,7 +143,7 @@ async function pullNavOnly(): Promise<void> {
 
 async function pullTelemetry(telemetryOnly = false): Promise<void> {
   if (typeof window === 'undefined' || !window.envApi) return;
-  const { envId, running, space, inspectorOpen, inspectorTab } = target;
+  const { envId, running, space, activeTabId, inspectorOpen, inspectorTab } = target;
   if (!envId || !running) {
     if (state.logs.length || state.requests.length || state.rules.length || state.hits.length || state.nav) {
       state = {
@@ -147,11 +180,12 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
     ]);
     if (seq !== pullSeq) return;
     if (target.envId !== envId || !target.running) return;
+    const sameNavTarget = target.space === space && target.activeTabId === activeTabId;
     state = {
       ...state,
       envId,
-      space,
-      nav: nav ?? undefined,
+      space: target.space,
+      nav: sameNavTarget ? (nav ?? undefined) : state.nav,
       logs,
       requests,
       rules: rulesResult ? rulesResult.rules : state.rules,
@@ -185,19 +219,39 @@ export function useTelemetryState(): TelemetrySnapshot {
 /**
  * 同步当前观察目标。仅在 `inspectorOpen === true` 时启用按需遥测抓取/轮询；
  * 检查器关闭时零轮询，只按需刷新轻量 `navState`。
+ * 观察目标键 `(envId, space, activeTabId, documentVersion)` 任一变化即同步清空旧快照与错误。
  */
 export function configureTelemetryTarget(next: TargetConfig): void {
   ensureTelemetryListeners();
-  const envChanged = target.envId !== next.envId || target.running !== next.running;
-  const navChanged = envChanged || target.space !== next.space || target.activeTabId !== next.activeTabId;
-  const inspectorChanged =
-    target.inspectorOpen !== next.inspectorOpen || (next.inspectorOpen && target.inspectorTab !== next.inspectorTab);
+  const sameViewIdentity =
+    target.envId === next.envId && target.space === next.space && target.activeTabId === next.activeTabId;
+  const resolvedDocVersion =
+    next.documentVersion !== undefined ? next.documentVersion : sameViewIdentity ? target.documentVersion : undefined;
+  const resolvedNext: TargetConfig = { ...next, documentVersion: resolvedDocVersion };
 
-  target = next;
+  const prevTargetKey = snapshotTargetKey(target.envId, target.space, target.activeTabId, target.documentVersion);
+  const nextTargetKey = snapshotTargetKey(
+    resolvedNext.envId,
+    resolvedNext.space,
+    resolvedNext.activeTabId,
+    resolvedNext.documentVersion,
+  );
+  const envChanged = target.envId !== resolvedNext.envId || target.running !== resolvedNext.running;
+  const snapshotTargetChanged = envChanged || prevTargetKey !== nextTargetKey;
+  const navChanged =
+    envChanged || target.space !== resolvedNext.space || target.activeTabId !== resolvedNext.activeTabId;
+  const inspectorChanged =
+    target.inspectorOpen !== resolvedNext.inspectorOpen ||
+    (resolvedNext.inspectorOpen && target.inspectorTab !== resolvedNext.inspectorTab);
+
+  target = resolvedNext;
   if (envChanged) {
+    snapshotRequestSeq += 1;
     state = {
-      envId: next.envId,
-      space: next.space,
+      envId: resolvedNext.envId,
+      space: resolvedNext.space,
+      activeTabId: resolvedNext.activeTabId,
+      documentVersion: resolvedNext.documentVersion,
       logs: [],
       requests: [],
       rules: [],
@@ -205,36 +259,120 @@ export function configureTelemetryTarget(next: TargetConfig): void {
       nav: undefined,
       snapshot: undefined,
       snapshotLoading: false,
+      snapshotError: undefined,
       cookies: undefined,
+    };
+    emit();
+  } else if (snapshotTargetChanged) {
+    snapshotRequestSeq += 1;
+    state = {
+      ...state,
+      envId: resolvedNext.envId,
+      space: resolvedNext.space,
+      activeTabId: resolvedNext.activeTabId,
+      documentVersion: resolvedNext.documentVersion,
+      ...(navChanged ? { nav: undefined } : {}),
+      snapshot: undefined,
+      snapshotLoading: false,
+      snapshotError: undefined,
     };
     emit();
   }
   syncTimer();
-  if (next.inspectorOpen && (navChanged || inspectorChanged)) {
+  if (resolvedNext.inspectorOpen && (navChanged || inspectorChanged)) {
     void pullTelemetry(!navChanged);
-    if (next.inspectorTab === 'storage' && next.envId && next.running) {
-      void telemetryActions.readCookies(next.envId);
+    if (resolvedNext.inspectorTab === 'storage' && resolvedNext.envId && resolvedNext.running) {
+      void telemetryActions.readCookies(resolvedNext.envId);
     }
   } else if (navChanged) {
     void pullNavOnly();
   }
 }
 
+/** 仅同步当前活动标签的 documentVersion（供尚未在 App 层透传版本的舞台组件即时触发快照失效）。 */
+export function syncSnapshotDocumentVersion(
+  envId: string,
+  space: SpaceId,
+  tabId: string | undefined,
+  documentVersion: number | undefined,
+): void {
+  if (target.envId !== envId || target.space !== space || target.activeTabId !== tabId) return;
+  if (target.documentVersion === documentVersion) return;
+  target = { ...target, documentVersion };
+  snapshotRequestSeq += 1;
+  state = {
+    ...state,
+    documentVersion,
+    snapshot: undefined,
+    snapshotLoading: false,
+    snapshotError: undefined,
+  };
+  emit();
+}
+
 export const telemetryActions = {
-  readSnapshot: async (id: string, space: SpaceId): Promise<void> => {
-    state = { ...state, snapshotLoading: true };
+  readSnapshot: async (
+    id: string,
+    space: SpaceId,
+    options?: { tabId?: string; documentVersion?: number },
+  ): Promise<void> => {
+    const matchesCurrentTarget = target.envId === id && target.space === space;
+    const tabId = options?.tabId ?? (matchesCurrentTarget ? target.activeTabId : undefined);
+    const documentVersion =
+      options?.documentVersion ??
+      (matchesCurrentTarget && target.activeTabId === tabId ? target.documentVersion : undefined);
+    const reqKey = snapshotTargetKey(id, space, tabId, documentVersion);
+    const seq = ++snapshotRequestSeq;
+    const requestId = `snapshot-${seq}`;
+    const expectedKey: Partial<PageKey> = {
+      envId: id,
+      spaceId: space,
+      ...(tabId !== undefined ? { tabId } : {}),
+      ...(documentVersion !== undefined ? { documentVersion } : {}),
+    };
+    const isCurrent = (): boolean => {
+      const currentKey = snapshotTargetKey(target.envId, target.space, target.activeTabId, target.documentVersion);
+      return seq === snapshotRequestSeq && currentKey === reqKey;
+    };
+
+    state = { ...state, snapshotLoading: true, snapshotError: undefined };
     emit();
     try {
-      const data = await window.envApi.snapshot(id, space);
-      if (target.envId === id) state = { ...state, snapshot: data, snapshotLoading: false };
-      else state = { ...state, snapshotLoading: false };
+      const data = await window.envApi.snapshot(id, space, { expectedKey, requestId });
+      if (!isCurrent()) return;
+      if (!matchesSnapshotTarget(data?.actualKey, { envId: id, space, tabId, documentVersion }, true)) {
+        state = {
+          ...state,
+          snapshot: undefined,
+          snapshotLoading: false,
+          snapshotError: '页面已切换或更新，请重新读取快照',
+        };
+        emit();
+        return;
+      }
+      state = { ...state, snapshot: data, snapshotLoading: false, snapshotError: undefined };
       emit();
     } catch (error) {
-      state = { ...state, snapshotLoading: false };
+      if (!isCurrent()) return;
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const targetChanged =
+        (error as { code?: string } | null)?.code === 'TARGET_CHANGED' || /TARGET_CHANGED/i.test(rawMessage);
+      const displayMessage = targetChanged ? '页面已切换或刷新，请重新读取快照' : formatUiError(error, '读取快照失败');
+      state = {
+        ...state,
+        snapshot: undefined,
+        snapshotLoading: false,
+        snapshotError: displayMessage,
+      };
       emit();
-      toast.error('读取快照失败', {
-        description: error instanceof Error ? error.message : String(error),
+      toast.error(targetChanged ? '页面已切换，快照已失效' : '读取快照失败', {
+        description: targetChanged ? '请确认当前页面后重新读取快照' : displayMessage,
       });
+    } finally {
+      if (isCurrent() && state.snapshotLoading) {
+        state = { ...state, snapshotLoading: false };
+        emit();
+      }
     }
   },
   readCookies: async (id: string): Promise<void> => {

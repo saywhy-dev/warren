@@ -33,7 +33,7 @@ import {
   type SkinColorOverrides,
   type SkinColorPalette,
 } from '@shared/skin';
-import type { AppUpdateStatus, SettingsEnvOverride, ThemePreference, UpdateInterval } from '@shared/types';
+import type { AppSettings, AppUpdateStatus, SettingsEnvOverride, ThemePreference, UpdateInterval } from '@shared/types';
 
 const UPDATE_INTERVALS: Array<{ value: UpdateInterval; label: string }> = [
   { value: 'off', label: '关闭自动检查' },
@@ -146,9 +146,15 @@ export function GeneralPanel() {
   const [downloading, setDownloading] = useState(false);
 
   const lastOriginRef = useRef<{ x: number; y: number } | undefined>(undefined);
+  const lastCommittedSettingsRef = useRef<AppSettings>(settings);
   const pendingOverridesRef = useRef<SkinColorOverrides | null>(null);
   const commitTimerRef = useRef<number | null>(null);
+  const colorSaveSeqRef = useRef(0);
   const previewCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    lastCommittedSettingsRef.current = settings;
+  }, [settings]);
 
   const activeSkinId = settings.skin ?? DEFAULT_SKIN_ID;
   const activeSkinDef = resolveSkinDefinition(activeSkinId);
@@ -197,7 +203,11 @@ export function GeneralPanel() {
       const pending = pendingOverridesRef.current;
       pendingOverridesRef.current = null;
       if (pending) {
+        const committed = lastCommittedSettingsRef.current;
         void pluginActions.setSettings({ skinOverrides: pending }, { animate: false }).catch((error) => {
+          applyThemePreference(committed.theme ?? 'dark', committed.skin ?? DEFAULT_SKIN_ID, committed.skinOverrides, {
+            animate: false,
+          });
           console.warn('[general-panel] 卸载前落盘配色失败:', formatUiError(error));
         });
       }
@@ -217,6 +227,7 @@ export function GeneralPanel() {
   };
 
   const cancelPendingColorPreview = useCallback(() => {
+    colorSaveSeqRef.current += 1;
     if (commitTimerRef.current !== null) {
       window.clearTimeout(commitTimerRef.current);
       commitTimerRef.current = null;
@@ -227,18 +238,31 @@ export function GeneralPanel() {
     setPreviewOverrides(null);
   }, []);
 
+  const rollbackToCommittedTheme = useCallback(() => {
+    const committed = lastCommittedSettingsRef.current;
+    applyThemePreference(committed.theme ?? 'dark', committed.skin ?? DEFAULT_SKIN_ID, committed.skinOverrides, {
+      animate: false,
+    });
+  }, []);
+
   const patch = async (
     key: string,
     next: Parameters<typeof pluginActions.setSettings>[0],
     themeOptions?: ApplyThemeOptions,
-  ) => {
+  ): Promise<{ ok: true; settings: AppSettings } | { ok: false; error: unknown }> => {
     setSavingKey(key);
     try {
-      await pluginActions.setSettings(next, themeOptions);
+      const saved = await pluginActions.setSettings(next, themeOptions);
+      lastCommittedSettingsRef.current = saved;
+      return { ok: true, settings: saved };
     } catch (error) {
+      if (next.theme !== undefined || next.skin !== undefined || next.skinOverrides !== undefined) {
+        rollbackToCommittedTheme();
+      }
       toast.error('保存设置失败', {
         description: formatUiError(error),
       });
+      return { ok: false, error };
     } finally {
       setSavingKey(undefined);
     }
@@ -254,15 +278,21 @@ export function GeneralPanel() {
     }
     previewCleanupRef.current?.();
     previewCleanupRef.current = null;
+    const seq = ++colorSaveSeqRef.current;
     try {
-      await pluginActions.setSettings({ skinOverrides: toSave }, { animate: false });
-      setPreviewOverrides(null);
+      const saved = await pluginActions.setSettings({ skinOverrides: toSave }, { animate: false });
+      lastCommittedSettingsRef.current = saved;
+      if (seq === colorSaveSeqRef.current) {
+        setPreviewOverrides(null);
+      }
     } catch (error) {
-      setPreviewOverrides(null);
-      applyThemePreference(settings.theme ?? 'dark', activeSkinId, settings.skinOverrides, { animate: false });
+      if (seq === colorSaveSeqRef.current) {
+        setPreviewOverrides(null);
+        rollbackToCommittedTheme();
+      }
       toast.error('保存配色失败', { description: formatUiError(error) });
     }
-  }, [activeSkinId, settings.skinOverrides, settings.theme]);
+  }, [rollbackToCommittedTheme]);
 
   const checkUpdate = async () => {
     setChecking(true);
@@ -340,16 +370,16 @@ export function GeneralPanel() {
     }, COLOR_DEBOUNCE_MS);
   };
 
-  const resetSkinOverrides = (event: MouseEvent<HTMLButtonElement>) => {
+  const resetSkinOverrides = async (event: MouseEvent<HTMLButtonElement>) => {
     cancelPendingColorPreview();
-    void patch(
+    const result = await patch(
       'skinOverrides',
       { skinOverrides: {} },
       { animate: true, origin: { x: event.clientX, y: event.clientY } },
-    ).then(() => {
-      setJsonDraft('');
-      toast.success('已恢复当前皮肤默认色板');
-    });
+    );
+    if (!result.ok) return;
+    setJsonDraft('');
+    toast.success('已恢复当前皮肤默认色板');
   };
 
   const exportCurrentPaletteJson = async () => {
@@ -363,22 +393,22 @@ export function GeneralPanel() {
     }
   };
 
-  const applyJsonOverrides = () => {
+  const applyJsonOverrides = async () => {
     const checked = validateSkinOverridesInput(jsonDraft);
     if (!checked.ok) {
       toast.error('皮肤配置校验失败', { description: checked.error });
       return;
     }
     cancelPendingColorPreview();
-    void patch('skinOverrides', { skinOverrides: checked.overrides }, { animate: false }).then(() => {
-      if (checked.ignoredKeys.length > 0) {
-        toast.warning('已应用合法配色，非配色字段已拦截', {
-          description: `皮肤仅允许改色板，已忽略：${checked.ignoredKeys.slice(0, 4).join(', ')}`,
-        });
-      } else {
-        toast.success('已应用自定义配色');
-      }
-    });
+    const result = await patch('skinOverrides', { skinOverrides: checked.overrides }, { animate: false });
+    if (!result.ok) return;
+    if (checked.ignoredKeys.length > 0) {
+      toast.warning('已应用合法配色，非配色字段已拦截', {
+        description: `皮肤仅允许改色板，已忽略：${checked.ignoredKeys.slice(0, 4).join(', ')}`,
+      });
+    } else {
+      toast.success('已应用自定义配色');
+    }
   };
 
   return (
@@ -434,7 +464,7 @@ export function GeneralPanel() {
         description="皮肤层独立可抽离，仅替换 12 色色板；控件尺寸、圆角、字号与动效均由基础 Token 统一锁定。"
         actions={
           customized ? (
-            <Button size="xs" variant="ghost" onClick={resetSkinOverrides}>
+            <Button size="xs" variant="ghost" onClick={(event) => void resetSkinOverrides(event)}>
               恢复默认色板
             </Button>
           ) : null
@@ -582,7 +612,12 @@ export function GeneralPanel() {
                       <Button size="xs" variant="ghost" onClick={() => void exportCurrentPaletteJson()}>
                         <Icon name="Copy" className="size-3.5" /> 复制当前色板
                       </Button>
-                      <Button size="xs" variant="outline" disabled={!jsonDraft.trim()} onClick={applyJsonOverrides}>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!jsonDraft.trim()}
+                        onClick={() => void applyJsonOverrides()}
+                      >
                         应用 JSON
                       </Button>
                     </div>

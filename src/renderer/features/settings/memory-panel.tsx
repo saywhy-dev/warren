@@ -86,21 +86,26 @@ export function MemoryPanel({ active = true }: MemoryPanelProps = {}) {
 
   const overriddenKeys = useMemo(() => new Set(envOverrides.map((ov) => ov.setting)), [envOverrides]);
 
-  const saveSettings = async (patch: Partial<AppSettings>, notice?: string) => {
+  const saveSettings = async (
+    patch: Partial<AppSettings>,
+    notice?: string,
+  ): Promise<{ ok: true } | { ok: false; error?: unknown }> => {
     const filteredPatch: Partial<AppSettings> = { ...patch };
     if (overriddenKeys.has('maxRunning')) delete filteredPatch.maxRunning;
     if (overriddenKeys.has('idleHibernateMinutes')) delete filteredPatch.idleHibernateMinutes;
     if (overriddenKeys.has('leaseTtlMs')) delete filteredPatch.leaseTtlMs;
-    if (Object.keys(filteredPatch).length === 0) return;
+    if (Object.keys(filteredPatch).length === 0) return { ok: true };
 
     try {
       await pluginActions.setSettings(filteredPatch);
       if (notice) toast.success(notice);
       void pullSnapshot(true);
+      return { ok: true };
     } catch (error) {
       toast.error('保存内存策略失败', {
         description: formatUiError(error),
       });
+      return { ok: false, error };
     }
   };
 

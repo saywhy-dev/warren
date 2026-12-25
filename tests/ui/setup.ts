@@ -2,6 +2,7 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 import type {
   AppSettings,
+  CreateEnvironmentInput,
   EnvApi,
   Environment,
   Group,
@@ -9,9 +10,14 @@ import type {
   MemorySnapshot,
   NavigationState,
   OpenInspectorPayload,
+  PageKey,
   PopoverActionEvent,
+  PreviewRequest,
+  SnapshotRequestOptions,
+  SpaceId,
   SpaceLayoutMode,
   SystemDiagnosticsReport,
+  TabRef,
   TabState,
 } from '@shared/types';
 
@@ -184,12 +190,12 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
   const setShieldDockAnchor = vi.fn(async () => {});
   const setSpaceLayoutMode = vi.fn(async (mode: SpaceLayoutMode) => ({ mode }));
   const setSplitViewport = vi.fn(async () => {});
-  const captureThumbnails = vi.fn(async () => []);
+  const captureThumbnails = vi.fn(async (_requests?: ReadonlyArray<string | PreviewRequest>) => []);
 
   const base = {
     platform: 'darwin',
     list: vi.fn(async () => []),
-    create: vi.fn(async (input) => EMPTY_ENV(input.id)),
+    create: vi.fn(async (input: CreateEnvironmentInput) => EMPTY_ENV(input.id)),
     start: vi.fn(async (id) => ({ ...EMPTY_ENV(id), status: 'running' as const })),
     stop: vi.fn(async () => {}),
     hibernate: vi.fn(async () => ({ ok: true })),
@@ -209,11 +215,15 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     groupCollapse: vi.fn(async () => EMPTY_GROUP()),
     select: vi.fn(async () => {}),
     selected: vi.fn(async () => null),
-    takeover: vi.fn(async () => ({})),
+    takeover: vi.fn(async (_id: string, _space?: SpaceId, _options?: { expectedKey?: Partial<PageKey> }) => ({})),
     release: vi.fn(async () => {}),
     finishAgentSession: vi.fn(async () => {}),
     events: vi.fn(async () => []),
-    snapshot: vi.fn(async () => ({ url: 'about:blank', title: '', nodes: [] })),
+    snapshot: vi.fn(async (_id: string, _space: SpaceId, _options?: SnapshotRequestOptions) => ({
+      url: 'about:blank',
+      title: '',
+      nodes: [],
+    })),
     console: vi.fn(async () => []),
     network: vi.fn(async () => []),
     cookies: vi.fn(async () => []),
@@ -269,6 +279,24 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     spaceSelect: vi.fn(async () => {}),
     tabCreate: vi.fn(async () => EMPTY_TAB),
     tabSelect: vi.fn(async () => EMPTY_TAB),
+    tabReload: vi.fn(
+      async (
+        id: string,
+        space: SpaceId,
+        ref: TabRef,
+        _options?: { hard?: boolean; expectedDocumentVersion?: number },
+      ) => {
+        const envs =
+          typeof window !== 'undefined' && typeof window.envApi?.list === 'function' ? await window.envApi.list() : [];
+        const env = envs.find((item) => item.id === id);
+        const spaceTabs = env?.spaces.find((item) => item.id === space)?.tabs;
+        const tabs = spaceTabs ?? env?.tabs?.filter((item) => item.space === space) ?? [];
+        const tab =
+          typeof ref === 'number' ? tabs[ref - 1] : tabs.find((item) => item.id === ref || item.shortRef === ref);
+        if (!tab) return Promise.reject(new Error('TAB_NOT_FOUND'));
+        return tab;
+      },
+    ),
     tabClose: vi.fn(async () => {}),
     tabCloseOthers: vi.fn(async () => {}),
     tabCloseRight: vi.fn(async () => {}),

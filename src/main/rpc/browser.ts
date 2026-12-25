@@ -627,7 +627,7 @@ export const browserRpcEndpoints: RpcDomainTable = {
   },
   'browser.batch': {
     kind: 'change',
-    summary: '多步原子批处理并返回带 @ref 的 Delta Receipt',
+    summary: '顺序互斥批处理（非原子，失败不回滚）并返回逐步状态摘要与 Delta Receipt',
     params: ['id', 'steps|script', 'bail?', 'noChanges?', 'leaseId?'],
     gate: 'custom',
     wake: true,

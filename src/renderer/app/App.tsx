@@ -234,6 +234,11 @@ export function App() {
   const tabs = activeSpace?.tabs ?? (activeSpaceId === rawActiveSpaceId ? current?.tabs : undefined) ?? [];
   const activeTabId =
     activeSpace?.activeTabId ?? (activeSpaceId === rawActiveSpaceId ? current?.activeTabId : undefined);
+  const activeTab =
+    activeSpace?.tabs.find((tab) => tab.id === activeTabId) ??
+    (activeSpaceId === rawActiveSpaceId ? current?.tabs?.find((tab) => tab.id === activeTabId) : undefined) ??
+    activeSpace?.tabs[0];
+  const activeTabDocumentVersion = activeTab?.documentVersion;
   const locked =
     activeSpaceId === 'agent' &&
     (activeSpace?.owner === 'agent' || Boolean(activeSpace?.agentSession?.active ?? current?.agentSession?.active));
@@ -341,9 +346,7 @@ export function App() {
   const selectEnvFromView = useCallback(
     (id: string) => {
       if (!id || id === selected) return;
-      pendingSelectPromiseRef.current = environmentActions.select(id).catch((err) => {
-        console.warn('[warren] select environment failed:', err instanceof Error ? err.message : String(err));
-      });
+      pendingSelectPromiseRef.current = environmentActions.select(id).then(() => undefined);
     },
     [selected],
   );
@@ -619,10 +622,20 @@ export function App() {
       running: Boolean(running),
       space: activeSpaceId,
       activeTabId,
+      documentVersion: activeTabDocumentVersion,
       inspectorOpen: !stageReplaced && inspectorOpen,
       inspectorTab,
     });
-  }, [selected, running, activeSpaceId, activeTabId, stageReplaced, inspectorOpen, inspectorTab]);
+  }, [
+    selected,
+    running,
+    activeSpaceId,
+    activeTabId,
+    activeTabDocumentVersion,
+    stageReplaced,
+    inspectorOpen,
+    inspectorTab,
+  ]);
 
   const liveTelemetry = telemetry.envId === selected && running ? telemetry : undefined;
   const consoleEntries = liveTelemetry?.logs ?? [];
@@ -638,17 +651,25 @@ export function App() {
     void environmentActions.navigate(current.id, activeSpaceId, action);
   };
 
-  /** 对右键菜单指定的标签执行刷新：若目标不是当前激活标签，先切换过去再刷新，避免误刷前景页。 */
+  /** 刷新指定标签（含普通刷新与强制刷新）：直调 `tab:reload` 原位刷新，绝不先切激活标签。 */
   const reloadTab = (ref: TabRef | undefined, hard: boolean) => {
     if (!current) return;
-    const action: NavigationAction = { kind: hard ? 'hardReload' : 'reload' };
-    if (ref !== undefined && ref !== activeTabId) {
-      void environmentActions.tabSelect(current.id, activeSpaceId, ref).then(() => {
-        void environmentActions.navigate(current.id, activeSpaceId, action);
-      });
+    const targetRef = ref ?? activeTabId;
+    if (targetRef !== undefined) {
+      const targetTab = tabs.find((tab) => tab.id === targetRef || tab.shortRef === targetRef);
+      const options: { hard?: boolean; expectedDocumentVersion?: number } = {
+        ...(hard ? { hard: true } : {}),
+        ...(targetTab?.documentVersion !== undefined ? { expectedDocumentVersion: targetTab.documentVersion } : {}),
+      };
+      void environmentActions.tabReload(
+        current.id,
+        activeSpaceId,
+        targetRef,
+        Object.keys(options).length > 0 ? options : undefined,
+      );
       return;
     }
-    void environmentActions.navigate(current.id, activeSpaceId, action);
+    void environmentActions.navigate(current.id, activeSpaceId, { kind: hard ? 'hardReload' : 'reload' });
   };
 
   const shellStyle: CSSProperties = {
@@ -800,15 +821,16 @@ export function App() {
                     setSpaceLayoutMode('single');
                     const selectTask = environmentActions
                       .selectSpace(id, space)
-                      .then((): SpaceLayoutMode => 'single')
-                      .catch((err): SpaceLayoutMode | undefined => {
-                        console.warn('[warren] selectSpace failed:', err instanceof Error ? err.message : String(err));
-                        if (seq === layoutSyncSeqRef.current && canSplitRef.current) {
-                          prevLayoutModeRef.current = 'split';
-                          setSpaceLayoutMode('split');
-                          return 'split';
+                      .then((ok): SpaceLayoutMode | undefined => {
+                        if (!ok) {
+                          if (seq === layoutSyncSeqRef.current && canSplitRef.current) {
+                            prevLayoutModeRef.current = 'split';
+                            setSpaceLayoutMode('split');
+                            return 'split';
+                          }
+                          return undefined;
                         }
-                        return undefined;
+                        return 'single';
                       });
                     layoutSyncPromiseRef.current = selectTask;
                     return;
@@ -846,7 +868,12 @@ export function App() {
                   events={events}
                   snapshot={snapshot}
                   snapshotLoading={telemetry.snapshotLoading}
-                  onRefreshSnapshot={(id) => void telemetryActions.readSnapshot(id, activeSpaceId)}
+                  onRefreshSnapshot={(id) =>
+                    void telemetryActions.readSnapshot(id, activeSpaceId, {
+                      tabId: activeTabId,
+                      documentVersion: activeTabDocumentVersion,
+                    })
+                  }
                   cookies={cookies}
                   onReadCookies={(id) => void telemetryActions.readCookies(id)}
                   consoleEntries={consoleEntries}
@@ -873,7 +900,7 @@ export function App() {
                   onTabClose={(id, space, ref) => void environmentActions.tabClose(id, space, ref)}
                   onTabCreate={(id, space) => void environmentActions.tabCreate(id, space)}
                   onTabReopen={(id, space) => void environmentActions.tabReopen(id, space)}
-                  onTakeover={(id) => void environmentActions.takeover(id)}
+                  onTakeover={(id, options) => void environmentActions.takeover(id, 'agent', options)}
                   onRelease={(id) => void environmentActions.release(id)}
                   nav={nav}
                   onNavigate={navigate}
@@ -895,7 +922,7 @@ export function App() {
                     }}
                     onStart={(id) => void environmentActions.start(id)}
                     onHibernate={(id) => void environmentActions.hibernate(id)}
-                    onTakeover={(id) => void environmentActions.takeover(id)}
+                    onTakeover={(id, options) => void environmentActions.takeover(id, 'agent', options)}
                     onRelease={(id) => void environmentActions.release(id)}
                     onClose={openEnvironments}
                   />

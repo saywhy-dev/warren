@@ -3,11 +3,13 @@
  *
  * 按产品要求**明文存储**在插件自己的 data.db；不接 Vault。
  * 明文是存储层的产品例外，**不出这个边界**：
- * - 对外的账号对象一律走 `toPublicAccount`（永远没有 password / totpSecret / extraFields 明文）
+ * - 所有入口只认主进程注入的 `ctx.caller`（`trustedCallerOf(ctx)`），严禁读取 `input.caller`
+ * - 对外的账号对象一律走 `toPublicAccount`（永远没有 password / totpSecret / extraFields 明文，
+ *   并显式输出 `domainRestriction: 'unrestricted' | 'restricted' | 'invalid'` 与 `allowedDomains`）
  * - `caller !== 'ui'`（agent / CLI）时**连明文 username 也不返回**，只给 `usernameHint`
  * - agent 要「用密码/TOTP 登录」只能调 `fill` / `autoFill`：值在宿主内部流动，返回体只有填了哪几个字段
- * - 只有插件自己的界面（caller === 'ui'）能调 `reveal` 与 `totpCode`
- * - `export` 需要调用方显式写 `{"confirm":"plaintext"}`，且仅供人工备份
+ * - 只有插件自己的界面（caller === 'ui'）能调 `reveal`、`totpCode` 与 `export`
+ * - `export` 需要 `caller === 'ui'` 且显式写 `{"confirm":"plaintext"}`，仅供人工备份
  */
 
 const RESERVED_FIELD_KEYS = new Set(['username', 'password', 'totp', 'submit', 'extra']);
@@ -33,6 +35,10 @@ const TWO_PART_PUBLIC_SUFFIXES = new Set([
   'com.sg',
   'com.br',
 ]);
+
+function trustedCallerOf(ctx) {
+  return ctx && ctx.caller === 'ui' ? 'ui' : 'agent';
+}
 
 function accountError(code, message, extra) {
   const err = new Error(message);
@@ -147,9 +153,12 @@ function toAccount(row) {
  * 对外投影：永远不包含 password / totpSecret / extraFields 的明文值。
  * `caller === 'ui'` 时保留 `username` 供界面展示与复制；
  * `caller !== 'ui'`（agent 或缺省）时省略 `username`，仅保留 `usernameHint`。
+ * 显式携带 `domainRestriction`（unrestricted / restricted / invalid）与规范化 `allowedDomains`。
  */
 function toPublicAccount(host, row, caller) {
+  const effectiveCaller = caller === 'ui' ? 'ui' : 'agent';
   const account = toAccount(row);
+  const domainState = evaluateDomainRestriction(row);
   const hint = resolveUsernameHint(host, account.username);
   const extraFieldKeys = Object.keys(account.extraFields);
   const hasTotp = account.totpSecret.length > 0;
@@ -158,7 +167,7 @@ function toPublicAccount(host, row, caller) {
     name: account.name,
     url: account.url,
     urls: account.urls,
-    ...(caller === 'ui' ? { username: account.username } : {}),
+    ...(effectiveCaller === 'ui' ? { username: account.username } : {}),
     usernameHint: hint,
     hasPassword: account.password.length > 0,
     hasTotp,
@@ -170,6 +179,8 @@ function toPublicAccount(host, row, caller) {
     manualVerificationHint: account.manualVerificationHint,
     selectors: account.selectors,
     allowedHosts: account.allowedHosts,
+    allowedDomains: domainState.allowedDomains,
+    domainRestriction: domainState.domainRestriction,
     envIds: account.envIds,
     pinned: account.pinned,
     useCount: account.useCount,
@@ -302,6 +313,24 @@ async function safePublishChanged(host, payload) {
   if (!host || !host.signal || typeof host.signal.publish !== 'function') return;
   try {
     await host.signal.publish('changed', payload);
+  } catch {
+    // 兼容最小 mock 环境
+  }
+}
+
+async function safeEmitEvent(host, type, message) {
+  if (!host || !host.events || typeof host.events.emit !== 'function') return;
+  try {
+    await host.events.emit(type, message);
+  } catch {
+    // 兼容最小 mock 环境
+  }
+}
+
+async function safeLogInfo(host, message) {
+  if (!host || !host.log || typeof host.log.info !== 'function') return;
+  try {
+    await host.log.info(message);
   } catch {
     // 兼容最小 mock 环境
   }
@@ -787,6 +816,237 @@ function hostMatchesRule(host, ruleHost) {
   return h === d || h.endsWith(`.${d}`);
 }
 
+const IPV4_PART_RE = /^\d{1,3}$/;
+const DOMAIN_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function hasControlChar(value) {
+  const str = String(value ?? '');
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidIpv4(host) {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!IPV4_PART_RE.test(part)) return false;
+    const num = Number(part);
+    return num >= 0 && num <= 255;
+  });
+}
+
+function isValidHostname(rawHost) {
+  const host = String(rawHost || '').toLowerCase();
+  if (!host || host.length > 253) return false;
+  if (hasControlChar(host) || /\s/.test(host) || host.includes('*')) return false;
+  if (host === 'localhost') return true;
+  if (isValidIpv4(host)) return true;
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const inner = host.slice(1, -1);
+    if (!inner || !inner.includes(':')) return false;
+    try {
+      return new URL(`http://${host}`).hostname.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  if (host.includes(':')) {
+    try {
+      const normalized = `[${host}]`;
+      return new URL(`http://${normalized}`).hostname.toLowerCase() === normalized;
+    } catch {
+      return false;
+    }
+  }
+  if (/^\d+(\.\d+)*$/.test(host)) return false;
+  const labels = host.split('.');
+  if (labels.length < 2) return false;
+  return labels.every((label) => DOMAIN_LABEL_RE.test(label));
+}
+
+function parseStrictDomainHost(rawItem, kind) {
+  if (typeof rawItem !== 'string') return '';
+  if (hasControlChar(rawItem)) return '';
+  const s = rawItem.trim();
+  if (!s || /\s/.test(s)) return '';
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
+  const hasDoubleSlashScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s);
+  if (hasDoubleSlashScheme) {
+    let parsed;
+    try {
+      parsed = new URL(s);
+    } catch {
+      return '';
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!isValidHostname(parsed.hostname)) return '';
+    return parsed.hostname.toLowerCase();
+  }
+
+  if (kind === 'url') {
+    if (hasScheme && !/^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s) && !/^\[[0-9a-f:]+\]:\d+([/?#]|$)/i.test(s)) {
+      return '';
+    }
+    if (s.startsWith('/') || s.includes('*')) return '';
+    let parsed;
+    try {
+      parsed = new URL(`https://${s}`);
+    } catch {
+      return '';
+    }
+    if (!isValidHostname(parsed.hostname)) return '';
+    return parsed.hostname.toLowerCase();
+  }
+
+  // kind === 'host' (allowedHosts)
+  if (s.includes('/') || s.includes('?') || s.includes('#') || s.includes('@')) return '';
+  if (hasScheme && !/^[a-z0-9.-]+:\d+$/i.test(s) && !/^\[[0-9a-f:]+\]:\d+$/i.test(s)) {
+    if (!isValidHostname(s)) return '';
+  }
+  let candidate = s;
+  if (candidate.startsWith('*.')) {
+    candidate = candidate.slice(2);
+    if (!candidate || candidate.includes('*')) return '';
+    const hostWithoutPort = candidate.replace(/:\d+$/, '');
+    if (hostWithoutPort === 'localhost' || isValidIpv4(hostWithoutPort) || hostWithoutPort.includes(':')) {
+      return '';
+    }
+    if (!isValidHostname(hostWithoutPort)) return '';
+    return hostWithoutPort.toLowerCase();
+  }
+  if (candidate.includes('*')) return '';
+  if (candidate.includes(':') && !candidate.startsWith('[') && isValidHostname(candidate)) {
+    return `[${candidate.toLowerCase()}]`;
+  }
+  let parsed;
+  try {
+    parsed = new URL(`https://${candidate}`);
+  } catch {
+    return '';
+  }
+  if (parsed.pathname !== '/' && parsed.pathname !== '') return '';
+  if (!isValidHostname(parsed.hostname)) return '';
+  return parsed.hostname.toLowerCase();
+}
+
+function invalidDomainError(fieldName, reason) {
+  return accountError('ACCOUNT_INVALID_DOMAIN', `${fieldName} ${reason}`);
+}
+
+function validateDomainFieldValue(input, key, max, kind) {
+  if (!input || input[key] === undefined || input[key] === null) return '';
+  if (typeof input[key] !== 'string') {
+    throw invalidDomainError(key, '必须是字符串（合法域名或 http/https URL）');
+  }
+  const rawValue = input[key];
+  if (rawValue.length > max) {
+    throw accountError('ACCOUNT_FIELD_TOO_LONG', `${key} 不能超过 ${max} 个字符`);
+  }
+  if (hasControlChar(rawValue)) {
+    throw invalidDomainError(key, '不能包含控制字符');
+  }
+  const trimmed = rawValue.trim();
+  if (!trimmed) return '';
+  if (!parseStrictDomainHost(trimmed, kind)) {
+    throw invalidDomainError(key, '格式非法（禁止空白、裸通配符 * 或非 http/https 协议，请填合法域名或 URL）');
+  }
+  return trimmed;
+}
+
+function validateDomainArrayInput(input, key, maxItems, maxLength, kind) {
+  if (!input || input[key] === undefined) return undefined;
+  const value = input[key];
+  if (!Array.isArray(value) || value.length > maxItems) {
+    throw invalidDomainError(key, `必须是字符串数组，最多 ${maxItems} 项`);
+  }
+  const normalized = value.map((item) => {
+    if (typeof item !== 'string') {
+      throw invalidDomainError(key, '每一项都必须是合法域名或 URL 字符串');
+    }
+    if (hasControlChar(item)) {
+      throw invalidDomainError(key, '包含控制字符，已拒绝写入');
+    }
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > maxLength) {
+      throw invalidDomainError(key, `每一项必须为 1-${maxLength} 个字符且不能为空`);
+    }
+    if (!parseStrictDomainHost(trimmed, kind)) {
+      throw invalidDomainError(key, '包含非法域名或 URL（禁止空白、裸通配符 * 或非 http/https 协议）');
+    }
+    return trimmed;
+  });
+  return JSON.stringify(normalized);
+}
+
+function parseRawDomainArray(rawValue) {
+  if (Array.isArray(rawValue)) return { ok: true, items: rawValue };
+  if (rawValue === undefined || rawValue === null) return { ok: true, items: [] };
+  const str = String(rawValue);
+  if (!str.trim()) return { ok: true, items: [] };
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed)) return { ok: false, items: [] };
+    return { ok: true, items: parsed };
+  } catch {
+    return { ok: false, items: [] };
+  }
+}
+
+/**
+ * 推导账号域名绑定三态：
+ * - unrestricted：url / urls / allowedHosts 均真未配置
+ * - restricted：至少一项有效且无非法项
+ * - invalid：存在非空但格式非法（或 JSON 损坏）的配置，填充时必须阻断
+ */
+function evaluateDomainRestriction(source) {
+  const isRawRow = Boolean(source && Object.prototype.hasOwnProperty.call(source, 'allowed_hosts'));
+  const rawUrl = source && source.url !== undefined && source.url !== null ? String(source.url) : '';
+  const urlsParsed = parseRawDomainArray(source ? source.urls : []);
+  const hostsParsed = parseRawDomainArray(isRawRow ? source.allowed_hosts : source ? source.allowedHosts : []);
+
+  let hasCorruptArray = !urlsParsed.ok || !hostsParsed.ok;
+  const entries = [];
+  if (hasControlChar(rawUrl) || rawUrl.trim().length > 0) {
+    entries.push({ value: rawUrl, kind: 'url', field: 'url' });
+  }
+  for (const item of urlsParsed.items) {
+    entries.push({ value: item, kind: 'url', field: 'urls' });
+  }
+  for (const item of hostsParsed.items) {
+    entries.push({ value: item, kind: 'host', field: 'allowedHosts' });
+  }
+
+  if (hasCorruptArray) {
+    const allowedSet = new Set();
+    for (const entry of entries) {
+      const host = parseStrictDomainHost(entry.value, entry.kind);
+      if (host) allowedSet.add(host);
+    }
+    return { domainRestriction: 'invalid', allowedDomains: [...allowedSet], invalidCount: 1 };
+  }
+
+  if (entries.length === 0) {
+    return { domainRestriction: 'unrestricted', allowedDomains: [], invalidCount: 0 };
+  }
+
+  const allowedSet = new Set();
+  let invalidCount = 0;
+  for (const entry of entries) {
+    const host = parseStrictDomainHost(entry.value, entry.kind);
+    if (host) allowedSet.add(host);
+    else invalidCount += 1;
+  }
+  const allowedDomains = [...allowedSet];
+  if (invalidCount > 0 || allowedDomains.length === 0) {
+    return { domainRestriction: 'invalid', allowedDomains, invalidCount: Math.max(1, invalidCount) };
+  }
+  return { domainRestriction: 'restricted', allowedDomains, invalidCount: 0 };
+}
+
 function extractDomainCandidate(rawItem, strictDomain) {
   const s = String(rawItem || '').trim();
   if (!s) return '';
@@ -802,17 +1062,6 @@ function extractDomainCandidate(rawItem, strictDomain) {
   }
   const cleaned = s.replace(/^\*\./, '');
   return extractUrlMeta(cleaned).host;
-}
-
-function deriveAllowedDomains(account) {
-  const set = new Set();
-  const add = (host) => {
-    if (host) set.add(host);
-  };
-  add(extractDomainCandidate(account.url, false));
-  for (const item of account.urls) add(extractDomainCandidate(item, false));
-  for (const item of account.allowedHosts) add(extractDomainCandidate(item, false));
-  return [...set];
 }
 
 function scoreAccountForTarget(account, targetMeta, environmentId, query, caller = 'agent') {
@@ -850,7 +1099,7 @@ function scoreAccountForTarget(account, targetMeta, environmentId, query, caller
     }
 
     for (const allowed of account.allowedHosts) {
-      const ruleHost = extractDomainCandidate(allowed, false);
+      const ruleHost = parseStrictDomainHost(allowed, 'host');
       if (ruleHost && hostMatchesRule(targetMeta.host, ruleHost)) {
         siteScore = Math.max(siteScore, targetMeta.host === ruleHost ? 88 : 75);
         pushReason('allowed-host');
@@ -938,7 +1187,7 @@ function scoreAccountForTarget(account, targetMeta, environmentId, query, caller
 
 async function listAccounts(ctx, input) {
   const host = ctx.host;
-  const caller = ctx.caller;
+  const caller = trustedCallerOf(ctx);
   const query = text(input, 'query', 200);
   const tag = text(input, 'tag', 100);
   const onlyDeleted = Boolean(input && input.onlyDeleted === true);
@@ -994,8 +1243,8 @@ async function create(ctx, input) {
 
   const account = {
     name: required(input, 'name', 200),
-    url: text(input, 'url', 2000),
-    urls: stringArray(input, 'urls', 50, 2000) || '[]',
+    url: validateDomainFieldValue(input, 'url', 2000, 'url'),
+    urls: validateDomainArrayInput(input, 'urls', 50, 2000, 'url') || '[]',
     username: text(input, 'username', 500),
     // 密码不能 trim：首尾空格也是密码的一部分
     password: raw(input, 'password', 4096),
@@ -1007,7 +1256,7 @@ async function create(ctx, input) {
     app_hints: stringArray(input, 'appHints', 50, 500) || '[]',
     manual_verification_hint: text(input, 'manualVerificationHint', 1000),
     selectors: normalizeSelectorsInput(input && input.selectors) || '{}',
-    allowed_hosts: stringArray(input, 'allowedHosts', 50, 255) || '[]',
+    allowed_hosts: validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host') || '[]',
     env_ids: stringArray(input, 'envIds', 50, 128) || '[]',
     pinned: input && input.pinned === true ? 1 : 0,
   };
@@ -1050,9 +1299,14 @@ async function create(ctx, input) {
 
 async function update(ctx, input) {
   const host = ctx.host;
+  const caller = trustedCallerOf(ctx);
   const id = idOf(input);
-  await rowOf(host, id);
-  // Agent-first：域名绑定（url / urls / allowedHosts）允许 Agent 自行维护，不再设 UI-only 门槛。
+  const existingRow = await rowOf(host, id);
+  const beforeDomainState = evaluateDomainRestriction(existingRow);
+  const domainFieldTouched = Boolean(
+    input && (input.url !== undefined || input.urls !== undefined || input.allowedHosts !== undefined),
+  );
+  // Agent-first：域名绑定（url / urls / allowedHosts）允许 Agent 自行维护，但必须通过严格校验并记录无秘密审计摘要。
   const sets = [];
   const params = [];
   for (const [key, max] of [
@@ -1065,7 +1319,13 @@ async function update(ctx, input) {
   ]) {
     if (!input || input[key] === undefined) continue;
     const value =
-      key === 'name' ? required(input, key, max) : key === 'password' ? raw(input, key, max) : text(input, key, max);
+      key === 'name'
+        ? required(input, key, max)
+        : key === 'password'
+          ? raw(input, key, max)
+          : key === 'url'
+            ? validateDomainFieldValue(input, key, max, 'url')
+            : text(input, key, max);
     sets.push(`${key} = ?`);
     params.push(value);
   }
@@ -1075,14 +1335,16 @@ async function update(ctx, input) {
     sets.push('totp_secret = ?');
     params.push(totpSecret);
   }
+  const validatedUrls = validateDomainArrayInput(input, 'urls', 50, 2000, 'url');
+  const validatedAllowedHosts = validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host');
   const columnFor = {
-    urls: ['urls', stringArray(input, 'urls', 50, 2000)],
+    urls: ['urls', validatedUrls],
     extraFields: ['extra_fields', normalizeExtraFieldsInput(input && input.extraFields)],
     displayAliases: ['display_aliases', stringArray(input, 'displayAliases', 50, 200)],
     appHints: ['app_hints', stringArray(input, 'appHints', 50, 500)],
     manualVerificationHint: ['manual_verification_hint', text(input, 'manualVerificationHint', 1000)],
     selectors: ['selectors', normalizeSelectorsInput(input && input.selectors)],
-    allowedHosts: ['allowed_hosts', stringArray(input, 'allowedHosts', 50, 255)],
+    allowedHosts: ['allowed_hosts', validatedAllowedHosts],
     envIds: ['env_ids', stringArray(input, 'envIds', 50, 128)],
     pinned: ['pinned', input && input.pinned === undefined ? undefined : input.pinned === true ? 1 : 0],
   };
@@ -1095,7 +1357,33 @@ async function update(ctx, input) {
   sets.push('updated_at = ?');
   params.push(new Date().toISOString(), id);
   await host.storage.sql.run(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ?`, params);
-  await safePublishChanged(host, { action: 'update', id });
+
+  let nextDomainState;
+  if (domainFieldTouched) {
+    const nextRow = {
+      url: input.url !== undefined ? validateDomainFieldValue(input, 'url', 2000, 'url') : existingRow.url,
+      urls: validatedUrls !== undefined ? validatedUrls : existingRow.urls,
+      allowed_hosts: validatedAllowedHosts !== undefined ? validatedAllowedHosts : existingRow.allowed_hosts,
+    };
+    nextDomainState = evaluateDomainRestriction(nextRow);
+    if (caller !== 'ui') {
+      const auditSummary = {
+        id,
+        caller,
+        beforeRestriction: beforeDomainState.domainRestriction,
+        afterRestriction: nextDomainState.domainRestriction,
+        beforeAllowedDomains: beforeDomainState.allowedDomains,
+        afterAllowedDomains: nextDomainState.allowedDomains,
+      };
+      await safeEmitEvent(host, 'account.domainUpdated', JSON.stringify(auditSummary));
+      await safeLogInfo(host, `[account.domainUpdated] ${JSON.stringify(auditSummary)}`);
+    }
+  }
+  await safePublishChanged(host, {
+    action: 'update',
+    id,
+    ...(nextDomainState ? { domainRestriction: nextDomainState.domainRestriction } : {}),
+  });
   return listAccounts(ctx, {});
 }
 
@@ -1185,12 +1473,12 @@ async function saveSelectors(ctx, input) {
   ]);
   await safePublishChanged(host, { action: 'saveSelectors', id });
   const updatedRow = await rowOf(host, id);
-  return { account: toPublicAccount(host, updatedRow, ctx.caller) };
+  return { account: toPublicAccount(host, updatedRow, trustedCallerOf(ctx)) };
 }
 
 async function get(ctx, input) {
   const row = await rowOf(ctx.host, idOf(input));
-  return { account: toPublicAccount(ctx.host, row, ctx.caller) };
+  return { account: toPublicAccount(ctx.host, row, trustedCallerOf(ctx)) };
 }
 
 /** 明文导出必须由调用方显式确认（人工备份场景），避免 agent 顺手把全库打进上下文。 */
@@ -1203,7 +1491,7 @@ function requirePlaintextConfirm(input) {
 }
 
 async function exportAccounts(ctx, input) {
-  if (ctx.caller !== 'ui') {
+  if (trustedCallerOf(ctx) !== 'ui') {
     throw accountError('ACCOUNT_EXPORT_UI_ONLY', 'export 只对插件界面开放（禁止 agent 通道导出明文凭据）');
   }
   requirePlaintextConfirm(input);
@@ -1227,7 +1515,7 @@ function resolveSpaceOption(ctx, input) {
   if (space !== 'person' && space !== 'agent') {
     throw accountError('ACCOUNT_FIELD_INVALID', 'space 只能是 person 或 agent');
   }
-  if (ctx.caller !== 'ui' && space === 'person') {
+  if (trustedCallerOf(ctx) !== 'ui' && space === 'person') {
     throw accountError('SPACE_FORBIDDEN', 'agent 通道禁止操作 Person Space');
   }
   return space;
@@ -1235,7 +1523,7 @@ function resolveSpaceOption(ctx, input) {
 
 async function matchAccounts(ctx, input) {
   const host = ctx.host;
-  const caller = ctx.caller;
+  const caller = trustedCallerOf(ctx);
   const space = resolveSpaceOption(ctx, input);
   const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
   const query = text(input, 'query', 200);
@@ -1342,18 +1630,38 @@ function pickTarget(explicit, saved, detectedField) {
   return undefined;
 }
 
-function buildFillOptions(ctx, input, account) {
+function buildFillOptions(ctx, input, rawRow) {
+  const caller = trustedCallerOf(ctx);
   const space = resolveSpaceOption(ctx, input);
+  const domainState = evaluateDomainRestriction(rawRow);
+  if (domainState.domainRestriction === 'invalid') {
+    throw accountError(
+      'ACCOUNT_INVALID_DOMAIN',
+      '该账号域名配置无效（历史脏数据），已阻断填充；请先修正 url / urls / allowedHosts',
+    );
+  }
   // 只有插件界面可以显式跨站二次确认；Agent 不能绕过已配置的域名白名单。
-  const allowCrossOrigin = ctx.caller === 'ui' && Boolean(input && input.allowCrossOrigin === true);
-  const allowedDomains = deriveAllowedDomains(account);
+  const allowCrossOrigin = caller === 'ui' && Boolean(input && input.allowCrossOrigin === true);
   const opts = {};
   if (space) opts.space = space;
   // Agent-first：配了域名就按白名单校验（防跨站），未配域名不再强制拒绝填充。
-  if (!allowCrossOrigin && allowedDomains.length > 0) {
-    opts.allowedDomains = allowedDomains;
+  if (!allowCrossOrigin && domainState.domainRestriction === 'restricted' && domainState.allowedDomains.length > 0) {
+    opts.allowedDomains = domainState.allowedDomains;
   }
   return { opts, space };
+}
+
+function attachExpectedOrigin(opts, rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.origin && parsed.origin !== 'null') {
+      opts.expectedOrigin = parsed.origin;
+      opts.expectedUrl = parsed.href;
+    }
+  } catch {
+    // 非法或空 URL 不写入 expectedOrigin，由宿主实时 URL 校验兜底
+  }
 }
 
 async function fill(ctx, input) {
@@ -1375,7 +1683,7 @@ async function fill(ctx, input) {
 
   const row = await rowOf(host, id);
   const account = toAccount(row);
-  const { opts: fillOpts, space } = buildFillOptions(ctx, input, account);
+  const { opts: fillOpts, space } = buildFillOptions(ctx, input, row);
   const submitRequested = Boolean(input && input.submit === true);
   const extraReq = isPlainObject(requested.extra) ? requested.extra : {};
   const extraSelectors = isPlainObject(account.selectors.extra) ? account.selectors.extra : {};
@@ -1405,6 +1713,16 @@ async function fill(ctx, input) {
       } catch {
         detected = undefined;
       }
+    }
+  }
+  if (detected && typeof detected.url === 'string' && detected.url) {
+    attachExpectedOrigin(fillOpts, detected.url);
+  } else if (host.browser && typeof host.browser.info === 'function') {
+    try {
+      const info = await host.browser.info(environmentId, space ? { space } : undefined);
+      if (info && typeof info.url === 'string') attachExpectedOrigin(fillOpts, info.url);
+    } catch {
+      // 忽略最小 mock 未实现 browser.info 的情况
     }
   }
   const detectedFields = (detected && isPlainObject(detected.fields) ? detected.fields : {}) || {};
@@ -1567,7 +1885,7 @@ async function autoFill(ctx, input) {
 // ---------------------------------------------------------------------------
 
 async function reveal(ctx, input) {
-  if (ctx.caller !== 'ui') {
+  if (trustedCallerOf(ctx) !== 'ui') {
     throw accountError('ACCOUNT_REVEAL_UI_ONLY', 'reveal 只对插件界面开放；agent 通道请用 fill');
   }
   const id = idOf(input);
@@ -1589,7 +1907,7 @@ async function reveal(ctx, input) {
 }
 
 async function totpCode(ctx, input) {
-  if (ctx.caller !== 'ui') {
+  if (trustedCallerOf(ctx) !== 'ui') {
     throw accountError('ACCOUNT_TOTP_UI_ONLY', 'totpCode 只对插件界面开放；agent 通道请用 fill / autoFill 自动填入');
   }
   const id = idOf(input);
@@ -1842,6 +2160,9 @@ async function importAccounts(ctx, input) {
           const now = new Date().toISOString();
           const totpSecret = text(item, 'totpSecret', 1000);
           if (totpSecret) parseTotpConfig(totpSecret);
+          const validatedUrl = validateDomainFieldValue(item, 'url', 2000, 'url');
+          const validatedUrls = validateDomainArrayInput(item, 'urls', 50, 2000, 'url') || '[]';
+          const validatedAllowedHosts = validateDomainArrayInput(item, 'allowedHosts', 50, 255, 'host') || '[]';
           await host.storage.sql.run(
             `UPDATE accounts SET
              name = ?, url = ?, urls = ?, username = ?, password = ?, totp_secret = ?, extra_fields = ?,
@@ -1851,8 +2172,8 @@ async function importAccounts(ctx, input) {
            WHERE id = ?`,
             [
               required(item, 'name', 200),
-              text(item, 'url', 2000),
-              stringArray(item, 'urls', 50, 2000) || '[]',
+              validatedUrl,
+              validatedUrls,
               text(item, 'username', 500),
               raw(item, 'password', 4096),
               totpSecret,
@@ -1863,7 +2184,7 @@ async function importAccounts(ctx, input) {
               stringArray(item, 'appHints', 50, 500) || '[]',
               text(item, 'manualVerificationHint', 1000),
               normalizeSelectorsInput(item.selectors) || '{}',
-              stringArray(item, 'allowedHosts', 50, 255) || '[]',
+              validatedAllowedHosts,
               stringArray(item, 'envIds', 50, 128) || '[]',
               item.pinned === true ? 1 : 0,
               now,
@@ -1878,6 +2199,9 @@ async function importAccounts(ctx, input) {
         const now = new Date().toISOString();
         const totpSecret = text(item, 'totpSecret', 1000);
         if (totpSecret) parseTotpConfig(totpSecret);
+        const validatedUrl = validateDomainFieldValue(item, 'url', 2000, 'url');
+        const validatedUrls = validateDomainArrayInput(item, 'urls', 50, 2000, 'url') || '[]';
+        const validatedAllowedHosts = validateDomainArrayInput(item, 'allowedHosts', 50, 255, 'host') || '[]';
         const runResult = await host.storage.sql.run(
           `INSERT INTO accounts (
            name, url, urls, username, password, totp_secret, extra_fields, note, tags,
@@ -1887,8 +2211,8 @@ async function importAccounts(ctx, input) {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
           [
             required(item, 'name', 200),
-            text(item, 'url', 2000),
-            stringArray(item, 'urls', 50, 2000) || '[]',
+            validatedUrl,
+            validatedUrls,
             text(item, 'username', 500),
             raw(item, 'password', 4096),
             totpSecret,
@@ -1899,7 +2223,7 @@ async function importAccounts(ctx, input) {
             stringArray(item, 'appHints', 50, 500) || '[]',
             text(item, 'manualVerificationHint', 1000),
             normalizeSelectorsInput(item.selectors) || '{}',
-            stringArray(item, 'allowedHosts', 50, 255) || '[]',
+            validatedAllowedHosts,
             stringArray(item, 'envIds', 50, 128) || '[]',
             item.pinned === true ? 1 : 0,
             now,
@@ -1920,6 +2244,7 @@ async function importAccounts(ctx, input) {
         errors.push({
           index: i,
           name: item.name,
+          ...(err && err.code ? { code: String(err.code) } : {}),
           message: err && err.message ? err.message : String(err),
         });
       }

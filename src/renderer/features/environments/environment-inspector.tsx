@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { formatLocalTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { PluginInspectorTab } from '@/lib/plugin-sdk-types';
 import type {
@@ -25,8 +26,8 @@ import type {
   EventRecord,
   NetHit,
   NetRule,
-  SnapshotResult,
   SpaceId,
+  VersionedSnapshotResult,
 } from '@shared/types';
 import {
   ConsoleInspectorPanel,
@@ -41,8 +42,9 @@ import {
 interface Props {
   current?: Environment;
   events: EventRecord[];
-  snapshot?: SnapshotResult;
+  snapshot?: VersionedSnapshotResult;
   snapshotLoading: boolean;
+  snapshotError?: string;
   consoleEntries: ConsoleEntry[];
   networkEntries: NetworkEntryDetail[];
   netRules: NetRule[];
@@ -57,6 +59,8 @@ interface Props {
   pluginTabs?: PluginInspectorTab[];
   environmentId?: string;
   space?: SpaceId;
+  activeTabId?: string;
+  documentVersion?: number;
   url?: string;
   onOpenPluginPage?: (pluginId: string, surfaceId: string) => void;
   dock?: 'bottom' | 'right';
@@ -81,6 +85,7 @@ export function EnvironmentInspector({
   events,
   snapshot,
   snapshotLoading,
+  snapshotError,
   consoleEntries,
   networkEntries,
   netRules,
@@ -94,6 +99,8 @@ export function EnvironmentInspector({
   pluginTabs = [],
   environmentId,
   space = 'person',
+  activeTabId,
+  documentVersion,
   url = '',
   onOpenPluginPage,
   dock = 'bottom',
@@ -106,6 +113,41 @@ export function EnvironmentInspector({
   const wide = dock === 'bottom' || maximized;
   const errorCount = consoleEntries.filter((entry) => entry.level === 'error').length;
   const networkErrorCount = networkEntries.filter((entry) => entry.status === 0 || entry.status >= 400).length;
+  const spaceLabel = space === 'agent' ? 'Agent 空间' : '我的空间';
+  const refreshSnapshotLabel = space === 'agent' ? '刷新 Agent 快照' : '刷新我的空间快照';
+  const snapshotMatchesTarget = useMemo(() => {
+    if (!snapshot) return true;
+    if (!snapshot.actualKey) {
+      return activeTabId === undefined && documentVersion === undefined;
+    }
+    const expectedEnvId = current?.id ?? environmentId;
+    if (expectedEnvId && snapshot.actualKey.envId !== expectedEnvId) return false;
+    if (snapshot.actualKey.spaceId !== space) return false;
+    if (activeTabId && snapshot.actualKey.tabId !== activeTabId) return false;
+    if (documentVersion !== undefined && snapshot.actualKey.documentVersion !== documentVersion) return false;
+    return true;
+  }, [snapshot, current?.id, environmentId, space, activeTabId, documentVersion]);
+  const effectiveSnapshot = snapshotMatchesTarget ? snapshot : undefined;
+  const effectiveSnapshotError =
+    snapshot && !snapshotMatchesTarget ? '页面已切换或更新，请重新读取快照' : snapshotError;
+  const snapshotSourceLabel = useMemo(() => {
+    const srcSpace = effectiveSnapshot?.actualKey?.spaceId ?? space;
+    const srcSpaceText = srcSpace === 'agent' ? 'Agent 空间' : '我的空间';
+    const srcTab = effectiveSnapshot?.actualKey?.tabId ?? activeTabId;
+    const parts = [srcSpaceText];
+    if (srcTab) parts.push(`标签 ${srcTab}`);
+    if (effectiveSnapshot?.capturedAt) {
+      const clock = formatLocalTime(effectiveSnapshot.capturedAt);
+      if (clock) parts.push(`采集于 ${clock}`);
+    } else if (effectiveSnapshotError) {
+      parts.push(effectiveSnapshotError);
+    } else if (snapshotLoading) {
+      parts.push('正在采集…');
+    } else {
+      parts.push('尚未采集');
+    }
+    return parts.join(' · ');
+  }, [effectiveSnapshot, effectiveSnapshotError, snapshotLoading, space, activeTabId]);
   const tabsListRef = useRef<HTMLDivElement>(null);
   const [tabsOverflowing, setTabsOverflowing] = useState(false);
   const [eventActorFilter, setEventActorFilter] = useState<'all' | 'agent' | 'human' | 'system'>('all');
@@ -324,10 +366,10 @@ export function EnvironmentInspector({
 
         <div className="flex shrink-0 items-center gap-0.5">
           {activeTab === 'snapshot' && (
-            <ActionTooltip label="刷新 Agent 快照" side="bottom">
+            <ActionTooltip label={refreshSnapshotLabel} side="bottom">
               <IconButton
                 size="icon-xs"
-                aria-label="刷新 Agent 快照"
+                aria-label={refreshSnapshotLabel}
                 disabled={!running || snapshotLoading}
                 onClick={onRefreshSnapshot}
               >
@@ -466,16 +508,35 @@ export function EnvironmentInspector({
         />
       </TabsContent>
 
-      <TabsContent value="snapshot" className="min-h-0">
-        <SnapshotInspectorPanel
-          loading={snapshotLoading}
-          running={Boolean(running)}
-          snapshot={snapshot}
-          onRefresh={onRefreshSnapshot}
-        />
+      <TabsContent value="snapshot" className="flex min-h-0 flex-col">
+        <div
+          data-slot="inspector-snapshot-source"
+          data-space={effectiveSnapshot?.actualKey?.spaceId ?? space}
+          className={cn(
+            'flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-sheet-inset/50 px-3 py-1 text-[length:var(--font-size-micro)]',
+            effectiveSnapshotError ? 'text-warning-text' : 'text-muted-foreground',
+          )}
+        >
+          <span className="truncate">{snapshotSourceLabel}</span>
+          <span className="shrink-0 text-subtle-foreground">来源：{spaceLabel}</span>
+        </div>
+        <div className="min-h-0 flex-1">
+          <SnapshotInspectorPanel
+            loading={snapshotLoading}
+            running={Boolean(running)}
+            snapshot={effectiveSnapshot}
+            onRefresh={onRefreshSnapshot}
+          />
+        </div>
       </TabsContent>
 
       <TabsContent value="console" className="flex min-h-0 flex-col">
+        <div
+          data-slot="inspector-scope-banner"
+          className="flex shrink-0 items-center gap-1.5 border-b border-border/60 bg-sheet-inset/50 px-3 py-1 text-[length:var(--font-size-micro)] text-muted-foreground"
+        >
+          <span>范围：当前环境全部标签</span>
+        </div>
         <ConsoleInspectorPanel entries={consoleEntries} wide={wide} />
       </TabsContent>
 
@@ -506,6 +567,12 @@ export function EnvironmentInspector({
       })}
 
       <TabsContent value="network" className="flex min-h-0 flex-col">
+        <div
+          data-slot="inspector-scope-banner"
+          className="flex shrink-0 items-center gap-1.5 border-b border-border/60 bg-sheet-inset/50 px-3 py-1 text-[length:var(--font-size-micro)] text-muted-foreground"
+        >
+          <span>范围：当前环境全部标签</span>
+        </div>
         <NetworkInspectorPanel entries={networkEntries} wide={wide} onOpenRules={() => onTabChange('rules')} />
       </TabsContent>
 

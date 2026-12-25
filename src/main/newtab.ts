@@ -88,7 +88,8 @@ export function newTabPage(environment?: { id: string; name: string; proxy?: str
   </dl>
   <ul class="tips">
     <li><kbd>⌘L</kbd> 聚焦地址栏导航 · <kbd>⌘K</kbd> 打开快捷命令栏</li>
-    <li>CLI 自动化：<code>warren browser open ${id} https://...</code> 或 <code>warren exec ${id}</code></li>
+    <li>自动租约（省略 <code>--lease</code>）：<code>warren browser open ${id} warren://newtab --read</code> · 收尾：<code>warren env finish ${id}</code></li>
+    <li>多步独占先 <code>warren env acquire ${id} --json</code> 并传 <code>--lease=&lt;leaseId&gt;</code>；<code>batch</code> 为顺序互斥非原子执行（失败不回滚）</li>
   </ul>
 </main>
 </body>

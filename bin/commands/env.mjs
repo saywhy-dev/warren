@@ -28,6 +28,7 @@ export async function runEnvCommand({ args, flags, asJson, call, acquire }) {
         await call('env.create', {
           id: id ?? flags.id,
           ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
+          ...(typeof flags.group === 'string' && flags.group && flags.group !== 'none' ? { groupId: flags.group } : {}),
           proxy: typeof flags.proxy === 'string' ? flags.proxy : undefined,
           startUrl: typeof flags['start-url'] === 'string' ? flags['start-url'] : undefined,
           headed: flags.headed === undefined ? undefined : flags.headed !== 'false',

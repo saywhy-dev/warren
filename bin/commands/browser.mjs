@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { usageOf } from '../commands.mjs';
-import { formatActionResultText, formatBatchResultText } from '../delta-formatter.mjs';
+import { formatActionResultText, formatBatchResultText, formatBatchSummaryLines } from '../delta-formatter.mjs';
 import {
   emitUntrustedText,
   formatFrameLine,
@@ -46,7 +46,9 @@ export async function runBatchCommand({ args, flags, asJson, call, readStdin, wi
   } else if (result?.hardStop && isHardStopError(result.hardStop.code)) {
     const buf = createOutputBuffer();
     buf.markHardStop(result.hardStop, { completedSteps: result.hardStop.completedSteps });
-    emitUntrustedText(buf.render(), flags, { source: 'batch-hard-stop', url: result.delta?.url });
+    const summaryLines = result.summary ? formatBatchSummaryLines(result.summary) : [];
+    const text = summaryLines.length > 0 ? [buf.render(), ...summaryLines].join('\n') : buf.render();
+    emitUntrustedText(text, flags, { source: 'batch-hard-stop', url: result.delta?.url });
   } else {
     emitUntrustedText(formatBatchResultText(result), flags, { source: 'batch', url: result?.delta?.url });
   }

@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { StatusDot } from '@/components/ui/status-dot';
 import { cn } from '@/lib/utils';
 import { redactUrl } from '@shared/redact';
-import type { Environment, SpaceId } from '@shared/types';
+import type { Environment, PageKey, SpaceId } from '@shared/types';
 import { StageEmptyPlaceholder } from './stage-overlays';
 
 interface Props {
@@ -13,7 +13,7 @@ interface Props {
   agentStageRef?: RefObject<HTMLDivElement | null>;
   onStart: (id: string) => void;
   onTabCreate: (id: string, space: SpaceId) => void;
-  onTakeover?: (id: string) => void;
+  onTakeover?: (id: string, options?: { expectedKey?: Partial<PageKey> }) => void;
   onRelease?: (id: string) => void;
 }
 
@@ -50,12 +50,26 @@ export function SplitStagePane({
     });
   };
 
+  const agentActiveTab = agentSpace?.activeTabId
+    ? agentSpace.tabs.find((tab) => tab.id === agentSpace.activeTabId)
+    : agentSpace?.tabs[0];
+  const agentExpectedKey: Partial<PageKey> | undefined =
+    agentActiveTab && !agentActiveTab.sleeping
+      ? {
+          envId: current.id,
+          spaceId: 'agent',
+          tabId: agentActiveTab.id,
+          documentVersion: agentActiveTab.documentVersion ?? 1,
+        }
+      : undefined;
+
   const handleTakeover = () => {
+    const options = agentExpectedKey ? { expectedKey: agentExpectedKey } : undefined;
     if (onTakeover) {
-      onTakeover(current.id);
+      onTakeover(current.id, options);
       return;
     }
-    void window.envApi.takeover(current.id, 'agent').catch((err) => {
+    void window.envApi.takeover(current.id, 'agent', options).catch((err) => {
       console.warn('[warren] takeover agent space failed:', err instanceof Error ? err.message : String(err));
     });
   };

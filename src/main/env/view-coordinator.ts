@@ -34,11 +34,16 @@ import type {
   NativeMenuItem,
   NavigationAction,
   NavigationState,
+  PageKey,
   PluginBusEventType,
+  PreviewPurpose,
+  PreviewRequest,
+  SnapshotRequestOptions,
   SpaceId,
   SpaceLayoutMode,
   SplitViewportRects,
   TabRef,
+  VersionedSnapshotResult,
   ViewportPresetId,
   ViewportRect,
 } from '../../shared/types.ts';
@@ -46,6 +51,12 @@ import { computeSimulatedPageBounds, type SimulatedPageLayout } from '../../shar
 import type { EnvSessionFactory } from './session-factory.ts';
 import { SPACE_IDS, type EnvironmentSpaces, type EnvLifecycle } from './lifecycle.ts';
 import type { LeaseCoordinator, TabManagerLike } from './lease-coordinator.ts';
+import {
+  isSamePageKey,
+  matchesExpectedPageKey,
+  resolvePreviewTarget,
+  type TargetEnvSnapshot,
+} from './target-resolver.ts';
 
 /** 双面分屏面板标题栏固定高度（与渲染层 SplitStagePane h-7 = 28px 对齐）。 */
 export const SPLIT_PANE_HEADER_HEIGHT = 28;
@@ -792,43 +803,227 @@ export class EnvViewCoordinator {
     this.#syncSplitBounds(this.#selected, { syncVisibility: true });
   }
 
-  /** 按需抓拍运行中环境活跃 Space 活跃标签缩略图（仅复用 capturePage，限制并发 3，零常驻定时器）。 */
-  async captureThumbnails(envIds?: string[]): Promise<EnvironmentThumbnailItem[]> {
+  /** 带目标代际双校验的只读快照采集：严禁唤醒休眠标签、自动新建标签或刷新闲置活跃态。 */
+  async snapshotTarget(id: string, space: SpaceId, options?: SnapshotRequestOptions): Promise<VersionedSnapshotResult> {
+    const tabs = this.#deps.getLifecycle().spaceManager(id, space);
+    if (!tabs) {
+      throw Object.assign(new Error(`ENV_NOT_RUNNING: environment ${id} is not running`), { code: 'ENV_NOT_RUNNING' });
+    }
+    const expected = options?.expectedKey;
+    if (
+      (expected?.envId !== undefined && expected.envId !== id) ||
+      (expected?.spaceId !== undefined && expected.spaceId !== space)
+    ) {
+      throw targetChangedError();
+    }
+
+    const readState = (manager: TabManager, tabId: string): TabListItem | undefined =>
+      typeof manager.stateFor === 'function'
+        ? manager.stateFor(tabId)
+        : manager.list().find((item) => item.id === tabId);
+    const peekControllerById = (manager: TabManager, tabId: string): BrowserController | undefined => {
+      if (typeof manager.peekControllerFor === 'function') return manager.peekControllerFor(tabId);
+      const peekedTab = typeof manager.peekTab === 'function' ? manager.peekTab(tabId) : undefined;
+      if (peekedTab && 'controller' in peekedTab) {
+        return (peekedTab as { controller?: BrowserController }).controller;
+      }
+      return manager.activeId === tabId ? manager.peekController() : undefined;
+    };
+
+    const targetTabId = expected?.tabId !== undefined ? tabs.resolveRef(expected.tabId) : (tabs.activeId ?? undefined);
+    if (!targetTabId) {
+      if (expected?.tabId !== undefined) throw targetChangedError();
+      throw Object.assign(new Error(`TAB_NOT_ACTIVE: ${space === 'agent' ? 'Agent 空间' : '当前空间'}暂无活动标签`), {
+        code: 'TAB_NOT_ACTIVE',
+      });
+    }
+
+    const beforeState = readState(tabs, targetTabId);
+    if (!beforeState) {
+      if (expected?.tabId !== undefined) throw targetChangedError();
+      throw Object.assign(new Error(`TAB_NOT_ACTIVE: ${space === 'agent' ? 'Agent 空间' : '当前空间'}暂无活动标签`), {
+        code: 'TAB_NOT_ACTIVE',
+      });
+    }
+    const beforeVersion = beforeState.documentVersion ?? 1;
+    const beforeKey: PageKey = {
+      envId: id,
+      spaceId: space,
+      tabId: targetTabId,
+      documentVersion: beforeVersion,
+    };
+    if (!matchesExpectedPageKey(beforeKey, expected)) {
+      throw targetChangedError();
+    }
+    if (beforeState.sleeping) {
+      throw Object.assign(new Error(`TAB_SLEEPING: 目标标签 ${targetTabId} 当前处于休眠状态，请先唤醒后再读取快照`), {
+        code: 'TAB_SLEEPING',
+      });
+    }
+    const controller = peekControllerById(tabs, targetTabId);
+    if (!controller) {
+      throw Object.assign(new Error(`TAB_NOT_ACTIVE: 目标标签 ${targetTabId} 尚未就绪或不可用`), {
+        code: 'TAB_NOT_ACTIVE',
+      });
+    }
+
+    const url = controller.currentUrl();
+    const title = await controller.title();
+    const nodes = await controller.snapshot();
+
+    const afterTabs = this.#deps.getLifecycle().spaceManager(id, space);
+    if (!afterTabs) throw targetChangedError();
+    const afterState = readState(afterTabs, targetTabId);
+    if (!afterState || afterState.sleeping) throw targetChangedError();
+    if (expected?.tabId === undefined && afterTabs.activeId !== targetTabId) {
+      throw targetChangedError();
+    }
+    const afterVersion = afterState.documentVersion ?? 1;
+    if (afterVersion !== beforeVersion || controller.currentUrl() !== url) {
+      throw targetChangedError();
+    }
+
+    const actualKey: PageKey = {
+      envId: id,
+      spaceId: space,
+      tabId: targetTabId,
+      documentVersion: afterVersion,
+    };
+    return {
+      url,
+      title,
+      nodes,
+      actualKey,
+      capturedAt: new Date().toISOString(),
+      ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
+    };
+  }
+
+  /** 对指定标签直接执行刷新（校验存在性、文档代际与 Agent Space 控制权门控，绝不切换当前激活标签）。 */
+  async reloadTab(
+    id: string,
+    space: SpaceId,
+    ref: TabRef,
+    options?: { hard?: boolean; expectedDocumentVersion?: number },
+  ): Promise<TabListItem> {
+    if (space === 'agent') this.#deps.getLeases().assertHumanAgentWritable(id);
+    const tabs = this.#requireTabs(id, space);
+    const item = tabs.reload(ref, {
+      hard: options?.hard,
+      expectedDocumentVersion: options?.expectedDocumentVersion,
+    });
+    this.#deps.store.record(
+      makeEvent(
+        'browser.navigated',
+        `human ${options?.hard ? 'hardReload' : 'reload'} tab ${item.id} on ${id}`,
+        'human',
+        id,
+      ),
+    );
+    this.#deps.onChange();
+    return item;
+  }
+
+  /** 按需抓拍运行中环境缩略图（兼容旧 string[] 与新 PreviewRequest[]；严格按意图解析，零唤醒、零跨空间回退）。 */
+  async captureThumbnails(requests?: ReadonlyArray<string | PreviewRequest>): Promise<EnvironmentThumbnailItem[]> {
     const lifecycle = this.#deps.getLifecycle();
     const entries = lifecycle.allSpacesEntries();
     const entryMap = new Map(entries);
-    const targets = Array.isArray(envIds) ? [...new Set(envIds)] : entries.map(([id]) => id);
-    if (targets.length === 0) return [];
+    const normalized: PreviewRequest[] = [];
+    const seen = new Set<string>();
+
+    if (Array.isArray(requests)) {
+      for (const raw of requests) {
+        const req: PreviewRequest =
+          typeof raw === 'string'
+            ? { envId: raw, purpose: 'workspace-current' }
+            : { ...raw, purpose: raw.purpose ?? 'workspace-current' };
+        const dedupeKey =
+          typeof raw === 'string'
+            ? req.envId
+            : `${req.envId}|${req.purpose}|${req.expectedSpace ?? ''}|${req.expectedKey?.tabId ?? ''}|${req.expectedKey?.documentVersion ?? ''}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        normalized.push(req);
+      }
+    } else {
+      for (const [envId] of entries) {
+        normalized.push({ envId, purpose: 'workspace-current' });
+      }
+    }
+    if (normalized.length === 0) return [];
 
     const results: EnvironmentThumbnailItem[] = [];
     let cursor = 0;
-    const concurrency = Math.min(3, targets.length);
+    const concurrency = Math.min(3, normalized.length);
 
     const worker = async (): Promise<void> => {
-      while (cursor < targets.length) {
+      while (cursor < normalized.length) {
         const index = cursor;
         cursor += 1;
-        const envId = targets[index]!;
-        const spaces = entryMap.get(envId);
+        const req = normalized[index]!;
+        const purpose: PreviewPurpose = req.purpose ?? 'workspace-current';
+        const spaces = entryMap.get(req.envId);
         if (!spaces) {
-          if (Array.isArray(envIds)) {
+          if (Array.isArray(requests)) {
             results[index] = {
-              envId,
-              space: 'person',
+              envId: req.envId,
+              space: purpose === 'agent-task' ? 'agent' : (req.expectedSpace ?? 'person'),
               capturedAt: Date.now(),
               error: 'environment not running',
+              purpose,
+              targetAbsentReason: 'env-stopped',
             };
           }
           continue;
         }
-        const space = spaces.active;
-        const tab = spaces[space].peekActive();
+        const beforeTarget = resolvePreviewTarget(this.#targetEnvSnapshot(req.envId, spaces), purpose, {
+          expectedSpace: req.expectedSpace,
+          expectedKey: req.expectedKey,
+        });
+        if (beforeTarget.status === 'absent') {
+          results[index] = {
+            envId: req.envId,
+            space: beforeTarget.spaceId ?? (purpose === 'agent-task' ? 'agent' : 'person'),
+            capturedAt: Date.now(),
+            purpose,
+            targetAbsentReason: beforeTarget.reason,
+            error: beforeTarget.reason,
+          };
+          continue;
+        }
+        const space = beforeTarget.key.spaceId;
+        if (req.expectedKey && !matchesExpectedPageKey(beforeTarget.key, req.expectedKey)) {
+          results[index] = {
+            envId: req.envId,
+            space,
+            tabId: beforeTarget.key.tabId,
+            documentVersion: beforeTarget.key.documentVersion,
+            actualKey: beforeTarget.key,
+            capturedAt: Date.now(),
+            purpose,
+            error: 'TARGET_CHANGED',
+          };
+          continue;
+        }
+        const mgr = spaces[space];
+        const tab =
+          typeof mgr.peekTab === 'function'
+            ? mgr.peekTab(beforeTarget.key.tabId)
+            : mgr.activeId === beforeTarget.key.tabId
+              ? mgr.peekActive()
+              : undefined;
         const wc = tab?.webContents;
         if (!wc || wc.isDestroyed()) {
           results[index] = {
-            envId,
+            envId: req.envId,
             space,
+            tabId: beforeTarget.key.tabId,
+            documentVersion: beforeTarget.key.documentVersion,
+            actualKey: beforeTarget.key,
             capturedAt: Date.now(),
+            purpose,
+            targetAbsentReason: 'target-destroyed',
             error: 'no active webContents',
           };
           continue;
@@ -840,11 +1035,35 @@ export class EnvViewCoordinator {
             timeoutMs,
             'capture timeout',
           );
+          const afterSpaces = this.#deps.getLifecycle().spacesFor(req.envId);
+          const afterTarget = resolvePreviewTarget(this.#targetEnvSnapshot(req.envId, afterSpaces), purpose, {
+            expectedSpace: req.expectedSpace,
+            expectedKey: req.expectedKey,
+          });
+          if (afterTarget.status !== 'present' || !isSamePageKey(beforeTarget.key, afterTarget.key)) {
+            results[index] = {
+              envId: req.envId,
+              space,
+              tabId: beforeTarget.key.tabId,
+              documentVersion: beforeTarget.key.documentVersion,
+              actualKey: afterTarget.status === 'present' ? afterTarget.key : beforeTarget.key,
+              capturedAt: Date.now(),
+              purpose,
+              error: 'TARGET_CHANGED',
+            };
+            continue;
+          }
           if (image.isEmpty()) {
             results[index] = {
-              envId,
+              envId: req.envId,
               space,
+              tabId: beforeTarget.key.tabId,
+              documentVersion: beforeTarget.key.documentVersion,
+              actualKey: beforeTarget.key,
+              title: afterTarget.title || wc.getTitle(),
+              url: afterTarget.url || wc.getURL(),
               capturedAt: Date.now(),
+              purpose,
               error: 'empty capture',
             };
             continue;
@@ -852,18 +1071,28 @@ export class EnvViewCoordinator {
           const size = image.getSize();
           const resized = size.width > 480 ? image.resize({ width: 480 }) : image;
           results[index] = {
-            envId,
+            envId: req.envId,
             space,
             dataUrl: resized.toDataURL(),
             capturedAt: Date.now(),
+            tabId: beforeTarget.key.tabId,
+            documentVersion: beforeTarget.key.documentVersion,
+            actualKey: beforeTarget.key,
+            title: afterTarget.title || wc.getTitle(),
+            url: afterTarget.url || wc.getURL(),
+            purpose,
           };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          console.warn('[view-coordinator] captureThumbnail failed', envId, message);
+          console.warn('[view-coordinator] captureThumbnail failed', req.envId, message);
           results[index] = {
-            envId,
+            envId: req.envId,
             space,
+            tabId: beforeTarget.key.tabId,
+            documentVersion: beforeTarget.key.documentVersion,
+            actualKey: beforeTarget.key,
             capturedAt: Date.now(),
+            purpose,
             error: message,
           };
         }
@@ -872,6 +1101,27 @@ export class EnvViewCoordinator {
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
     return results.filter(Boolean);
+  }
+
+  #targetEnvSnapshot(envId: string, spaces: EnvironmentSpaces | undefined): TargetEnvSnapshot {
+    if (!spaces) {
+      return { envId, status: 'stopped', activeSpaceId: 'person', spaces: [] };
+    }
+    return {
+      envId,
+      status: 'running',
+      activeSpaceId: spaces.active,
+      spaces: SPACE_IDS.map((spaceId) => {
+        const manager = spaces[spaceId];
+        return {
+          id: spaceId,
+          label: spaceId === 'agent' ? 'Agent 空间' : '我的空间',
+          owner: spaceId === 'agent' && this.#deps.getLeases().isAgentControlling(envId) ? 'agent' : 'none',
+          tabs: manager.list(),
+          activeTabId: manager.activeId,
+        };
+      }),
+    };
   }
 
   /** 选中不等于获得写权限：只负责把该环境的当前标签放进右侧区域。 */
@@ -1802,6 +2052,10 @@ export class EnvViewCoordinator {
       return undefined;
     }
   }
+}
+
+function targetChangedError(): Error & { code: string } {
+  return Object.assign(new Error('TARGET_CHANGED: 页面已切换或刷新'), { code: 'TARGET_CHANGED' });
 }
 
 function isValidRect(rect?: ViewportRect): rect is ViewportRect {

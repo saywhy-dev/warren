@@ -398,7 +398,9 @@ describe('Wave 4 · 双面同屏（⌘\\）与实时巡检墙（⌘E）', () => 
     fireEvent.click(document.querySelector('[data-slot="fleet-filter-agent"]')!);
     expect(document.querySelectorAll('[data-slot="fleet-card"]').length).toBe(1);
     fireEvent.click(document.querySelector('[data-slot="fleet-takeover-button"]')!);
-    expect(onTakeover).toHaveBeenCalledWith('run-agent');
+    expect(onTakeover).toHaveBeenCalledWith('run-agent', {
+      expectedKey: { envId: 'run-agent', spaceId: 'agent', tabId: 'a1', documentVersion: 1 },
+    });
 
     fireEvent.click(document.querySelector('[data-slot="fleet-filter-inactive"]')!);
     expect(document.querySelectorAll('[data-slot="fleet-card"]').length).toBe(1);

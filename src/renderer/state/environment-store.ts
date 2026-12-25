@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { formatUiError } from '@/lib/labels';
-import type { Environment, EventRecord, Group, NavigationAction, SpaceId, TabRef } from '@shared/types';
+import type { Environment, EventRecord, Group, NavigationAction, PageKey, SpaceId, TabRef } from '@shared/types';
 
 export interface EnvironmentSnapshot {
   environments: Environment[];
@@ -108,13 +108,15 @@ export function useEnvironmentState(): EnvironmentSnapshot {
   return useSyncExternalStore(subscribe, getEnvironmentSnapshot, getEnvironmentSnapshot);
 }
 
-async function runAction(action: () => Promise<unknown>, failureMessage: string): Promise<void> {
+async function runAction(action: () => Promise<unknown>, failureMessage: string): Promise<boolean> {
   try {
     await action();
+    return true;
   } catch (error) {
     toast.error(failureMessage, {
       description: formatUiError(error, failureMessage),
     });
+    return false;
   }
 }
 
@@ -149,7 +151,8 @@ export const environmentActions = {
       toast.success(`已清理 ${res.cleared} 个环境的 HTTP 缓存（登录态保留）`);
     }, '清理全部缓存失败'),
   remove: (id: string) => runAction(() => window.envApi.remove(id), '删除失败'),
-  takeover: (id: string, space: SpaceId = 'agent') => runAction(() => window.envApi.takeover(id, space), '接管失败'),
+  takeover: (id: string, space: SpaceId = 'agent', options?: { expectedKey?: Partial<PageKey> }) =>
+    runAction(() => window.envApi.takeover(id, space, options), '接管失败'),
   release: (id: string, space: SpaceId = 'agent') => runAction(() => window.envApi.release(id, space), '交还失败'),
   finishAgentSession: (id: string) => runAction(() => window.envApi.finishAgentSession(id), '结束 AI 托管失败'),
   renameGroup: (id: string, name: string) => runAction(() => window.envApi.groupRename(id, name), '重命名分组失败'),
@@ -162,6 +165,12 @@ export const environmentActions = {
     runAction(() => window.envApi.tabCreate(id, space, url, activate), '新建标签失败'),
   tabSelect: (id: string, space: SpaceId, ref: TabRef) =>
     runAction(() => window.envApi.tabSelect(id, space, ref), '切换标签失败'),
+  tabReload: (
+    id: string,
+    space: SpaceId,
+    ref: TabRef,
+    options?: { hard?: boolean; expectedDocumentVersion?: number },
+  ) => runAction(() => window.envApi.tabReload(id, space, ref, options), '刷新标签失败'),
   tabClose: (id: string, space: SpaceId, ref: TabRef) =>
     runAction(() => window.envApi.tabClose(id, space, ref), '关闭标签失败'),
   tabCloseOthers: (id: string, space: SpaceId, ref: TabRef) =>

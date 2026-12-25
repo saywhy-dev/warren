@@ -89,7 +89,8 @@ export interface LifecycleDeps {
   store: Pick<
     Store,
     'create' | 'remove' | 'update' | 'configFor' | 'runningSnapshot' | 'saveRunning' | 'tabsFor' | 'saveTabs' | 'record'
-  >;
+  > &
+    Partial<Pick<Store, 'createWithStatus'>>;
   prepareSession: (
     id: string,
     config: EnvironmentConfig,
@@ -312,18 +313,32 @@ export class EnvLifecycle {
   create(input: {
     id: string;
     name?: string;
-    proxy?: string;
+    proxy?: string | null;
     startUrl?: string;
     headed?: boolean;
+    groupId?: string | null;
+    operationId?: string;
     createdBy?: Creator;
   }): Environment {
     const createdBy: Creator = input.createdBy ?? 'human';
-    const created = this.#deps.store.create({ ...input, createdBy });
-    this.#deps.store.record(
-      makeEvent('environment.created', `environment ${created.id} created`, createdBy, created.id),
-    );
-    this.#deps.onChange();
-    return this.#deps.decorate(created);
+    const result = this.#deps.store.createWithStatus
+      ? this.#deps.store.createWithStatus({ ...input, createdBy })
+      : {
+          environment: this.#deps.store.create({ ...input, proxy: input.proxy ?? undefined, createdBy }),
+          created: true,
+        };
+    if (result.created) {
+      this.#deps.store.record(
+        makeEvent(
+          'environment.created',
+          `environment ${result.environment.id} created`,
+          createdBy,
+          result.environment.id,
+        ),
+      );
+      this.#deps.onChange();
+    }
+    return this.#deps.decorate(result.environment);
   }
 
   #bumpEpoch(id: string): number {

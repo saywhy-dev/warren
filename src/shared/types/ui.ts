@@ -1,5 +1,6 @@
 import type { BuiltinSettingsSection, SpaceId, ViewportPresetId, ViewportRect } from './common.ts';
 import type { Environment, UrlHistoryEntry } from './environment.ts';
+import type { PageKey, PreviewPurpose, TargetAbsentReason } from './target.ts';
 
 /**
  * 应用自有的浏览器快捷键。
@@ -226,4 +227,13 @@ export interface EnvironmentThumbnailItem {
   dataUrl?: string;
   capturedAt: number;
   error?: string;
+  tabId?: string;
+  documentVersion?: number;
+  actualKey?: PageKey;
+  title?: string;
+  url?: string;
+  purpose?: PreviewPurpose;
+  targetAbsentReason?: TargetAbsentReason;
+  stale?: boolean;
+  consecutiveFailures?: number;
 }

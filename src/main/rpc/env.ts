@@ -12,7 +12,7 @@ import type { RpcContext, RpcDomainTable } from './types.ts';
 import { RpcError } from './types.ts';
 
 function groupIdParam(ctx: RpcContext): string | undefined {
-  return typeof ctx.params.groupId === 'string' && ctx.params.groupId ? ctx.params.groupId : undefined;
+  return typeof ctx.params.groupId === 'string' && ctx.params.groupId.trim() ? ctx.params.groupId.trim() : undefined;
 }
 
 export const envRpcEndpoints: RpcDomainTable = {
@@ -33,18 +33,21 @@ export const envRpcEndpoints: RpcDomainTable = {
   'env.create': {
     kind: 'change',
     summary: '创建新环境',
-    params: ['id', 'name?', 'proxy?', 'startUrl?', 'headed?'],
+    params: ['id', 'name?', 'proxy?', 'startUrl?', 'headed?', 'groupId?', 'operationId?'],
     gate: 'none',
     handler: (ctx) => {
       const id = ctx.str('id');
       const rawName = ctx.optStr('name');
       const rawProxy = ctx.params.proxy;
+      const rawOperationId = ctx.optStr('operationId');
       return ctx.deps.manager.create({
         id,
         name: rawName === undefined ? undefined : validateEnvironmentName(rawName, { fallbackToId: true, id }),
         proxy: rawProxy === undefined ? undefined : (validateProxyUrl(rawProxy as string | null) ?? undefined),
         startUrl: ctx.optStr('startUrl'),
         headed: typeof ctx.params.headed === 'boolean' ? ctx.params.headed : undefined,
+        groupId: groupIdParam(ctx),
+        operationId: rawOperationId?.trim() || undefined,
         // 走 RPC 的一定是 agent（CLI）。人那条路是 main.ts 的 IPC。
         createdBy: 'agent',
       });

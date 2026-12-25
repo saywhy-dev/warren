@@ -22,6 +22,7 @@ import type {
   PluginStatusBadge,
 } from '@/lib/plugin-sdk-types';
 import { environmentActions, useEnvironmentState } from '@/state/environment-store';
+import { syncSnapshotDocumentVersion, useTelemetryState } from '@/state/telemetry-store';
 import {
   openPluginPage,
   openSettings,
@@ -59,11 +60,12 @@ import type {
   NetworkEntry,
   NetHit,
   NetRule,
+  PageKey,
   ShieldDockAnchor,
-  SnapshotResult,
   SpaceId,
   SpaceLayoutMode,
   TabRef,
+  VersionedSnapshotResult,
   ViewportPresetId,
   ViewportRect,
 } from '@shared/types';
@@ -71,7 +73,7 @@ import type {
 interface Props {
   current?: Environment;
   events: EventRecord[];
-  snapshot?: SnapshotResult;
+  snapshot?: VersionedSnapshotResult;
   snapshotLoading: boolean;
   onRefreshSnapshot: (id: string) => void;
   cookies?: CookieSummary[];
@@ -100,7 +102,7 @@ interface Props {
   onTabClose: (id: string, space: SpaceId, ref: TabRef) => void;
   onTabCreate: (id: string, space: SpaceId) => void;
   onTabReopen: (id: string, space: SpaceId) => void;
-  onTakeover?: (id: string) => void;
+  onTakeover?: (id: string, options?: { expectedKey?: Partial<PageKey> }) => void;
   onRelease?: (id: string) => void;
   nav?: NavigationState | null;
   onNavigate: (action: NavigationAction) => void;
@@ -202,6 +204,7 @@ export function EnvironmentStage({
   pluginRailPages = [],
 }: Props) {
   const { error: storeLoadError } = useEnvironmentState();
+  const telemetry = useTelemetryState();
   const effectiveLoadError = loadError ?? storeLoadError;
   const handleRetryLoad = useCallback(() => {
     if (onRetryLoad) {
@@ -228,6 +231,19 @@ export function EnvironmentStage({
   const tabs = activeSpace?.tabs ?? (activeSpaceId === rawActiveSpaceId ? current?.tabs : undefined) ?? [];
   const activeTabId =
     activeSpace?.activeTabId ?? (activeSpaceId === rawActiveSpaceId ? current?.activeTabId : undefined);
+  const activeTab =
+    activeSpace?.tabs.find((tab) => tab.id === activeTabId) ??
+    (activeSpaceId === rawActiveSpaceId ? current?.tabs?.find((tab) => tab.id === activeTabId) : undefined) ??
+    activeSpace?.tabs[0];
+  const activeTabDocumentVersion = activeTab?.documentVersion;
+  const activeSnapshotError =
+    current &&
+    telemetry.envId === current.id &&
+    telemetry.space === activeSpaceId &&
+    telemetry.activeTabId === activeTabId &&
+    !telemetry.snapshotLoading
+      ? telemetry.snapshotError
+      : undefined;
   const locked =
     activeSpaceId === 'agent' &&
     (activeSpace?.owner === 'agent' || Boolean(activeSpace?.agentSession?.active ?? current?.agentSession?.active));
@@ -459,6 +475,11 @@ export function EnvironmentStage({
   }, [current, running, activeSpaceId]);
 
   const currentId = current?.id;
+  useEffect(() => {
+    if (!currentId || !running || activeTabDocumentVersion === undefined) return;
+    syncSnapshotDocumentVersion(currentId, activeSpaceId, activeTabId, activeTabDocumentVersion);
+  }, [currentId, running, activeSpaceId, activeTabId, activeTabDocumentVersion]);
+
   useEffect(() => {
     if (!currentId || !running || stageReplaced) return;
     let cancelled = false;
@@ -1285,6 +1306,7 @@ export function EnvironmentStage({
                 events={events}
                 snapshot={snapshot}
                 snapshotLoading={snapshotLoading}
+                snapshotError={activeSnapshotError}
                 consoleEntries={consoleEntries}
                 networkEntries={networkEntries}
                 netRules={netRules}
@@ -1301,6 +1323,8 @@ export function EnvironmentStage({
                 pluginTabs={pluginTabs}
                 environmentId={current?.id}
                 space={activeSpaceId}
+                activeTabId={activeTabId}
+                documentVersion={activeTabDocumentVersion}
                 url={currentUrl}
                 onOpenPluginPage={(pluginId, surfaceId) => openPluginPage(pluginId, surfaceId)}
                 dock={inspectorDock}

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -6,6 +7,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { formatLimitMb } from '@/lib/format';
+import { formatUiError } from '@/lib/labels';
 import { cn } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import type { AppSettings, LruEvictAction, SettingsEnvOverride } from '@shared/types';
@@ -94,7 +96,7 @@ function matchesPreset(settings: AppSettings, preset: PolicyPreset): boolean {
 interface Props {
   settings: AppSettings;
   envOverrides?: SettingsEnvOverride[];
-  onSave: (patch: Partial<AppSettings>, notice?: string) => Promise<void>;
+  onSave: (patch: Partial<AppSettings>, notice?: string) => Promise<void | boolean | { ok: boolean; error?: unknown }>;
 }
 
 /** 内存策略预设与可折叠高级阈值：默认展示三档推荐预设，高级参数一键展开微调。 */
@@ -107,12 +109,27 @@ export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props)
   const activePreset = POLICY_PRESETS.find((preset) => matchesPreset(settings, preset));
   const isDefaultBalanced = matchesPreset(settings, BALANCED_PRESET);
 
-  const saveSafe = (patch: Partial<AppSettings>, notice?: string) => {
+  const saveSafe = async (
+    patch: Partial<AppSettings>,
+    notice?: string,
+  ): Promise<{ ok: true } | { ok: false; error?: unknown }> => {
     const cleanPatch: Partial<AppSettings> = { ...patch };
     if (maxRunningOverride) delete cleanPatch.maxRunning;
     if (idleHibernateOverride) delete cleanPatch.idleHibernateMinutes;
-    if (Object.keys(cleanPatch).length === 0) return;
-    void onSave(cleanPatch, notice);
+    if (Object.keys(cleanPatch).length === 0) return { ok: true };
+    try {
+      const result = await onSave(cleanPatch, notice);
+      if (result === false) return { ok: false };
+      if (typeof result === 'object' && result !== null && result.ok === false) {
+        return { ok: false, error: result.error };
+      }
+      return { ok: true };
+    } catch (error) {
+      toast.error('保存内存策略失败', {
+        description: formatUiError(error),
+      });
+      return { ok: false, error };
+    }
   };
 
   return (

@@ -10,14 +10,36 @@ import { Icon } from '@/components/icons';
 import { Button, IconButton } from '@/components/ui/button';
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { elevatedDialogSurfaceClass } from '@/theme/surface';
-import type { Environment } from '@shared/types';
+import type { Environment, Group } from '@shared/types';
 
 const DEFAULT_START_URL = 'https://example.com';
 const ENVIRONMENT_NAME_MAX = 40;
+const UNGROUPED_VALUE = '__ungrouped__';
+
+function createOperationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `op-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isGroupNotFoundError(err: unknown): boolean {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'GROUP_NOT_FOUND'
+  ) {
+    return true;
+  }
+  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return /GROUP_NOT_FOUND|unknown group/i.test(message);
+}
 
 function blockImeEnter(event: ReactKeyboardEvent<HTMLInputElement>): void {
   if (event.key === 'Enter' && isImeEvent(event)) {
@@ -126,18 +148,59 @@ export function CreateEnvCard({
   const [proxy, setProxy] = useState('');
   const [startUrl, setStartUrl] = useState(DEFAULT_START_URL);
   const [headed, setHeaded] = useState(true);
+  const [targetGroupId, setTargetGroupId] = useState(initialGroupId ?? '');
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [staleGroupId, setStaleGroupId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  const operationIdRef = useRef<string>(createOperationId());
   const nameRef = useRef<HTMLInputElement>(null);
+
+  const bumpOperationId = () => {
+    operationIdRef.current = createOperationId();
+  };
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => nameRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    void window.envApi
+      .groups()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setGroups(list);
+      })
+      .catch((err) => {
+        console.warn('[create-env] 加载分组列表失败:', formatUiError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshGroups = async (): Promise<Group[]> => {
+    try {
+      const list = await window.envApi.groups();
+      if (Array.isArray(list)) {
+        setGroups(list);
+        return list;
+      }
+    } catch (err) {
+      console.warn('[create-env] 刷新分组列表失败:', formatUiError(err));
+    }
+    return groups;
+  };
+
   const dirty =
-    name.trim() !== '' || idManual || proxy.trim() !== '' || startUrl.trim() !== DEFAULT_START_URL || !headed;
+    name.trim() !== '' ||
+    idManual ||
+    proxy.trim() !== '' ||
+    startUrl.trim() !== DEFAULT_START_URL ||
+    !headed ||
+    targetGroupId !== (initialGroupId ?? '');
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -152,6 +215,15 @@ export function CreateEnvCard({
     else void window.envApi.resolveOverlay(null);
   };
 
+  const selectGroup = (nextGroupId: string) => {
+    setTargetGroupId(nextGroupId);
+    if (nextGroupId !== staleGroupId) {
+      setStaleGroupId(null);
+      setError(null);
+    }
+    bumpOperationId();
+  };
+
   const submit = async () => {
     if (!effectiveId || idInvalid || submittingRef.current) return;
     submittingRef.current = true;
@@ -164,17 +236,31 @@ export function CreateEnvCard({
         proxy: proxy.trim() || undefined,
         startUrl: startUrl.trim() || undefined,
         headed,
+        groupId: targetGroupId || undefined,
+        operationId: operationIdRef.current,
       });
-      if (initialGroupId) {
-        await window.envApi.moveToGroup(created.id, initialGroupId);
-      }
       await window.envApi.resolveOverlay(created);
     } catch (err) {
-      setError(formatUiError(err, '创建环境失败'));
+      if (isGroupNotFoundError(err)) {
+        const missingId = targetGroupId || initialGroupId || '';
+        const latestGroups = await refreshGroups();
+        const stillExists = missingId && latestGroups.some((item) => item.id === missingId);
+        if (!stillExists && missingId) {
+          setStaleGroupId(missingId);
+          setError(`原选分组「${missingId}」已被删除，请改选其他分组或选择「不分组」后重试。`);
+        } else {
+          setError('所选分组已失效，请重新选择分组或「不分组」后重试。');
+        }
+      } else {
+        setError(formatUiError(err, '创建环境失败'));
+      }
       submittingRef.current = false;
       setSubmitting(false);
     }
   };
+
+  const groupSelectValue = targetGroupId || UNGROUPED_VALUE;
+  const hasStaleSelected = Boolean(staleGroupId && targetGroupId === staleGroupId);
 
   return (
     <OverlayCard
@@ -210,7 +296,10 @@ export function CreateEnvCard({
             value={name}
             maxLength={ENVIRONMENT_NAME_MAX}
             onKeyDown={blockImeEnter}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              bumpOperationId();
+            }}
             placeholder="例如 店铺主号 / alpha"
           />
         </Field>
@@ -223,6 +312,7 @@ export function CreateEnvCard({
             onChange={(event) => {
               setIdManual(true);
               setId(event.target.value.toLowerCase());
+              bumpOperationId();
             }}
             placeholder="例如 alpha（自动根据名称生成，可自定义）"
             className="font-mono text-xs"
@@ -233,13 +323,53 @@ export function CreateEnvCard({
             </p>
           )}
         </Field>
+        {(groups.length > 0 || Boolean(initialGroupId) || Boolean(staleGroupId)) && (
+          <Field>
+            <FieldLabel htmlFor="overlay-new-env-group">所属分组</FieldLabel>
+            <Select
+              value={groupSelectValue}
+              onValueChange={(value) => selectGroup(value === UNGROUPED_VALUE ? '' : String(value))}
+            >
+              <SelectTrigger id="overlay-new-env-group" aria-label="所属分组">
+                <SelectValue>
+                  {(value) => {
+                    const key = String(value ?? UNGROUPED_VALUE);
+                    if (key === UNGROUPED_VALUE) return '不分组';
+                    const matched = groups.find((item) => item.id === key);
+                    if (matched) return matched.name;
+                    return staleGroupId === key ? `${key}（已删除）` : key;
+                  }}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={UNGROUPED_VALUE}>不分组</SelectItem>
+                {groups.map((group) => (
+                  <SelectItem key={group.id} value={group.id}>
+                    {group.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {hasStaleSelected && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-warning-text">
+                <span>原选分组已不存在，请重新选择或改为「不分组」。</span>
+                <Button type="button" size="xs" variant="outline" onClick={() => selectGroup('')}>
+                  改选不分组
+                </Button>
+              </div>
+            )}
+          </Field>
+        )}
         <Field>
           <FieldLabel htmlFor="overlay-new-env-proxy">代理</FieldLabel>
           <Input
             id="overlay-new-env-proxy"
             value={proxy}
             onKeyDown={blockImeEnter}
-            onChange={(event) => setProxy(event.target.value)}
+            onChange={(event) => {
+              setProxy(event.target.value);
+              bumpOperationId();
+            }}
             placeholder="http://host:port（留空直连）"
           />
         </Field>
@@ -249,12 +379,22 @@ export function CreateEnvCard({
             id="overlay-new-env-start-url"
             value={startUrl}
             onKeyDown={blockImeEnter}
-            onChange={(event) => setStartUrl(event.target.value)}
+            onChange={(event) => {
+              setStartUrl(event.target.value);
+              bumpOperationId();
+            }}
             placeholder={DEFAULT_START_URL}
           />
         </Field>
         <Field orientation="horizontal">
-          <Switch id="overlay-new-env-headed" checked={headed} onCheckedChange={setHeaded} />
+          <Switch
+            id="overlay-new-env-headed"
+            checked={headed}
+            onCheckedChange={(checked) => {
+              setHeaded(checked);
+              bumpOperationId();
+            }}
+          />
           <FieldLabel htmlFor="overlay-new-env-headed">启动后自动切换到这个环境</FieldLabel>
         </Field>
         {error && (

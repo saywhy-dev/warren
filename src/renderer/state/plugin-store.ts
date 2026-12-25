@@ -139,13 +139,15 @@ export const pluginActions = {
   updateSettings: commitSettings,
   setSettings: commitSettings,
   refreshAll: () => refreshPluginsAndSettings(true),
-  runAction: async (pluginId: string, command: string, environmentId: string): Promise<void> => {
+  runAction: async (pluginId: string, command: string, environmentId: string): Promise<boolean> => {
     try {
       await window.envApi.pluginRun(pluginId, command, environmentId);
+      return true;
     } catch (error) {
       toast.error('插件动作执行失败', {
         description: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   },
 };

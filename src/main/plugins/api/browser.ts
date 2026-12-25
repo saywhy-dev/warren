@@ -45,18 +45,38 @@ function resolvePluginSpace(ctx: CapabilityContext, envId: string, requested?: S
   return current === 'agent' ? 'agent' : 'person';
 }
 
-function allowedDomainsConfig(raw: unknown): { allowedDomains?: string[]; requireDomains: boolean } {
-  if (!raw || typeof raw !== 'object') return { allowedDomains: undefined, requireDomains: false };
-  const obj = raw as { allowedDomains?: unknown; requireDomains?: unknown };
+function secretFillOptionsOf(raw: unknown): {
+  allowedDomains?: string[];
+  requireDomains: boolean;
+  expectedOrigin?: string;
+  expectedUrl?: string;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { allowedDomains: undefined, requireDomains: false };
+  }
+  const obj = raw as {
+    allowedDomains?: unknown;
+    requireDomains?: unknown;
+    expectedOrigin?: unknown;
+    expectedUrl?: unknown;
+  };
   const hasDomains = Object.hasOwn(obj, 'allowedDomains') && Array.isArray(obj.allowedDomains);
   const cleaned = hasDomains
     ? (obj.allowedDomains as unknown[]).filter(
         (item): item is string => typeof item === 'string' && item.trim().length > 0,
       )
     : [];
+  const parseExpectedField = (key: 'expectedOrigin' | 'expectedUrl'): string | undefined => {
+    if (!Object.hasOwn(obj, key) || obj[key] === undefined) return undefined;
+    if (typeof obj[key] !== 'string') return '__INVALID_EXPECTED_ORIGIN__';
+    const trimmed = obj[key].trim();
+    return trimmed.length > 0 ? trimmed : '__INVALID_EXPECTED_ORIGIN__';
+  };
   return {
     allowedDomains: cleaned.length ? cleaned : undefined,
     requireDomains: Boolean(obj.requireDomains === true || (hasDomains && cleaned.length === 0)),
+    expectedOrigin: parseExpectedField('expectedOrigin'),
+    expectedUrl: parseExpectedField('expectedUrl'),
   };
 }
 
@@ -273,7 +293,7 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
       const id = ctx.text(environmentId) || ctx.env();
       const space = resolvePluginSpace(ctx, id, optionSpaceOf(options));
       const secret = ctx.text(value);
-      const { allowedDomains, requireDomains } = allowedDomainsConfig(options);
+      const { allowedDomains, requireDomains, expectedOrigin, expectedUrl } = secretFillOptionsOf(options);
       await fillSecretInto(
         {
           manager: ctx.deps.manager,
@@ -286,6 +306,8 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
         {
           allowedDomains,
           requireDomains,
+          expectedOrigin,
+          expectedUrl,
           onDenied: (host) => {
             ctx.deps.record('plugin.fillDenied', `凭据不允许填入 ${host || '当前页面'}`);
           },

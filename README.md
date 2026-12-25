@@ -252,28 +252,46 @@ warren env list
 warren help
 ```
 
-### 3. First Agent Loop
+### 3. First Agent Loop (Automatic Lease)
 
-Every mutation explicitly names `<env>`—selecting a row in the sidebar never grants implicit write access.
+Every mutation explicitly names `<env>`—selecting a row in the sidebar never grants implicit write access. This loop mirrors [`docs/examples/quickstart-manifest.json`](./docs/examples/quickstart-manifest.json) and uses the built-in `warren://newtab` page with zero external network dependency:
 
 ```bash
-# Create & boot an isolated environment (optional --proxy and --start-url)
-warren env create dev --start-url=https://example.com
-warren env start dev
+# Create & boot an isolated environment (built-in start page warren://newtab; swap for a local URL or --proxy as needed)
+warren env create quickstart --start-url=warren://newtab
+warren env start quickstart
 
-# Acquire single-writer lease on Agent Space, open a page, read compact accessibility tree
-warren env acquire dev --wait=5000
-warren browser open dev https://example.com --read
-warren browser snapshot dev -i -u --content-boundaries
+# Automatic lease loop: omitting --lease acquires per command, releases the write lock, and keeps the managed session
+warren browser open quickstart warren://newtab --read
+warren browser snapshot quickstart -i
 
-# Batch actions with an automatic post-step Delta Receipt
-warren batch dev --bail <<'EOF'
-click @1
+# Finish the Agent operating session and dismiss the overlay shield
+warren env finish quickstart
+```
+
+> When first-time approval is required, approve from the top banner or fleet wall in the Warren window (denial exits immediately).
+
+#### Advanced: Explicit Lease for Multi-Step Exclusive Tasks
+
+When a workflow must stay exclusive across multiple commands, capture `leaseId` from `acquire --json` and pass `--lease="$LEASE_ID"` to **every write command** (including `browser`, `batch`, and `exec`). Never follow `env acquire` with a write command that omits `--lease`, or it will self-lock with `ENV_BUSY`.
+
+```bash
+LEASE_ID=$(warren env acquire quickstart --json | node -e "process.stdin.toArray().then(c=>console.log(JSON.parse(Buffer.concat(c)).leaseId))")
+warren browser open quickstart warren://newtab --lease="$LEASE_ID"
+
+# Sequential exclusive batch (non-atomic: failures do not roll back side effects; snapshot/read before resuming remaining steps)
+warren batch quickstart --lease="$LEASE_ID" --bail <<'EOF'
 snapshot -i
 EOF
 
-# Finish the Agent operating session and dismiss the overlay shield
-warren env finish dev
+warren exec quickstart --lease="$LEASE_ID" <<'JS'
+const snap = await page.snapshot();
+emitResult({ url: snap.url, count: snap.nodes.length });
+JS
+
+# Renew during long workflows and explicitly release when finished (distinct from auto-lease env finish)
+warren env renew quickstart --lease="$LEASE_ID"
+warren env release quickstart --lease="$LEASE_ID"
 ```
 
 <details>
@@ -309,10 +327,10 @@ npm run make
 
 | Group | Key Subcommands | Purpose |
 |---|---|---|
-| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `takeover`, `egress`, `doctor`, `move`, `reorder` | Environment lifecycle, proxy/CA updates, leases, diagnostics |
+| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | Environment lifecycle, proxy/CA updates, leases, diagnostics |
 | `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | Sidebar grouping and per-space tab management |
 | `browser` | `open`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `fill`, `type`, `press`, `select`, `drag`, `drop`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | Isolated-world CDP control, actionability checks, a11y trees, telemetry |
-| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | Multi-step CLI pipelines with Delta Receipts; `node:vm` scripts |
+| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | Sequential exclusive batch (non-atomic; failures do not roll back—re-read with `snapshot`/`read` before resuming remaining steps) with step summary & Delta Receipts; `node:vm` scripts |
 | `net` | `rules`, `rule add\|enable\|disable\|remove`, `hits`, `body`, `passthrough`, `record`, `replay` | Built-in per-environment mocks, blocks, redirects, HAR record/replay |
 | `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | Per-domain agent notes (auto-injected into snapshots) & read-only GET flows |
 | `vault` / `extension` | `vault list\|add\|remove\|fill` · `extension list\|add\|remove` · `shot diff` | SafeStorage secret autofill (stdin-only add), unpacked extensions, pixel diff |
@@ -326,7 +344,7 @@ npm run make
 
 ```bash
 warren exec dev <<'JS'
-await page.goto('https://example.com');
+await page.goto('warren://newtab');
 const snap = await page.snapshot();
 emitResult({ url: snap.url, interactiveCount: snap.nodes.length });
 JS
@@ -400,7 +418,7 @@ Everything Warren persists lives under a single configurable data root (`WARREN_
 └── whistle/               # Shared Whistle root CA & per-instance state (WHISTLE_PATH)
 ```
 
-- **Encrypted Vault without Reveal**: Credentials are encrypted via Electron `safeStorage`. `warren vault add <provider> --label=<name>` reads secrets **strictly from `stdin`** (never `argv`). External callers can only invoke `vault.list` (`ref` + masked `usernameHint`) and domain-checked `vault.fill`—prototype keys (e.g., `"toString"`) are rejected, and there is no plaintext `reveal` API.
+- **Encrypted Vault without Reveal**: Credentials are encrypted via Electron `safeStorage` and intended for high-sensitivity production secrets. `warren vault add <provider> --label=<name>` reads secrets **strictly from `stdin`** (never `argv`). External callers can only invoke `vault.list` (`ref` + masked `usernameHint`) and domain-checked `vault.fill`—prototype keys (e.g., `"toString"`) are rejected, and there is no plaintext `reveal` API.
 - **Per-Environment CA & Proxy Auth**: Setting `EnvironmentConfig.trustedCa` verifies leaf certificates with `X509Certificate.verify` inside that environment's `Session` only; proxy auth in `app.on('login')` denies immediately if no matching credential exists.
 - **Human-Only Approval Policy**: `controlPolicy` and per-environment `approval` rules can only be mutated via the desktop IPC channel—never via CLI/RPC.
 
@@ -429,7 +447,7 @@ Single source of truth in [`src/shared/permissions.ts`](src/shared/permissions.t
 | Plugin | ID | Runtime | Highlights |
 |---|---|---|---|
 | **Whistle Proxy** | `com.warren.whistle` | `host` | Isolated `whistle@2.10.15` instances per environment (`46` commands, `7` UI surfaces): HTTPS traffic capture, `quickMock` / `injectFault` / `mapLocal` intent groups, redacted replay diff, cURL export, and preflight doctor. |
-| **Account Manager** | `com.warren.accounts` | `sandbox` | Zero-selector login autofill + RFC 6238 TOTP (`16` commands, `5` UI surfaces). **Explicit product exception**: stores test credentials in plaintext in its own `data.db` with persistent UI warnings; agent channels never receive plaintext passwords/TOTP and enforce non-empty domain allowlists. |
+| **Account Manager** | `com.warren.accounts` | `sandbox` | Zero-selector login autofill + RFC 6238 TOTP (`16` commands, `5` UI surfaces). **Explicit product exception**: intended strictly for test/disposable dev accounts, stored in plaintext inside isolated `plugin-data/com.warren.accounts/data.db` with persistent UI warnings (use OS `safeStorage`-encrypted Vault without `reveal` for production secrets). Domain binding is Agent-first (unconfigured allowed and flagged `unrestricted`, configured non-empty strictly enforced by the host, invalid domain input rejected). Callers with `caller !== 'ui'` cannot target Person Space and never receive plaintext passwords, TOTP seeds, or plaintext usernames. |
 | **Notes** | `com.example.notes` | `sandbox` | Per-environment & global agent memory/todo store (`9` commands, `5` UI surfaces). |
 | **Login / Cookies / Host** | `com.example.{login,cookies,hosty}` | `sandbox` / `host` | Minimal reference plugins demonstrating `vault.fill`, metadata-only `storage.cookie.port`, and host Node runtime. |
 

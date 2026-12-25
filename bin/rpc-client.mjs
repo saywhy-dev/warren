@@ -9,6 +9,80 @@ import { warrenPaths } from './paths.mjs';
 
 const DEFAULT_CALL_TIMEOUT_MS = Number(process.env.WARREN_TIMEOUT_MS ?? 60_000);
 
+function enrichLeaseError(error, environmentId, { mode }) {
+  if (!error || typeof error !== 'object') return error;
+  const code = error.code;
+  const reason = error.reason;
+  const existing = error.details && typeof error.details === 'object' ? error.details : {};
+  const hasAcquireRemedy = typeof existing.remedy === 'string' && /warren\s+env\s+acquire/i.test(existing.remedy);
+  const hasAcquireHint = typeof existing.hint === 'string' && /warren\s+env\s+acquire/i.test(existing.hint);
+
+  if (code === 'ENV_BUSY') {
+    if (reason === 'user_takeover') {
+      error.details = {
+        ...existing,
+        hint:
+          existing.hint && !hasAcquireHint
+            ? existing.hint
+            : '当前环境已由人工接管，请停止写入并等待用户在桌面端交还控制权，切勿强抢。',
+        remedy: !existing.remedy || hasAcquireRemedy ? 'warren env list' : existing.remedy,
+      };
+      return error;
+    }
+    const label = existing.data?.holderLabel;
+    const ttl = existing.data?.remainingSec;
+    const holderDesc = label ? `（标签：${label}${ttl ? `，剩余 ${ttl}s` : ''}）` : '';
+    const autoHint = `当前环境由显式或并发租约持有${holderDesc}：若正是你刚才 acquire 的锁，请传入 --lease=<leaseId> 或先 warren env release ${environmentId} --lease=<leaseId>；若是其他 Agent 正在操作，请等待或在桌面端核对，切勿强抢。`;
+    error.details = {
+      ...existing,
+      hint:
+        mode === 'auto' || !existing.hint || hasAcquireHint
+          ? !existing.hint || hasAcquireHint
+            ? autoHint
+            : existing.hint
+          : existing.hint,
+      remedy: !existing.remedy || hasAcquireRemedy ? 'warren env list' : existing.remedy,
+    };
+    return error;
+  }
+
+  if (code === 'CONTROL_REVOKED' && reason === 'user_takeover') {
+    error.details = {
+      ...existing,
+      hint:
+        existing.hint && !hasAcquireHint
+          ? existing.hint
+          : '当前环境已由人工接管，请停止写入并等待用户在桌面端交还控制权，切勿强抢。',
+      remedy: !existing.remedy || hasAcquireRemedy ? 'warren env list' : existing.remedy,
+    };
+    return error;
+  }
+
+  if (code === 'ENV_NOT_LEASED' && reason === 'expired') {
+    error.details = {
+      ...existing,
+      hint:
+        existing.hint ??
+        `所持 --lease 已过期。请重新执行 warren env acquire ${environmentId} 获取新租约并更新 --lease，或改用单命令自动租约模式（省略 --lease）。`,
+      remedy: existing.remedy ?? `warren env acquire ${environmentId}`,
+    };
+    return error;
+  }
+
+  if (code === 'APPROVAL_TIMEOUT' || code === 'APPROVAL_DENIED') {
+    error.details = {
+      ...existing,
+      hint:
+        existing.hint ??
+        (code === 'APPROVAL_TIMEOUT'
+          ? '等待人工批准超时；请在 Warren 窗口顶部横幅或巡检墙批准后再重试。'
+          : '人工拒绝了本次控制权请求；已立即退出，切勿反复抢锁。'),
+      remedy: existing.remedy ?? 'warren env list',
+    };
+  }
+  return error;
+}
+
 export function createRpcClient({
   runtimeFile = path.join(warrenPaths().runtime, 'runtime.json'),
   callerLabel = 'warren',
@@ -108,10 +182,13 @@ export function createRpcClient({
           .catch((error) => {
             stopped = true;
             const reason = error?.reason ? `（reason=${error.reason}）` : '';
-            console.error(
-              `续租失败${reason}：${error?.code ?? 'ERROR'}: ${error?.message ?? error}；` +
-                `脚本可以继续跑，但写操作会失败，先重新取控制权：warren env acquire ${environmentId}`,
-            );
+            const guidance =
+              error?.reason === 'user_takeover'
+                ? '人工已接管，请停止写入并等待桌面端交还，切勿强抢'
+                : error?.reason === 'expired'
+                  ? `所持 --lease 已过期，请重新执行 warren env acquire ${environmentId} 并更新 --lease`
+                  : (error?.details?.hint ?? '请核对当前持锁方或桌面端状态后再继续，切勿盲目抢锁');
+            console.error(`续租失败${reason}：${error?.code ?? 'ERROR'}: ${error?.message ?? error}；${guidance}`);
           });
       }, delay);
       timer.unref?.();
@@ -130,12 +207,19 @@ export function createRpcClient({
     const effectiveLabel =
       typeof flags.label === 'string' ? flags.label : callerLabel !== 'warren' ? callerLabel : label;
     if (auto) {
-      const lease = await call('env.acquire', { id: environmentId, label: effectiveLabel });
+      let lease;
+      try {
+        lease = await call('env.acquire', { id: environmentId, label: effectiveLabel });
+      } catch (error) {
+        throw enrichLeaseError(error, environmentId, { mode: 'auto' });
+      }
       leaseId = lease.leaseId;
       stopRenewer = startLeaseRenewer(environmentId, leaseId, lease.expiresAt ?? lease.leaseExpiresAt);
     }
     try {
       return await fn(leaseId);
+    } catch (error) {
+      throw enrichLeaseError(error, environmentId, { mode: auto ? 'auto' : 'explicit' });
     } finally {
       stopRenewer();
       // 单条命令结束后仅释放瞬时写锁，保留 Agent 空间托管会话态（思考期间蒙层常驻不闪烁，由 `env finish` 或人工结束）
@@ -151,8 +235,8 @@ export function createRpcClient({
       try {
         return await call('env.acquire', { id: environmentId, label });
       } catch (error) {
-        const retryable = error.code === 'ENV_BUSY' && Date.now() < deadline;
-        if (!retryable) throw error;
+        const retryable = error.code === 'ENV_BUSY' && error.reason !== 'user_takeover' && Date.now() < deadline;
+        if (!retryable) throw enrichLeaseError(error, environmentId, { mode: 'explicit' });
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }

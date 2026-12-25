@@ -23,6 +23,16 @@ import { DatabaseSync } from 'node:sqlite';
  * 改列（重命名 / 改类型）要另开迁移——现在还没有这种改动，别提前造版本号机制。
  */
 export const SCHEMA = `
+-- ── 命令幂等去重表（与本地写操作同事务提交，防重试与双击重复写入） ──
+CREATE TABLE IF NOT EXISTS command_dedup (
+  domain TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (domain, operation_id)
+);
+CREATE INDEX IF NOT EXISTS command_dedup_created ON command_dedup (created_at);
+
 -- ── 环境 / 分组 / 事件 / 运行态 ─────────────────────────────────────
 CREATE TABLE IF NOT EXISTS groups (
   id TEXT PRIMARY KEY,

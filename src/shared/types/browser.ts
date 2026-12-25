@@ -367,6 +367,49 @@ export interface ActionDelta {
   loopWarning?: string;
 }
 
+/** 顺序互斥批处理（非原子，失败不回滚）的单步结果分类。 */
+export type BatchStepOutcome = 'succeeded' | 'failed' | 'unknown';
+
+export type BatchStopReason = 'bail' | 'hard-stop' | 'completed-with-errors' | 'completed';
+
+/** 批处理四态区间摘要（1-based 步骤号，与 `results[i].step` 一致）。 */
+export interface BatchSummary {
+  totalSteps: number;
+  succeededSteps: number[];
+  failedSteps: number[];
+  skippedSteps: number[];
+  unknownSteps: number[];
+  stopReason?: BatchStopReason;
+  recoveryHint?: string;
+  /** 批处理收敛后的最终目标页摘要（供调用方核对现场或续跑剩余步骤）。 */
+  finalTarget?: { url?: string; title?: string };
+}
+
+/** 跨进程批处理回执（兼容既有 `ok / steps / completed / results / abortedAt / hardStop / delta` 字段）。 */
+export interface BatchResult {
+  ok: boolean;
+  steps?: number;
+  completed?: number;
+  abortedAt?: number;
+  hardStop?: {
+    code: string;
+    step: number;
+    completedSteps: number;
+    message: string;
+    details?: unknown;
+  };
+  results: Array<{
+    step: number;
+    cmd: string;
+    ok: boolean;
+    outcome?: BatchStepOutcome;
+    result?: unknown;
+    error?: { code: string; message: string; details?: unknown };
+  }>;
+  summary: BatchSummary;
+  delta: unknown;
+}
+
 /** 写动作统一收据：派发结果 + 即时 popup/download/dialog/自愈 + 可选 ActionDelta。 */
 export interface ActionReceipt {
   popups?: Array<{ tabId: string; index: number; url: string; title?: string }>;

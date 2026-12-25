@@ -36,7 +36,20 @@ export interface TabState {
    * 界面才能说清「它在跑，但页面是坏的」。
    */
   error?: string;
+  /** 主框架文档代际版本，导航提交、reload 或标签重建时递增（向后兼容旧 fixture）。 */
+  documentVersion?: number;
   createdAt: string;
+}
+
+/** 创建环境的跨进程输入契约（createdBy 由服务端按 IPC/RPC 通道强绑定）。 */
+export interface CreateEnvironmentInput {
+  id: string;
+  name?: string;
+  proxy?: string;
+  startUrl?: string;
+  headed?: boolean;
+  groupId?: string | null;
+  operationId?: string;
 }
 
 /** 标签寻址：1-based 序号（和 ⌘1..9 一致）、稳定短引用 `t1` 或 tabId。IPC / CLI / UI 共用。 */

@@ -6,10 +6,19 @@ import type {
   NetHit,
   NetRule,
   NetworkEntry,
-  SnapshotResult,
 } from './browser.ts';
 import type { ApprovalMode, DevToolsDockMode, SpaceId, ViewportPresetId, ViewportRect } from './common.ts';
-import type { DomainPref, Environment, EventRecord, Group, TabRef, TabState, UrlHistoryEntry } from './environment.ts';
+import type {
+  CreateEnvironmentInput,
+  DomainPref,
+  Environment,
+  EventRecord,
+  Group,
+  TabRef,
+  TabState,
+  UrlHistoryEntry,
+} from './environment.ts';
+import type { PageKey, PreviewRequest, SnapshotRequestOptions, VersionedSnapshotResult } from './target.ts';
 import type {
   InstalledPlugin,
   PluginLogEntry,
@@ -106,13 +115,7 @@ export interface EnvApi {
    */
   readonly platform: NodeJS.Platform;
   list(): Promise<Environment[]>;
-  create(input: {
-    id: string;
-    name?: string;
-    proxy?: string;
-    startUrl?: string;
-    headed?: boolean;
-  }): Promise<Environment>;
+  create(input: CreateEnvironmentInput): Promise<Environment>;
   start(id: string): Promise<Environment>;
   stop(id: string): Promise<void>;
   /** 休眠指定运行中环境（释放渲染进程，保留 Cookie / Session 与标签快照）。 */
@@ -150,12 +153,12 @@ export interface EnvApi {
   groupCollapse(id: string, collapsed: boolean): Promise<Group>;
   select(id: string): Promise<void>;
   selected(): Promise<string | null>;
-  takeover(id: string, space?: SpaceId): Promise<unknown>;
+  takeover(id: string, space?: SpaceId, options?: { expectedKey?: Partial<PageKey> }): Promise<unknown>;
   release(id: string, space?: SpaceId): Promise<void>;
   /** 人工或界面显式结束 Agent 空间托管会话态并撤除蒙层。 */
   finishAgentSession(id: string): Promise<void>;
   events(id?: string): Promise<EventRecord[]>;
-  snapshot(id: string, space: SpaceId): Promise<SnapshotResult>;
+  snapshot(id: string, space: SpaceId, options?: SnapshotRequestOptions): Promise<VersionedSnapshotResult>;
   console(id: string): Promise<ConsoleEntry[]>;
   network(id: string): Promise<NetworkEntry[]>;
   /** 当前环境的 cookie 元数据（没有值）。检查器的「存储」页用。 */
@@ -214,6 +217,12 @@ export interface EnvApi {
   spaceSelect(id: string, space: SpaceId): Promise<void>;
   tabCreate(id: string, space: SpaceId, url?: string, activate?: boolean): Promise<TabState>;
   tabSelect(id: string, space: SpaceId, ref: TabRef): Promise<TabState>;
+  tabReload(
+    id: string,
+    space: SpaceId,
+    ref: TabRef,
+    options?: { hard?: boolean; expectedDocumentVersion?: number },
+  ): Promise<TabState>;
   tabClose(id: string, space: SpaceId, ref: TabRef): Promise<void>;
   /** 关掉除这个标签以外的全部（右键菜单「关闭其他」）。 */
   tabCloseOthers(id: string, space: SpaceId, ref: TabRef): Promise<void>;
@@ -284,7 +293,7 @@ export interface EnvApi {
   /** 上报双面同屏左右两个原生槽位的实测矩形（primary=我的空间，secondary=Agent 空间）。 */
   setSplitViewport(rects: SplitViewportRects): Promise<void>;
   /** 按需抓拍运行中环境当前活跃标签缩略图（仅复用 capturePage，无常驻后台定时器）。 */
-  captureThumbnails(envIds?: string[]): Promise<EnvironmentThumbnailItem[]>;
+  captureThumbnails(requests?: ReadonlyArray<string | PreviewRequest>): Promise<EnvironmentThumbnailItem[]>;
   /**
    * 让开 / 收回原生页面视图。原生 `WebContentsView` 永远画在渲染层 DOM 之上，
    * 所以渲染层一开右键菜单 / 下拉 / 对话框，压到页面区域的部分会被它盖住。

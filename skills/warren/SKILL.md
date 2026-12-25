@@ -14,46 +14,46 @@ Warren 是本地隔离浏览器工作台。每个 **Environment** 拥有独立�
 
 1. **显式寻址**：始终传 `<env>`。界面选中环境不等于拥有写权限（部分 `browser`/`notes` 命令可用 `WARREN_ENV` 缺省指定，多环境并发时仍显式传参）。
 2. **仅操作 Agent Space**：只在 Agent Space 建 Tab 与读写页面。`--space=person` 与 `env takeover` 属于人工诊断入口，非用户明确要求不得调用。
-3. **写操作持锁与托管收尾**：所有页面改动要求 Agent Space 有效 lease（单条 CLI 命令省略 `--lease` 时自动获取并在命令结束后进入思考托管态，蒙层常驻不闪烁；长任务用 `warren env renew` 续期）。**整项浏览器任务全部完成后，调用 `warren env finish <env>` 结束 Agent 空间托管态并撤除蒙层**。当人从界面接管并触发 `CONTROL_REVOKED` 或 `ENV_BUSY` 时，停止写入，向用户确认或使用 `--wait=5000` 等待交还，禁止强抢。
+3. **写操作持锁与托管收尾**：所有页面改动要求 Agent Space 有效 lease。**默认自动租约**：单条 CLI 命令省略 `--lease` 时自动获取并在命令结束后释放写锁、保留思考托管态（蒙层常驻不闪烁）；**整项浏览器任务全部完成后，调用 `warren env finish <env>` 结束 Agent 空间托管态并撤除蒙层**。**显式长租约**：多步独占需先 `warren env acquire <env> --json` 捕获 `leaseId`，后续每步（含 `batch`/`exec`）显式传 `--lease=<leaseId>`，长任务用 `warren env renew` 续期，结束用 `warren env release <env> --lease=<leaseId>`；切勿在 `acquire` 后执行漏传 `--lease` 的命令导致自锁 `ENV_BUSY`。首次需要人工批准时请在 Warren 窗口顶部横幅或巡检墙点击批准。当人从界面接管或收到 `CONTROL_REVOKED` / `ENV_BUSY` 时，停止写入并核对持锁方，禁止强抢。
 4. **后台静默运行**：Warren 可关闭到托盘并在后台执行点击、键入与可见视口截图（CDP 拿不到 surface 时自动回退 `capturePage()`）。禁止调用 `open -a Warren`、`debug.focusWindow`、`app.focus` 或要求人切前台；仅 `fullPage`/`clip` 截图受后台 surface 可用性限制，失败时如实上报。
 5. **CLI 环境即权威字典**：用 `warren help` 查全部命令与参数，用 `warren exec --capabilities` 查脚本 API，用 `warren methods` 查全部 RPC。不要凭记忆臆测未记录子命令或方法名。
 
 ## 起步与高效观察
 
+自动租约快速开始（与 `docs/examples/quickstart-manifest.json` 同源，使用内置页 `warren://newtab`，不依赖外网）：
+
 ```bash
 warren env list
-warren env create dev --start-url=http://localhost:3000
-warren env start <env>
-warren env acquire <env>
-warren tab list <env>
-warren tab close <env> --agent-only
-warren browser open <env> https://example.com --read --pin-tab
-warren browser snapshot <env> -i -u --viewport
-warren browser read <env> --outline --links --data --content-boundaries
-warren env finish <env>
+warren env create quickstart --start-url=warren://newtab
+warren env start quickstart
+warren browser open quickstart warren://newtab --read
+warren browser snapshot quickstart -i
+warren env finish quickstart
 ```
 
+多标签查看与清理：`warren tab list <env>`、`warren tab close <env> --agent-only`；大页面快照加 `-u --viewport` 或正文提取用 `warren browser read <env> --outline --links --data --content-boundaries`。
+
 - **结构优先 + 默认动作变化回执**：`browser click/fill/select/...` 默认返回紧凑 **Action Delta**（URL/Title 变更、带新 `@N` 的增删改节点、过滤静态资源后的 API 摘要、新弹窗 `text:` 与未处理副作用；需要纯回执时加 `--no-changes`）。`browser snapshot <env> -i` 默认全页并附带视口滚动进度、长列表/连续禁用折叠与每会话首次 `# site-notes`/`# saved-flows` 注入；大页面加 `--viewport` 开启真视口过滤与屏外计数，加 `--no-fold` 展开全部项。`page.snapshot()` 返回结构对象 `{ url, title, nodes }`（截断须先 `JSON.stringify()`）。
-- **多标签防串页与不可信输出安全**：并发或多标签场景用 `--tab=<t1|tabId>` 或 `--pin-tab` 锁定目标标签（标签被关闭时返回 `TAB_GONE` 不静默切页；误关可用 `warren tab reopen <env>` 恢复）。`snapshot`、`read` 与原子写动作 Delta 默认做终端转义净化并按 `--max-output=12000` 裁剪溢出至 `~/.warren/tmp/`；读取第三方网页正文时保留 `--content-boundaries` 随机 nonce 边界。`@N` ref 跨同容器重绘自动自愈，失败才重拍。
+- **多标签防串页与不可信输出安全**：并发或多标签场景用 `--tab=<t1|tabId>` 或 `--pin-tab` 锁定目标标签（标签被关闭时返回 `TAB_GONE` 不静默切页；误关可用 `warren tab reopen <env>` 恢复）。`snapshot`、`read` 与单步写动作 Delta 默认做终端转义净化并按 `--max-output=12000` 裁剪溢出至 `~/.warren/tmp/`；读取第三方网页正文时保留 `--content-boundaries` 随机 nonce 边界。`@N` ref 跨同容器重绘自动自愈，失败才重拍。
 - **并发读取与短横线传值**：`browser read <env> <url1> <url2> --concurrency=4` 或 `--links=<pattern>` 默认在环境隔离离屏读池并发抓取（不扰动当前 Tab，加 `--list` 仅列链接）；`--data` 支持 `--block`/`--fields`/`--where`/`--limit` 切片。值以 `-` 开头时用 POSIX `--` 隔开（如 `warren browser fill <env> @2 -- "--dashed-value"`）。仅在确实需要排版或视觉验证时调用 `warren browser screenshot <env> --annotate`。
 
-## 多步批处理与复用流
+## 顺序互斥批处理与显式长租约
 
-- **常规多步连招**用 `warren batch <env> --bail` 一次下发并在稳定后直接返回统一 Action Delta 回执；**复杂条件逻辑或循环探索**用 `warren exec <env>`（自带跨调用持久化 `state`、原子 `checkpoint` 与内置 `help()`）：
+- **顺序互斥批处理（非原子，失败不回滚）**：`warren batch <env> --bail` 在单写者租约保护下按序串行下发并附带逐步状态摘要与 Action Delta 回执。**已执行步骤产生的页面或网络副作用不会回滚**；遇错或超时/断连（标记为结果未知）后，重试前须先 `warren browser snapshot` 或 `read` 核对当前页再续跑未执行步骤，切勿盲目重放含提交/上传/支付的整批脚本。
+- **复杂条件逻辑或循环探索**用 `warren exec <env>`（自带跨调用持久化 `state`、原子 `checkpoint` 与内置 `help()`）。多步独占长任务按下方显式租约范式传 `--lease="$LEASE_ID"`：
 
 ```bash
-warren batch <env> --bail <<'EOF'
-goto http://localhost:3000
-fill "#user" "alice"
-click "button:has-text(\"登录\")"
+LEASE_ID=$(warren env acquire quickstart --json | node -e "process.stdin.toArray().then(c=>console.log(JSON.parse(Buffer.concat(c)).leaseId))")
+warren browser open quickstart warren://newtab --lease="$LEASE_ID"
+warren batch quickstart --lease="$LEASE_ID" --bail <<'EOF'
 snapshot -i
 EOF
-
-warren exec <env> --lease=<id> <<'JS'
-await page.goto('http://localhost:3000');
+warren exec quickstart --lease="$LEASE_ID" <<'JS'
 const snap = await page.snapshot();
 emitResult({ url: snap.url, count: snap.nodes.length });
 JS
+warren env renew quickstart --lease="$LEASE_ID"
+warren env release quickstart --lease="$LEASE_ID"
 warren exec --capabilities --detailed
 ```
 
@@ -79,8 +79,8 @@ VM 里的全局就这几个：`page`、`console`、`setTimeout`、`clearTimeout`
 warren browser detect-login <env>
 ```
 
-- 账号凭据统一收拢在「账号管理」插件（`com.warren.accounts`，本地明文存储、受控直填页面）；`storage.cookie.read` / `write` 永久禁用（仅受控 `storage.cookie.port` 允许元数据搬运）。
-- 按下方已启用插件索引按需读取 `com.warren.accounts` Skill 后使用 `autoFill` / `fill` 受控填充；**Agent 通道绝不读取或导出密码/TOTP 明文**；账号若配了域名白名单，名单外站点会报 `PATH_DENIED`，未配域名的账号可由 Agent 用 `update` 补齐 `allowedHosts` 后填充（Agent-first）。
+- 「账号管理」插件（`com.warren.accounts`）仅用于测试 / 可丢弃开发账号（明文存于独立 `plugin-data/com.warren.accounts/data.db`）；生产高敏凭据应使用系统 `safeStorage` 加密且无 `reveal` 的 Vault。`storage.cookie.read` / `write` 永久禁用（仅受控 `storage.cookie.port` 允许元数据搬运）。
+- 按下方已启用插件索引按需读取 `com.warren.accounts` Skill 后使用 `autoFill` / `fill` 受控填充；**`caller !== 'ui'` 禁操作 Person Space 且永不返回明文密码、TOTP 种子或明文用户名**；域名绑定为 Agent-first（未配置时允许填充并标未设域名限制，已配置非空域名时宿主严格校验目标域名且名单外报 `PATH_DENIED`，非法域名输入拒绝保存）。
 
 ## 会改变行为分支的错误码
 
@@ -91,7 +91,7 @@ warren browser detect-login <env>
 | `TARGET_STALE` | 导航或重绘导致 `@N` 失效 | 重新 `browser snapshot <env> -i` 取新 `@N` |
 | `TARGET_AMBIGUOUS` / `TARGET_OCCLUDED` | 命中多元素，或被页面遮罩挡住 | 加 `>> nth=N` / 换具体 `@N`，或先关闭遮挡浮层 |
 | `TARGET_NOT_FILLABLE` | 目标不是可输入或可选控件 | 用 `detect-login` 或 `snapshot -i` 重新定位真实控件 |
-| `CONTROL_REVOKED` / `ENV_BUSY` | 人接管了环境或他人持锁 | 停止写入询问人，或 `acquire --wait` |
+| `CONTROL_REVOKED` / `ENV_BUSY` | 人接管了环境，或已有显式/并发租约持锁 | 若是你本人 `acquire` 的锁请传 `--lease=<leaseId>` 或先 `env release`；否则停止写入核对持锁方或等待交还，切勿强抢 |
 | `SPACE_FORBIDDEN` | Agent 请求或越权操作 `Person Space` | 去掉 `space: "person"`，仅操作 Agent Space |
 | `PATH_DENIED` | 路径越界（系统/数据目录），或凭据域名不在已配置的白名单 | 传安全绝对路径；核对站点域，或用账号插件 `update` 补齐允许域名 |
 | `ENV_NOT_VISIBLE` | 主窗切到设置/插件全屏页或开着浮层让出了视图 | 关闭浮层或切回环境页（非后台运行问题） |

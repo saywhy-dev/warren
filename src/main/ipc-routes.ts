@@ -10,17 +10,21 @@ import { normalizeTooltipRequest } from '../shared/tooltip-schema.ts';
 import type {
   AppSettings,
   ApprovalMode,
+  CreateEnvironmentInput,
   DevToolsDockMode,
   NativeMenuItem,
   NavigationAction,
   OverlayRequest,
   OverlayTooltipRequest,
+  PageKey,
   PluginUninstallOptions,
   PopoverActionEvent,
   PopoverId,
   PopoverOpenOptions,
   PopoverUpdateOptions,
+  PreviewRequest,
   ShieldDockAnchor,
+  SnapshotRequestOptions,
   SpaceId,
   SpaceLayoutMode,
   SplitViewportRects,
@@ -31,6 +35,7 @@ import type {
 import { installSkill, refreshSkills, skillStatus } from './agent-integration.ts';
 import { activeSettingsEnvOverrides, sanitizeAppSettingsPatch } from './domain/approval.ts';
 import { makeEvent } from './domain/environment.ts';
+import { matchesExpectedPageKey } from './env/target-resolver.ts';
 import type { EnvironmentManager } from './environments.ts';
 import type { MemoryMonitor } from './memory-monitor.ts';
 import type { PluginHost } from './plugins/host.ts';
@@ -108,11 +113,21 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   };
 
   handleShell('env:list', () => deps.getManager().list());
-  handleCoreShell(
-    'env:create',
-    (input: { id: string; name?: string; proxy?: string; startUrl?: string; headed?: boolean }) =>
-      deps.getManager().create({ ...input, createdBy: 'human' }),
-  );
+  handleCoreShell('env:create', (input: CreateEnvironmentInput) => {
+    const groupId = typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : undefined;
+    const operationId =
+      typeof input.operationId === 'string' && input.operationId.trim() ? input.operationId.trim() : undefined;
+    return deps.getManager().create({
+      id: input.id,
+      name: input.name,
+      proxy: input.proxy,
+      startUrl: input.startUrl,
+      headed: input.headed,
+      groupId,
+      operationId,
+      createdBy: 'human',
+    });
+  });
   handleShell('env:start', (id: string) => deps.getManager().start(id));
   handleCoreShell('env:stop', (id: string) => deps.getManager().stop(id));
   handleShell('env:hibernate', (id: string) => ({ ok: deps.getManager().hibernate(id, 'manual') }));
@@ -181,7 +196,36 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handleShell('env:select', (id: string) => deps.getManager().select(id));
   handleShell('env:selectSpace', (id: string, space: SpaceId) => deps.getManager().selectSpace(id, space));
   handleShell('env:selected', () => deps.getManager().selectedId() ?? null);
-  handle('env:takeover', (id: string, space: SpaceId = 'agent') => deps.getManager().takeover(id, 'human', space));
+  handle('env:takeover', (id: string, space: SpaceId = 'agent', options?: { expectedKey?: Partial<PageKey> }) => {
+    const mgr = deps.getManager();
+    const expectedKey = options?.expectedKey;
+    if (expectedKey) {
+      const env = mgr.get(id);
+      const spaceState = env?.spaces.find((item) => item.id === space);
+      const activeTab = spaceState?.activeTabId
+        ? spaceState.tabs.find((tab) => tab.id === spaceState.activeTabId)
+        : undefined;
+      const actualKey: PageKey | undefined = activeTab
+        ? {
+            envId: id,
+            spaceId: space,
+            tabId: activeTab.id,
+            documentVersion: activeTab.documentVersion ?? 1,
+          }
+        : undefined;
+      const hasConstraints =
+        expectedKey.envId !== undefined ||
+        expectedKey.spaceId !== undefined ||
+        expectedKey.tabId !== undefined ||
+        expectedKey.documentVersion !== undefined;
+      if (hasConstraints && (!actualKey || !matchesExpectedPageKey(actualKey, expectedKey))) {
+        throw Object.assign(new Error('TARGET_CHANGED: 目标页面已更新，请确认新页面后再接管'), {
+          code: 'TARGET_CHANGED',
+        });
+      }
+    }
+    return mgr.takeover(id, 'human', space);
+  });
   handle('env:release', (id: string, _space: SpaceId = 'agent') => {
     const mgr = deps.getManager();
     const env = mgr.get(id);
@@ -197,6 +241,11 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     deps.getManager().newTab(id, url, { activate }, space),
   );
   handle('tab:select', (id: string, space: SpaceId, ref: TabRef) => deps.getManager().selectTab(id, space, ref));
+  handle(
+    'tab:reload',
+    (id: string, space: SpaceId, ref: TabRef, options?: { hard?: boolean; expectedDocumentVersion?: number }) =>
+      deps.getManager().reloadTab(id, space, ref, options),
+  );
   handle('tab:close', (id: string, space: SpaceId, ref: TabRef) => deps.getManager().closeTab(id, space, ref));
   handle('tab:closeOthers', (id: string, space: SpaceId, ref: TabRef) =>
     deps.getManager().closeTabs(id, space, ref, 'others'),
@@ -216,14 +265,9 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   }));
   handleShell('tab:sleepIdle', (id?: string) => ({ slept: deps.getManager().sleepIdleTabs(id) }));
 
-  handle('browser:snapshot', async (id: string, space: SpaceId) => {
-    const controller = deps.getManager().controllerFor(id, undefined, space);
-    return {
-      url: controller.currentUrl(),
-      title: await controller.title(),
-      nodes: await controller.snapshot(),
-    };
-  });
+  handle('browser:snapshot', (id: string, space: SpaceId, options?: SnapshotRequestOptions) =>
+    deps.getManager().snapshotTarget(id, space, options),
+  );
   handle('browser:console', (id: string) => deps.getManager().consoleEntries(id));
   handle('browser:network', (id: string) => deps.getManager().networkEntries(id));
   handle('browser:cookies', (id: string) => deps.getManager().cookieNames(id));
@@ -254,7 +298,9 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handle('layout:splitViewport', (rects: SplitViewportRects) => {
     deps.getManager().setSplitViewport(rects);
   });
-  handle('env:captureThumbnails', (envIds?: string[]) => deps.getManager().captureThumbnails(envIds));
+  handle('env:captureThumbnails', (requests?: ReadonlyArray<string | PreviewRequest>) =>
+    deps.getManager().captureThumbnails(requests),
+  );
   handle('layout:viewVisible', (visible: boolean) => {
     deps.getManager().setViewVisible(visible);
     if (!visible) {

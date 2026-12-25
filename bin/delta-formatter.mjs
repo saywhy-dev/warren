@@ -202,39 +202,127 @@ export function formatActionResultText(actionLabel, result) {
   return lines.join('\n');
 }
 
+const UNKNOWN_OUTCOME_CODES = new Set([
+  'TIMEOUT',
+  'CONNECTION_CLOSED',
+  'RPC_TIMEOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'TARGET_CRASHED',
+]);
+
+function formatStepIndices(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return '无';
+  const sorted = [...new Set(steps)].sort((a, b) => a - b);
+  const parts = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i <= sorted.length; i += 1) {
+    const curr = sorted[i];
+    if (curr === prev + 1) {
+      prev = curr;
+      continue;
+    }
+    if (prev - start >= 2) parts.push(`#${start}–#${prev}`);
+    else if (prev > start) parts.push(`#${start}, #${prev}`);
+    else parts.push(`#${start}`);
+    start = curr;
+    prev = curr;
+  }
+  return parts.join(', ');
+}
+
+function deriveBatchSummary(batchResult, results) {
+  if (batchResult.summary && typeof batchResult.summary === 'object') {
+    return batchResult.summary;
+  }
+  const succeededSteps = [];
+  const failedSteps = [];
+  const unknownSteps = [];
+  for (const r of results) {
+    if (r.ok) succeededSteps.push(r.step);
+    else if (r.outcome === 'unknown' || UNKNOWN_OUTCOME_CODES.has(r.error?.code)) unknownSteps.push(r.step);
+    else failedSteps.push(r.step);
+  }
+  return {
+    totalSteps: results.length,
+    succeededSteps,
+    failedSteps,
+    skippedSteps: [],
+    unknownSteps,
+    stopReason: batchResult.hardStop
+      ? 'hard-stop'
+      : batchResult.abortedAt !== undefined
+        ? 'bail'
+        : failedSteps.length > 0 || unknownSteps.length > 0
+          ? 'completed-with-errors'
+          : 'completed',
+  };
+}
+
+/** 渲染 `warren batch` 的四态步骤摘要与恢复指引（供常规与 hard-stop 路径共用）。 */
+export function formatBatchSummaryLines(summary) {
+  if (!summary || typeof summary !== 'object') return [];
+  const lines = [];
+  const succeeded = Array.isArray(summary.succeededSteps) ? summary.succeededSteps : [];
+  const failed = Array.isArray(summary.failedSteps) ? summary.failedSteps : [];
+  const unknown = Array.isArray(summary.unknownSteps) ? summary.unknownSteps : [];
+  const skipped = Array.isArray(summary.skippedSteps) ? summary.skippedSteps : [];
+  const parts = [`总步数=${summary.totalSteps ?? succeeded.length + failed.length + unknown.length + skipped.length}`];
+  parts.push(`已完成=${formatStepIndices(succeeded)}`);
+  if (failed.length > 0) parts.push(`失败=${formatStepIndices(failed)}`);
+  if (unknown.length > 0) parts.push(`未知=${formatStepIndices(unknown)}`);
+  if (skipped.length > 0) parts.push(`未执行=${formatStepIndices(skipped)}`);
+  lines.push(`summary: ${parts.join(' | ')}`);
+  if (summary.recoveryHint) {
+    lines.push(`恢复指引: ${summary.recoveryHint}`);
+  }
+  return lines;
+}
+
 /** 渲染 `warren batch` 的紧凑文本回执（替代原先全量嵌套 JSON）。 */
 export function formatBatchResultText(batchResult) {
   if (!batchResult || typeof batchResult !== 'object') return String(batchResult ?? '');
   const results = Array.isArray(batchResult.results) ? batchResult.results : [];
   const okCount = results.filter((r) => r.ok).length;
   const headerIcon = batchResult.ok ? '✓' : '✗';
-  const abortNote = batchResult.abortedAt !== undefined ? ` (bailed at step ${batchResult.abortedAt})` : '';
+  const abortNote =
+    batchResult.abortedAt !== undefined
+      ? batchResult.hardStop
+        ? ` (hard-stop at step ${batchResult.abortedAt})`
+        : ` (bailed at step ${batchResult.abortedAt})`
+      : '';
   const lines = [`${headerIcon} batch ${okCount}/${results.length} steps ok${abortNote}`];
+  const summary = deriveBatchSummary(batchResult, results);
 
   const inlineBlocks = [];
   for (const r of results) {
     if (r.ok) {
-      let summary = 'ok';
+      let summaryText = 'ok';
       if (typeof r.result === 'string' && r.result.includes('\n')) {
-        summary = `output (${r.result.length} chars, see below)`;
+        summaryText = `output (${r.result.length} chars, see below)`;
         inlineBlocks.push(`--- step ${r.step} (${r.cmd}) ---\n${r.result}`);
       } else if (r.result && typeof r.result === 'object' && typeof r.result.text === 'string' && r.cmd === 'read') {
-        summary = `read (${r.result.text.length} chars, see below)`;
+        summaryText = `read (${r.result.text.length} chars, see below)`;
         inlineBlocks.push(`--- step ${r.step} (read ${r.result.url ?? ''}) ---\n${r.result.text}`);
       } else if (r.result && typeof r.result === 'object' && typeof r.result.url === 'string' && r.cmd === 'goto') {
-        summary = r.result.url;
+        summaryText = r.result.url;
       } else if (typeof r.result === 'string' || typeof r.result === 'number' || typeof r.result === 'boolean') {
-        summary = quoteShort(r.result, 80);
+        summaryText = quoteShort(r.result, 80);
       }
-      lines.push(`  ${r.step}. ${r.cmd} -> ${summary}`);
+      lines.push(`  ${r.step}. ${r.cmd} -> ${summaryText}`);
     } else {
       const code = r.error?.code ?? 'ERROR';
       const msg = r.error?.message ?? 'failed';
-      lines.push(`  ${r.step}. ${r.cmd} -> ✗ ${code}: ${msg}`);
+      const isUnknown = r.outcome === 'unknown' || UNKNOWN_OUTCOME_CODES.has(code);
+      lines.push(`  ${r.step}. ${r.cmd} -> ✗ ${code}${isUnknown ? ' [结果未知]' : ''}: ${msg}`);
       const remedy = r.error?.details?.remedy;
       if (remedy) lines.push(`     建议: ${remedy}`);
     }
   }
+
+  lines.push(...formatBatchSummaryLines(summary));
 
   const richDelta = batchResult.delta?.actionDelta;
   if (richDelta) {

@@ -29,12 +29,15 @@ import type {
   NavigationState,
   PluginBusEvent,
   PluginBusEventType,
+  PreviewRequest,
   AppSettings,
   ShieldDockAnchor,
+  SnapshotRequestOptions,
   SpaceId,
   SpaceLayoutMode,
   SplitViewportRects,
   TabRef,
+  VersionedSnapshotResult,
   ViewportPresetId,
   ViewportRect,
 } from '../shared/types.ts';
@@ -196,8 +199,19 @@ export class EnvironmentManager {
   setSplitViewport(rects: SplitViewportRects): void {
     this.#views.setSplitViewport(rects);
   }
-  captureThumbnails(envIds?: string[]): Promise<EnvironmentThumbnailItem[]> {
-    return this.#views.captureThumbnails(envIds);
+  captureThumbnails(requests?: ReadonlyArray<string | PreviewRequest>): Promise<EnvironmentThumbnailItem[]> {
+    return this.#views.captureThumbnails(requests);
+  }
+  snapshotTarget(id: string, space: SpaceId, options?: SnapshotRequestOptions): Promise<VersionedSnapshotResult> {
+    return this.#views.snapshotTarget(id, space, options);
+  }
+  reloadTab(
+    id: string,
+    space: SpaceId,
+    ref: TabRef,
+    options?: { hard?: boolean; expectedDocumentVersion?: number },
+  ): Promise<TabListItem> {
+    return this.#views.reloadTab(id, space, ref, options);
   }
   setViewVisible(visible: boolean): void {
     this.#views.setViewVisible(visible);
@@ -402,12 +416,26 @@ export class EnvironmentManager {
   create(input: {
     id: string;
     name?: string;
-    proxy?: string;
+    proxy?: string | null;
     startUrl?: string;
     headed?: boolean;
+    groupId?: string | null;
+    operationId?: string;
     createdBy?: Creator;
   }): Environment {
-    return this.#lifecycle.create(input);
+    const groupId = typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : undefined;
+    const operationId =
+      typeof input.operationId === 'string' && input.operationId.trim() ? input.operationId.trim() : undefined;
+    return this.#lifecycle.create({
+      id: input.id,
+      name: input.name,
+      proxy: input.proxy,
+      startUrl: input.startUrl,
+      headed: input.headed,
+      groupId,
+      operationId,
+      createdBy: input.createdBy,
+    });
   }
   remove(id: string): Promise<void> {
     return this.#lifecycle.remove(id);

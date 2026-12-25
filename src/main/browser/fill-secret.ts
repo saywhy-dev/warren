@@ -30,35 +30,78 @@ export interface SecretFillOptions {
   allowedDomains?: string[];
   /** 是否要求必须提供非空域名名单；由调用方按需开启（Agent-first 下不再按 caller 强制） */
   requireDomains?: boolean;
-  /** 名单外的域；调用方用它记事件（谁被拒、拒在哪） */
+  /** 期望的完整 origin（防校验后到真正输入之间跨源跳转 TOCTOU） */
+  expectedOrigin?: string;
+  /** 期望的页面 URL（按 origin 核验来源未发生跨源跳变） */
+  expectedUrl?: string;
+  /** 名单外的域或 TOCTOU 来源漂移；调用方用它记事件（谁被拒、拒在哪） */
   onDenied?: (host: string) => void;
 }
 
-/** 域名名单校验。单独导出，让调用方能在真正准备输入之前就拒掉。 */
-export function assertSecretDomain(context: SecretFillContext, options: SecretFillOptions = {}): void {
-  const domains = options.allowedDomains;
-  let host = '';
+function parseUrlSafely(raw: string): URL | null {
   try {
-    host = new URL(context.controller.currentUrl()).hostname;
+    return new URL(raw);
   } catch {
-    host = '';
+    return null;
   }
+}
+
+function parseExpectedOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = parseUrlSafely(trimmed);
+  if (!parsed || parsed.origin === 'null') return null;
+  return parsed.origin;
+}
+
+function denySecretFill(onDenied: SecretFillOptions['onDenied'], host: string, message: string): never {
+  onDenied?.(host);
+  throw Object.assign(new Error(message), { code: 'PATH_DENIED' });
+}
+
+/** 域名名单与来源一致性校验。单独导出，让调用方能在真正准备输入之前就拒掉。 */
+export function assertSecretDomain(context: SecretFillContext, options: SecretFillOptions = {}): void {
+  const current = parseUrlSafely(context.controller.currentUrl());
+  const host = current?.hostname ?? '';
+  const currentOrigin = current?.origin ?? '';
+
+  if (options.expectedOrigin !== undefined) {
+    const requiredOrigin = parseExpectedOrigin(options.expectedOrigin);
+    if (!requiredOrigin || !currentOrigin || currentOrigin !== requiredOrigin) {
+      denySecretFill(
+        options.onDenied,
+        host,
+        `页面来源已变化或期望来源非法（TOCTOU 拦截），已中止向 ${host || '当前页面'} 填充凭据`,
+      );
+    }
+  }
+
+  if (options.expectedUrl !== undefined) {
+    const requiredOrigin = parseExpectedOrigin(options.expectedUrl);
+    if (!requiredOrigin || !currentOrigin || currentOrigin !== requiredOrigin) {
+      denySecretFill(
+        options.onDenied,
+        host,
+        `页面地址来源已变化或期望地址非法（TOCTOU 拦截），已中止向 ${host || '当前页面'} 填充凭据`,
+      );
+    }
+  }
+
+  const domains = options.allowedDomains;
   if (!domains || domains.length === 0) {
     if (options.requireDomains) {
-      options.onDenied?.(host);
-      throw Object.assign(new Error('Agent 通道凭据填充必须配置非空允许域名（allowedDomains）'), {
-        code: 'PATH_DENIED',
-      });
+      denySecretFill(options.onDenied, host, 'Agent 通道凭据填充必须配置非空允许域名（allowedDomains）');
     }
     return;
   }
   if (hostAllowed(host, domains)) return;
-  options.onDenied?.(host);
-  throw Object.assign(new Error(`不允许把凭据填到 ${host || '当前页面'}`), { code: 'PATH_DENIED' });
+  denySecretFill(options.onDenied, host, `不允许把凭据填到 ${host || '当前页面'}`);
 }
 
 /**
  * 填充一次。调用方负责 `assertWritable`（拿 lease 是调用方的事，这一层只碰页面）。
+ * 在入口、进入输入上下文后（定位/弹窗处理前）、以及真正派发 fill 前多次核验当前页面来源，
+ * 阻断校验与执行间隙发生跨源跳转导致的 TOCTOU 掉包。
  */
 export async function fillSecretInto(
   context: SecretFillContext,
@@ -67,11 +110,19 @@ export async function fillSecretInto(
   options: SecretFillOptions = {},
 ): Promise<void> {
   assertSecretDomain(context, options);
+  const initialParsed = parseUrlSafely(context.controller.currentUrl());
+  const pinnedOptions: SecretFillOptions =
+    options.expectedOrigin === undefined && initialParsed && initialParsed.origin !== 'null'
+      ? { ...options, expectedOrigin: initialParsed.origin }
+      : options;
+
   const { manager, environmentId, space, controller, tab } = context;
   const resolvedTarget = asTargetInput(target);
   await manager.withInputContext(environmentId, space, tab, async () => {
+    assertSecretDomain(context, pinnedOptions);
     await controller.handleAutoDialogIfNeeded?.();
     controller.assertNoDialog?.();
+    assertSecretDomain(context, pinnedOptions);
     await controller.fill(resolvedTarget, value, { isSecret: true });
   });
 }

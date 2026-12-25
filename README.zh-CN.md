@@ -252,28 +252,46 @@ warren env list
 warren help
 ```
 
-### 3. 第一条 Agent 操作闭环
+### 3. 第一条 Agent 操作闭环（自动租约）
 
-每次写入都必须显式传入 `<env>`——在左侧列表选中环境不会隐式授予写权限。
+每次写入都必须显式传入 `<env>`——在左侧列表选中环境不会隐式授予写权限。以下示例与 [`docs/examples/quickstart-manifest.json`](./docs/examples/quickstart-manifest.json) 同源，使用内置起始页 `warren://newtab`，不依赖外网：
 
 ```bash
-# 创建并启动隔离环境（可附带 --proxy 与 --start-url）
-warren env create dev --start-url=https://example.com
-warren env start dev
+# 创建并启动隔离环境（使用内置起始页 warren://newtab，可按需改为本地服务或 --proxy）
+warren env create quickstart --start-url=warren://newtab
+warren env start quickstart
 
-# 申请 Agent Space 单写者租约，打开页面并获取紧凑无障碍树快照
-warren env acquire dev --wait=5000
-warren browser open dev https://example.com --read
-warren browser snapshot dev -i -u --content-boundaries
+# 自动租约闭环：省略 --lease 时单条命令自动取锁，结束时释放写锁并保留托管会话
+warren browser open quickstart warren://newtab --read
+warren browser snapshot quickstart -i
 
-# 一次下发多步操作，自动返回附带新 @N 的 Delta Receipt
-warren batch dev --bail <<'EOF'
-click @1
+# 任务全部完成后显式结束 Agent 托管态并撤除蒙层
+warren env finish quickstart
+```
+
+> 首次需要人工批准时，请在 Warren 窗口顶部横幅或巡检墙点击批准（拒绝后命令将立即退出）。
+
+#### 进阶：显式租约长任务（多步独占）
+
+若需要多步独占而不被其他 Agent 插队，先捕获 `acquire --json` 返回的 `leaseId`，后续**每条写命令**（包括 `browser`、`batch` 与 `exec`）都必须显式传入 `--lease="$LEASE_ID"`；不要在 `env acquire` 之后运行未带 `--lease` 的命令，否则会因自锁返回 `ENV_BUSY`。
+
+```bash
+LEASE_ID=$(warren env acquire quickstart --json | node -e "process.stdin.toArray().then(c=>console.log(JSON.parse(Buffer.concat(c)).leaseId))")
+warren browser open quickstart warren://newtab --lease="$LEASE_ID"
+
+# 顺序互斥批处理（非原子、失败不回滚，重试前须先 snapshot/read 核对当前页面再续跑未执行步骤）
+warren batch quickstart --lease="$LEASE_ID" --bail <<'EOF'
 snapshot -i
 EOF
 
-# 任务全部完成后显式结束 Agent 托管态并撤除蒙层
-warren env finish dev
+warren exec quickstart --lease="$LEASE_ID" <<'JS'
+const snap = await page.snapshot();
+emitResult({ url: snap.url, count: snap.nodes.length });
+JS
+
+# 长任务续期与显式释放（区别于自动租约的 env finish）
+warren env renew quickstart --lease="$LEASE_ID"
+warren env release quickstart --lease="$LEASE_ID"
 ```
 
 <details>
@@ -309,10 +327,10 @@ npm run make
 
 | 命令组 | 主要子命令 | 用途 |
 |---|---|---|
-| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `takeover`, `egress`, `doctor`, `move`, `reorder` | 环境生命周期、代理与 CA 变更、租约控制与排障体检 |
+| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | 环境生命周期、代理与 CA 变更、租约控制与排障体检 |
 | `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | 侧栏环境分组与双空间内标签页管理 |
 | `browser` | `open`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `fill`, `type`, `press`, `select`, `drag`, `drop`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | 隔离世界 CDP 操控、可操作性等待、a11y 结构读取与性能遥测 |
-| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | 带 Delta Receipt 的原子批处理；受限 `node:vm` 编排脚本 |
+| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | 顺序互斥批处理（非原子，失败不回滚；附逐步状态摘要与 Delta Receipt，重试前先 `snapshot`/`read` 核对当前页）；受限 `node:vm` 编排脚本 |
 | `net` | `rules`, `rule add\|enable\|disable\|remove`, `hits`, `body`, `passthrough`, `record`, `replay` | 内置环境级 Mock、拦截、重定向与 HAR 录制重放 |
 | `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | 自动注入快照的域名记忆，以及只读参数化 GET 接口复用流 |
 | `vault` / `extension` | `vault list\|add\|remove\|fill` · `extension list\|add\|remove` · `shot diff` | `safeStorage` 凭据直填（仅 stdin 录入）、解包扩展加载与截图差分 |
@@ -326,7 +344,7 @@ npm run make
 
 ```bash
 warren exec dev <<'JS'
-await page.goto('https://example.com');
+await page.goto('warren://newtab');
 const snap = await page.snapshot();
 emitResult({ url: snap.url, interactiveCount: snap.nodes.length });
 JS
@@ -400,7 +418,7 @@ flowchart TB
 └── whistle/               # Whistle 共用根证书与实例注册表（WHISTLE_PATH）
 ```
 
-- **Vault 无明文外泄通道**：使用 Electron `safeStorage` 加密存储。`warren vault add <provider> --label=<name>` **仅从 `stdin` 读取秘密**；对外只提供 `vault.list`（仅返 `ref` 与打码 `usernameHint`）和受域名白名单约束的 `vault.fill`，同时拦截 `"toString"` 等原型字段读取。
+- **Vault 无明文外泄通道**：使用 Electron `safeStorage` 加密存储，适用于高敏生产凭据。`warren vault add <provider> --label=<name>` **仅从 `stdin` 读取秘密**；对外只提供 `vault.list`（仅返 `ref` 与打码 `usernameHint`）和受域名白名单约束的 `vault.fill`，同时拦截 `"toString"` 等原型字段读取，无 `reveal` 通道。
 - **环境级 CA 验签与代理认证**：`EnvironmentConfig.trustedCa` 仅在对应环境的 `Session` 内通过 `X509Certificate.verify` 精确放行该 CA 签发的叶子证书；`app.on('login')` 找不到对应 host 的 `provider=proxy` 凭据时直接拒绝认证。
 - **人类专属审批策略**：控制权策略（`controlPolicy`）与环境级 `approval` 规则**只能通过桌面端 UI IPC 修改**，不向 CLI/RPC 开放写入口。
 
@@ -429,7 +447,7 @@ Warren 插件是独立 npm 包，清单声明在 `package.json#warren`（仅支�
 | 插件 | ID | 运行时 | 说明 |
 |---|---|---|---|
 | **Whistle 代理** | `com.warren.whistle` | `host` | 为每个环境托管独立 `whistle@2.10.15` 实例（`46` 条命令、`7` 处协同界面）：HTTPS 抓包、受控 `quickMock` / `injectFault` / `mapLocal` 意图组、脱敏重放 Diff、cURL 导出与规则诊断。 |
-| **账号管理** | `com.warren.accounts` | `sandbox` | 站点智能匹配、零手写选择器自动登录填充与 RFC 6238 动态 TOTP（`16` 条命令、`5` 处界面）。**明确产品例外**：按设计在自身 `data.db` 明文存储测试账号并持续展示警示；Agent 通道绝不回传明文且强制非空域名白名单。 |
+| **账号管理** | `com.warren.accounts` | `sandbox` | 站点智能匹配、零手写选择器自动登录填充与 RFC 6238 动态 TOTP（`16` 条命令、`5` 处界面）。**明确产品例外**：仅用于测试 / 可丢弃开发账号，按设计在独立 `plugin-data/com.warren.accounts/data.db` 明文存储并持续展示警示（生产高敏凭据请改用系统 `safeStorage` 加密且无 `reveal` 的 Vault）；域名绑定采用 Agent-first（未配置时允许填充并标未设域名限制，已配置非空域名时宿主严格校验目标域名，非法域名输入拒绝保存）；`caller !== 'ui'` 禁操作 Person Space 且永不返回明文密码、TOTP 种子或明文用户名。 |
 | **记忆** | `com.example.notes` | `sandbox` | 按环境或全局沉淀任务待办与上下文摘要（`9` 条命令、`5` 处界面）。 |
 | **示例插件组** | `com.example.{login,cookies,hosty}` | `sandbox` / `host` | 演示 `vault.fill`、只搬运不返回 Cookie 值的 `storage.cookie.port` 受控通道以及 `host` 运行时用法。 |
 

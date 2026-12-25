@@ -1,5 +1,5 @@
 import { controlModeFor } from '../domain/approval.ts';
-import { acquireLease, diagnoseLease, leaseDenialError, releaseLease, renewLease } from '../domain/environment.ts';
+import { acquireLease, diagnoseLease, releaseLease, renewLease, type LeaseDenial } from '../domain/environment.ts';
 import type {
   InputShield,
   ShieldDockAnchor,
@@ -301,12 +301,22 @@ export class LeaseCoordinator {
   }
 
   assertHumanAgentWritable(id: string): void {
+    const now = this.#now();
     const lease = this.#leases.get(id);
-    if (lease && lease.expiresAt > this.#now() && lease.space === 'agent' && lease.owner === 'agent') {
-      throw Object.assign(new Error(`Agent Space ${id} is controlled by ${lease.owner}`), { code: 'ENV_BUSY' });
+    if (lease && lease.expiresAt > now && lease.space === 'agent' && lease.owner === 'agent') {
+      throw this.#activeLeaseBusyError(id, lease, now, 'assertHumanAgentWritable');
     }
-    if (this.#agentSessions.get(id)?.active) {
-      throw Object.assign(new Error(`Agent Space ${id} is in active agent operating session`), { code: 'ENV_BUSY' });
+    const session = this.#agentSessions.get(id);
+    if (session?.active) {
+      const holderLabel = session.label || 'agent';
+      throw Object.assign(new Error(`Agent Space ${id} 正处于活跃托管会话（标签：${holderLabel}）`), {
+        code: 'ENV_BUSY',
+        details: {
+          hint: `当前环境仍有活跃的 Agent 托管会话（标签：${holderLabel}）。如确认要结束托管，请调用 warren env finish ${id} 或在桌面端点击结束/接管，切勿盲目抢锁。`,
+          remedy: `warren env list`,
+          data: { holderOwner: 'agent', holderLabel, sessionActive: true, context: 'assertHumanAgentWritable' },
+        },
+      });
     }
   }
 
@@ -485,12 +495,7 @@ export class LeaseCoordinator {
       // 同一 owner 续租：agent 必须出示匹配 leaseId，防止多 Agent 互相拿到同一 leaseId 并提前误释放
       if (current.owner === owner) {
         if (owner === 'agent' && existingLeaseId !== current.leaseId) {
-          throw Object.assign(
-            new Error(
-              `environment ${id} is currently held by another agent${current.label ? ` (${current.label})` : ''}`,
-            ),
-            { code: 'ENV_BUSY' },
-          );
+          throw this.#activeLeaseBusyError(id, current, now, 'acquire');
         }
         current.expiresAt = renewLease(env, current.leaseId, ttl, now).leaseExpiresAt ?? now + ttl;
         if (label) current.label = label;
@@ -498,15 +503,9 @@ export class LeaseCoordinator {
         this.#deps.onChange();
         return current;
       }
-      // 仅当审批策略为 auto 且 agent 接入时可自动接管；其余走 domain acquireLease 判忙碌拒绝
+      // 仅当审批策略为 auto 且 agent 接入时可自动接管；其余返回带上下文的 ENV_BUSY 指引
       if (owner !== 'agent' || this.#controlMode(id) !== 'auto') {
-        acquireLease(
-          { ...env, owner: current.owner, leaseId: current.leaseId, leaseExpiresAt: current.expiresAt },
-          owner,
-          current.leaseId,
-          ttl,
-          now,
-        );
+        throw this.#activeLeaseBusyError(id, current, now, 'acquire');
       }
       this.#deps.recordEvent('control.autoTakeover', `agent 按审批策略从 ${current.owner} 接管 ${id}`, 'agent', id);
     }
@@ -655,7 +654,7 @@ export class LeaseCoordinator {
       space: current?.space ?? 'agent',
       now,
     });
-    if (denial) throw leaseDenialError(denial);
+    if (denial) throw this.#enrichLeaseDenial(denial, id, current, now, 'renew');
     const lease = current as LeaseHandle;
     const ttl = this.#ttl();
     lease.expiresAt = renewLease(env, leaseId, ttl, now).leaseExpiresAt ?? now + ttl;
@@ -666,11 +665,11 @@ export class LeaseCoordinator {
   }
 
   assertWritable(id: string, leaseId?: string, space: SpaceId = 'agent'): LeaseHandle {
+    const now = this.#now();
     const lease = this.#leases.get(id);
-    // 「没租过 / 过期 / 被顶掉 / 被人接管 / space 不对」由 domain 判定并给出下一步命令，
-    // 错误码不变（ENV_NOT_LEASED / CONTROL_REVOKED），额外带 reason 与 expiredAt
-    const denial = diagnoseLease({ environmentId: id, lease, providedLeaseId: leaseId, space, now: this.#now() });
-    if (denial) throw leaseDenialError(denial);
+    // 区分未取租约 / 所持 --lease 过期 / 人工接管 / 被其他显式或并发租约持有 / space 不对，不泄露 leaseId 本身
+    const denial = diagnoseLease({ environmentId: id, lease, providedLeaseId: leaseId, space, now });
+    if (denial) throw this.#enrichLeaseDenial(denial, id, lease, now, 'assertWritable');
     return lease as LeaseHandle;
   }
 
@@ -869,6 +868,118 @@ export class LeaseCoordinator {
     if (action.kind === 'click') return '点击页面';
     if (action.kind === 'fill') return '输入内容';
     return '悬停元素';
+  }
+
+  #remainingSeconds(expiresAt: number, now: number): number {
+    return Math.max(1, Math.ceil((expiresAt - now) / 1000));
+  }
+
+  #activeLeaseBusyError(
+    id: string,
+    lease: LeaseHandle,
+    now: number,
+    context: 'acquire' | 'assertHumanAgentWritable',
+  ): Error {
+    const remainingSec = this.#remainingSeconds(lease.expiresAt, now);
+    if (lease.owner === 'human') {
+      const holderLabel = lease.label || 'human';
+      return Object.assign(new Error(`环境 ${id} 正处于人工接管中（标签：${holderLabel}，剩余 ${remainingSec}s）`), {
+        code: 'ENV_BUSY',
+        reason: 'user_takeover',
+        details: {
+          hint: `当前环境已由人工接管（标签：${holderLabel}，剩余 ${remainingSec}s）。请停止写入并等待用户在桌面端交还控制权，切勿强抢。`,
+          remedy: 'warren env list',
+          data: { holderOwner: 'human', holderLabel, remainingSec, context },
+        },
+      });
+    }
+    const holderLabel = lease.label || 'agent';
+    return Object.assign(
+      new Error(`环境 ${id} 当前由显式或并发租约持有（标签：${holderLabel}，剩余 ${remainingSec}s）`),
+      {
+        code: 'ENV_BUSY',
+        details: {
+          hint: `当前环境由显式租约持有（标签：${holderLabel}，剩余 ${remainingSec}s）：若正是你刚才 acquire 的锁，请传入 --lease=<leaseId> 或先 warren env release ${id} --lease=<leaseId>；若是其他 Agent 正在操作，请等待或在桌面端核对，切勿强抢。`,
+          remedy: 'warren env list',
+          data: { holderOwner: lease.owner, holderLabel, remainingSec, context },
+        },
+      },
+    );
+  }
+
+  #enrichLeaseDenial(
+    denial: LeaseDenial,
+    id: string,
+    lease: LeaseHandle | undefined,
+    now: number,
+    context: 'assertWritable' | 'renew',
+  ): Error {
+    if (denial.reason === 'expired') {
+      const expiredIso = new Date(denial.expiredAt ?? now).toISOString();
+      return Object.assign(new Error(`环境 ${id} 所持 --lease 已于 ${expiredIso} 过期`), {
+        code: denial.code,
+        reason: denial.reason,
+        ...(denial.expiredAt === undefined ? {} : { expiredAt: denial.expiredAt }),
+        details: {
+          hint: `所持 --lease 已过期（${expiredIso}）。请重新执行 warren env acquire ${id} 获取新租约并更新 --lease，或改用单命令自动租约模式（省略 --lease）。`,
+          remedy: `warren env acquire ${id}`,
+          data: { expiredAt: denial.expiredAt, context },
+        },
+      });
+    }
+    if (denial.reason === 'user_takeover') {
+      const holderLabel = lease?.label || 'human';
+      const remainingSec = lease ? this.#remainingSeconds(lease.expiresAt, now) : undefined;
+      const ttlNote = remainingSec ? `，剩余 ${remainingSec}s` : '';
+      return Object.assign(new Error(`环境 ${id} 的控制权已被人工接管（标签：${holderLabel}${ttlNote}）`), {
+        code: denial.code,
+        reason: denial.reason,
+        details: {
+          hint: `当前环境已由人工接管（标签：${holderLabel}${ttlNote}）。请停止写入并等待用户在桌面端交还控制权，切勿强抢。`,
+          remedy: 'warren env list',
+          data: { holderOwner: 'human', holderLabel, ...(remainingSec ? { remainingSec } : {}), context },
+        },
+      });
+    }
+    if (denial.reason === 'superseded') {
+      const holderLabel = lease?.label || 'agent';
+      const remainingSec = lease ? this.#remainingSeconds(lease.expiresAt, now) : undefined;
+      const ttlNote = remainingSec ? `，剩余 ${remainingSec}s` : '';
+      return Object.assign(new Error(`环境 ${id} 当前由显式或并发租约持有（标签：${holderLabel}${ttlNote}）`), {
+        code: denial.code,
+        reason: denial.reason,
+        details: {
+          hint: `当前环境由显式租约持有（标签：${holderLabel}${ttlNote}）：若正是你刚才 acquire 的锁，请传入 --lease=<leaseId> 或先 warren env release ${id} --lease=<leaseId>；若是其他 Agent 正在操作，请等待或在桌面端核对，切勿强抢。`,
+          remedy: 'warren env list',
+          data: {
+            holderOwner: lease?.owner ?? 'agent',
+            holderLabel,
+            ...(remainingSec ? { remainingSec } : {}),
+            context,
+          },
+        },
+      });
+    }
+    if (denial.reason === 'wrong_space') {
+      return Object.assign(new Error(denial.message), {
+        code: denial.code,
+        reason: denial.reason,
+        details: {
+          hint: 'Person Space 不需要 lease，只有 Agent Space 的写操作需要有效租约。',
+          remedy: 'warren env list',
+          data: { context },
+        },
+      });
+    }
+    return Object.assign(new Error(`环境 ${id} 当前没有活跃租约`), {
+      code: denial.code,
+      reason: denial.reason,
+      details: {
+        hint: `写操作需要有效的 Agent Space 租约：单条命令可省略 --lease（自动取锁），多步独占请先 warren env acquire ${id} --json 并透传 --lease=<leaseId>。`,
+        remedy: `warren env acquire ${id}`,
+        data: { context },
+      },
+    });
   }
 
   /** 这个环境此刻的控制权策略（环境级 > 全局）。判定是纯函数，见 domain/approval.ts。 */

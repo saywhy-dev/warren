@@ -70,6 +70,8 @@ interface TabOptions {
   webContents?: WebContents;
   webPreferences?: Electron.WebPreferences;
   url?: string;
+  /** 初始主框架文档代际版本（默认 1；从休眠重建时延续单调递增）。 */
+  documentVersion?: number;
 }
 
 /**
@@ -84,12 +86,14 @@ export class Tab {
   readonly view: WebContentsView;
   #createdAt = new Date().toISOString();
   #error?: string;
+  #documentVersion: number;
 
   constructor(id: string, options: TabOptions) {
     this.id = id;
     this.space = options.space;
     this.shortRef = options.shortRef;
     this.openedBy = options.openedBy;
+    this.#documentVersion = options.documentVersion ?? 1;
     // 传了 guest 就必须复用；自己新建会阻塞 opener 的同步 window.open
     // （见 docs/TAB-MODULE-PLAN.md §10 坑 2/3）
     const WebContentsViewCtor = electron.WebContentsView;
@@ -141,6 +145,16 @@ export class Tab {
     this.#error = message;
   }
 
+  get documentVersion(): number {
+    return this.#documentVersion;
+  }
+
+  /** 推进当前标签主框架文档代际版本（严格单调递增）。 */
+  bumpDocumentVersion(): number {
+    this.#documentVersion += 1;
+    return this.#documentVersion;
+  }
+
   get state(): TabState {
     const wc = this.webContents;
     const live = wc && !wc.isDestroyed() ? wc : undefined;
@@ -155,6 +169,7 @@ export class Tab {
       audible: live?.isCurrentlyAudible() ?? false,
       muted: live?.isAudioMuted() ?? false,
       error: this.#error,
+      documentVersion: this.#documentVersion,
       createdAt: this.#createdAt,
     };
   }
@@ -274,6 +289,8 @@ export class TabManager {
   #changeTimer?: ReturnType<typeof setTimeout>;
   /** 每个标签最后一次被选中或使用的时间戳，供后台标签自动睡眠判断。 */
   #tabLastActive = new Map<string, number>();
+  /** 每个标签的主框架文档代际版本（跨休眠/重建保持严格单调递增）。 */
+  #documentVersions = new Map<string, number>();
   /** 全局设置是否允许后台标签降频。 */
   #throttlingAllowed = true;
   /** 当前环境是否被 Agent 持有活跃租约（持权期禁止降频，保障后台脚本定时器稳定）。 */
@@ -352,6 +369,25 @@ export class TabManager {
     return this.#list.activeId ? this.#tabs.get(this.#list.activeId) : undefined;
   }
 
+  /** 只读指定 id 或 TabRef 已实例化的标签，绝不触发休眠标签唤醒。 */
+  peekTab(ref: TabRef): Tab | undefined {
+    const id = this.#list.resolve(ref);
+    return id ? this.#tabs.get(id) : undefined;
+  }
+
+  /** 只读指定 TabRef 的状态（含休眠标签），绝不触发休眠标签唤醒。 */
+  stateFor(ref: TabRef): TabListItem | undefined {
+    const id = this.#list.resolve(ref);
+    if (!id) return undefined;
+    return this.item(id);
+  }
+
+  /** 只读指定 TabRef 已实例化的控制器，绝不触发休眠标签唤醒。 */
+  peekControllerFor(ref: TabRef): BrowserController | undefined {
+    const id = this.#list.resolve(ref);
+    return id ? this.#controllers.get(id) : undefined;
+  }
+
   /** 只读当前已实例化的激活控制器，绝不触发休眠标签唤醒。 */
   peekController(): BrowserController | undefined {
     return this.#list.activeId ? this.#controllers.get(this.#list.activeId) : undefined;
@@ -414,8 +450,10 @@ export class TabManager {
       audible: false,
       muted: false,
       sleeping: true,
+      documentVersion: 1,
       createdAt: new Date().toISOString(),
     };
+    this.#documentVersions.set(id, 1);
     this.#list.add(state, { activate: Boolean(options.activate) });
     this.#tabLastActive.set(id, this.#now());
     this.#notify();
@@ -429,6 +467,9 @@ export class TabManager {
     const state = this.#list.get(id);
     if (!state) return undefined;
 
+    const nextVersion = (this.#documentVersions.get(id) ?? state.documentVersion ?? 1) + 1;
+    this.#documentVersions.set(id, nextVersion);
+
     const tab = new Tab(id, {
       session: this.#options.session,
       space: this.#options.space,
@@ -436,11 +477,12 @@ export class TabManager {
       openedBy: state.openedBy,
       trustedCa: this.#options.trustedCa,
       url: state.url,
+      documentVersion: nextVersion,
     });
     this.#tabs.set(id, tab);
     this.#wire(tab);
     this.#tabLastActive.set(id, this.#now());
-    this.#list.update(id, { sleeping: false, loading: Boolean(state.url) });
+    this.#list.update(id, { sleeping: false, loading: Boolean(state.url), documentVersion: nextVersion });
 
     const wc = tab.webContents;
     if (wc) this.#controllers.set(id, this.#options.createController(id, wc));
@@ -575,9 +617,11 @@ export class TabManager {
       webContents: options.webContents,
       webPreferences: options.webPreferences,
       url: options.url,
+      documentVersion: 1,
     });
 
     this.#tabs.set(id, tab);
+    this.#documentVersions.set(id, 1);
     this.#tabLastActive.set(id, this.#now());
     this.#wire(tab);
     this.#list.add({ ...tab.state, sleeping: false }, { activate: options.activate ?? true });
@@ -603,6 +647,40 @@ export class TabManager {
     this.#syncThrottling();
     this.#notify();
     return tab;
+  }
+
+  /**
+   * 刷新指定标签，绝不切换当前激活标签。
+   * 若传入 `expectedDocumentVersion` 且与当前文档代际不符，抛 `TARGET_CHANGED`；标签不存在抛 `TAB_NOT_FOUND`。
+   */
+  reload(ref: TabRef, options: { hard?: boolean; expectedDocumentVersion?: number } = {}): TabListItem {
+    const id = this.#list.resolve(ref);
+    if (!id || (!this.#tabs.has(id) && !this.#list.get(id))) {
+      throw Object.assign(new Error(`TAB_NOT_FOUND: tab not found: ${String(ref)}`), { code: 'TAB_NOT_FOUND' });
+    }
+    const currentVersion = this.#documentVersionOf(id);
+    if (options.expectedDocumentVersion !== undefined && currentVersion !== options.expectedDocumentVersion) {
+      throw Object.assign(new Error('TARGET_CHANGED: 页面已切换或刷新'), { code: 'TARGET_CHANGED' });
+    }
+    const existing = this.#tabs.get(id);
+    if (!existing) {
+      // 休眠标签直接原位重建加载（不改 activeId），重建过程已单调递增 documentVersion
+      const woken = this.ensureMaterialized(id);
+      if (!woken) {
+        throw Object.assign(new Error(`TAB_NOT_FOUND: tab not found: ${String(ref)}`), { code: 'TAB_NOT_FOUND' });
+      }
+      return this.item(id);
+    }
+    const wc = existing.webContents;
+    if (!wc || wc.isDestroyed()) {
+      throw Object.assign(new Error(`TAB_NOT_FOUND: tab not found: ${String(ref)}`), { code: 'TAB_NOT_FOUND' });
+    }
+    existing.setLoadError(undefined);
+    if (options.hard) wc.reloadIgnoringCache();
+    else wc.reload();
+    this.#list.update(id, { ...existing.state, loading: true, error: undefined });
+    this.#notify();
+    return this.item(id);
   }
 
   /** 关标签（兼容运行中与休眠占位标签）。 */
@@ -808,10 +886,26 @@ export class TabManager {
     }
     for (const item of [...this.#list.list]) this.#remove(item.id, true, { silent: true });
     this.#tabLastActive.clear();
+    this.#documentVersions.clear();
     this.#favicons.clear();
   }
 
   // ── 内部 ──────────────────────────────────────────────────────────
+
+  #documentVersionOf(id: string): number {
+    return (
+      this.#documentVersions.get(id) ?? this.#tabs.get(id)?.documentVersion ?? this.#list.get(id)?.documentVersion ?? 1
+    );
+  }
+
+  #bumpDocumentVersion(id: string, tab?: Tab): number {
+    const next = Math.max(this.#documentVersionOf(id), tab?.documentVersion ?? 0) + 1;
+    this.#documentVersions.set(id, next);
+    if (tab) {
+      while (tab.documentVersion < next) tab.bumpDocumentVersion();
+    }
+    return next;
+  }
 
   #wire(tab: Tab): void {
     const wc = tab.webContents;
@@ -834,12 +928,19 @@ export class TabManager {
     };
 
     wc.on('page-title-updated', () => sync());
+    wc.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) {
+        tab.setLoadError(undefined);
+        sync({ loading: true });
+      }
+    });
     wc.on('did-navigate', (_event, url) => {
+      const documentVersion = this.#bumpDocumentVersion(id, tab);
       this.#options.onEvent('browser.navigated', `标签 ${this.#list.indexOf(id) + 1} → ${url}`);
       this.#options.onUrlVisited?.(url);
       this.#options.onOriginZoomNeeded?.(tab, url);
       // 换了页面，上一个页面的图标就不是这个标签的了（和 Chrome 一致）
-      sync({ url, favicon: undefined });
+      sync({ url, favicon: undefined, documentVersion });
     });
     wc.on('context-menu', (_event, params) => {
       this.#options.onContextMenu?.(tab, params);
@@ -850,9 +951,11 @@ export class TabManager {
     wc.on('found-in-page', (_event, result) => {
       this.#options.onFoundInPage?.(result);
     });
-    wc.on('did-navigate-in-page', (_event, url) => {
+    wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame === false) return;
+      const documentVersion = this.#bumpDocumentVersion(id, tab);
       this.#options.onUrlVisited?.(url);
-      sync({ url });
+      sync({ url, documentVersion });
     });
     wc.on('page-favicon-updated', (_event, favicons) => {
       const url = favicons[0];
@@ -974,6 +1077,7 @@ export class TabManager {
     if (!options.silent) this.#rememberClosedState(tab ? tab.state : listState!);
     this.#tabs.delete(id);
     this.#tabLastActive.delete(id);
+    this.#documentVersions.delete(id);
     this.#controllers.get(id)?.detach();
     this.#controllers.delete(id);
     if (tab) this.#options.onTabDestroyed(id);
