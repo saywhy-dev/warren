@@ -10,6 +10,7 @@ import {
   throwIfCallCancelled,
   type PageContext,
 } from './ctx.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { evaluateHitAcceptance, hitTestLocation, localQuadClickPoint } from './click-point.ts';
 import { ACTIONABILITY_STATE_JS } from './dom-scripts.ts';
 import { richErr } from './errors.ts';
@@ -144,7 +145,10 @@ export async function isVisibleFloatingFlyout(
   backendNodeId: number,
   sessionId?: string,
 ): Promise<boolean> {
-  const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch(() => 0);
+  const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:flyout:nodeIdFor' });
+    return 0;
+  });
   if (!nodeId) return false;
   const result = await evalOnNode(
     ctx,
@@ -181,7 +185,10 @@ export async function isVisibleFloatingFlyout(
       return false;
     }`,
     sessionId,
-  ).catch(() => false);
+  ).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:flyout:eval' });
+    return false;
+  });
   return result === true;
 }
 
@@ -215,7 +222,10 @@ export async function checkActionable(
   }
   if (states.includes('receivesEvents')) {
     // 优先使用浏览器引擎级 CDP `DOM.getNodeForLocation` 校验（防 elementFromPoint 伪造 + 穿透 Shadow DOM）
-    const quadInfo = await localQuadClickPoint(ctx, backendNodeId, undefined, sessionId).catch(() => null);
+    const quadInfo = await localQuadClickPoint(ctx, backendNodeId, undefined, sessionId).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:actionable:quad' });
+      return null;
+    });
     if (quadInfo) {
       const cdpHit = await hitTestLocation(ctx, quadInfo.point, sessionId);
       if (cdpHit?.backendNodeId) {

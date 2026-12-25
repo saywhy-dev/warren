@@ -118,6 +118,160 @@ test('diffSnapshots 与 diffScreenshots 准确识别增删改及哈希', async (
   }
 });
 
+void test('formatCompactSnapshot 锁定深度剪枝、三态/nth、filter 祖先链、长列表折叠与 Token/节点 80/20 截断', () => {
+  const repeated = Array.from({ length: 10 }, (_, idx) => ({
+    role: 'option',
+    name: idx === 5 ? 'Chosen' : `Item ${idx}`,
+    depth: 2,
+    ref: `@${idx + 1}`,
+    selected: idx === 5,
+  }));
+  const disabledBtns = Array.from({ length: 4 }, (_, idx) => ({
+    role: 'button',
+    name: `Disabled ${idx}`,
+    depth: 1,
+    disabled: true,
+    ref: `@d${idx}`,
+  }));
+  const nodes = [
+    { role: 'dialog', name: 'Settings', depth: 0 },
+    { role: 'button', name: 'Save', depth: 1, ref: '@s1' },
+    { role: 'button', name: 'Save', depth: 1, ref: '@s2' },
+    { role: 'checkbox', name: 'Partial', depth: 1, checked: 'mixed' as const, ref: '@c1' },
+    { role: 'checkbox', name: 'Off', depth: 1, checked: false, ref: '@c2' },
+    { role: 'textbox', name: 'Pass', depth: 1, value: 'secret-pw', sensitive: true, ref: '@p1' },
+    { role: 'link', name: 'Docs', depth: 1, url: 'https://docs.test', ref: '@l1' },
+    { role: 'heading', name: 'Deep', depth: 3, level: 2 },
+    ...disabledBtns,
+    { role: 'listbox', name: 'Choices', depth: 1 },
+    ...repeated,
+  ];
+
+  const folded = formatCompactSnapshot({
+    url: 'https://example.test/settings',
+    title: 'Settings',
+    nodes,
+    urls: true,
+    maxDepth: 2,
+    viewport: {
+      width: 1280,
+      height: 800,
+      scrollX: 0,
+      scrollY: 400,
+      scrollWidth: 1280,
+      scrollHeight: 1600,
+      abovePx: 400,
+      belowPx: 400,
+      scrollPercentY: 50,
+      omittedBelow: 3,
+    },
+  });
+  assert.match(folded, /viewport: 1280x800 scroll=400\/1600 \(50%\)/);
+  assert.match(folded, /nth=0, ref=@s1/);
+  assert.match(folded, /nth=1, ref=@s2/);
+  assert.match(folded, /checked=mixed/);
+  assert.match(folded, /unchecked/);
+  assert.match(folded, /value="••••••••"/);
+  assert.doesNotMatch(folded, /secret-pw/);
+  assert.match(folded, /-> https:\/\/docs\.test/);
+  assert.doesNotMatch(folded, /heading "Deep"/);
+  assert.match(folded, /3 more disabled button folded/);
+  assert.match(folded, /5 more option folded @1\.\.@10/);
+  assert.match(folded, /option "Chosen" \[selected, ref=@6\]/);
+  assert.match(folded, /# viewport-omitted: 3 below/);
+
+  const filtered = formatCompactSnapshot({
+    url: 'https://example.test/settings',
+    title: 'Settings',
+    nodes,
+    filter: '/^button Save/i',
+  });
+  assert.match(filtered, /- dialog "Settings"/);
+  assert.match(filtered, /button "Save"/);
+
+  const manyNodes = Array.from({ length: 30 }, (_, i) => ({
+    role: 'button',
+    name: `Action ${i}`,
+    depth: 0,
+    ref: `@b${i}`,
+  }));
+  const byCount = formatCompactSnapshot({ url: 'https://x.test', title: '', nodes: manyNodes, maxNodes: 10 });
+  assert.match(byCount, /middle nodes omitted; kept 8 head \+ 2 tail of 30/);
+  assert.match(byCount, /truncated at 10 nodes/);
+
+  const byTokens = formatCompactSnapshot({ url: 'https://x.test', title: '', nodes: manyNodes, maxTokens: 160 });
+  assert.match(byTokens, /token-budget truncated:/);
+});
+
+void test('readPage 锁死 llms 回退、智能滚屏匹配、outline/filter 与嵌入 JSON 切片', async () => {
+  const llmsClient = {
+    currentUrl: () => 'https://docs.test/guide',
+    title: async () => 'Guide',
+    async fetch() {
+      return { ok: true, status: 200, body: '# LLMS INDEX\nHere is a full markdown guide for docs.' };
+    },
+    async evaluate() {
+      throw new Error('should not hit DOM when llms succeeds');
+    },
+  };
+  const llmsRes = await readPage(llmsClient, { llms: 'index' });
+  assert.equal(llmsRes.llmsSource, 'https://docs.test/llms.txt');
+  assert.match(llmsRes.text, /# LLMS INDEX/);
+
+  let scrollCalls = 0;
+  const domClient = {
+    currentUrl: () => 'https://docs.test/list',
+    title: async () => 'List',
+    async evaluate(fn: string) {
+      if (fn.includes('isScrollable')) {
+        scrollCalls += 1;
+        return scrollCalls >= 2
+          ? { moved: true, atBottom: false, matched: true, container: 'div#feed' }
+          : { moved: true, atBottom: false, matched: false, container: 'div#feed' };
+      }
+      return {
+        text: 'Alpha\nBeta match\nGamma',
+        outline: [
+          { level: 1, text: 'Top' },
+          { level: 2, text: 'Match Section' },
+        ],
+        data: [
+          {
+            source: '__NEXT_DATA__',
+            payload: {
+              props: {
+                items: [
+                  { id: 1, name: 'One', state: 'open' },
+                  { id: 2, name: 'Two', state: 'closed' },
+                ],
+              },
+            },
+          },
+        ],
+      };
+    },
+  };
+  const res = await readPage(domClient, {
+    scroll: true,
+    match: 'match',
+    outline: true,
+    filter: 'Match',
+    block: '__NEXT_DATA__',
+    fields: ['id', 'name'],
+    where: { 'state=': 'open' },
+    limit: 5,
+  });
+  assert.deepEqual(res.scrolled, { steps: 1, container: 'div#feed', matched: true });
+  assert.equal(res.text, '## Match Section');
+  assert.deepEqual(res.dataSlice, {
+    block: '__NEXT_DATA__',
+    arrayPath: 'props.items',
+    total: 2,
+    count: 1,
+    rows: [{ id: 1, name: 'One' }],
+  });
+});
+
 test('targetFromBy 支持多种语义定位器', () => {
   assert.deepEqual(targetFromBy('role', 'button', 'Submit'), { kind: 'role', role: 'button', name: 'Submit' });
   assert.deepEqual(targetFromBy('label', '密码'), { kind: 'label', text: '密码' });

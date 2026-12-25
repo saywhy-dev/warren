@@ -73,8 +73,9 @@ export function applyOutputBudget(raw, options = {}) {
   try {
     mkdirSync(tmpDir, { recursive: true });
     writeFileSync(savedPath, cleaned, 'utf8');
-  } catch {
+  } catch (err) {
     // 忽略落盘错误，仍执行裁剪
+    console.warn(`[output-guard] 裁剪全文落盘失败 (${savedPath}): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   const headLen = Math.max(200, Math.floor(limit * 0.78));

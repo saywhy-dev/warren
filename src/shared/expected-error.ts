@@ -60,7 +60,7 @@ export function isExpectedCleanupError(err: unknown, reason: ExpectedCleanupReas
 
   switch (reason) {
     case 'already-destroyed':
-      return /object has been destroyed|render frame was disposed|webcontents.*destroyed|browserwindow.*destroyed|frame.*destroyed|target has been destroyed|view has been destroyed/i.test(
+      return /object has been destroyed|render frame was disposed|webcontents.*destroyed|browserwindow.*destroyed|frame.*destroyed|target has been destroyed|view has been destroyed|frame has been detached|target closed|session with given id not found|debugger is not attached/i.test(
         message,
       );
     case 'already-closed':
@@ -69,7 +69,7 @@ export function isExpectedCleanupError(err: unknown, reason: ExpectedCleanupReas
         code === 'ERR_STREAM_DESTROYED' ||
         code === 'ERR_IPC_CHANNEL_CLOSED' ||
         code === 'EBADF' ||
-        /already closed|database is not open|database has been closed|target closed|session closed|connection closed|channel closed|browser has been closed|(?:target|debugger|session|ipc|channel|socket)\s+(?:is\s+)?not attached/i.test(
+        /already closed|database is not open|database has been closed|target closed|session closed|connection closed|channel closed|browser has been closed|session with given id not found|frame has been detached|object has been destroyed|render frame was disposed|(?:target|debugger|session|ipc|channel|socket)\s+(?:is\s+)?not attached/i.test(
           message,
         )
       );
@@ -78,7 +78,7 @@ export function isExpectedCleanupError(err: unknown, reason: ExpectedCleanupReas
     case 'esrch':
       return code === 'ESRCH';
     case 'cdp-node-gone':
-      return /no node with given id|could not find node|cannot find context|execution context was destroyed|node is detached|object reference chain is too long|inspected target navigated or closed/i.test(
+      return /no node with given id|could not find node|cannot find context|execution context was destroyed|node is detached|object reference chain is too long|inspected target navigated or closed|could not compute box model|node does not have a layout object|no frame with given id|frame with the given id does not exist|frame has been detached|session with given id not found|debugger is not attached|target closed|object has been destroyed|render frame was disposed/i.test(
         message,
       );
     case 'sqlite-no-active-tx':
@@ -89,6 +89,7 @@ export function isExpectedCleanupError(err: unknown, reason: ExpectedCleanupReas
         code === 'EPIPE' ||
         code === 'ERR_STREAM_PREMATURE_CLOSE' ||
         code === 'ABORT_ERR' ||
+        code === 'PLUGIN_CALL_CANCELLED' ||
         name === 'AbortError' ||
         /(?:stream|response|socket|pipe|fetch|channel)\s+(?:was\s+|has\s+been\s+)?aborted|stream.*closed|premature close|socket hang up/i.test(
           message,

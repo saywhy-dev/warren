@@ -13,6 +13,7 @@ import type {
   WaitEventKind,
   WaitPredicate,
 } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import {
   abortableSleep,
   activeCallDeadlineAt,
@@ -273,11 +274,19 @@ export async function waitForEvent(
   const deadline = clampedDeadline(options.timeoutMs ?? 15_000, options.deadlineAt);
   // 拦截只在等 fileChooser 期间开启：常开会让「人」点文件框时不再弹原生对话框
   const armed = kind === 'fileChooser';
-  if (armed) await setFileChooserInterception(ctx.wc, true).catch(() => {});
+  if (armed) {
+    await setFileChooserInterception(ctx.wc, true).catch((err: unknown) =>
+      ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:wait:fileChooserOn' }),
+    );
+  }
   try {
     return await waitForEventLoop(ctx, kind, deadline, signal);
   } finally {
-    if (armed) await setFileChooserInterception(ctx.wc, false).catch(() => {});
+    if (armed) {
+      await setFileChooserInterception(ctx.wc, false).catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:wait:fileChooserOff' }),
+      );
+    }
   }
 }
 
@@ -434,7 +443,8 @@ export async function readyState(ctx: PageContext): Promise<string> {
       returnByValue: true,
     });
     return String(r.result?.value ?? '');
-  } catch {
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:wait:readyState' });
     return '';
   }
 }
@@ -566,8 +576,9 @@ export async function smartSettle(
           });
         }
       }
-    } catch {
+    } catch (err) {
       // 隔离世界创建失败（如页面刚导航）直接跳过
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:smartSettle:world' });
     }
   }
 

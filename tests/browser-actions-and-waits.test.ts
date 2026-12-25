@@ -33,7 +33,7 @@ test('form-actions：fill 输入明文绝不进视觉轨迹，且不可编辑目
     onSend: async (method, params) => {
       if (method === 'Runtime.callFunctionOn') {
         if (params?.returnByValue === false) return { result: {} };
-        const decl = String(params?.functionDeclaration || '');
+        const decl = typeof params?.functionDeclaration === 'string' ? params.functionDeclaration : '';
         if (decl.includes('numberInvalid')) {
           return {
             result: {
@@ -59,7 +59,7 @@ test('form-actions：fill 输入明文绝不进视觉轨迹，且不可编辑目
     onSend: async (method, params) => {
       if (method === 'Runtime.callFunctionOn') {
         if (params?.returnByValue === false) return { result: {} };
-        const decl = String(params?.functionDeclaration || '');
+        const decl = typeof params?.functionDeclaration === 'string' ? params.functionDeclaration : '';
         if (decl.includes('numberInvalid')) {
           return { result: { value: { status: 'error', message: 'read-only field' } } };
         }
@@ -137,4 +137,99 @@ test('screenshot：--annotate 无论成功失败都清理标注层，且 CDP 超
         String(c.params?.expression).includes("getElementById('__warren_annotate_layer')?.remove()"),
     ),
   );
+});
+
+void test('snapshotWithMeta 锁定 DOM 补盲（密码脱敏/URL/cursor/viewport）与 boxes/locator/actions 语义', async () => {
+  const { invalidateAxTreeCache } = await import('../src/main/browser/ax-tree.ts');
+  const { snapshotWithMeta } = await import('../src/main/browser/snapshot.ts');
+  const h = createFakePageContext({
+    onSend: async (method, params) => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'f-main', loaderId: 'l-1', url: 'https://example.test/app' } } };
+      }
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'App' }, childIds: ['2', '3'] },
+            {
+              nodeId: '2',
+              role: { value: 'textbox' },
+              name: { value: 'Password' },
+              value: { value: 'raw-pw' },
+              backendDOMNodeId: 10,
+            },
+            { nodeId: '3', role: { value: 'link' }, name: { value: 'Docs' }, backendDOMNodeId: 11 },
+          ],
+        };
+      }
+      if (method === 'Runtime.evaluate' && String(params?.expression).includes('passwordIndices')) {
+        return { result: { objectId: 'bundle-1' } };
+      }
+      if (method === 'Runtime.getProperties' && params?.objectId === 'bundle-1') {
+        return {
+          result: [
+            {
+              name: 'meta',
+              value: {
+                value: JSON.stringify({
+                  passwordIndices: [0],
+                  hiddenGhostIndices: [],
+                  urls: { 1: 'https://docs.example.test' },
+                  extras: [{ idx: 2, role: 'clickable', name: 'Tile', cursorInteractive: true }],
+                  boxes: { 2: { x: 1, y: 2, width: 30, height: 20 } },
+                  viewport: {
+                    width: 1280,
+                    height: 800,
+                    scrollX: 0,
+                    scrollY: 0,
+                    scrollWidth: 1280,
+                    scrollHeight: 800,
+                    abovePx: 0,
+                    belowPx: 0,
+                    scrollPercentY: 100,
+                  },
+                }),
+              },
+            },
+            { name: 'elements', value: { objectId: 'els-1' } },
+          ],
+        };
+      }
+      if (method === 'Runtime.getProperties' && params?.objectId === 'els-1') {
+        return {
+          result: [
+            { name: '0', value: { objectId: 'el-0' } },
+            { name: '1', value: { objectId: 'el-1' } },
+            { name: '2', value: { objectId: 'el-2' } },
+          ],
+        };
+      }
+      if (method === 'DOM.describeNode') {
+        const oid = typeof params?.objectId === 'string' ? params.objectId : '';
+        const bid = oid === 'el-0' ? 10 : oid === 'el-1' ? 11 : 12;
+        return { node: { backendNodeId: bid } };
+      }
+      return undefined;
+    },
+  });
+
+  invalidateAxTreeCache(h.ctx.wc.id);
+  const res = await snapshotWithMeta(h.ctx, {
+    urls: true,
+    includeCursor: true,
+    boxes: true,
+    includeStableLocator: true,
+    includeActionMarks: true,
+  });
+  const pw = res.nodes.find((n) => n.name === 'Password');
+  assert.equal(pw?.sensitive, true);
+  assert.equal(pw?.value, '••••••••');
+  const link = res.nodes.find((n) => n.name === 'Docs');
+  assert.equal(link?.url, 'https://docs.example.test');
+  assert.equal(link?.locator, 'loc=role:link[name="Docs"]');
+  assert.deepEqual(link?.actions, ['click', 'focus']);
+  const extra = res.nodes.find((n) => n.name === 'Tile');
+  assert.equal(extra?.cursorInteractive, true);
+  assert.deepEqual(extra?.box, { x: 1, y: 2, width: 30, height: 20 });
+  assert.equal(res.viewport?.width, 1280);
 });

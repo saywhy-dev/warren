@@ -2,6 +2,7 @@
  * 指针类动作：click / dblclick / hover / drag / dropFiles。
  */
 import type { ActionReceipt, ClickOptions, DragOptions, NavigationReceipt, TargetInput } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
 import { checkActionable, isVisibleFloatingFlyout, requiredStates, runAction } from './actionability.ts';
 import { dispatchMouseClick, emitVisualAction, moveAlongPath, tname } from './actions.ts';
@@ -215,7 +216,9 @@ export async function drag(
             clickCount: 1,
             pointerType: 'mouse',
           })
-          .catch(() => {});
+          .catch((err: unknown) =>
+            ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:drag:mouseReleased' }),
+          );
       }
       throwIfCallCancelled(signal);
       const lastMouse = lastMouseOf(ctx.wc);
@@ -228,10 +231,16 @@ export async function drag(
         const [sObj, tObj] = await Promise.all([
           ctx
             .sendOn<{ object?: { objectId?: string } }>(from.sessionId, 'DOM.resolveNode', { backendNodeId: sId })
-            .catch(() => null),
+            .catch((err: unknown) => {
+              ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:drag:resolveSource' });
+              return null;
+            }),
           ctx
             .sendOn<{ object?: { objectId?: string } }>(to.sessionId, 'DOM.resolveNode', { backendNodeId: tId })
-            .catch(() => null),
+            .catch((err: unknown) => {
+              ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:drag:resolveTarget' });
+              return null;
+            }),
         ]);
         const sObjId = sObj?.object?.objectId;
         const tObjId = tObj?.object?.objectId;
@@ -255,11 +264,22 @@ export async function drag(
                 arguments: [{ objectId: tObjId }, { value: s.x }, { value: s.y }, { value: t.x }, { value: t.y }],
                 returnByValue: true,
               })
-              .catch(() => null);
+              .catch((err: unknown) => {
+                ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:drag:html5Dispatch' });
+                return null;
+              });
             html5Dispatched = dispatched?.result?.value === true;
           } finally {
-            await ctx.sendOn(from.sessionId, 'Runtime.releaseObject', { objectId: sObjId }).catch(() => {});
-            await ctx.sendOn(to.sessionId, 'Runtime.releaseObject', { objectId: tObjId }).catch(() => {});
+            await ctx
+              .sendOn(from.sessionId, 'Runtime.releaseObject', { objectId: sObjId })
+              .catch((err: unknown) =>
+                ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:drag:releaseSource' }),
+              );
+            await ctx
+              .sendOn(to.sessionId, 'Runtime.releaseObject', { objectId: tObjId })
+              .catch((err: unknown) =>
+                ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:drag:releaseTarget' }),
+              );
           }
         }
       }

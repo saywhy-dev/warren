@@ -5,6 +5,7 @@
  * - 遮挡元素的 AX 语义 + DOM 描述、Overlay 高亮及坐标探针。
  */
 import type { AxNode, TargetInput } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import {
   buildHierarchicalAxNodes,
   invalidateAxTreeCache,
@@ -167,24 +168,38 @@ async function backendIdsFromArrayObject(
         objectId: arrayObjectId,
         ownProperties: true,
       })
-      .catch(() => null);
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:getProperties' });
+        return null;
+      });
     for (const prop of props?.result ?? []) {
       if (!/^\d+$/.test(prop.name)) continue;
       const objectId = prop.value?.objectId;
       if (objectId) elementRefs.push({ index: Number(prop.name), objectId });
     }
   } finally {
-    await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId: arrayObjectId }).catch(() => {});
+    await ctx
+      .sendOn(sessionId, 'Runtime.releaseObject', { objectId: arrayObjectId })
+      .catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:releaseArray' }),
+      );
   }
   elementRefs.sort((a, b) => a.index - b.index);
   const resolved = await mapConcurrent(elementRefs, DESCRIBE_CONCURRENCY, async ({ objectId }) => {
     try {
       const node = await ctx
         .sendOn<{ node?: { backendNodeId?: number } }>(sessionId, 'DOM.describeNode', { objectId })
-        .catch(() => null);
+        .catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:describeElement' });
+          return null;
+        });
       return typeof node?.node?.backendNodeId === 'number' ? node.node.backendNodeId : null;
     } finally {
-      await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId }).catch(() => {});
+      await ctx
+        .sendOn(sessionId, 'Runtime.releaseObject', { objectId })
+        .catch((err: unknown) =>
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:releaseElement' }),
+        );
     }
   });
   return resolved.filter((id): id is number => id !== null);
@@ -264,7 +279,10 @@ async function pierceClosedShadowSelector(
   for (const sessionId of targetSessions(ctx)) {
     const doc = await ctx
       .sendOn<{ root?: Record<string, unknown> }>(sessionId, 'DOM.getDocument', { depth: -1, pierce: true })
-      .catch(() => null);
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:pierceDoc' });
+        return null;
+      });
     if (!doc?.root) continue;
     const walk = (node: Record<string, unknown> | undefined) => {
       if (!node || out.length >= 20) return;
@@ -513,7 +531,10 @@ export async function resolveLocatorTarget(
       .sendOn<{ node?: { backendNodeId?: number } }>(sessionId, 'DOM.describeNode', {
         backendNodeId: resolved.backendId,
       })
-      .catch(() => null);
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:refAlive' });
+        return null;
+      });
     if (alive?.node?.backendNodeId) return { backendNodeId: resolved.backendId, sessionId };
     const freshNodes = await readAxNodes(ctx, 2000).catch(() => []);
     const healed = ctx.refs.tryHeal(norm.ref, freshNodes);
@@ -566,7 +587,10 @@ async function ownerIframeOf(ctx: PageContext, frameId: string): Promise<number 
       if (typeof backendNodeId !== 'number') continue;
       const desc = await ctx
         .send<{ node?: { frameId?: string } }>('DOM.describeNode', { backendNodeId })
-        .catch(() => null);
+        .catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:ownerIframe' });
+          return null;
+        });
       if (desc?.node?.frameId === frameId) return backendNodeId;
     }
   }
@@ -582,7 +606,10 @@ export async function frameOffsetFor(ctx: PageContext, sessionId: string): Promi
   const nodeId = await nodeIdFor(ctx, owner);
   const { model } = await ctx
     .send<{ model: { content: number[] } | null }>('DOM.getBoxModel', { nodeId })
-    .catch(() => ({ model: null }));
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:frameOffsetBox' });
+      return { model: null };
+    });
   const content = model?.content;
   if (!content || content.length < 8) return { x: 0, y: 0 };
   return { x: content[0]!, y: content[1]! };
@@ -641,7 +668,10 @@ export async function describeAxBlocker(ctx: PageContext, backendNodeId: number,
       backendNodeId,
       fetchRelatives: false,
     })
-    .catch(() => null);
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:partialAx' });
+      return null;
+    });
   const ax = partial?.nodes?.[0];
   const role = String((ax?.role as { value?: string } | undefined)?.value ?? '').trim();
   const name = String((ax?.name as { value?: string } | undefined)?.value ?? '')
@@ -664,7 +694,11 @@ export async function highlightElement(
   sessionId?: string,
 ): Promise<{ x: number; y: number; width: number; height: number }> {
   const rect = await boxRect(ctx, backendNodeId, sessionId);
-  await ctx.send('Overlay.enable').catch(() => {});
+  await ctx
+    .send('Overlay.enable')
+    .catch((err: unknown) =>
+      ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:locator:overlayEnable' }),
+    );
   if (sessionId) {
     await ctx.send('Overlay.highlightRect', {
       ...rect,

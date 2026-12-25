@@ -2,6 +2,7 @@
  * 页面级小工具：CDP 节点换算、dialog 守卫、收据、动作超时、Sticky 四态滚动与 AX 遮挡描述。
  */
 import type { ActionReceipt } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { PageContext, PendingSink } from './ctx.ts';
 import { richErr } from './errors.ts';
 
@@ -43,7 +44,10 @@ export async function resolveTarget(
   if (typeof target === 'string' && /^(@\d+|ref=\d+)$/.test(target.trim())) {
     const node = await ctx
       .sendOn<{ node?: { nodeType?: number; nodeName?: string } }>(sessionId, 'DOM.describeNode', { backendNodeId })
-      .catch(() => null);
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:resolveTarget:describeNode' });
+        return null;
+      });
     if (node?.node?.nodeType !== 1) {
       throw richErr(
         'TARGET_NOT_ACTIONABLE',
@@ -75,7 +79,10 @@ export async function evalOnNode(
 ): Promise<unknown> {
   const resolved = await ctx
     .sendOn<{ object: { objectId?: string } }>(sessionId, 'DOM.resolveNode', { nodeId })
-    .catch(() => null);
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:evalOnNode:resolveNode' });
+      return null;
+    });
   const objectId = resolved?.object?.objectId;
   if (!objectId) throw richErr('TARGET_NOT_FOUND', 'resolveNode 失败');
   try {
@@ -95,7 +102,11 @@ export async function evalOnNode(
     }
     return r.result?.value;
   } finally {
-    await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId }).catch(() => {});
+    await ctx
+      .sendOn(sessionId, 'Runtime.releaseObject', { objectId })
+      .catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:evalOnNode:releaseObject' }),
+      );
   }
 }
 
@@ -164,11 +175,22 @@ export async function scrollIntoView(
   retry = 0,
   sessionId?: string,
 ): Promise<void> {
-  const sid = sessionId ?? (await ctx.frameOf(backendNodeId).catch(() => undefined))?.sessionId;
+  const sid =
+    sessionId ??
+    (
+      await ctx.frameOf(backendNodeId).catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:scrollIntoView:frameOf' });
+        return undefined;
+      })
+    )?.sessionId;
   const nodeId = await nodeIdFor(ctx, backendNodeId, sid);
   const mode = retry % 4;
   if (mode === 0) {
-    await ctx.sendOn(sid, 'DOM.scrollIntoViewIfNeeded', { nodeId }).catch(() => {});
+    await ctx
+      .sendOn(sid, 'DOM.scrollIntoViewIfNeeded', { nodeId })
+      .catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:scrollIntoViewIfNeeded' }),
+      );
     return;
   }
   const block = mode === 1 ? 'center' : mode === 2 ? 'end' : 'start';
@@ -178,12 +200,18 @@ export async function scrollIntoView(
     `(el) => { if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: ${JSON.stringify(block)}, inline: 'center', behavior: 'instant' }); }`,
     sid,
   ).catch(async () => {
-    await ctx.sendOn(sid, 'DOM.scrollIntoViewIfNeeded', { nodeId }).catch(() => {});
+    await ctx
+      .sendOn(sid, 'DOM.scrollIntoViewIfNeeded', { nodeId })
+      .catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:scrollIntoViewIfNeeded:fallback' }),
+      );
   });
 }
 
 export async function clearHighlight(ctx: PageContext): Promise<void> {
-  await ctx.send('Overlay.hideHighlight').catch(() => {});
+  await ctx
+    .send('Overlay.hideHighlight')
+    .catch((err: unknown) => ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:clearHighlight' }));
 }
 
 /** 页面内抛错的摘要。CDP 的 `text` 常常只是 "Uncaught"，真正的信息在 `exception.description`。 */

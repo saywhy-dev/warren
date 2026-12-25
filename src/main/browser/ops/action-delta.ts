@@ -17,6 +17,7 @@ import type {
   SnapshotResult,
 } from '../../../shared/types.ts';
 import { diffSnapshots, getLastSnapshot, rememberSnapshot } from './diff.ts';
+import { ignoreExpectedCleanupError } from '../../../shared/expected-error.ts';
 
 const STATIC_EXT_RE = /\.(?:js|mjs|cjs|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|map|mp4|webm|mp3)(?:\?|$)/i;
 const STATIC_RESOURCE_RE = /^(?:image|font|stylesheet|media|manifest|other_static)$/i;
@@ -254,14 +255,71 @@ export async function captureActionBaseline(ctx: ActionDeltaContext): Promise<Ac
   };
 }
 
+async function extractOpenedText(
+  ctx: ActionDeltaContext,
+  rawDiff: ReturnType<typeof diffSnapshots>,
+  foldedAddedItems: readonly CompactDeltaItem[],
+): Promise<string | undefined> {
+  const shouldExtractText =
+    ctx.includeText !== false &&
+    ctx.client.evaluate &&
+    (rawDiff.urlChanged || rawDiff.added.some((n) => OPENED_TEXT_ROLE_RE.test(n.role)));
+  if (!shouldExtractText) return undefined;
+  const hintRoles = rawDiff.added.map((n) => n.role.toLowerCase());
+  const extracted = await ctx.client.evaluate!(OPENED_TEXT_EXTRACTOR_JS, hintRoles)
+    .then((v) => (typeof v === 'string' ? v.trim() : ''))
+    .catch(() => '');
+  return extracted ? appendInlineRefs(extracted, foldedAddedItems) : undefined;
+}
+
+function hasMeaningfulDelta(
+  rawDiff: ReturnType<typeof diffSnapshots>,
+  networkCount: number,
+  sideEffects: ActionSideEffects,
+): boolean {
+  return Boolean(
+    rawDiff.urlChanged ||
+    rawDiff.titleChanged ||
+    rawDiff.addedCount > 0 ||
+    rawDiff.removedCount > 0 ||
+    rawDiff.changedCount > 0 ||
+    networkCount > 0 ||
+    sideEffects.openDialog ||
+    sideEffects.unhandledPopups?.length ||
+    sideEffects.activeDownloads?.length,
+  );
+}
+
+function buildContextHints(ctx: ActionDeltaContext, afterUrl: string): ActionDelta['contextHints'] | undefined {
+  const hints = ctx.resolveContextHints?.(afterUrl);
+  if (!hints) return undefined;
+  const hasNotes = Boolean(hints.siteNotes?.length);
+  const hasFlows = Boolean(hints.savedFlows?.length);
+  if (!hasNotes && !hasFlows) return undefined;
+  return {
+    ...(hasNotes ? { siteNotes: hints.siteNotes!.map((n) => ({ site: n.site, content: n.content })) } : {}),
+    ...(hasFlows ? { savedFlows: hints.savedFlows } : {}),
+  };
+}
+
+function collectDeltaNetwork(ctx: ActionDeltaContext, baseline: ActionDeltaBaseline): string[] {
+  if (ctx.networkEntriesSince && baseline.beforeLastNetId > 0) {
+    return summarizeApiNetworkDelta([], ctx.networkEntriesSince(baseline.beforeLastNetId));
+  }
+  return summarizeApiNetworkDelta(baseline.beforeNet, ctx.networkEntries ? ctx.networkEntries() : []);
+}
+
 /** 在动作完成后采集统一 `ActionDelta`（含轻量 settle、交互差分折叠、API 增量、弹窗文案与副作用冒泡）。 */
 export async function finalizeActionDelta(
   ctx: ActionDeltaContext,
   baseline: ActionDeltaBaseline,
 ): Promise<ActionDelta> {
   if (ctx.settleMs !== 0 && ctx.client.smartSettle) {
-    const quietMs = ctx.settleMs ?? 120;
-    await ctx.client.smartSettle({ maxWaitMs: 2500, quietMs }).catch(() => {});
+    await ctx.client.smartSettle({ maxWaitMs: 2500, quietMs: ctx.settleMs ?? 120 }).catch((err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'TIMEOUT' || code === 'PLUGIN_CALL_CANCELLED') return;
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:actionDelta:settle' });
+    });
   }
 
   const afterUrl = ctx.client.currentUrl();
@@ -277,60 +335,18 @@ export async function finalizeActionDelta(
   const foldedAdded = foldDeltaItems(toCompactAdded(rawDiff.added));
   const changedItems = toCompactChanged(rawDiff.changed).slice(0, 30);
   const foldedRemoved = foldDeltaItems(toCompactAdded(rawDiff.removed));
-
-  const network =
-    ctx.networkEntriesSince && baseline.beforeLastNetId > 0
-      ? summarizeApiNetworkDelta([], ctx.networkEntriesSince(baseline.beforeLastNetId))
-      : summarizeApiNetworkDelta(baseline.beforeNet, ctx.networkEntries ? ctx.networkEntries() : []);
-
+  const network = collectDeltaNetwork(ctx, baseline);
   const healed = ctx.client.consumeHealedRefs?.() ?? [];
   const sideEffects = ctx.client.peekUnhandledSideEffects?.() ?? {};
   const navErrorRec = afterUrl.startsWith('chrome-error://') ? ctx.client.lastNavigationError?.() : null;
-
-  let openedText: string | undefined;
-  const shouldExtractText =
-    ctx.includeText !== false &&
-    ctx.client.evaluate &&
-    (rawDiff.urlChanged || rawDiff.added.some((n) => OPENED_TEXT_ROLE_RE.test(n.role)));
-  if (shouldExtractText) {
-    const hintRoles = rawDiff.added.map((n) => n.role.toLowerCase());
-    const extracted = await ctx.client.evaluate!(OPENED_TEXT_EXTRACTOR_JS, hintRoles)
-      .then((v) => (typeof v === 'string' ? v.trim() : ''))
-      .catch(() => '');
-    if (extracted) {
-      openedText = appendInlineRefs(extracted, foldedAdded.items);
-    }
-  }
-
-  const changed = Boolean(
-    rawDiff.urlChanged ||
-    rawDiff.titleChanged ||
-    rawDiff.addedCount > 0 ||
-    rawDiff.removedCount > 0 ||
-    rawDiff.changedCount > 0 ||
-    network.length > 0 ||
-    sideEffects.openDialog ||
-    (sideEffects.unhandledPopups && sideEffects.unhandledPopups.length > 0) ||
-    (sideEffects.activeDownloads && sideEffects.activeDownloads.length > 0),
-  );
-
-  const hints = ctx.resolveContextHints?.(afterUrl);
-  const contextHints =
-    hints && ((hints.siteNotes && hints.siteNotes.length > 0) || (hints.savedFlows && hints.savedFlows.length > 0))
-      ? {
-          ...(hints.siteNotes?.length
-            ? { siteNotes: hints.siteNotes.map((n) => ({ site: n.site, content: n.content })) }
-            : {}),
-          ...(hints.savedFlows?.length ? { savedFlows: hints.savedFlows } : {}),
-        }
-      : undefined;
-
+  const openedText = await extractOpenedText(ctx, rawDiff, foldedAdded.items);
+  const changed = hasMeaningfulDelta(rawDiff, network.length, sideEffects);
+  const contextHints = buildContextHints(ctx, afterUrl);
   const loopWarning = ctx.recordLoopProbe?.({
     urlBefore: baseline.beforeSnap.url,
     urlAfter: afterUrl,
     changed,
   });
-
   const foldedGroups = [...foldedAdded.foldedGroups, ...foldedRemoved.foldedGroups.map((g) => g.replace(/^\+ /, '- '))];
 
   return {

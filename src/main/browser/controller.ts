@@ -3,6 +3,7 @@
  * 并保留页面生命周期与高层操控公开方法；`ops/*` 与原始坐标键鼠接口直接经由 `.page` 上下文调用。
  */
 import type { WebContents } from 'electron';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type {
   ActionSideEffects,
   AxNode,
@@ -135,7 +136,9 @@ export class BrowserController {
     // 窗口处于隐藏/后台仿真期间若发生了跨进程主帧导航，重新应用焦点仿真防止新文档合成器冻结
     wc.on('did-navigate', () => {
       if (!this.#focusEmulated) return;
-      void this.#send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+      void this.#send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:refocus' }),
+      );
     });
   }
 
@@ -187,7 +190,9 @@ export class BrowserController {
   attach(): void {
     if (this.#holding) return;
     this.#holding = true;
-    void attachSession(this.#wc).catch(() => {});
+    void attachSession(this.#wc).catch((err: unknown) =>
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:attach' }),
+    );
   }
 
   /** 让页面相信自己有 document 焦点并保持隐藏窗口合成器/rAF 活跃，但不激活 Electron 窗口。 */
@@ -201,7 +206,9 @@ export class BrowserController {
   async clearEmulatedFocus(): Promise<void> {
     if (!this.#focusEmulated) return;
     this.#focusEmulated = false;
-    await this.#send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+    await this.#send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch((err: unknown) =>
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:clearFocus' }),
+    );
   }
 
   /** 后台视图尚未拿到布局尺寸时，给页面一个可点击的视口。 */
@@ -224,7 +231,9 @@ export class BrowserController {
     }
     this.attach();
     await this.#send('Emulation.clearDeviceMetricsOverride');
-    await this.#send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
+    await this.#send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch((err: unknown) =>
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:clearViewportTouch' }),
+    );
   }
 
   detach(): void {
@@ -232,8 +241,9 @@ export class BrowserController {
     this.#holding = false;
     try {
       detachSession(this.#wc);
-    } catch {
+    } catch (err) {
       // webContents 可能已销毁
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:detach' });
     }
   }
 
@@ -362,7 +372,9 @@ export class BrowserController {
       this.#temporaryViewport = false;
       this.attach();
       await this.#send('Emulation.clearDeviceMetricsOverride');
-      await this.#send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
+      await this.#send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:autoTouchOff' }),
+      );
       return;
     }
     const spec = VIEWPORT_PRESET_SPECS[preset];
@@ -377,7 +389,9 @@ export class BrowserController {
       mobile: spec.mobile,
       scale: normalizedScale,
     });
-    await this.#send('Emulation.setTouchEmulationEnabled', { enabled: spec.mobile }).catch(() => {});
+    await this.#send('Emulation.setTouchEmulationEnabled', { enabled: spec.mobile }).catch((err: unknown) =>
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:presetTouch' }),
+    );
   }
 
   navigationState(): { url: string; canGoBack: boolean; canGoForward: boolean; loading: boolean } {

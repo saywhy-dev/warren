@@ -442,6 +442,91 @@ function sliceEmbeddedData(
   };
 }
 
+async function tryReadLlmsDoc(
+  controller: ReadablePageClient,
+  options: ReadPageOptions,
+): Promise<ReadPageResult | null> {
+  if (!options.llms || !controller.fetch) return null;
+  try {
+    const current = new URL(controller.currentUrl());
+    const llmsPath = options.llms === 'full' ? '/llms-full.txt' : '/llms.txt';
+    const llmsUrl = `${current.origin}${llmsPath}`;
+    const resp = await controller.fetch(llmsUrl, {
+      method: 'GET',
+      headers: { Accept: 'text/markdown, text/plain;q=0.9, */*;q=0.1' },
+    });
+    if (resp.ok && resp.body && resp.body.trim().length > 20 && !/^<!doctype html/i.test(resp.body.trim())) {
+      return {
+        url: controller.currentUrl(),
+        title: await controller.title(),
+        ...(options.siteNotes?.length ? { siteNotes: options.siteNotes } : {}),
+        text: resp.body.slice(0, 64_000),
+        llmsSource: llmsUrl,
+      };
+    }
+  } catch {
+    // 站点没有 llms.txt 时自动回退到正常 DOM 阅读
+  }
+  return null;
+}
+
+async function scrollForRead(
+  controller: ReadablePageClient,
+  options: Pick<ReadPageOptions, 'scroll' | 'maxScrolls' | 'selector' | 'match'>,
+): Promise<ReadPageResult['scrolled']> {
+  if (!options.scroll) return undefined;
+  const maxScrolls = Math.max(1, Math.min(20, options.maxScrolls ?? 6));
+  let steps = 0;
+  let container = 'window';
+  let matched = false;
+  for (let step = 0; step < maxScrolls; step += 1) {
+    const res = (await controller
+      .evaluate(SMART_SCROLL_STEP_FN, { selector: options.selector, match: options.match })
+      .catch(() => null)) as {
+      moved?: boolean;
+      atBottom?: boolean;
+      matched?: boolean;
+      container?: string;
+    } | null;
+    if (res?.container) container = res.container;
+    if (res?.matched) {
+      matched = true;
+      break;
+    }
+    if (!res?.moved) break;
+    steps += 1;
+    if (res.atBottom) break;
+    await abortableSleep(140);
+  }
+  return { steps, container, ...(options.match ? { matched } : {}) };
+}
+
+function filterReadLinks(
+  links: Array<{ text: string; href: string }> | undefined,
+  linkOpt: ReadPageOptions['links'],
+): Array<{ text: string; href: string }> | undefined {
+  if (!links || typeof linkOpt !== 'string' || !linkOpt.trim()) return links;
+  const pattern = linkOpt.trim().toLowerCase();
+  return links.filter((item) => item.href.toLowerCase().includes(pattern) || item.text.toLowerCase().includes(pattern));
+}
+
+function formatReadText(
+  rawText: string | undefined,
+  outline: Array<{ level: number; text: string }> | undefined,
+  options: Pick<ReadPageOptions, 'outline' | 'filter'>,
+): string {
+  let text =
+    options.outline && outline ? outline.map((h) => `${'#'.repeat(h.level)} ${h.text}`).join('\n') : (rawText ?? '');
+  const lineFilter = compileLineFilter(options.filter);
+  if (lineFilter && text) {
+    text = text
+      .split(/\r?\n/)
+      .filter((line) => lineFilter(line))
+      .join('\n');
+  }
+  return text;
+}
+
 /**
  * 干净网页阅读器：支持 `-s` 局部、实时 DOM/Shadow DOM 正文与表格提取、`--outline` 标题大纲、
  * `--filter` 文本/正则过滤、`--data`（Next.js/JSON-LD/window.* 与 `--block/--fields/--where/--limit` 切片）、
@@ -449,57 +534,10 @@ function sliceEmbeddedData(
  */
 export async function readPage(controller: ReadablePageClient, options: ReadPageOptions = {}): Promise<ReadPageResult> {
   // 可选优先走 `/llms.txt` 或 `/llms-full.txt`
-  if (options.llms && controller.fetch) {
-    try {
-      const current = new URL(controller.currentUrl());
-      const llmsPath = options.llms === 'full' ? '/llms-full.txt' : '/llms.txt';
-      const llmsUrl = `${current.origin}${llmsPath}`;
-      const resp = await controller.fetch(llmsUrl, {
-        method: 'GET',
-        headers: { Accept: 'text/markdown, text/plain;q=0.9, */*;q=0.1' },
-      });
-      if (resp.ok && resp.body && resp.body.trim().length > 20 && !/^<!doctype html/i.test(resp.body.trim())) {
-        return {
-          url: controller.currentUrl(),
-          title: await controller.title(),
-          ...(options.siteNotes && options.siteNotes.length > 0 ? { siteNotes: options.siteNotes } : {}),
-          text: resp.body.slice(0, 64_000),
-          llmsSource: llmsUrl,
-        };
-      }
-    } catch {
-      // 站点没有 llms.txt 时自动回退到正常 DOM 阅读
-    }
-  }
+  const llmsResult = await tryReadLlmsDoc(controller, options);
+  if (llmsResult) return llmsResult;
 
-  let scrolled: ReadPageResult['scrolled'];
-  if (options.scroll) {
-    const maxScrolls = Math.max(1, Math.min(20, options.maxScrolls ?? 6));
-    let steps = 0;
-    let container = 'window';
-    let matched = false;
-    for (let step = 0; step < maxScrolls; step += 1) {
-      const res = (await controller
-        .evaluate(SMART_SCROLL_STEP_FN, { selector: options.selector, match: options.match })
-        .catch(() => null)) as {
-        moved?: boolean;
-        atBottom?: boolean;
-        matched?: boolean;
-        container?: string;
-      } | null;
-      if (res?.container) container = res.container;
-      if (res?.matched) {
-        matched = true;
-        break;
-      }
-      if (!res?.moved) break;
-      steps += 1;
-      if (res.atBottom) break;
-      await abortableSleep(140);
-    }
-    scrolled = { steps, container, ...(options.match ? { matched } : {}) };
-  }
-
+  const scrolled = await scrollForRead(controller, options);
   const includeLinks = options.links !== undefined && options.links !== false;
   const includeData = Boolean(
     options.data || options.block !== undefined || options.fields?.length || options.where || options.limit,
@@ -515,38 +553,22 @@ export async function readPage(controller: ReadablePageClient, options: ReadPage
     data?: Array<{ source: string; payload: unknown }>;
   } | null;
 
-  let links = raw?.links;
-  if (links && typeof options.links === 'string' && options.links.trim()) {
-    const pattern = options.links.trim().toLowerCase();
-    links = links.filter(
-      (item) => item.href.toLowerCase().includes(pattern) || item.text.toLowerCase().includes(pattern),
-    );
-  }
-
-  let text = raw?.text ?? '';
+  const links = filterReadLinks(raw?.links, options.links);
   const outline = raw?.outline;
-  if (options.outline && outline) {
-    text = outline.map((h) => `${'#'.repeat(h.level)} ${h.text}`).join('\n');
-  }
-  const lineFilter = compileLineFilter(options.filter);
-  if (lineFilter && text) {
-    text = text
-      .split(/\r?\n/)
-      .filter((line) => lineFilter(line))
-      .join('\n');
-  }
-
-  const dataSummary = raw?.data && raw.data.length > 0 ? summarizeEmbeddedData(raw.data) : undefined;
-  const dataSlice = raw?.data && raw.data.length > 0 ? sliceEmbeddedData(raw.data, options) : undefined;
+  const text = formatReadText(raw?.text, outline, options);
+  const dataBlocks = raw?.data;
+  const hasData = Boolean(dataBlocks && dataBlocks.length > 0);
+  const dataSummary = hasData ? summarizeEmbeddedData(dataBlocks!) : undefined;
+  const dataSlice = hasData ? sliceEmbeddedData(dataBlocks!, options) : undefined;
 
   return {
     url: controller.currentUrl(),
     title: await controller.title(),
-    ...(options.siteNotes && options.siteNotes.length > 0 ? { siteNotes: options.siteNotes } : {}),
+    ...(options.siteNotes?.length ? { siteNotes: options.siteNotes } : {}),
     text,
     ...(options.outline && outline ? { outline } : {}),
     ...(links ? { links } : {}),
-    ...(raw?.data ? { data: raw.data } : {}),
+    ...(dataBlocks ? { data: dataBlocks } : {}),
     ...(dataSummary ? { dataSummary } : {}),
     ...(dataSlice ? { dataSlice } : {}),
     ...(scrolled ? { scrolled } : {}),

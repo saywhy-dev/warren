@@ -6,6 +6,7 @@
  * controller 持有长期 attach（构造时拿、销毁时放）；send 只发命令不碰计数。
  */
 import type { WebContents } from 'electron';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 export interface DialogInfo {
   type: string;
@@ -161,8 +162,9 @@ export async function attachSession(wc: WebContents): Promise<void> {
         for (const h of [...s.handlers]) {
           try {
             h({ type: s.dialog.type, message: s.dialog.message, url: s.dialog.url });
-          } catch {
+          } catch (err) {
             // 遥测式分发不能影响页面
+            console.warn('[browser:session] dialog handler failed:', err);
           }
         }
         return;
@@ -184,8 +186,9 @@ export async function attachSession(wc: WebContents): Promise<void> {
   s.attachPromise = (async () => {
     try {
       await wc.debugger.sendCommand('Page.enable');
-    } catch {
+    } catch (err) {
       // 页面正在销毁：attach 留着，调用方会收到目标错误
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:attach:pageEnable' });
     }
     try {
       // 跨源 iframe 一 attach 上来就上报（flatten:true → 用 sessionId 定向，不再套一层会话）
@@ -194,8 +197,10 @@ export async function attachSession(wc: WebContents): Promise<void> {
         waitForDebuggerOnStart: false,
         flatten: true,
       });
-    } catch {
+    } catch (err) {
       // 老版本 / 已销毁：没有 OOPIF 支持也不该影响主会话
+      if (err instanceof Error && /Target\.setAutoAttach.*wasn't found/i.test(err.message)) return;
+      ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:attach:setAutoAttach' });
     }
   })();
   await s.attachPromise;
@@ -210,8 +215,9 @@ async function primeChild(wc: WebContents, s: WcState, sessionId: string): Promi
     };
     const child = s.children.get(sessionId);
     if (child) child.frameId = tree?.frameTree?.frame?.id;
-  } catch {
+  } catch (err) {
     // 子 frame 可能在问的过程中就没了
+    ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:primeChild' });
   }
 }
 
@@ -271,8 +277,9 @@ export function detachSession(wc: WebContents): void {
     s.children.clear();
     try {
       wc.debugger.detach();
-    } catch {
+    } catch (err) {
       // 已销毁
+      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:detachSession' });
     }
     states.delete(wc);
   }

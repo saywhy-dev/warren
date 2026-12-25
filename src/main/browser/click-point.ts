@@ -10,6 +10,7 @@
  * 几何算法为纯函数，可零依赖单测。
  */
 import type { PageContext } from './ctx.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { RELATION_CHECK_JS } from './dom-scripts.ts';
 import { richErr } from './errors.ts';
 import { evalOnNode, nodeIdFor } from './page-helpers.ts';
@@ -118,12 +119,18 @@ export async function localQuadClickPoint(
   const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
   const quadsResp = await ctx
     .sendOn<{ quads?: number[][] }>(sessionId, 'DOM.getContentQuads', { backendNodeId })
-    .catch(() => null);
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:clickPoint:getContentQuads' });
+      return null;
+    });
   let best = quadsResp?.quads ? largestQuad(quadsResp.quads) : null;
   if (!best) {
     const box = await ctx
       .sendOn<{ model?: { content?: number[] } }>(sessionId, 'DOM.getBoxModel', { nodeId })
-      .catch(() => null);
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:clickPoint:getBoxModel' });
+        return null;
+      });
     if (box?.model?.content && box.model.content.length >= 8) {
       best = box.model.content;
     }
@@ -153,7 +160,10 @@ export async function layoutViewport(
       visualViewport?: { clientWidth?: number; clientHeight?: number; pageX?: number; pageY?: number };
       cssLayoutViewport?: { clientWidth?: number; clientHeight?: number; pageX?: number; pageY?: number };
     }>(sessionId, 'Page.getLayoutMetrics')
-    .catch(() => null);
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:clickPoint:layoutMetrics' });
+      return null;
+    });
   const vp = metrics?.cssVisualViewport ?? metrics?.visualViewport ?? metrics?.cssLayoutViewport;
   if (!vp || typeof vp.clientWidth !== 'number' || typeof vp.clientHeight !== 'number') return null;
   return {
@@ -183,7 +193,10 @@ export async function hitTestLocation(
       includeUserAgentShadowDOM: true,
       ignorePointerEventsNone: true,
     })
-    .catch(() => null);
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:clickPoint:hitTest' });
+      return null;
+    });
   return res;
 }
 
@@ -207,16 +220,34 @@ export async function evaluateHitAcceptance(
   const [targetObj, hitObj] = await Promise.all([
     ctx
       .sendOn<{ object?: { objectId?: string } }>(sessionId, 'DOM.resolveNode', { backendNodeId: targetBackendId })
-      .catch(() => null),
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:resolveTarget' });
+        return null;
+      }),
     ctx
       .sendOn<{ object?: { objectId?: string } }>(sessionId, 'DOM.resolveNode', { backendNodeId: hitBackendId })
-      .catch(() => null),
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:resolveHit' });
+        return null;
+      }),
   ]);
   const tId = targetObj?.object?.objectId;
   const hId = hitObj?.object?.objectId;
   if (!tId || !hId) {
-    if (tId) await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId: tId }).catch(() => {});
-    if (hId) await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId: hId }).catch(() => {});
+    if (tId) {
+      await ctx
+        .sendOn(sessionId, 'Runtime.releaseObject', { objectId: tId })
+        .catch((err: unknown) =>
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:releaseTargetEarly' }),
+        );
+    }
+    if (hId) {
+      await ctx
+        .sendOn(sessionId, 'Runtime.releaseObject', { objectId: hId })
+        .catch((err: unknown) =>
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:releaseHitEarly' }),
+        );
+    }
     return 'unresolvable';
   }
   try {
@@ -232,14 +263,24 @@ export async function evaluateHitAcceptance(
     // 仅在拒绝分支做一次 DOM.describeNode：若是伪元素则判 unresolvable，交给穿透 Shadow DOM 的 snapshot.hit 裁决。
     const described = await ctx
       .sendOn<{ node?: { pseudoType?: string } }>(sessionId, 'DOM.describeNode', { backendNodeId: hitBackendId })
-      .catch(() => null);
+      .catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:describeHit' });
+        return null;
+      });
     if (described?.node?.pseudoType) return 'unresolvable';
     return 'blocked';
-  } catch {
+  } catch (err) {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:callFunctionOn' });
     return 'unresolvable';
   } finally {
-    await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId: tId }).catch(() => {});
-    await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId: hId }).catch(() => {});
+    await ctx
+      .sendOn(sessionId, 'Runtime.releaseObject', { objectId: tId })
+      .catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:releaseTarget' }),
+      );
+    await ctx
+      .sendOn(sessionId, 'Runtime.releaseObject', { objectId: hId })
+      .catch((err: unknown) => ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:hit:releaseHit' }));
   }
 }
 
@@ -255,7 +296,10 @@ export async function isHitAcceptable(
 
 /** 获取某个 `backendNodeId` 的紧凑标签描述（防 DOM Clobbering，伪元素退回 `DOM.describeNode`）。 */
 export async function describeDomNode(ctx: PageContext, backendNodeId: number, sessionId?: string): Promise<string> {
-  const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch(() => 0);
+  const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:describeDomNode:nodeIdFor' });
+    return 0;
+  });
   if (nodeId) {
     const desc = await evalOnNode(
       ctx,
@@ -269,14 +313,20 @@ export async function describeDomNode(ctx: PageContext, backendNodeId: number, s
         return tag + (id ? '#' + id : '') + (cls ? '.' + cls : '');
       }`,
       sessionId,
-    ).catch(() => null);
+    ).catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:describeDomNode:eval' });
+      return null;
+    });
     if (typeof desc === 'string' && desc) return desc;
   }
   const described = await ctx
     .sendOn<{ node?: { localName?: string; nodeName?: string; pseudoType?: string } }>(sessionId, 'DOM.describeNode', {
       backendNodeId,
     })
-    .catch(() => null);
+    .catch((err: unknown) => {
+      ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:describeDomNode:describe' });
+      return null;
+    });
   const n = described?.node;
   if (n?.pseudoType) return `::${n.pseudoType}`;
   const tag = (n?.localName || n?.nodeName || '').toLowerCase();

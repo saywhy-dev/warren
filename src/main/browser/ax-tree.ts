@@ -3,6 +3,7 @@
  * 供 `snapshot.ts`、`locator.ts` 与 `waits.ts` 共用；不负责分配 `@N` 引用。
  */
 import type { AxNode } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { AxFrame, PageContext } from './ctx.ts';
 import { INTERACTIVE_ROLE_RE } from './roles.ts';
 
@@ -32,7 +33,10 @@ export async function readAxFrames(ctx: PageContext): Promise<AxFrame[]> {
   const cached = axCache.get(ctx.wc.id);
   if (cached && Date.now() - cached.at < AX_CACHE_TTL_MS && sessionsAlive(ctx, cached.frames)) return cached.frames;
 
-  const tree = await ctx.send<{ frameTree?: RawFrameTreeNode }>('Page.getFrameTree').catch(() => null);
+  const tree = await ctx.send<{ frameTree?: RawFrameTreeNode }>('Page.getFrameTree').catch((err: unknown) => {
+    ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:ax:getFrameTree' });
+    return null;
+  });
   const frameMetas: Array<{ frameId: string; loaderId?: string; url?: string; name?: string }> = [];
   const walk = (node: RawFrameTreeNode | undefined) => {
     if (!node?.frame?.id) return;
@@ -60,8 +64,9 @@ export async function readAxFrames(ctx: PageContext): Promise<AxFrame[]> {
           name: meta.name,
           nodes: r.nodes ?? [],
         };
-      } catch {
+      } catch (err) {
         // frame 可能在取的过程中销毁
+        ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:ax:sameOrigin' });
         return null;
       }
     }),
@@ -73,7 +78,10 @@ export async function readAxFrames(ctx: PageContext): Promise<AxFrame[]> {
       .map(async (child): Promise<AxFrame | null> => {
         try {
           const [childTree, r] = await Promise.all([
-            ctx.sendOn<{ frameTree?: RawFrameTreeNode }>(child.sessionId, 'Page.getFrameTree').catch(() => null),
+            ctx.sendOn<{ frameTree?: RawFrameTreeNode }>(child.sessionId, 'Page.getFrameTree').catch((err: unknown) => {
+              ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:ax:oopifFrameTree' });
+              return null;
+            }),
             ctx.sendOn<{ nodes?: Array<Record<string, unknown>> }>(child.sessionId, 'Accessibility.getFullAXTree'),
           ]);
           return {
@@ -84,8 +92,9 @@ export async function readAxFrames(ctx: PageContext): Promise<AxFrame[]> {
             name: childTree?.frameTree?.frame?.name,
             nodes: r.nodes ?? [],
           };
-        } catch {
+        } catch (err) {
           // 子 frame 可能在取的过程中销毁
+          ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:ax:oopif' });
           return null;
         }
       }),
@@ -224,6 +233,76 @@ export function buildHierarchicalAxNodes(
     return opts;
   };
 
+  const readStr = (raw: unknown): string => String((raw as { value?: string } | undefined)?.value ?? '');
+
+  const isRedundantStaticText = (role: string, nameNorm: string, parentRole: string, parentNameNorm: string) =>
+    /^StaticText$/i.test(role) &&
+    Boolean(nameNorm && parentNameNorm) &&
+    nameNorm.toLowerCase() === parentNameNorm.toLowerCase() &&
+    /^(button|link|tab|menuitem|heading|option|treeitem|checkbox|radio|switch)$/i.test(parentRole);
+
+  const tryMergeStaticText = (role: string, nameNorm: string, depth: number): boolean => {
+    const prev = out[out.length - 1];
+    const targetFrameId = includeFrameId ? frame.frameId : undefined;
+    if (
+      !/^StaticText$/i.test(role) ||
+      !prev ||
+      !/^StaticText$/i.test(prev.role) ||
+      (prev.depth ?? 0) !== depth ||
+      prev.frameId !== targetFrameId
+    ) {
+      return false;
+    }
+    if (nameNorm && !prev.name.includes(nameNorm)) {
+      prev.name = `${prev.name} ${nameNorm}`.trim();
+    }
+    return true;
+  };
+
+  const collectComboboxOptions = (role: string, kids: string[]): string[] | undefined => {
+    if (!/^(combobox|PopUpButton)$/i.test(role)) return undefined;
+    const collected: string[] = [];
+    for (const kid of kids) {
+      if (/^MenuListPopup$/i.test(readStr(byId.get(kid)?.role))) {
+        collected.push(...collectMenuOptions(kid));
+      }
+    }
+    return collected.length > 0 ? collected : undefined;
+  };
+
+  const nextScopeFor = (role: string, nameNorm: string, currentScope: string): string => {
+    if (!SCOPE_CONTAINER_ROLE_RE.test(role)) return currentScope;
+    if (!nameNorm && !/^(dialog|alertdialog|form|main)$/i.test(role)) return currentScope;
+    return nameNorm ? `${role.toLowerCase()}:${nameNorm.slice(0, 40)}` : role.toLowerCase();
+  };
+
+  const pushMeaningfulNode = (
+    node: Record<string, unknown>,
+    role: string,
+    nameNorm: string,
+    value: unknown,
+    depth: number,
+    kids: string[],
+    containerScope: string,
+  ): void => {
+    const optionsSummary = collectComboboxOptions(role, kids);
+    const axItem: AxNode = {
+      role,
+      name: nameNorm,
+      backendNodeId: node.backendDOMNodeId as number | undefined,
+      value: typeof value === 'string' ? value : undefined,
+      description: (node.description as { value?: string } | undefined)?.value,
+      depth,
+      loaderId: frame.loaderId,
+      ...(containerScope ? { containerScope } : {}),
+      ...(optionsSummary ? { optionsSummary } : {}),
+      ...statesOf(node),
+      ...(includeFrameId ? { frameId: frame.frameId } : {}),
+    };
+    if (frame.sessionId) nodeSessions.set(axItem, frame.sessionId);
+    out.push(axItem);
+  };
+
   const dfs = (nodeId: string, depth: number, parentRole: string, parentNameNorm: string, containerScope: string) => {
     if (out.length >= limit || visited.has(nodeId)) return;
     visited.add(nodeId);
@@ -236,80 +315,26 @@ export function buildHierarchicalAxNodes(
       return;
     }
 
-    const role = String((node.role as { value?: string } | undefined)?.value ?? '');
-    const rawName = String((node.name as { value?: string } | undefined)?.value ?? '');
-    const nameNorm = rawName.replace(/\s+/g, ' ').trim();
+    const role = readStr(node.role);
+    const nameNorm = readStr(node.name).replace(/\s+/g, ' ').trim();
     const value = (node.value as { value?: string } | undefined)?.value;
-    const backendId = node.backendDOMNodeId as number | undefined;
 
     // 跳过已折叠进父 combobox 的 MenuListPopup
     if (/^MenuListPopup$/i.test(role)) return;
-
     // 剪除与父交互控件（button/link/tab/menuitem/heading）完全同名的冗余子 StaticText
-    if (
-      /^StaticText$/i.test(role) &&
-      nameNorm &&
-      parentNameNorm &&
-      nameNorm.toLowerCase() === parentNameNorm.toLowerCase() &&
-      /^(button|link|tab|menuitem|heading|option|treeitem|checkbox|radio|switch)$/i.test(parentRole)
-    ) {
-      return;
-    }
+    if (isRedundantStaticText(role, nameNorm, parentRole, parentNameNorm)) return;
 
-    const isTransparent = TRANSPARENT_ROLE_RE.test(role);
-    const isInteractive = INTERACTIVE_ROLE_RE.test(role);
-    const isMeaningful = !isTransparent && (Boolean(nameNorm) || isInteractive || Boolean(value));
-
+    const isMeaningful =
+      !TRANSPARENT_ROLE_RE.test(role) && (Boolean(nameNorm) || INTERACTIVE_ROLE_RE.test(role) || Boolean(value));
     let nextDepth = depth;
     let nextParentRole = parentRole;
     let nextParentName = parentNameNorm;
-    let nextContainerScope = containerScope;
-    if (SCOPE_CONTAINER_ROLE_RE.test(role) && (nameNorm || /^(dialog|alertdialog|form|main)$/i.test(role))) {
-      nextContainerScope = nameNorm ? `${role.toLowerCase()}:${nameNorm.slice(0, 40)}` : role.toLowerCase();
-    }
+    const nextContainerScope = nextScopeFor(role, nameNorm, containerScope);
 
     if (isMeaningful) {
       // 合并同一深度连续的 StaticText，削减碎片段
-      const prev = out[out.length - 1];
-      if (
-        /^StaticText$/i.test(role) &&
-        prev &&
-        /^StaticText$/i.test(prev.role) &&
-        (prev.depth ?? 0) === depth &&
-        prev.frameId === (includeFrameId ? frame.frameId : undefined)
-      ) {
-        if (nameNorm && !prev.name.includes(nameNorm)) {
-          prev.name = `${prev.name} ${nameNorm}`.trim();
-        }
-        return;
-      }
-
-      let optionsSummary: string[] | undefined;
-      if (/^(combobox|PopUpButton)$/i.test(role)) {
-        const collected: string[] = [];
-        for (const kid of kids) {
-          const kn = byId.get(kid);
-          const kr = String((kn?.role as { value?: string } | undefined)?.value ?? '');
-          if (/^MenuListPopup$/i.test(kr)) collected.push(...collectMenuOptions(kid));
-        }
-        if (collected.length > 0) optionsSummary = collected;
-      }
-
-      const axItem: AxNode = {
-        role,
-        name: nameNorm,
-        backendNodeId: backendId,
-        value: typeof value === 'string' ? value : undefined,
-        description: (node.description as { value?: string } | undefined)?.value,
-        depth,
-        loaderId: frame.loaderId,
-        ...(containerScope ? { containerScope } : {}),
-        ...(optionsSummary ? { optionsSummary } : {}),
-        ...statesOf(node),
-        ...(includeFrameId ? { frameId: frame.frameId } : {}),
-      };
-      if (frame.sessionId) nodeSessions.set(axItem, frame.sessionId);
-      out.push(axItem);
+      if (tryMergeStaticText(role, nameNorm, depth)) return;
+      pushMeaningfulNode(node, role, nameNorm, value, depth, kids, containerScope);
       nextDepth = depth + 1;
       nextParentRole = role;
       nextParentName = nameNorm;

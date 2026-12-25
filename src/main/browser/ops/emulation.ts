@@ -3,6 +3,7 @@
  * 全部走 CDP `Emulation.*` / `Network.*`，由 RPC 写门控保护。
  */
 import type { PageContext } from '../ctx.ts';
+import { ignoreExpectedCleanupError } from '../../../shared/expected-error.ts';
 import { richErr } from '../errors.ts';
 
 export interface DevicePreset {
@@ -111,9 +112,17 @@ export async function applyEmulationSetting(
         deviceScaleFactor: preset.deviceScaleFactor,
         mobile: preset.mobile,
       });
-      await ctx.send('Emulation.setTouchEmulationEnabled', { enabled: preset.hasTouch }).catch(() => {});
+      await ctx
+        .send('Emulation.setTouchEmulationEnabled', { enabled: preset.hasTouch })
+        .catch((err: unknown) =>
+          ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:emulation:deviceTouch' }),
+        );
       if (preset.userAgent) {
-        await ctx.send('Emulation.setUserAgentOverride', { userAgent: preset.userAgent }).catch(() => {});
+        await ctx
+          .send('Emulation.setUserAgentOverride', { userAgent: preset.userAgent })
+          .catch((err: unknown) =>
+            ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:emulation:deviceUa' }),
+          );
       }
       return { ok: true, kind: 'device', preset: preset.name, width: preset.width, height: preset.height };
     }
@@ -169,21 +178,26 @@ export async function applyEmulationSetting(
       return { ok: true, kind: 'locale', locale: setting.locale.trim() };
     }
     case 'reset': {
-      await ctx.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
-      await ctx.send('Emulation.clearGeolocationOverride').catch(() => {});
-      await ctx.send('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
-      await ctx.send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
-      await ctx.send('Emulation.setTimezoneOverride', { timezoneId: '' }).catch(() => {});
-      await ctx.send('Emulation.setLocaleOverride', { locale: '' }).catch(() => {});
-      await ctx
-        .send('Network.emulateNetworkConditions', {
-          offline: false,
-          latency: 0,
-          downloadThroughput: -1,
-          uploadThroughput: -1,
-        })
-        .catch(() => {});
-      await ctx.send('Network.setExtraHTTPHeaders', { headers: {} }).catch(() => {});
+      const cleanupCalls: Array<[string, Record<string, unknown>]> = [
+        ['Emulation.clearDeviceMetricsOverride', {}],
+        ['Emulation.clearGeolocationOverride', {}],
+        ['Emulation.setEmulatedMedia', { features: [] }],
+        ['Emulation.setTouchEmulationEnabled', { enabled: false }],
+        ['Emulation.setTimezoneOverride', { timezoneId: '' }],
+        ['Emulation.setLocaleOverride', { locale: '' }],
+        [
+          'Network.emulateNetworkConditions',
+          { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+        ],
+        ['Network.setExtraHTTPHeaders', { headers: {} }],
+      ];
+      for (const [method, params] of cleanupCalls) {
+        await ctx
+          .send(method, params)
+          .catch((err: unknown) =>
+            ignoreExpectedCleanupError(err, 'already-closed', { context: `browser:emulation:reset:${method}` }),
+          );
+      }
       return { ok: true, kind: 'reset' };
     }
   }

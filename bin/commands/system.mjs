@@ -235,6 +235,96 @@ function formatConsoleArgs(args) {
     .join(' ');
 }
 
+async function acquireExecLease(call, startLeaseRenewer, environmentId, flags) {
+  const leaseId = typeof flags.lease === 'string' ? flags.lease : undefined;
+  if (!leaseId) {
+    const lease = await call('env.acquire', { id: environmentId, label: 'warren exec' });
+    return {
+      leaseId: lease.leaseId,
+      autoLease: true,
+      stopRenewer: startLeaseRenewer(environmentId, lease.leaseExpiresAt),
+    };
+  }
+  const expires = typeof flags.expires === 'string' ? Number(flags.expires) : undefined;
+  return {
+    leaseId,
+    autoLease: false,
+    stopRenewer: startLeaseRenewer(environmentId, expires),
+  };
+}
+
+async function loadExecState(call, environmentId, leaseId, session, resetState) {
+  if (resetState) {
+    await call('exec.state.clear', { id: environmentId, leaseId, ...(session ? { session } : {}) }).catch(() => {});
+    return { state: {}, initialStateJson: '{}' };
+  }
+  const loaded = await call('exec.state.get', { id: environmentId, ...(session ? { session } : {}) }).catch(() => null);
+  if (loaded?.state && typeof loaded.state === 'object' && !Array.isArray(loaded.state)) {
+    let initialStateJson = '{}';
+    try {
+      initialStateJson = JSON.stringify(loaded.state);
+    } catch {
+      initialStateJson = '{}';
+    }
+    return { state: loaded.state, initialStateJson };
+  }
+  return { state: {}, initialStateJson: '{}' };
+}
+
+async function runExecScriptWithTimeout(sandbox, code, execTimeoutMs) {
+  const context = vm.createContext(sandbox);
+  const script = new vm.Script(`(async () => {\n${code}\n})()`, {
+    filename: 'warren-exec.js',
+    lineOffset: -1,
+  });
+  // vm.Script.runInContext 的 timeout 仅限制同步代码段；async IIFE 挂起 Promise 时必须叠加 Promise 竞态超时
+  let execTimer;
+  const timeoutPromise = new Promise((_, reject) => {
+    execTimer = setTimeout(
+      () =>
+        reject(
+          Object.assign(new Error(`exec 脚本超时 ${execTimeoutMs}ms（已自动保存 state 进度）`), { code: 'TIMEOUT' }),
+        ),
+      execTimeoutMs,
+    );
+    execTimer.unref?.();
+  });
+  return Promise.race([script.runInContext(context, { timeout: execTimeoutMs }), timeoutPromise]).finally(() =>
+    clearTimeout(execTimer),
+  );
+}
+
+async function emitExecTailState(call, environmentId, tabRef, isError) {
+  const params = isError
+    ? { id: environmentId }
+    : { id: environmentId, ...(tabRef !== undefined ? { tabId: tabRef } : {}) };
+  const info = await call('browser.info', params).catch(() => null);
+  if (!info) return;
+  const dialogNote = info.dialog ? ` | [dialog: ${info.dialog.type}] ${JSON.stringify(info.dialog.message)}` : '';
+  if (isError) {
+    process.stderr.write(`[tail-on-error] url=${info.url}${dialogNote}\n`);
+  } else {
+    process.stdout.write(`[tail] url=${info.url} title=${JSON.stringify(info.title || '')}${dialogNote}\n`);
+  }
+}
+
+async function persistExecState(call, environmentId, leaseId, session, state, initialStateJson, asJson) {
+  try {
+    if (JSON.stringify(state) !== initialStateJson) {
+      await call('exec.state.set', {
+        id: environmentId,
+        leaseId,
+        ...(session ? { session } : {}),
+        state,
+      });
+    }
+  } catch (saveErr) {
+    if (!asJson) {
+      process.stderr.write(`[state-save-warning] ${saveErr?.message ?? String(saveErr)}\n`);
+    }
+  }
+}
+
 export async function runExecCommand({ args, flags, asJson, call, readStdin, startLeaseRenewer, defaultTimeoutMs }) {
   if (flags.capabilities) {
     const probe = createPageApi(() => {
@@ -251,20 +341,7 @@ export async function runExecCommand({ args, flags, asJson, call, readStdin, sta
     );
     return 1;
   }
-  let leaseId = typeof flags.lease === 'string' ? flags.lease : undefined;
-  const autoLease = !leaseId;
-  let stopRenewer = () => {};
-  if (autoLease) {
-    const lease = await call('env.acquire', { id: environmentId, label: 'warren exec' });
-    leaseId = lease.leaseId;
-    stopRenewer = startLeaseRenewer(environmentId, lease.leaseExpiresAt);
-  } else {
-    stopRenewer = startLeaseRenewer(
-      environmentId,
-      typeof flags.expires === 'string' ? Number(flags.expires) : undefined,
-    );
-  }
-
+  const { leaseId, autoLease, stopRenewer } = await acquireExecLease(call, startLeaseRenewer, environmentId, flags);
   const session = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : undefined;
   let state = {};
   let initialStateJson = '{}';
@@ -280,21 +357,9 @@ export async function runExecCommand({ args, flags, asJson, call, readStdin, sta
   });
 
   try {
-    if (flags['reset-state']) {
-      await call('exec.state.clear', { id: environmentId, leaseId, ...(session ? { session } : {}) }).catch(() => {});
-    } else {
-      const loaded = await call('exec.state.get', { id: environmentId, ...(session ? { session } : {}) }).catch(
-        () => null,
-      );
-      if (loaded?.state && typeof loaded.state === 'object' && !Array.isArray(loaded.state)) {
-        state = loaded.state;
-        try {
-          initialStateJson = JSON.stringify(state);
-        } catch {
-          initialStateJson = '{}';
-        }
-      }
-    }
+    const loaded = await loadExecState(call, environmentId, leaseId, session, Boolean(flags['reset-state']));
+    state = loaded.state;
+    initialStateJson = loaded.initialStateJson;
 
     code = await readStdin();
     const tabRef = typeof flags.tab === 'string' ? flags.tab : undefined;
@@ -325,9 +390,6 @@ export async function runExecCommand({ args, flags, asJson, call, readStdin, sta
     };
     const checkpoint = (name, value) =>
       call('exec.checkpoint', { id: environmentId, leaseId, name: String(name ?? ''), value });
-    const help = createHelp();
-    const sleep = createSleep();
-
     const sandbox = createExecSandbox({
       page,
       console: execConsole,
@@ -336,35 +398,14 @@ export async function runExecCommand({ args, flags, asJson, call, readStdin, sta
       emitResult: wrappedEmitResult,
       state,
       checkpoint,
-      help,
-      sleep,
+      help: createHelp(),
+      sleep: createSleep(),
     });
-    const context = vm.createContext(sandbox);
     const execTimeoutMs =
       typeof flags.timeout === 'string' && Number.isFinite(Number(flags.timeout))
         ? Number(flags.timeout)
         : defaultTimeoutMs;
-    const script = new vm.Script(`(async () => {\n${code}\n})()`, {
-      filename: 'warren-exec.js',
-      lineOffset: -1,
-    });
-
-    // vm.Script.runInContext 的 timeout 仅限制同步代码段；async IIFE 挂起 Promise 时必须叠加 Promise 竞态超时
-    let execTimer;
-    const timeoutPromise = new Promise((_, reject) => {
-      execTimer = setTimeout(
-        () =>
-          reject(
-            Object.assign(new Error(`exec 脚本超时 ${execTimeoutMs}ms（已自动保存 state 进度）`), { code: 'TIMEOUT' }),
-          ),
-        execTimeoutMs,
-      );
-      execTimer.unref?.();
-    });
-    const result = await Promise.race([
-      script.runInContext(context, { timeout: execTimeoutMs }),
-      timeoutPromise,
-    ]).finally(() => clearTimeout(execTimer));
+    const result = await runExecScriptWithTimeout(sandbox, code, execTimeoutMs);
 
     outBuf.flush();
     if (typeof flags.out === 'string' && flags.out.trim()) {
@@ -373,16 +414,8 @@ export async function runExecCommand({ args, flags, asJson, call, readStdin, sta
     } else if (result !== undefined) {
       print(result, asJson);
     }
-
     if (!flags['no-tail-state'] && !asJson && mutatedWithoutObserve) {
-      const info = await call('browser.info', {
-        id: environmentId,
-        ...(tabRef !== undefined ? { tabId: tabRef } : {}),
-      }).catch(() => null);
-      if (info) {
-        const dialogNote = info.dialog ? ` | [dialog: ${info.dialog.type}] ${JSON.stringify(info.dialog.message)}` : '';
-        process.stdout.write(`[tail] url=${info.url} title=${JSON.stringify(info.title || '')}${dialogNote}\n`);
-      }
+      await emitExecTailState(call, environmentId, tabRef, false);
     }
     return 0;
   } catch (error) {
@@ -394,31 +427,11 @@ export async function runExecCommand({ args, flags, asJson, call, readStdin, sta
     outBuf.flush();
     const snippet = formatExecErrorSnippet(code, error);
     if (snippet && !asJson) process.stderr.write(`${snippet}\n`);
-    if (!flags['no-tail-state'] && !asJson) {
-      const info = await call('browser.info', { id: environmentId }).catch(() => null);
-      if (info) {
-        const dialogNote = info.dialog ? ` | [dialog: ${info.dialog.type}] ${JSON.stringify(info.dialog.message)}` : '';
-        process.stderr.write(`[tail-on-error] url=${info.url}${dialogNote}\n`);
-      }
-    }
+    if (!flags['no-tail-state'] && !asJson) await emitExecTailState(call, environmentId, undefined, true);
     throw error;
   } finally {
     // 无论成功、失败或超时，只要 state 有变化即自动回写至环境内存态，支持下轮续跑
-    try {
-      const nextStateJson = JSON.stringify(state);
-      if (nextStateJson !== initialStateJson) {
-        await call('exec.state.set', {
-          id: environmentId,
-          leaseId,
-          ...(session ? { session } : {}),
-          state,
-        });
-      }
-    } catch (saveErr) {
-      if (!asJson) {
-        process.stderr.write(`[state-save-warning] ${saveErr?.message ?? String(saveErr)}\n`);
-      }
-    }
+    await persistExecState(call, environmentId, leaseId, session, state, initialStateJson, asJson);
     stopRenewer();
     if (autoLease) await call('env.release', { id: environmentId, leaseId }).catch(() => {});
   }

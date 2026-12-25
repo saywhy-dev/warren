@@ -2,6 +2,7 @@
  * 弹窗与下载动作 + 动作层共享的输入/视觉反馈原语（`pointer-actions.ts` / `form-actions.ts` 共用）。
  */
 import type { DownloadStatus, TargetInput } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { abortableSleep, activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
 import { richErr } from './errors.ts';
 import { mousePath, STEP_DELAY_MS, type Point } from './input-synthesis.ts';
@@ -43,8 +44,9 @@ export function emitVisualAction(
         : {}),
       ...(label ? { label: label.slice(0, 48) } : {}),
     });
-  } catch {
+  } catch (err) {
     // 动画播报层永不影响真实操作
+    console.warn('[browser:actions] visual action broadcast failed:', err);
   }
 }
 
@@ -123,7 +125,9 @@ export async function dispatchMouseClick(
         modifiers,
         pointerType: 'mouse',
       })
-      .catch(() => {});
+      .catch((err: unknown) =>
+        ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:mouseReleased:finally' }),
+      );
   }
   throwIfCallCancelled(signal);
 }
@@ -142,7 +146,9 @@ async function flushPendingRelease(ctx: PageContext): Promise<void> {
       clickCount: pending.clickCount,
       pointerType: 'mouse',
     })
-    .catch(() => {});
+    .catch((err: unknown) =>
+      ignoreExpectedCleanupError(err, 'already-closed', { context: 'browser:flushPendingRelease' }),
+    );
 }
 
 // ── 弹窗与下载 ────────────────────────────────────────────────────

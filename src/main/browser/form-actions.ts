@@ -9,48 +9,25 @@ import type {
   SelectValue,
   TargetInput,
 } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { abortableSleep, activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
 import { checkActionable, requiredStates, runAction } from './actionability.ts';
 import { dispatchMouseClick, emitVisualAction, tname } from './actions.ts';
-import { ACTIVE_READBACK_JS, FILL_ASSIGN_JS, FILL_PREPARE_JS, RESOLVE_FILL_CONTROL_FN } from './dom-scripts.ts';
+import { FILL_ASSIGN_JS, FILL_PREPARE_JS } from './dom-scripts.ts';
+import {
+  dispatchFillKeyInput,
+  ensureFillCenterVisible,
+  resolveFillControl,
+  tryFillGridCell,
+  verifyFillReadback,
+  type FillOutcome,
+} from './form-fill-helpers.ts';
 import { richErr } from './errors.ts';
-import { isMac, keyEvents } from './input.ts';
+import { keyEvents } from './input.ts';
 import { boxCenter, boxRect, frameOffsetFor } from './locator.ts';
 import { heldModifiers } from './mouse-state.ts';
 import { assertNoDialog, evalOnNode, nodeIdFor, resolveTarget, scrollIntoView } from './page-helpers.ts';
 import { checkInputFiles } from './policy.ts';
-
-/** 解析 `<label>` 或单控件容器内部真实的 fillable 元素；命中 `<label>`/包装器时返回其 `backendNodeId`。 */
-async function resolveFillControl(ctx: PageContext, backendNodeId: number, sessionId?: string): Promise<number> {
-  const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch(() => 0);
-  if (!nodeId) return backendNodeId;
-  const resolved = await ctx
-    .sendOn<{ object?: { objectId?: string } }>(sessionId, 'DOM.resolveNode', { nodeId })
-    .catch(() => null);
-  const outerObjectId = resolved?.object?.objectId;
-  if (!outerObjectId) return backendNodeId;
-  try {
-    const res = await ctx
-      .sendOn<{ result?: { objectId?: string } }>(sessionId, 'Runtime.callFunctionOn', {
-        objectId: outerObjectId,
-        functionDeclaration: RESOLVE_FILL_CONTROL_FN,
-        returnByValue: false,
-      })
-      .catch(() => null);
-    const innerObjectId = res?.result?.objectId;
-    if (!innerObjectId) return backendNodeId;
-    try {
-      const desc = await ctx
-        .sendOn<{ node?: { backendNodeId?: number } }>(sessionId, 'DOM.describeNode', { objectId: innerObjectId })
-        .catch(() => null);
-      return typeof desc?.node?.backendNodeId === 'number' ? desc.node.backendNodeId : backendNodeId;
-    } finally {
-      await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId: innerObjectId }).catch(() => {});
-    }
-  } finally {
-    await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId: outerObjectId }).catch(() => {});
-  }
-}
 
 /** 将 `SelectValue` 归一化为要依次匹配的字符串标签列表（供 ARIA 单选/多选 chip 共用）。 */
 export function normalizeAriaSelectWants(value: SelectValue): string[] {
@@ -90,132 +67,6 @@ export function matchAriaOption<T extends { label: string; value: string; disabl
   return { status: 'not_found' };
 }
 
-/**
- * 现代 DataGrid / Spreadsheet 单元格智能填值（`[role=gridcell]`/`[role=cell]`/`<td>`）：
- * 双击激活内联编辑器（必要时补按 Enter）→ 等编辑器聚焦（≤1s）→ 全选替换并按 Enter 提交 →
- * 读回 `cellChange: { before, after }`；若触发校验错误则按 Escape 退出并抛 `GRID_EDIT_REJECTED`。
- */
-async function tryFillGridCell(
-  ctx: PageContext,
-  backendNodeId: number,
-  nodeId: number,
-  value: string,
-  since: number,
-  sessionId?: string,
-): Promise<({ ok: true; cellChange: { before: string; after: string } } & ActionReceipt) | null> {
-  const probe = (await evalOnNode(
-    ctx,
-    nodeId,
-    `(el) => {
-      if (!el || el.nodeType !== 1) return null;
-      const role = (el.getAttribute?.('role') || '').toLowerCase();
-      const tag = (el.tagName || '').toUpperCase();
-      const isCell = role === 'gridcell' || role === 'cell' || tag === 'TD';
-      if (!isCell) return null;
-      const alreadyEditable = el.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA';
-      if (alreadyEditable) return null;
-      return { isGridCell: true, before: String(el.innerText ?? el.textContent ?? '').replace(/\\s+/g, ' ').trim() };
-    }`,
-    sessionId,
-  ).catch(() => null)) as { isGridCell?: boolean; before?: string } | null;
-  if (!probe || probe.isGridCell !== true) return null;
-  const beforeText = typeof probe.before === 'string' ? probe.before : '';
-
-  const center = await boxCenter(ctx, backendNodeId, undefined, sessionId);
-  // 1. 双击激活网格编辑器
-  await dispatchMouseClick(ctx, center, { clickCount: 2 });
-
-  const hasActiveEditor = async (): Promise<boolean> => {
-    const active = (await evalOnNode(
-      ctx,
-      nodeId,
-      `(el) => {
-        const a = document.activeElement;
-        if (!a || a === document.body) return false;
-        const tag = (a.tagName || '').toUpperCase();
-        const role = (a.getAttribute?.('role') || '').toLowerCase();
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || a.isContentEditable || role === 'textbox' || role === 'combobox') {
-          return true;
-        }
-        return Boolean(el.querySelector('input, textarea, select, [contenteditable="true"]'));
-      }`,
-      sessionId,
-    ).catch(() => false)) as boolean;
-    return active === true;
-  };
-
-  let editorReady = false;
-  for (let i = 0; i < 6; i += 1) {
-    if (await hasActiveEditor()) {
-      editorReady = true;
-      break;
-    }
-    if (i === 2) {
-      const [eDown, eUp] = keyEvents('Enter');
-      await ctx.sendInput('Input.dispatchKeyEvent', eDown!);
-      await ctx.sendInput('Input.dispatchKeyEvent', eUp!);
-    }
-    await abortableSleep(150);
-  }
-  if (!editorReady) return null;
-
-  // 2. 全选并写入新值后按 Enter 提交
-  await ctx.sendInput('Input.dispatchKeyEvent', {
-    type: 'rawKeyDown',
-    commands: ['selectAll'],
-    key: 'a',
-    code: 'KeyA',
-    windowsVirtualKeyCode: 65,
-    modifiers: isMac() ? 4 : 2,
-  });
-  await ctx.sendInput('Input.dispatchKeyEvent', {
-    type: 'keyUp',
-    key: 'a',
-    code: 'KeyA',
-    windowsVirtualKeyCode: 65,
-    modifiers: isMac() ? 4 : 2,
-  });
-  const [bsDown, bsUp] = keyEvents('Backspace');
-  await ctx.sendInput('Input.dispatchKeyEvent', bsDown!);
-  await ctx.sendInput('Input.dispatchKeyEvent', bsUp!);
-  if (value.length > 0) await ctx.sendInput('Input.insertText', { text: value });
-  const [enterDown, enterUp] = keyEvents('Enter');
-  await ctx.sendInput('Input.dispatchKeyEvent', enterDown!);
-  await ctx.sendInput('Input.dispatchKeyEvent', enterUp!);
-  await abortableSleep(150);
-
-  // 3. 检查是否出现校验错误并读回单元格新值
-  const verify = (await evalOnNode(
-    ctx,
-    nodeId,
-    `(el) => {
-      const invalid = el.getAttribute?.('aria-invalid') === 'true' || Boolean(el.querySelector?.('[aria-invalid="true"]'));
-      const errNode = el.querySelector?.('[role="alert"], .error, .invalid-feedback') || document.querySelector?.('[role="alert"]');
-      const errText = invalid && errNode ? String(errNode.textContent || '').trim() : '';
-      const after = String(el.innerText ?? el.textContent ?? '').replace(/\\s+/g, ' ').trim();
-      return { invalid, errText, after };
-    }`,
-    sessionId,
-  ).catch(() => ({ invalid: false, errText: '', after: value }))) as {
-    invalid: boolean;
-    errText: string;
-    after: string;
-  };
-
-  if (verify.invalid) {
-    const [escDown, escUp] = keyEvents('Escape');
-    await ctx.sendInput('Input.dispatchKeyEvent', escDown!);
-    await ctx.sendInput('Input.dispatchKeyEvent', escUp!);
-    throw richErr('GRID_EDIT_REJECTED', `表格单元格编辑被拒绝：${verify.errText || '校验未通过'}`);
-  }
-
-  return {
-    ok: true,
-    cellChange: { before: beforeText, after: verify.after },
-    ...ctx.pending.receiptSince(since),
-  };
-}
-
 export async function fill(
   ctx: PageContext,
   target: TargetInput,
@@ -240,7 +91,10 @@ export async function fill(
       await scrollIntoView(ctx, backendNodeId, retry, sessionId);
       // 若目标是尚未展开编辑器的 DataGrid 单元格（gridcell/cell/td），优先走单元格激活协议
       if (backendNodeId === initialBackendId) {
-        const maybeNodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch(() => 0);
+        const maybeNodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:fill:gridNodeId' });
+          return 0;
+        });
         if (maybeNodeId) {
           const gridResult = await tryFillGridCell(ctx, backendNodeId, maybeNodeId, value, since, sessionId);
           if (gridResult) {
@@ -250,45 +104,11 @@ export async function fill(
         }
       }
       await checkActionable(ctx, backendNodeId, requiredStates('fill'), sessionId);
-      // 若输入框位于局部滚动容器内且中心点正被同级悬浮条/底栏半遮挡（如 uitp:overlapped），
-      // 主动尝试 center/start 滚出遮挡区，避免页面 input 监听因 elementFromPoint 未命中而清空输入。
-      const checkCenterHit = async () => {
-        const nid = await nodeIdFor(ctx, backendNodeId, sessionId).catch(() => 0);
-        if (!nid) return true;
-        const ok = await evalOnNode(
-          ctx,
-          nid,
-          `(el) => {
-            const r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return true;
-            const cx = r.left + r.width / 2;
-            const cy = r.top + r.height / 2;
-            if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) return false;
-            let hit = document.elementFromPoint(cx, cy);
-            while (hit && hit.shadowRoot) {
-              const inner = hit.shadowRoot.elementFromPoint(cx, cy);
-              if (!inner || inner === hit) break;
-              hit = inner;
-            }
-            const parentOf = (n) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
-            let cur = hit;
-            while (cur) {
-              if (cur === el) return true;
-              cur = parentOf(cur);
-            }
-            return Boolean(hit && hit.nodeType === 1 && hit.tagName === 'LABEL' && hit.control === el);
-          }`,
-          sessionId,
-        ).catch(() => true);
-        return ok === true;
-      };
-      if (!(await checkCenterHit())) {
-        await scrollIntoView(ctx, backendNodeId, 1, sessionId);
-        if (!(await checkCenterHit())) {
-          await scrollIntoView(ctx, backendNodeId, 3, sessionId);
-        }
-      }
-      const fillRect = await boxRect(ctx, backendNodeId, sessionId).catch(() => undefined);
+      await ensureFillCenterVisible(ctx, backendNodeId, sessionId);
+      const fillRect = await boxRect(ctx, backendNodeId, sessionId).catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:fill:boxRect' });
+        return undefined;
+      });
       if (fillRect) {
         // 严禁把填进去的 value 放进 label，避免密码/凭据明文出现在遮罩层
         emitVisualAction(
@@ -301,116 +121,32 @@ export async function fill(
         );
       }
       const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
-      await ctx.sendOn(sessionId, 'DOM.focus', { nodeId }).catch(() => {});
+      await ctx
+        .sendOn(sessionId, 'DOM.focus', { nodeId })
+        .catch((err: unknown) => ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:fill:focus' }));
 
       const clearFirst = opts.clearFirst !== false;
       const numberInvalid = value.trim() !== '' && Number.isNaN(Number(value.trim()));
-      const outcome = (await evalOnNode(ctx, nodeId, FILL_PREPARE_JS, sessionId, [clearFirst, numberInvalid])) as {
-        status: 'done' | 'assign' | 'needsinput' | 'error';
-        message?: string;
-        type?: string;
-        isPassword?: boolean;
-        isContentEditable?: boolean;
-        selectedAll?: boolean;
-        prevValue?: string;
-        prevLength?: number;
-        maxLength?: number;
-      } | null;
+      const outcome = (await evalOnNode(ctx, nodeId, FILL_PREPARE_JS, sessionId, [
+        clearFirst,
+        numberInvalid,
+      ])) as FillOutcome | null;
       if (outcome?.status === 'error') throw richErr('TARGET_NOT_FILLABLE', outcome.message ?? 'fill 失败');
       if (outcome?.status === 'assign') {
         const assigned = (await evalOnNode(ctx, nodeId, FILL_ASSIGN_JS, sessionId, [value])) as {
           status: 'done' | 'error';
           message?: string;
         } | null;
-        if (assigned?.status === 'error') {
-          throw richErr('TARGET_NOT_FILLABLE', assigned.message ?? 'fill 失败');
-        }
+        if (assigned?.status === 'error') throw richErr('TARGET_NOT_FILLABLE', assigned.message ?? 'fill 失败');
         outcome.status = 'done';
       }
       const isSecretFill = Boolean(opts.isSecret || outcome?.isPassword);
+      if (outcome?.status !== 'done') await dispatchFillKeyInput(ctx, value, clearFirst, isSecretFill, outcome);
 
-      if (outcome?.status !== 'done') {
-        if (clearFirst) {
-          // 对富文本编辑器或未选中成功的控件，走 Chromium 原生 editing command `selectAll` + Backspace
-          if (!outcome?.selectedAll || outcome?.isContentEditable) {
-            await ctx.sendInput('Input.dispatchKeyEvent', {
-              type: 'rawKeyDown',
-              commands: ['selectAll'],
-              key: 'a',
-              code: 'KeyA',
-              windowsVirtualKeyCode: 65,
-              modifiers: isMac() ? 4 : 2,
-            });
-            await ctx.sendInput('Input.dispatchKeyEvent', {
-              type: 'keyUp',
-              key: 'a',
-              code: 'KeyA',
-              windowsVirtualKeyCode: 65,
-              modifiers: isMac() ? 4 : 2,
-            });
-          }
-          if (value === '' || (outcome?.prevLength ?? 0) > 0) {
-            const [bsDown, bsUp] = keyEvents('Backspace');
-            await ctx.sendInput('Input.dispatchKeyEvent', bsDown!);
-            await ctx.sendInput('Input.dispatchKeyEvent', bsUp!);
-          }
-        }
-        if (value.length > 0) {
-          // 混合输入：前 n-1 字符高速 insertText，最后一个 ASCII 可打印字符走真实 keyDown/keyUp，
-          // 以便触发依赖 keydown/keyup 的 autocomplete / combobox / datepicker。
-          const lastChar = value[value.length - 1]!;
-          const canTailKey = !isSecretFill && /^[\x20-\x7e]$/.test(lastChar);
-          if (canTailKey) {
-            const prefix = value.slice(0, -1);
-            if (prefix) await ctx.sendInput('Input.insertText', { text: prefix });
-            const [down, up] = keyEvents(lastChar);
-            await ctx.sendInput('Input.dispatchKeyEvent', down!);
-            await ctx.sendInput('Input.dispatchKeyEvent', up!);
-          } else {
-            await ctx.sendInput('Input.insertText', { text: value });
-          }
-        }
-      }
-
-      let warning: FillWarning | undefined;
-      let focusMoved = false;
-      // 分级回读校验：密码框或秘密填充直接跳过且绝不回显/回读明文
-      if (!isSecretFill && outcome?.status !== 'done') {
-        const readInfo = (await evalOnNode(ctx, nodeId, ACTIVE_READBACK_JS, sessionId).catch(() => null)) as {
-          value?: string;
-          targetValue?: string;
-          moved?: boolean;
-        } | null;
-        if (readInfo && typeof readInfo.value === 'string') {
-          focusMoved = Boolean(readInfo.moved);
-          const actual = readInfo.value;
-          const norm = (s: string) =>
-            outcome?.type === 'email' || outcome?.isContentEditable ? s.replace(/\s+/g, ' ').trim() : s;
-          if (norm(actual) !== norm(value)) {
-            const maxLen = outcome?.maxLength ?? -1;
-            if (maxLen > 0 && actual === value.slice(0, maxLen)) {
-              warning = {
-                kind: 'truncated',
-                expectedLength: value.length,
-                actualLength: actual.length,
-                message: `输入达到字段 maxLength=${maxLen} 限制，已截断为 ${actual.length} 字符`,
-              };
-            } else if (value.length > 0 && actual.length > 0 && actual !== (outcome?.prevValue ?? '')) {
-              warning = {
-                kind: 'formatted',
-                expectedLength: value.length,
-                actualLength: actual.length,
-                message: `页面已对输入值做格式化改写（期望 ${value.length} 字，读回 ${actual.length} 字）`,
-              };
-            } else if (value.length > 0 || actual.length > 0) {
-              throw richErr('FILL_UNCONFIRMED', `FILL_UNCONFIRMED 期望 ${value.length} 字，读回 ${actual.length} 字`, {
-                hint: '页面可能拦截或吞掉了输入，请检查焦点是否落在自定义组件内或存在前置弹窗',
-                data: { expectedLength: value.length, actualLength: actual.length, focusMoved },
-              });
-            }
-          }
-        }
-      }
+      const readback =
+        !isSecretFill && outcome?.status !== 'done'
+          ? await verifyFillReadback(ctx, nodeId, value, outcome, sessionId)
+          : { focusMoved: false };
 
       if (opts.submit) {
         const [enterDown, enterUp] = keyEvents('Enter');
@@ -421,8 +157,8 @@ export async function fill(
       ctx.onEditDirty?.();
       return {
         ok: true,
-        ...(warning ? { warning } : {}),
-        ...(focusMoved ? { focusMoved } : {}),
+        ...(readback.warning ? { warning: readback.warning } : {}),
+        ...(readback.focusMoved ? { focusMoved: readback.focusMoved } : {}),
         ...ctx.pending.receiptSince(since),
       };
     },

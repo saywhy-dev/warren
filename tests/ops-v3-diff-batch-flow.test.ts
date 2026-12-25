@@ -196,3 +196,71 @@ test('Saved Flow 严守只读 GET 与脱敏边界，支持参数渲染、过滤�
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+void test('finalizeActionDelta 与 buildHierarchicalAxNodes 锁死变化回执与 AX 树缩进/剪枝/合并语义', async () => {
+  const { finalizeActionDelta } = await import('../src/main/browser/ops/action-delta.ts');
+  const { buildHierarchicalAxNodes } = await import('../src/main/browser/ax-tree.ts');
+
+  const delta = await finalizeActionDelta(
+    {
+      client: {
+        currentUrl: () => 'https://app.test/next',
+        title: async () => 'Next',
+        snapshot: async () => [],
+        snapshotWithRefs: async () => [
+          { role: 'dialog', name: 'Confirm', ref: '@1' },
+          { role: 'button', name: 'Proceed', ref: '@2' },
+        ],
+        smartSettle: async () => {},
+        evaluate: async () => 'Confirm dialog opened',
+        consumeHealedRefs: () => [{ ref: '@2', role: 'button', name: 'Proceed', reason: 'unique-role-name' }],
+        peekUnhandledSideEffects: () => ({}),
+      },
+      scopeKey: 'test-scope-delta',
+      networkEntries: () => [
+        { id: 1, method: 'POST', url: 'https://app.test/api/go', status: 200, resourceType: 'xhr', at: 'x' },
+      ],
+      resolveContextHints: () => ({
+        siteNotes: [{ site: 'app.test', content: 'note', updatedBy: 'human', updatedAt: 'x' }],
+      }),
+      recordLoopProbe: () => 'loop-warn',
+    },
+    {
+      beforeSnap: { url: 'https://app.test/start', title: 'Start', nodes: [] },
+      beforeNet: [],
+      beforeLastNetId: 0,
+      startedAt: Date.now(),
+    },
+  );
+  assert.equal(delta.changed, true);
+  assert.equal(delta.urlChanged, true);
+  assert.match(delta.openedText ?? '', /Confirm dialog opened \[Proceed @2\]/);
+  assert.deepEqual(delta.network, ['POST /api/go -> 200']);
+  assert.equal(delta.loopWarning, 'loop-warn');
+  assert.equal(delta.contextHints?.siteNotes?.[0]?.site, 'app.test');
+
+  const rawNodes = [
+    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Page' }, childIds: ['2', '5', '6', '7'] },
+    { nodeId: '2', role: { value: 'dialog' }, name: { value: 'Modal' }, childIds: ['3', '4'] },
+    { nodeId: '3', role: { value: 'button' }, name: { value: 'OK' }, childIds: ['3a'] },
+    { nodeId: '3a', role: { value: 'StaticText' }, name: { value: 'OK' }, childIds: [] },
+    { nodeId: '4', role: { value: 'combobox' }, name: { value: 'Lang' }, childIds: ['4p'] },
+    { nodeId: '4p', role: { value: 'MenuListPopup' }, name: { value: '' }, childIds: ['4o1', '4o2'] },
+    { nodeId: '4o1', role: { value: 'option' }, name: { value: 'English' }, childIds: [] },
+    { nodeId: '4o2', role: { value: 'option' }, name: { value: '中文' }, childIds: [] },
+    { nodeId: '5', role: { value: 'StaticText' }, name: { value: 'Hello' }, childIds: [] },
+    { nodeId: '6', role: { value: 'StaticText' }, name: { value: 'World' }, childIds: [] },
+    { nodeId: '7', ignored: true, role: { value: 'none' }, name: { value: '' }, childIds: ['8'] },
+    { nodeId: '8', role: { value: 'link' }, name: { value: 'More' }, childIds: [] },
+  ];
+  const tree = buildHierarchicalAxNodes(rawNodes, { frameId: 'f1', loaderId: 'l1' }, true, 100);
+  const okBtn = tree.find((n) => n.role === 'button' && n.name === 'OK');
+  assert.equal(okBtn?.depth, 1);
+  assert.equal(okBtn?.containerScope, 'dialog:Modal');
+  assert.equal(tree.filter((n) => n.role === 'StaticText' && n.name === 'OK').length, 0, '冗余子 StaticText 应剪除');
+  const combo = tree.find((n) => n.role === 'combobox');
+  assert.deepEqual(combo?.optionsSummary, ['English', '中文']);
+  const merged = tree.find((n) => n.role === 'StaticText');
+  assert.equal(merged?.name, 'Hello World');
+  assert.ok(tree.some((n) => n.role === 'link' && n.name === 'More'));
+});

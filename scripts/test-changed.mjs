@@ -103,6 +103,8 @@ const PATH_RULES = [
   {
     match: /^bin\//,
     unit: [
+      'tests/bin-cli-commands.test.ts',
+      'tests/cli-command-dispatch.test.ts',
       'tests/cli-help.test.ts',
       'tests/rpc-dispatch.test.ts',
       'tests/memory-management.test.ts',

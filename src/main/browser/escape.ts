@@ -5,6 +5,7 @@
  * （后台标签的读与算不受 Chromium 输入限制）。
  */
 import type { FetchOptions, FetchResult } from '../../shared/types.ts';
+import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { redactSecrets } from '../../shared/redact.ts';
 import type { PageContext } from './ctx.ts';
 import { richErr } from './errors.ts';
@@ -41,7 +42,10 @@ export async function evaluate(
           frameId: activeFrameId,
           worldName: 'warren-frame-eval',
         })
-        .catch(() => null);
+        .catch((err: unknown) => {
+          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:eval:isolatedWorld' });
+          return null;
+        });
       if (typeof world?.executionContextId !== 'number') {
         throw richErr('TARGET_NOT_FOUND', `活动 frame（${activeFrameId}）已失效，请重新 browser frame list 并选择`);
       }
@@ -89,7 +93,11 @@ export async function evaluate(
         }
         value = called.result?.type === 'undefined' ? null : (called.result?.value ?? null);
       } finally {
-        await ctx.sendOn(sessionId, 'Runtime.releaseObject', { objectId }).catch(() => {});
+        await ctx
+          .sendOn(sessionId, 'Runtime.releaseObject', { objectId })
+          .catch((err: unknown) =>
+            ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:eval:releaseObject' }),
+          );
       }
     }
   }
