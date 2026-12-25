@@ -295,7 +295,8 @@
           "kind": "inspectorTab",
           "id": "env-proxy",
           "title": "代理",
-          "icon": "Globe"
+          "icon": "Globe",
+          "requiresRunning": false
         },
         {
           "kind": "settingsSection",

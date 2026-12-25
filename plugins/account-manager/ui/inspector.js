@@ -27,6 +27,8 @@ export function createInspectorViews(ctx) {
     STEP_META,
     FIELD_LABELS,
     hostWithPortOf,
+    boundDomainsOf,
+    shortcutFor,
     formatSelectorTarget,
     copyText,
     SiteMonogram,
@@ -197,6 +199,7 @@ export function createInspectorViews(ctx) {
     };
 
     const currentHost = hostWithPortOf(pageUrl);
+    const quickShortcut = shortcutFor('quick-autofill');
     const matchedIds = new Set(matches.map((m) => m.account.id));
     const displayList = showUnmatched
       ? [
@@ -253,7 +256,9 @@ export function createInspectorViews(ctx) {
                 h(
                   'p',
                   { className: 'text-[11px] leading-relaxed' },
-                  '可在地址栏快捷入口（⇧⌘L）新建，或打开全屏「账号管理」工作台维护。',
+                  quickShortcut
+                    ? `可在地址栏快捷入口（${quickShortcut}）新建，或打开全屏「账号管理」工作台维护。`
+                    : '可在地址栏快捷入口新建，或打开全屏「账号管理」工作台维护。',
                 ),
               )
             : h(
@@ -338,9 +343,13 @@ export function createInspectorViews(ctx) {
                           'div',
                           {
                             className:
-                              'flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-warning/30 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text',
+                              'flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-warning/30 bg-warning-soft px-2 py-1.5 text-[11px] text-warning-text',
                           },
-                          h('span', null, '跨站拦截'),
+                          h(
+                            'span',
+                            { className: 'min-w-0 flex-1 break-all' },
+                            `跨站确认：账号绑定 ${boundDomainsOf(account).join(', ') || '未限制'} ≠ 当前页 ${currentHost || '未知域名'}`,
+                          ),
                           h(
                             Button,
                             {

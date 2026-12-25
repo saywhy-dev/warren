@@ -23,6 +23,7 @@ export function createPopoverViews(ctx) {
     REASON_LABELS,
     hostOf,
     hostWithPortOf,
+    boundDomainsOf,
     tagsOf,
     spaceLabel,
     copyText,
@@ -54,7 +55,7 @@ export function createPopoverViews(ctx) {
           ...(url ? { url } : {}),
           ...(environmentId ? { environmentId } : {}),
           ...(space ? { space } : {}),
-          limit: 20,
+          limit: 100,
         })
         .then((res) => {
           if (!cancelled) setCount(Array.isArray(res?.matches) ? res.matches.length : 0);
@@ -91,7 +92,7 @@ export function createPopoverViews(ctx) {
             'span',
             {
               className:
-                'inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--theme-accent)]/20 px-1 font-mono text-[length:var(--font-size-micro)] font-semibold leading-none tabular-nums text-foreground',
+                'inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-soft px-1 font-mono text-[length:var(--font-size-micro)] font-semibold leading-none tabular-nums text-accent-text',
             },
             count > 99 ? '99+' : String(count),
           )
@@ -109,6 +110,7 @@ export function createPopoverViews(ctx) {
     const [url, setUrl] = useState(currentUrl || '');
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const [totpSecret, setTotpSecret] = useState('');
     const [busy, setBusy] = useState(false);
     const [saveError, setSaveError] = useState('');
@@ -229,12 +231,24 @@ export function createPopoverViews(ctx) {
           'div',
           { className: 'flex items-center gap-1.5' },
           h(Input, {
+            type: showPassword ? 'text' : 'password',
             value: password,
             autoComplete: 'off',
             placeholder: '输入或随机生成',
             className: 'min-w-0 flex-1 font-mono',
             onChange: (event) => setPassword(event.target.value),
           }),
+          h(
+            Button,
+            {
+              type: 'button',
+              size: 'sm',
+              variant: 'outline',
+              'aria-label': showPassword ? '隐藏密码' : '显示密码',
+              onClick: () => setShowPassword((prev) => !prev),
+            },
+            showPassword ? '隐藏' : '显示',
+          ),
           h(
             Button,
             { type: 'button', size: 'sm', variant: 'secondary', onClick: () => void handleGenPassword() },
@@ -546,7 +560,7 @@ export function createPopoverViews(ctx) {
                         className: cn(
                           cardSurfaceClass,
                           'flex flex-col gap-2 p-2.5 transition-colors',
-                          isFocused ? 'border-focus bg-surface-selected' : 'bg-card',
+                          isFocused ? 'border-focus bg-surface-selected' : 'bg-grouped',
                         ),
                       },
                       // 头部信息行
@@ -560,7 +574,7 @@ export function createPopoverViews(ctx) {
                             'div',
                             { className: 'flex items-center gap-1.5' },
                             account.pinned
-                              ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-[var(--warning)]' })
+                              ? h(Icon, { name: 'Zap', className: 'size-3 shrink-0 text-warning-text' })
                               : null,
                             h('span', { className: 'truncate text-xs font-medium text-foreground' }, account.name),
                             account.hasTotp
@@ -569,7 +583,7 @@ export function createPopoverViews(ctx) {
                                   {
                                     variant: 'outline',
                                     className:
-                                      'h-4 bg-[var(--theme-accent)]/12 px-1 text-[length:var(--font-size-micro)] text-[var(--theme-accent)]',
+                                      'h-4 bg-accent-soft px-1 text-[length:var(--font-size-micro)] text-accent-text',
                                   },
                                   '2FA',
                                 )
@@ -653,9 +667,13 @@ export function createPopoverViews(ctx) {
                             'div',
                             {
                               className:
-                                'flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--warning)]/35 bg-[var(--warning)]/10 p-2 text-[11px] text-[var(--warning)]',
+                                'flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-warning/35 bg-warning-soft p-2 text-[11px] text-warning-text',
                             },
-                            h('span', null, '当前页面不在该账号允许域名内：'),
+                            h(
+                              'span',
+                              { className: 'break-all' },
+                              `账号绑定域名（${boundDomainsOf(account).join(', ') || '未限制'}）与当前页（${currentHost || '未知域名'}）不一致：`,
+                            ),
                             h(
                               'div',
                               { className: 'flex justify-end gap-1.5' },

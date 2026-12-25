@@ -190,7 +190,11 @@ function buildPageToolsMenuItems(opts: {
   if (opts.pluginInspectorTabs.length > 0) {
     items.push({ type: 'separator' }, { label: '工作台插件面板', enabled: false });
     for (const tab of opts.pluginInspectorTabs) {
-      items.push({ id: `inspectorTab:${tab.pluginId}:${tab.id}`, label: tab.title, enabled: true });
+      items.push({
+        id: `inspectorTab:${tab.pluginId}:${tab.id}`,
+        label: tab.title,
+        enabled: tab.requiresRunning === false || opts.running,
+      });
     }
   }
   if (opts.standaloneRailPages.length > 0) {
@@ -573,7 +577,11 @@ export function EnvironmentAddressBar({
     const pagesForPlugin = pluginRailPages.filter((page) => page.pluginId === pluginId);
     const items: NativeMenuItem[] = [];
     for (const tab of tabsForPlugin) {
-      items.push({ id: `inspector:${tab.id}`, label: `在右侧工作台打开「${tab.title}」` });
+      items.push({
+        id: `inspector:${tab.id}`,
+        label: `在右侧工作台打开「${tab.title}」`,
+        enabled: tab.requiresRunning === false || running,
+      });
     }
     for (const page of pagesForPlugin) {
       items.push({ id: `page:${page.id}`, label: `打开「${page.title}」全屏管理页` });

@@ -578,7 +578,7 @@ export function createWhistleUiContext(app) {
     const [storage, setStorage] = useState('');
     const [hostPattern, setHostPattern] = useState('');
     const [targetPort, setTargetPort] = useState('');
-    const [bindTo, setBindTo] = useState(defaultBindEnvId);
+    const [bindTo, setBindTo] = useState(defaultBindEnvId || BIND_NONE);
 
     const handleOpenChange = (next) => {
       setOpen(next);
@@ -586,11 +586,12 @@ export function createWhistleUiContext(app) {
         setStorage('');
         setHostPattern('');
         setTargetPort('');
-        setBindTo(defaultBindEnvId || '');
+        setBindTo(defaultBindEnvId || BIND_NONE);
       }
     };
 
     const create = async () => {
+      const targetBindEnvId = bindTo === BIND_NONE ? '' : String(bindTo || '');
       const result = await run(
         () =>
           rpc.call('fork', {
@@ -602,8 +603,8 @@ export function createWhistleUiContext(app) {
       );
       if (!result) return;
       const created = result.created;
-      if (bindTo) {
-        await run(() => rpc.call('bind', { storage: created.storage, environmentId: bindTo }), '绑定环境失败');
+      if (targetBindEnvId) {
+        await run(() => rpc.call('bind', { storage: created.storage, environmentId: targetBindEnvId }), '绑定环境失败');
       }
       notifySuccess(`实例 ${created.storage} 已创建`, `端口 :${created.port}`);
       setOpen(false);
@@ -692,13 +693,15 @@ export function createWhistleUiContext(app) {
                     SelectTrigger,
                     null,
                     h(SelectValue, { placeholder: '先不绑定' }, (value) =>
-                      value ? (environments.find((env) => env.id === value)?.name ?? String(value)) : '先不绑定',
+                      value && value !== BIND_NONE
+                        ? (environments.find((env) => env.id === value)?.name ?? String(value))
+                        : '先不绑定',
                     ),
                   ),
                   h(
                     SelectContent,
                     null,
-                    h(SelectItem, { value: '' }, '先不绑定'),
+                    h(SelectItem, { value: BIND_NONE }, '先不绑定'),
                     ...environments.map((env) => h(SelectItem, { key: env.id, value: env.id }, env.name)),
                   ),
                 ),

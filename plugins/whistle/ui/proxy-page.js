@@ -241,13 +241,11 @@ export function createProxyPageViews(ctx, tabs) {
                       },
                       current.alive ? '运行中' : '已停止',
                     ),
-                    instances.length > 1
-                      ? h(
-                          'span',
-                          { className: 'max-w-[72px] truncate font-mono text-[11px] text-muted-foreground' },
-                          current.storage,
-                        )
-                      : null,
+                    h(
+                      'span',
+                      { className: 'max-w-[120px] truncate font-mono text-[11px] text-muted-foreground' },
+                      current.storage,
+                    ),
                     h(Icon, { name: 'ChevronDown', className: 'size-3 shrink-0 text-muted-foreground' }),
                   ),
                 }),

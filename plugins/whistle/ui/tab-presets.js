@@ -2,6 +2,8 @@
  * 全屏工作台 Presets 预设编排子标签（场景切换 / 参数编辑脏态守卫 / 显式错误重试 / 导入导出）。
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
+import { formatLayerLabel } from './preset-labels.js';
+
 export function createPresetsTab(ctx) {
   const {
     h,
@@ -421,14 +423,7 @@ export function createPresetsTab(ctx) {
                     ),
                     h(
                       'div',
-                      {
-                        className: cn(
-                          'flex shrink-0 items-center gap-0.5 transition-opacity',
-                          isSelected
-                            ? 'opacity-100'
-                            : 'opacity-0 group-hover/preset-row:opacity-100 focus-within:opacity-100',
-                        ),
-                      },
+                      { className: 'flex shrink-0 items-center gap-0.5' },
                       h(
                         IconButton,
                         {
@@ -557,8 +552,8 @@ export function createPresetsTab(ctx) {
                                 },
                                 h(
                                   'span',
-                                  { className: 'truncate font-mono text-foreground' },
-                                  `${layer.id} (${layer.kind})`,
+                                  { className: 'truncate text-foreground', title: `${layer.id} (${layer.kind})` },
+                                  formatLayerLabel(layer),
                                 ),
                                 h(Switch, {
                                   size: 'sm',

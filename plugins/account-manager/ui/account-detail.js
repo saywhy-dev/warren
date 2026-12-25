@@ -2,6 +2,8 @@
  * 账号详情视图（reveal 隔离 / TOTP 实时动态码 / 推荐绑定环境 / 字段模板）。
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
+import { createDetailTotpSection } from './account-detail-totp.js';
+
 export function createAccountDetailView(ctx) {
   const {
     h,
@@ -18,115 +20,16 @@ export function createAccountDetailView(ctx) {
     FIELD_LABELS,
     hostOf,
     siteDomainOf,
+    shortcutFor,
     accountMatchesEnv,
     tagsOf,
     formatSelectorTarget,
     formatTime,
-    formatTotpCode,
     copyText,
     SiteMonogram,
-    useTotp,
   } = ctx;
   const { useState } = React;
-
-  function DetailTotpSection({ accountId, totpSecretShown, totpSecretVal, onToggleSecret }) {
-    const totp = useTotp(accountId, Boolean(accountId));
-    const pct = totp.period > 0 ? Math.max(0, Math.min(100, Math.round((totp.remaining / totp.period) * 100))) : 0;
-    const expiring = totp.remaining > 0 && totp.remaining <= 5;
-
-    return h(
-      'div',
-      { className: 'flex flex-col gap-2.5 border-t border-divider px-5 py-4' },
-      h(
-        'div',
-        { className: 'flex flex-wrap items-center justify-between gap-3' },
-        h(
-          'div',
-          { className: 'flex min-w-0 flex-1 flex-col gap-1.5' },
-          h(
-            'div',
-            { className: 'flex items-center gap-2' },
-            h('span', { className: 'text-xs font-medium text-muted-foreground' }, '一次性动态验证码（TOTP · 2FA）'),
-            totp.code
-              ? h(
-                  Badge,
-                  { variant: expiring ? 'warning' : 'primary-light', className: 'h-5 px-2 font-mono tabular-nums' },
-                  `${totp.remaining}s`,
-                )
-              : null,
-          ),
-          totp.error
-            ? h(
-                'div',
-                { className: 'flex items-center gap-2 text-xs text-danger-text' },
-                h('span', null, `TOTP 异常：${totp.error}`),
-                h(Button, { size: 'xs', variant: 'outline', onClick: () => void totp.refresh() }, '重试'),
-              )
-            : h(
-                'div',
-                { className: 'flex flex-col gap-2' },
-                h(
-                  'span',
-                  {
-                    className: cn(
-                      'font-mono text-[24px] leading-none font-semibold tracking-[0.14em] tabular-nums select-text',
-                      expiring ? 'text-warning-text' : 'text-foreground',
-                    ),
-                  },
-                  totp.loading && !totp.code ? '••• •••' : formatTotpCode(totp.code || '------'),
-                ),
-                h(
-                  'div',
-                  { className: 'h-1 w-full max-w-[216px] overflow-hidden rounded-full bg-border-strong/60' },
-                  h('div', {
-                    className: cn(
-                      'h-full rounded-full transition-[width] duration-700 ease-linear',
-                      expiring ? 'bg-warning' : 'bg-accent-seed',
-                    ),
-                    style: { width: `${pct}%` },
-                  }),
-                ),
-              ),
-        ),
-        h(
-          Button,
-          {
-            size: 'xs',
-            variant: 'outline',
-            disabled: !totp.code || Boolean(totp.error),
-            onClick: () => void copyText(totp.code, '动态验证码'),
-          },
-          h(Icon, { name: 'Copy', className: 'size-3' }),
-          '复制验证码',
-        ),
-      ),
-      h(
-        'div',
-        { className: 'flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]' },
-        h(
-          'span',
-          { className: 'min-w-0 flex-1 truncate font-mono text-subtle-foreground select-text' },
-          totpSecretShown ? totpSecretVal || '—' : 'TOTP 密钥已隐藏（仅人工显式点击查看）',
-        ),
-        h(
-          'div',
-          { className: 'flex shrink-0 items-center gap-1' },
-          h(
-            Button,
-            { size: 'xs', variant: 'ghost', onClick: () => void onToggleSecret() },
-            totpSecretShown ? '隐藏密钥' : '查看密钥',
-          ),
-          totpSecretShown && totpSecretVal
-            ? h(
-                Button,
-                { size: 'xs', variant: 'ghost', onClick: () => void copyText(totpSecretVal, 'TOTP 密钥') },
-                '复制密钥',
-              )
-            : null,
-        ),
-      ),
-    );
-  }
+  const { DetailTotpSection } = createDetailTotpSection(ctx);
 
   const EMPTY_SECRETS = {
     pwRevealed: false,
@@ -156,6 +59,7 @@ export function createAccountDetailView(ctx) {
     // 切换账号或记录更新时，通过 accountKey 派生自动恢复掩码，绝无明文残影
     const accountKey = `${account.id}:${account.updatedAt}`;
     const [secretState, setSecretState] = useState(() => ({ key: accountKey, ...EMPTY_SECRETS }));
+    const [expandRecEnvs, setExpandRecEnvs] = useState(false);
     const currentSecrets = secretState.key === accountKey ? secretState : { key: accountKey, ...EMPTY_SECRETS };
 
     const patchSecrets = (updater) => {
@@ -351,7 +255,7 @@ export function createAccountDetailView(ctx) {
               );
             }),
             ...recommendedEnvs
-              .slice(0, 4)
+              .slice(0, expandRecEnvs ? recommendedEnvs.length : 4)
               .map(({ env, isCurrent, domainHit }) =>
                 renderEnvRow(
                   `rec-${env.id}`,
@@ -368,6 +272,18 @@ export function createAccountDetailView(ctx) {
                     : null,
                 ),
               ),
+            recommendedEnvs.length > 4
+              ? h(
+                  Button,
+                  {
+                    size: 'xs',
+                    variant: 'ghost',
+                    className: 'self-start text-muted-foreground',
+                    onClick: () => setExpandRecEnvs((prev) => !prev),
+                  },
+                  expandRecEnvs ? '收起推荐环境' : `展开全部（共 ${recommendedEnvs.length} 个推荐环境）`,
+                )
+              : null,
           ),
       h(
         'div',
@@ -461,14 +377,6 @@ export function createAccountDetailView(ctx) {
       ),
     );
 
-    const actionBtn = (label, iconName, onClick, variant = 'outline') =>
-      h(
-        Button,
-        { size: 'sm', variant, disabled: busy, onClick },
-        h(Icon, { name: iconName, className: 'size-3.5' }),
-        label,
-      );
-
     const renderCredRow = (borderTop, headerNode, valueNode, actionsNode) =>
       h(
         'div',
@@ -482,50 +390,31 @@ export function createAccountDetailView(ctx) {
         actionsNode,
       );
 
-    const headerActions = !isDeleted
-      ? h(
-          React.Fragment,
-          null,
-          environmentId
-            ? actionBtn(`填充到 ${currentEnvLabel} (⇧⌘L)`, 'Key', () => void onFillCurrent(account), 'default')
-            : account.url
-              ? actionBtn('打开并填充', 'ExternalLink', () => void onOpenAndFill(account), 'default')
-              : null,
-          environmentId && account.url
-            ? h(
-                IconButton,
-                {
-                  size: 'icon',
-                  variant: 'outline',
-                  title: `在「${currentEnvLabel}」打开站点并登录`,
-                  'aria-label': `在「${currentEnvLabel}」打开站点并登录`,
-                  disabled: busy,
-                  onClick: () => void onOpenAndFill(account),
-                },
-                h(Icon, { name: 'ExternalLink', className: 'size-3.5' }),
-              )
-            : null,
-          h(
-            IconButton,
-            {
-              size: 'icon',
-              variant: account.pinned ? 'secondary' : 'ghost',
-              title: account.pinned ? '取消置顶' : '置顶账号',
-              'aria-label': account.pinned ? '取消置顶' : '置顶账号',
-              disabled: busy,
-              onClick: () => onTogglePin(account),
-            },
-            h(Icon, { name: 'Zap', className: cn('size-3.5', account.pinned && 'text-warning') }),
-          ),
-          actionBtn('编辑', 'Pencil', onEdit),
-          actionBtn('删除', 'Trash', () => onTrash(account), 'destructive-ghost'),
-        )
-      : h(
-          React.Fragment,
-          null,
-          actionBtn('恢复账号', 'RotateClockwise', () => onRestore(account)),
-          actionBtn('彻底删除', 'Trash', () => onPurge(account), 'destructive'),
-        );
+    const quickShortcut = shortcutFor?.('quick-autofill') || '';
+    const fillCurrentLabel = quickShortcut
+      ? `填充到 ${currentEnvLabel} (${quickShortcut})`
+      : `填充到 ${currentEnvLabel}`;
+    const headerActions = buildDetailHeaderActions({
+      h,
+      React,
+      Button,
+      Icon,
+      IconButton,
+      cn,
+      account,
+      isDeleted,
+      environmentId,
+      currentEnvLabel,
+      fillCurrentLabel,
+      busy,
+      onFillCurrent,
+      onOpenAndFill,
+      onTogglePin,
+      onEdit,
+      onTrash,
+      onRestore,
+      onPurge,
+    });
 
     return h(
       'div',
@@ -546,7 +435,10 @@ export function createAccountDetailView(ctx) {
               account.pinned ? h(Icon, { name: 'Zap', className: 'size-4 shrink-0 text-warning' }) : null,
               h(
                 'h2',
-                { className: 'truncate text-[18px] leading-tight font-semibold tracking-tight text-foreground' },
+                {
+                  title: account.name,
+                  className: 'truncate text-[18px] leading-tight font-semibold tracking-tight text-foreground',
+                },
                 account.name,
               ),
               isDeleted ? h(Badge, { variant: 'destructive' }, '回收站') : null,
@@ -564,7 +456,10 @@ export function createAccountDetailView(ctx) {
               { className: 'flex flex-wrap items-center gap-2 text-xs text-muted-foreground' },
               h(
                 'span',
-                { className: cn('font-mono', account.url && 'max-w-md truncate') },
+                {
+                  title: account.url || siteDomainOf(account),
+                  className: cn('font-mono', account.url && 'max-w-md truncate'),
+                },
                 account.url || siteDomainOf(account),
               ),
               ...tags.map((t) =>
@@ -599,7 +494,10 @@ export function createAccountDetailView(ctx) {
               h('span', { className: 'text-xs font-medium text-muted-foreground' }, '用户名 / 邮箱'),
               h(
                 'span',
-                { className: 'truncate font-mono text-[14px] text-foreground select-text' },
+                {
+                  title: account.username || undefined,
+                  className: 'truncate font-mono text-[14px] text-foreground select-text',
+                },
                 account.username || '—',
               ),
               account.username
@@ -742,6 +640,81 @@ export function createAccountDetailView(ctx) {
           ),
         ),
       ),
+    );
+  }
+
+  function buildDetailHeaderActions({
+    h,
+    React,
+    Button,
+    Icon,
+    IconButton,
+    cn,
+    account,
+    isDeleted,
+    environmentId,
+    currentEnvLabel,
+    fillCurrentLabel,
+    busy,
+    onFillCurrent,
+    onOpenAndFill,
+    onTogglePin,
+    onEdit,
+    onTrash,
+    onRestore,
+    onPurge,
+  }) {
+    const actionBtn = (label, iconName, onClick, variant = 'outline') =>
+      h(
+        Button,
+        { size: 'sm', variant, disabled: busy, onClick },
+        h(Icon, { name: iconName, className: 'size-3.5' }),
+        label,
+      );
+    if (isDeleted) {
+      return h(
+        React.Fragment,
+        null,
+        actionBtn('恢复账号', 'RotateClockwise', () => onRestore(account)),
+        actionBtn('彻底删除', 'Trash', () => onPurge(account), 'destructive'),
+      );
+    }
+    return h(
+      React.Fragment,
+      null,
+      environmentId
+        ? actionBtn(fillCurrentLabel, 'Key', () => void onFillCurrent(account), 'default')
+        : account.url
+          ? actionBtn('打开并填充', 'ExternalLink', () => void onOpenAndFill(account), 'default')
+          : null,
+      environmentId && account.url
+        ? h(
+            IconButton,
+            {
+              size: 'icon',
+              variant: 'outline',
+              title: `在「${currentEnvLabel}」打开站点并登录`,
+              'aria-label': `在「${currentEnvLabel}」打开站点并登录`,
+              disabled: busy,
+              onClick: () => void onOpenAndFill(account),
+            },
+            h(Icon, { name: 'ExternalLink', className: 'size-3.5' }),
+          )
+        : null,
+      h(
+        IconButton,
+        {
+          size: 'icon',
+          variant: account.pinned ? 'secondary' : 'ghost',
+          title: account.pinned ? '取消置顶' : '置顶账号',
+          'aria-label': account.pinned ? '取消置顶' : '置顶账号',
+          disabled: busy,
+          onClick: () => onTogglePin(account),
+        },
+        h(Icon, { name: 'Zap', className: cn('size-3.5', account.pinned && 'text-warning') }),
+      ),
+      actionBtn('编辑', 'Pencil', onEdit),
+      actionBtn('删除', 'Trash', () => onTrash(account), 'destructive-ghost'),
     );
   }
 

@@ -53,6 +53,7 @@ interface SectionRenderContext {
   onChanged: () => void;
   plugins: InstalledPlugin[];
   pluginErrors: Array<{ pluginId: string; message: string }>;
+  pluginLoadError: string | null;
   environments: Environment[];
   expandPaletteNonce: number | null;
   expandMemoryNonce: number | null;
@@ -115,10 +116,10 @@ const BUILTIN_SECTIONS: SectionDescriptor[] = [
     title: BUILTIN_SECTION_TITLES.plugins,
     subtitle: '安装、启停、重载插件，批准待确认权限，检索插件运行日志。',
     icon: 'Plug',
-    render: ({ onChanged, plugins, pluginErrors }) => (
+    render: ({ onChanged, plugins, pluginErrors, pluginLoadError }) => (
       <div data-setting-id={PLUGINS_META.id} tabIndex={-1} className={settingTargetClass}>
         <span className="sr-only">{PLUGINS_META.title}</span>
-        <PluginsPanel onChanged={onChanged} plugins={plugins} pluginErrors={pluginErrors} />
+        <PluginsPanel onChanged={onChanged} plugins={plugins} pluginErrors={pluginErrors} loadError={pluginLoadError} />
       </div>
     ),
   },
@@ -190,6 +191,7 @@ interface Props {
   onClose?: () => void;
   pluginSections?: PluginSettingsSection[];
   pluginErrors?: Array<{ pluginId: string; message: string }>;
+  pluginLoadError?: string | null;
   plugins?: InstalledPlugin[];
   environments?: Environment[];
   activeEnvironmentId?: string;
@@ -207,6 +209,7 @@ export function SettingsPage({
   onClose,
   pluginSections = [],
   pluginErrors = [],
+  pluginLoadError = null,
   plugins = [],
   environments = [],
   activeEnvironmentId,
@@ -559,12 +562,22 @@ export function SettingsPage({
       onChanged,
       plugins,
       pluginErrors,
+      pluginLoadError,
       environments,
       expandPaletteNonce: paletteExpandNonce,
       expandMemoryNonce: memoryExpandNonce,
       onEnvOverridesChange: handleEnvOverridesChange,
     }),
-    [onChanged, plugins, pluginErrors, environments, paletteExpandNonce, memoryExpandNonce, handleEnvOverridesChange],
+    [
+      onChanged,
+      plugins,
+      pluginErrors,
+      pluginLoadError,
+      environments,
+      paletteExpandNonce,
+      memoryExpandNonce,
+      handleEnvOverridesChange,
+    ],
   );
   const noSearchMatches = Boolean(trimmedQuery) && unifiedResults.length === 0;
 

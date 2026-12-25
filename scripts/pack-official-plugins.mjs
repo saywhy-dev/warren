@@ -401,6 +401,13 @@ function runCheck(defs) {
       console.error(`${id} 归档校验失败: bytes=${buf.length}/${entry.bytes}, sha256=${actualSha}/${entry.sha256}`);
       process.exit(1);
     }
+    const rebuilt = buildDeterministicTgz(def.pluginDir, def.pkg, def.options);
+    if (rebuilt.bytes !== buf.length || rebuilt.sha256 !== actualSha) {
+      console.error(
+        `${id} 工作区源码与离线归档不同步: workspace=${rebuilt.sha256} (${rebuilt.bytes}B), archive=${actualSha} (${buf.length}B)；请运行: npm run pack:official-plugins`,
+      );
+      process.exit(1);
+    }
     console.log(`[pack-official-plugins:check] ${id}@${entry.version} OK (${buf.length} bytes, sha256=${actualSha})`);
   }
   console.log('[pack-official-plugins:check] OK');

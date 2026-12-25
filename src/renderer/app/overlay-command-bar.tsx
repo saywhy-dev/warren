@@ -77,6 +77,137 @@ const SETTINGS_COMMANDS: Array<{ section: string; title: string; subtitle: strin
     },
   ];
 
+function shouldShowPluginSurface(
+  surface: InstalledPlugin['contributes']['surfaces'][number],
+  current?: Environment,
+): boolean {
+  if (surface.kind === 'inspectorTab') {
+    return surface.requiresRunning === false || current?.status === 'running';
+  }
+  return true;
+}
+
+function buildPluginCommandBarRun(
+  pluginId: string,
+  surface: InstalledPlugin['contributes']['surfaces'][number],
+  environmentId?: string,
+): () => Promise<void> {
+  return async () => {
+    if (surface.command) {
+      // 先关闭 command-bar 释放 OverlayHost 槽位，再由主窗触发 pluginRun（防治理审批 45s 三方死锁）。
+      await hostEnvApi.resolveOverlay({
+        command: 'pluginRunCommand',
+        pluginId,
+        pluginCommand: surface.command,
+        ...(environmentId ? { environmentId } : {}),
+      });
+      return;
+    }
+    await hostEnvApi.resolveOverlay({
+      command: 'triggerPluginCommandBarAction',
+      pluginId,
+      surfaceId: surface.id,
+      ...(environmentId ? { environmentId } : {}),
+    });
+  };
+}
+
+function buildPluginSurfaceItems(plugin: InstalledPlugin, current?: Environment): CommandItem[] {
+  const items: CommandItem[] = [];
+  for (const surface of plugin.contributes.surfaces) {
+    if (surface.kind === 'railPage') {
+      items.push({
+        id: `page:${plugin.id}:${surface.id}`,
+        group: '全局页面与扩展',
+        icon: 'ExternalLink',
+        pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'ExternalLink' },
+        title: `打开「${surface.title}」管理页`,
+        subtitle: plugin.name,
+        keywords: `plugin page ${plugin.id} ${plugin.name} ${surface.title}`,
+        run: async () => {
+          await hostEnvApi.resolveOverlay({
+            command: 'openPluginPage',
+            pluginId: plugin.id,
+            surfaceId: surface.id,
+          });
+        },
+      });
+      continue;
+    }
+    if (surface.kind === 'settingsSection') {
+      items.push({
+        id: `settings:plugin:${plugin.id}:${surface.id}`,
+        group: '系统设置',
+        icon: 'Plug',
+        pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'Plug' },
+        title: `${plugin.name} · ${surface.title}`,
+        subtitle: '扩展配置',
+        keywords: `settings plugin ${plugin.id} ${plugin.name} ${surface.title}`,
+        run: async () => {
+          await hostEnvApi.resolveOverlay({
+            command: 'openSettings',
+            section: `plugin:${plugin.id}:${surface.id}`,
+          });
+        },
+      });
+      continue;
+    }
+    if (surface.kind === 'popover') {
+      items.push({
+        id: `popover:${plugin.id}:${surface.id}`,
+        group: '全局页面与扩展',
+        icon: 'Plug',
+        pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'Plug' },
+        title: `打开「${surface.title}」浮窗`,
+        subtitle: `${plugin.name} · 快捷浮窗`,
+        shortcut: surface.shortcut,
+        keywords: `plugin popover quick ${plugin.id} ${plugin.name} ${surface.title} ${surface.description ?? ''}`,
+        run: async () => {
+          await hostEnvApi.resolveOverlay({
+            command: 'openPluginPopover',
+            pluginId: plugin.id,
+            surfaceId: surface.id,
+          });
+        },
+      });
+      continue;
+    }
+    if (surface.kind === 'inspectorTab') {
+      if (!shouldShowPluginSurface(surface, current)) continue;
+      items.push({
+        id: `inspector:${plugin.id}:${surface.id}`,
+        group: '全局页面与扩展',
+        icon: 'PanelRight',
+        pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'PanelRight' },
+        title: `展开「${surface.title}」随页侧栏`,
+        subtitle: `${plugin.name} · 工作台`,
+        keywords: `plugin inspector tab ${plugin.id} ${plugin.name} ${surface.title}`,
+        run: async () => {
+          await hostEnvApi.resolveOverlay({
+            command: 'openPluginInspectorTab',
+            pluginId: plugin.id,
+            surfaceId: surface.id,
+          });
+        },
+      });
+      continue;
+    }
+    if (surface.kind !== 'commandBarAction') continue;
+    items.push({
+      id: `plugin:${plugin.id}:${surface.id}`,
+      group: '全局页面与扩展',
+      icon: 'Zap',
+      pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'Zap' },
+      title: surface.title,
+      subtitle: `${plugin.name} · ${surface.command ? '执行动作' : '界面动作'}`,
+      shortcut: surface.shortcut,
+      keywords: `${plugin.id} ${plugin.name} ${surface.title} ${surface.description ?? ''} plugin command`,
+      run: buildPluginCommandBarRun(plugin.id, surface, current?.id),
+    });
+  }
+  return items;
+}
+
 export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string }) {
   const [query, setQuery] = useState(initialQuery);
   const [envs, setEnvs] = useState<Environment[]>([]);
@@ -281,108 +412,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
     }
     for (const plugin of plugins) {
       if (!plugin.enabled) continue;
-      for (const surface of plugin.contributes.surfaces) {
-        if (surface.kind === 'railPage') {
-          list.push({
-            id: `page:${plugin.id}:${surface.id}`,
-            group: '全局页面与扩展',
-            icon: 'ExternalLink',
-            pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'ExternalLink' },
-            title: `打开「${surface.title}」管理页`,
-            subtitle: plugin.name,
-            keywords: `plugin page ${plugin.id} ${plugin.name} ${surface.title}`,
-            run: async () => {
-              await hostEnvApi.resolveOverlay({
-                command: 'openPluginPage',
-                pluginId: plugin.id,
-                surfaceId: surface.id,
-              });
-            },
-          });
-          continue;
-        }
-        if (surface.kind === 'settingsSection') {
-          list.push({
-            id: `settings:plugin:${plugin.id}:${surface.id}`,
-            group: '系统设置',
-            icon: 'Plug',
-            pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'Plug' },
-            title: `${plugin.name} · ${surface.title}`,
-            subtitle: '扩展配置',
-            keywords: `settings plugin ${plugin.id} ${plugin.name} ${surface.title}`,
-            run: async () => {
-              await hostEnvApi.resolveOverlay({
-                command: 'openSettings',
-                section: `plugin:${plugin.id}:${surface.id}`,
-              });
-            },
-          });
-          continue;
-        }
-        if (surface.kind === 'popover') {
-          list.push({
-            id: `popover:${plugin.id}:${surface.id}`,
-            group: '全局页面与扩展',
-            icon: 'Plug',
-            pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'Plug' },
-            title: `打开「${surface.title}」浮窗`,
-            subtitle: `${plugin.name} · 快捷浮窗`,
-            shortcut: surface.shortcut,
-            keywords: `plugin popover quick ${plugin.id} ${plugin.name} ${surface.title} ${surface.description ?? ''}`,
-            run: async () => {
-              await hostEnvApi.resolveOverlay({
-                command: 'openPluginPopover',
-                pluginId: plugin.id,
-                surfaceId: surface.id,
-              });
-            },
-          });
-          continue;
-        }
-        if (surface.kind === 'inspectorTab') {
-          list.push({
-            id: `inspector:${plugin.id}:${surface.id}`,
-            group: '全局页面与扩展',
-            icon: 'PanelRight',
-            pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'PanelRight' },
-            title: `展开「${surface.title}」随页侧栏`,
-            subtitle: `${plugin.name} · 工作台`,
-            keywords: `plugin inspector tab ${plugin.id} ${plugin.name} ${surface.title}`,
-            run: async () => {
-              await hostEnvApi.resolveOverlay({
-                command: 'openPluginInspectorTab',
-                pluginId: plugin.id,
-                surfaceId: surface.id,
-              });
-            },
-          });
-          continue;
-        }
-        if (surface.kind !== 'commandBarAction') continue;
-        list.push({
-          id: `plugin:${plugin.id}:${surface.id}`,
-          group: '全局页面与扩展',
-          icon: 'Zap',
-          pluginBrand: { pluginId: plugin.id, icon: surface.icon, fallback: 'Zap' },
-          title: surface.title,
-          subtitle: `${plugin.name} · ${surface.command ? '执行动作' : '界面动作'}`,
-          shortcut: surface.shortcut,
-          keywords: `${plugin.id} ${plugin.name} ${surface.title} ${surface.description ?? ''} plugin command`,
-          run: async () => {
-            if (surface.command) {
-              await hostEnvApi.pluginRun(plugin.id, surface.command, current?.id);
-              await hostEnvApi.resolveOverlay({ command: 'pluginRun', pluginId: plugin.id, action: surface.id });
-              return;
-            }
-            await hostEnvApi.resolveOverlay({
-              command: 'triggerPluginCommandBarAction',
-              pluginId: plugin.id,
-              surfaceId: surface.id,
-              ...(current?.id ? { environmentId: current.id } : {}),
-            });
-          },
-        });
-      }
+      list.push(...buildPluginSurfaceItems(plugin, current));
     }
     list.push(
       {

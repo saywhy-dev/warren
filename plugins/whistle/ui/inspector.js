@@ -662,52 +662,70 @@ export function createInspectorViews(ctx) {
                       ),
                     },
                     h(
-                      'button',
-                      {
-                        type: 'button',
-                        onClick: () => setExpandedId(isOpen ? null : entry.entryId),
-                        className: 'flex w-full cursor-pointer items-center gap-2 text-left outline-none',
-                      },
+                      'div',
+                      { className: 'flex w-full items-center gap-1' },
                       h(
-                        'span',
+                        'button',
                         {
-                          className: cn(
-                            'w-8 shrink-0 font-mono text-[11px] font-semibold tabular-nums',
-                            statusToneClass(entry.status),
-                          ),
+                          type: 'button',
+                          onClick: () => setExpandedId(isOpen ? null : entry.entryId),
+                          className: 'flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none',
                         },
-                        entry.status ?? '—',
+                        h(
+                          'span',
+                          {
+                            className: cn(
+                              'w-8 shrink-0 font-mono text-[11px] font-semibold tabular-nums',
+                              statusToneClass(entry.status),
+                            ),
+                          },
+                          entry.status ?? '—',
+                        ),
+                        h(
+                          'span',
+                          {
+                            className: 'shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground',
+                          },
+                          entry.method || 'GET',
+                        ),
+                        h(
+                          'span',
+                          {
+                            className: 'min-w-0 flex-1 truncate font-mono text-[11px] text-foreground',
+                            title: entry.url,
+                          },
+                          shortUrlPath(entry.url),
+                        ),
+                        matchedCount > 0
+                          ? h(
+                              Badge,
+                              {
+                                variant: 'info',
+                                className: 'h-[18px] shrink-0 px-1.5 text-[length:var(--font-size-micro)]',
+                              },
+                              `${matchedCount} 规则`,
+                            )
+                          : null,
+                        h(
+                          'span',
+                          {
+                            className:
+                              'shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums',
+                          },
+                          formatMs(entry.timings?.total),
+                        ),
                       ),
                       h(
-                        'span',
-                        { className: 'shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground' },
-                        entry.method || 'GET',
-                      ),
-                      h(
-                        'span',
+                        IconButton,
                         {
-                          className: 'min-w-0 flex-1 truncate font-mono text-[11px] text-foreground',
-                          title: entry.url,
+                          size: 'icon-xs',
+                          variant: 'ghost',
+                          title: '复制 URL',
+                          'aria-label': '复制 URL',
+                          className: 'shrink-0',
+                          onClick: () => void copyText(entry.url, 'URL'),
                         },
-                        shortUrlPath(entry.url),
-                      ),
-                      matchedCount > 0
-                        ? h(
-                            Badge,
-                            {
-                              variant: 'info',
-                              className: 'h-[18px] shrink-0 px-1.5 text-[length:var(--font-size-micro)]',
-                            },
-                            `${matchedCount} 规则`,
-                          )
-                        : null,
-                      h(
-                        'span',
-                        {
-                          className:
-                            'shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums',
-                        },
-                        formatMs(entry.timings?.total),
+                        h(Icon, { name: 'Copy', className: 'size-3' }),
                       ),
                     ),
                     isOpen

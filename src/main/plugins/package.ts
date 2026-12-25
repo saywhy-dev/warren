@@ -232,6 +232,14 @@ function normalizeSurfaces(raw: unknown, errors: string[]): PluginSurfaceDecl[] 
     if (kind === 'envAction' && typeof value.command !== 'string') {
       errors.push(`envAction ${id} 必须声明 command`);
     }
+    let requiresRunning: boolean | undefined;
+    if (value.requiresRunning !== undefined) {
+      if (typeof value.requiresRunning !== 'boolean') {
+        errors.push(`面 ${kind}/${id} 的 requiresRunning 必须是布尔值`);
+      } else {
+        requiresRunning = value.requiresRunning;
+      }
+    }
     surfaces.push({
       kind: kind as PluginSurfaceKind,
       id,
@@ -241,6 +249,7 @@ function normalizeSurfaces(raw: unknown, errors: string[]): PluginSurfaceDecl[] 
       command: typeof value.command === 'string' ? value.command : undefined,
       path: typeof value.path === 'string' ? value.path : undefined,
       shortcut: typeof value.shortcut === 'string' ? value.shortcut : undefined,
+      ...(requiresRunning !== undefined ? { requiresRunning } : {}),
     });
   }
   return surfaces;

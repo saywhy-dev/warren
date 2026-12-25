@@ -165,6 +165,7 @@ export interface PluginSurfaceDecl {
   command?: string;
   path?: string;
   shortcut?: string;
+  requiresRunning?: boolean;
 }
 
 export type PluginBusEventType =
@@ -824,6 +825,7 @@ export interface PluginAppApi {
   rpc: { call<T = unknown>(method: string, input?: unknown): Promise<T> };
   host: PluginHostApi;
   shell: PluginShellApi;
+  shortcuts?: Readonly<Record<string, string>>;
   settings: PluginSettingValue[];
   useSettings(): PluginSettingsHook;
   useSignal(channel: string, handler: (payload: unknown) => void): void;
@@ -847,6 +849,7 @@ export interface PluginAppApi {
       id: string;
       title: string;
       icon?: string;
+      requiresRunning?: boolean;
       component: import('react').ComponentType<PluginSurfaceProps>;
     }): void;
     popover(surface: {

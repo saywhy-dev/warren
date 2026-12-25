@@ -210,6 +210,15 @@ function getPluginTabValue(tab: PluginInspectorTab): string {
   return `plugin:${tab.pluginId}:${tab.id}`;
 }
 
+function resolveEffectiveInspectorTab(activeTab: string, pluginTabs: PluginInspectorTab[], running: boolean): string {
+  if (running || !activeTab.startsWith('plugin:')) return activeTab;
+  const matched = pluginTabs.find((tab) => getPluginTabValue(tab) === activeTab);
+  if (matched && matched.requiresRunning !== false) {
+    return 'events';
+  }
+  return activeTab;
+}
+
 /**
  * 结构化检查器（支持默认底部宽屏与右侧抽屉两种停靠形态）：
  * - CSS mask-image 左右边缘滚动渐隐（无翻页箭头噪音），右侧窄抽屉支持滚轮横滚与溢出快切菜单；
@@ -300,6 +309,7 @@ export function EnvironmentInspector({
   }, [onRetryTelemetryWrites]);
 
   const running = current?.status === 'running';
+  const effectiveActiveTab = resolveEffectiveInspectorTab(activeTab, pluginTabs, running);
   const wide = dock === 'bottom' || maximized;
   const errorCount = consoleEntries.filter((entry) => entry.level === 'error').length;
   const networkErrorCount = networkEntries.filter((entry) => entry.status === 0 || entry.status >= 400).length;
@@ -476,7 +486,7 @@ export function EnvironmentInspector({
 
   return (
     <Tabs
-      value={activeTab}
+      value={effectiveActiveTab}
       onValueChange={onTabChange}
       data-slot="environment-inspector"
       data-dock={dock}
@@ -498,8 +508,8 @@ export function EnvironmentInspector({
             className="warren-fade-x scroll-fade-x h-[var(--control-height-icon)] w-full min-w-0 justify-start gap-1 overflow-x-auto px-0.5"
           >
             {builtinTabItems.map((item, idx) => {
-              const isSelected = activeTab === item.id;
-              const nextIsSelected = builtinTabItems[idx + 1]?.id === activeTab;
+              const isSelected = effectiveActiveTab === item.id;
+              const nextIsSelected = builtinTabItems[idx + 1]?.id === effectiveActiveTab;
               const hasNextBuiltin = idx < builtinTabItems.length - 1;
               return (
                 <TabsTrigger
@@ -530,14 +540,14 @@ export function EnvironmentInspector({
             )}
             {pluginTabs.map((tab, pIdx) => {
               const value = getPluginTabValue(tab);
-              const isSelected = activeTab === value;
+              const isSelected = effectiveActiveTab === value;
               const nextTab = pluginTabs[pIdx + 1];
-              const nextIsSelected = nextTab ? activeTab === getPluginTabValue(nextTab) : false;
+              const nextIsSelected = nextTab ? effectiveActiveTab === getPluginTabValue(nextTab) : false;
               return (
                 <TabsTrigger
                   key={value}
                   value={value}
-                  disabled={!running}
+                  disabled={tab.requiresRunning !== false && !running}
                   className={cn(
                     'relative h-[var(--control-height-icon)] shrink-0 flex-none gap-1 px-2 text-[12px] font-medium',
                     pIdx < pluginTabs.length - 1 &&
@@ -618,7 +628,7 @@ export function EnvironmentInspector({
                       return (
                         <DropdownMenuItem
                           key={value}
-                          disabled={!running}
+                          disabled={tab.requiresRunning !== false && !running}
                           onClick={() => onTabChange(value)}
                           className="justify-between gap-2"
                         >
@@ -738,6 +748,7 @@ export function EnvironmentInspector({
       </TabsContent>
 
       {pluginTabs.map((tab) => {
+        if (tab.requiresRunning !== false && !running) return null;
         const value = getPluginTabValue(tab);
         return (
           <TabsContent key={value} value={value} className="min-h-0">

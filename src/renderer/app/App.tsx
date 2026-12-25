@@ -30,7 +30,14 @@ import {
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { configureTelemetryTarget, telemetryActions, useTelemetryState } from '@/state/telemetry-store';
 import { computeThreeColumnHorizontalBudget, MAIN_STAGE_MIN_WIDTH } from '@/state/workbench-layout';
-import type { NavigationAction, PageKey, SpaceId, SpaceLayoutMode, TabRef } from '@shared/types';
+import type {
+  NavigationAction,
+  OverlayCommandBarResult,
+  PageKey,
+  SpaceId,
+  SpaceLayoutMode,
+  TabRef,
+} from '@shared/types';
 import { hostEnvApi } from '@/lib/host-bridge';
 
 const SettingsPage = lazy(() => import('@/features/settings/settings-page').then((m) => ({ default: m.SettingsPage })));
@@ -90,7 +97,7 @@ export function App() {
     pendingDirtyHibernate,
     activeDemoResult,
   } = useEnvironmentState();
-  const { plugins, settings, registry } = usePluginState();
+  const { plugins, settings, registry, loadError: pluginLoadError } = usePluginState();
   const { route, settingsSection, requestedPage, inspectorOpen, inspectorTab, inspectorDock } = useNavigationState();
   const telemetry = useTelemetryState();
   const pluginBadges = usePluginBadges();
@@ -309,36 +316,41 @@ export function App() {
   }, [isDuplicateShortcut]);
 
   const openCommandBar = useCallback(() => {
-    void hostEnvApi
-      .openOverlay<{
-        command?: string;
-        section?: SettingsSection;
-        pluginId?: string;
-        surfaceId?: string;
-        environmentId?: string;
-      } | null>({ kind: 'command-bar' })
-      .then((result) => {
-        if (result?.command === 'openSettings') {
-          openSettings(result.section);
-        } else if (result?.command === 'openPluginPage' && result.pluginId && result.surfaceId) {
-          openPluginPage(result.pluginId, result.surfaceId);
-        } else if (result?.command === 'openPluginPopover' && result.pluginId && result.surfaceId) {
-          openEnvironments();
-          requestPluginPopover(result.pluginId, result.surfaceId);
-        } else if (result?.command === 'openPluginInspectorTab' && result.pluginId && result.surfaceId) {
-          openEnvironments();
-          requestPluginInspector(result.pluginId, result.surfaceId);
-        } else if (result?.command === 'triggerPluginCommandBarAction' && result.pluginId && result.surfaceId) {
-          const action = registry.commandBarActions.find(
-            (item) => item.pluginId === result.pluginId && item.id === result.surfaceId,
-          );
-          void Promise.resolve(action?.onTrigger?.(result.environmentId ?? selected)).catch((error) => {
+    void hostEnvApi.openOverlay<OverlayCommandBarResult | null>({ kind: 'command-bar' }).then((result) => {
+      if (result?.command === 'openSettings') {
+        openSettings(result.section as SettingsSection | undefined);
+      } else if (result?.command === 'openPluginPage' && result.pluginId && result.surfaceId) {
+        openPluginPage(result.pluginId, result.surfaceId);
+      } else if (result?.command === 'openPluginPopover' && result.pluginId && result.surfaceId) {
+        openEnvironments();
+        requestPluginPopover(result.pluginId, result.surfaceId);
+      } else if (result?.command === 'openPluginInspectorTab' && result.pluginId && result.surfaceId) {
+        openEnvironments();
+        requestPluginInspector(result.pluginId, result.surfaceId);
+      } else if (
+        result?.command === 'pluginRunCommand' &&
+        result.pluginId &&
+        'pluginCommand' in result &&
+        result.pluginCommand
+      ) {
+        void hostEnvApi
+          .pluginRun(result.pluginId, result.pluginCommand, result.environmentId ?? selected)
+          .catch((error) => {
             toast.error('插件动作执行失败', {
               description: error instanceof Error ? error.message : String(error),
             });
           });
-        }
-      });
+      } else if (result?.command === 'triggerPluginCommandBarAction' && result.pluginId && result.surfaceId) {
+        const action = registry.commandBarActions.find(
+          (item) => item.pluginId === result.pluginId && item.id === result.surfaceId,
+        );
+        void Promise.resolve(action?.onTrigger?.(result.environmentId ?? selected)).catch((error) => {
+          toast.error('插件动作执行失败', {
+            description: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+    });
   }, [registry.commandBarActions, selected]);
 
   // ⌘B 与按钮统一在 expanded (232px) ↔ compact (62px) 之间切换，永不丢失环境入口
@@ -1035,6 +1047,7 @@ export function App() {
                       onClose={openEnvironments}
                       pluginSections={registry.settingsSections}
                       pluginErrors={registry.errors}
+                      pluginLoadError={pluginLoadError}
                       plugins={plugins}
                       environments={environments}
                       activeEnvironmentId={selected}

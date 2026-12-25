@@ -161,6 +161,18 @@ function mountedMapFor(mode: PluginLoadMode): Map<string, MountedEntry> {
   return map;
 }
 
+function collectSurfaceShortcuts(plugin: InstalledPlugin): Readonly<Record<string, string>> {
+  const map: Record<string, string> = {};
+  for (const surface of plugin.contributes.surfaces) {
+    if (surface.shortcut && (surface.kind === 'popover' || surface.kind === 'commandBarAction')) {
+      if (surface.kind === 'popover' || !map[surface.id]) {
+        map[surface.id] = surface.shortcut;
+      }
+    }
+  }
+  return Object.freeze(map);
+}
+
 function createApi(
   plugin: InstalledPlugin,
   slice: RegistrySlice,
@@ -168,6 +180,7 @@ function createApi(
   mode: PluginLoadMode,
 ): PluginAppApi {
   const token = plugin.capabilityToken ?? '';
+  const shortcuts = collectSurfaceShortcuts(plugin);
   const declared = new Set(plugin.contributes.surfaces.map((surface) => `${surface.kind}:${surface.id}`));
   const accept = (kind: string, id: string): void => {
     if (!declared.has(`${kind}:${id}`)) {
@@ -194,6 +207,7 @@ function createApi(
         info: (environmentId, options) => callHostRead(token, 'browser.info', environmentId, options ? [options] : []),
       },
     },
+    shortcuts,
     shell: {
       closePopover: () => hostEnvApi.closePopover('plugin-popover'),
       resizePopover: (size) => hostEnvApi.updatePopover('plugin-popover', { size }),
@@ -332,7 +346,14 @@ function createApi(
       },
       inspectorTab: (surface) => {
         accept('inspectorTab', surface.id);
-        slice.inspectorTabs.push({ ...surface, kind: 'inspectorTab', pluginId: plugin.id });
+        const decl = plugin.contributes.surfaces.find((s) => s.kind === 'inspectorTab' && s.id === surface.id);
+        const requiresRunning = surface.requiresRunning ?? decl?.requiresRunning;
+        slice.inspectorTabs.push({
+          ...surface,
+          ...(requiresRunning !== undefined ? { requiresRunning } : {}),
+          kind: 'inspectorTab',
+          pluginId: plugin.id,
+        });
       },
       popover: (surface) => {
         accept('popover', surface.id);

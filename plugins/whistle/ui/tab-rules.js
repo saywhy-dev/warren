@@ -2,6 +2,7 @@
  * 全屏工作台 Rules 子标签（规则组管理 + 行号编辑器 + 语法校验/Diff/命中诊断）。
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
+import { createLineNumberEditor } from './line-number-editor.js';
 import { createRuleDiagnosticsPanel } from './rule-diagnostics.js';
 
 export function createRulesTab(ctx) {
@@ -19,7 +20,6 @@ export function createRulesTab(ctx) {
     IconButton,
     Kbd,
     Switch,
-    Textarea,
     cardSurfaceClass,
     cn,
     RULE_TEMPLATES,
@@ -37,46 +37,7 @@ export function createRulesTab(ctx) {
   } = ctx;
   const { useEffect, useRef, useState } = React;
   const { RuleDiagnosticsPanel, NewRuleGroupDialog } = createRuleDiagnosticsPanel(ctx);
-
-  function LineNumberEditor({ value, onChange, onKeyDown, placeholder, ariaLabel, minHeightClass = 'min-h-[240px]' }) {
-    const gutterRef = useRef(null);
-    const lineCount = Math.max(1, String(value || '').split('\n').length);
-
-    return h(
-      'div',
-      {
-        className: cn(
-          'flex flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-border bg-sheet-inset',
-          minHeightClass,
-        ),
-        'data-slot': 'whistle-code-editor',
-      },
-      h(
-        'div',
-        {
-          ref: gutterRef,
-          'aria-hidden': true,
-          className:
-            'w-11 shrink-0 overflow-hidden border-r border-border bg-frame/65 py-3 pr-2.5 text-right font-mono text-[12px] leading-[1.6] text-subtle-foreground tabular-nums select-none',
-        },
-        Array.from({ length: lineCount }, (_, idx) => h('div', { key: idx }, String(idx + 1))),
-      ),
-      h(Textarea, {
-        value,
-        onChange,
-        onKeyDown,
-        onScroll: (e) => {
-          if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-        },
-        placeholder,
-        'aria-label': ariaLabel,
-        spellCheck: false,
-        wrap: 'off',
-        className:
-          'h-full min-h-0 flex-1 resize-none overflow-auto rounded-none border-0 bg-transparent px-3.5 py-3 font-mono text-[12px] leading-[1.6] whitespace-pre text-foreground shadow-none [field-sizing:fixed] focus-visible:border-transparent focus-visible:bg-transparent',
-      }),
-    );
-  }
+  const { LineNumberEditor } = createLineNumberEditor(ctx);
 
   function RulesTab({
     instance,
@@ -487,7 +448,6 @@ export function createRulesTab(ctx) {
                         variant: 'destructive-ghost',
                         title: `删除 ${grp.name}`,
                         'aria-label': `删除 ${grp.name}`,
-                        className: 'opacity-0 group-hover/rule-row:opacity-100 focus-visible:opacity-100',
                         onClick: () => setDeleteTarget(grp.name),
                       },
                       h(Icon, { name: 'Trash', className: 'size-3' }),

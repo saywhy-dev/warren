@@ -37,14 +37,18 @@ function requestIdentity(request: OverlayRequest | null): string {
  */
 export function OverlayRoot() {
   useStandaloneThemeSync();
-  const [request, setRequest] = useState<OverlayRequest | null>(null);
+  const [requestEntry, setRequestEntry] = useState<{ request: OverlayRequest | null; seq: number }>({
+    request: null,
+    seq: 0,
+  });
+  const request = requestEntry.request;
   const [dirty, setDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [prevRequest, setPrevRequest] = useState<OverlayRequest | null>(null);
+  const [prevSeq, setPrevSeq] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  if (request !== prevRequest) {
-    setPrevRequest(request);
+  if (requestEntry.seq !== prevSeq) {
+    setPrevSeq(requestEntry.seq);
     setDirty(false);
     setConfirmDiscard(false);
   }
@@ -55,13 +59,13 @@ export function OverlayRoot() {
     const unsub = hostEnvApi.onOverlayState((next) => {
       if (!alive) return;
       pushed = true;
-      setRequest(next);
+      setRequestEntry((prev) => ({ request: next, seq: prev.seq + 1 }));
     });
     void hostEnvApi
       .getOverlayState()
       .then((initial) => {
         if (!alive || pushed) return;
-        setRequest(initial);
+        setRequestEntry((prev) => ({ request: initial, seq: prev.seq + 1 }));
       })
       .catch((err) => {
         console.warn('[overlay-root] getOverlayState failed:', err instanceof Error ? err.message : String(err));
@@ -146,7 +150,7 @@ export function OverlayRoot() {
 
   if (!request) return null;
 
-  const cardKey = requestIdentity(request);
+  const cardKey = `${requestIdentity(request)}:${requestEntry.seq}`;
 
   return (
     <div

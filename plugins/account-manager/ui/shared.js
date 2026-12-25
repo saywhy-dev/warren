@@ -4,7 +4,7 @@
  */
 export function createAccountUiContext(app) {
   const { h, React, ui, rpc, host, shell, useSignal } = app;
-  const { useCallback, useEffect, useState } = React;
+  const { useCallback, useEffect, useRef, useState } = React;
   const {
     Alert,
     AlertDescription,
@@ -168,11 +168,43 @@ export function createAccountUiContext(app) {
     return SITE_HUES[Math.abs(hash) % SITE_HUES.length];
   }
 
+  const graphemeSegmenter =
+    typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+      ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+      : null;
+
   function siteInitialOf(account) {
     const source = String(account?.name || siteDomainOf(account) || '?').trim();
     const cleaned = source.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+    if (!cleaned) return '?';
+    if (graphemeSegmenter) {
+      const first = graphemeSegmenter.segment(cleaned)[Symbol.iterator]().next();
+      if (!first.done && first.value?.segment) return first.value.segment.toUpperCase();
+    }
     const ch = [...cleaned][0] || '?';
     return ch.toUpperCase();
+  }
+
+  function shortcutFor(surfaceId) {
+    const bound = app?.shortcuts?.[surfaceId];
+    return typeof bound === 'string' ? bound.trim() : '';
+  }
+
+  function boundDomainsOf(account) {
+    if (!account) return [];
+    const seen = new Set();
+    const list = [];
+    for (const rawItem of [
+      hostOf(account.url),
+      ...(Array.isArray(account.urls) ? account.urls.map(hostOf) : []),
+      ...(Array.isArray(account.allowedHosts) ? account.allowedHosts : []),
+    ]) {
+      const item = String(rawItem || '').trim();
+      if (!item || seen.has(item)) continue;
+      seen.add(item);
+      list.push(item);
+    }
+    return list;
   }
 
   function hostMatchesPattern(host, pattern) {
@@ -422,15 +454,21 @@ export function createAccountUiContext(app) {
       error: '',
     });
 
+    const remainingRef = useRef(0);
+    const fetchingRef = useRef(false);
+
     const fetchCode = useCallback(async () => {
-      if (!enabled || !accountId) return;
+      if (!enabled || !accountId || fetchingRef.current) return;
+      fetchingRef.current = true;
       setState((prev) => ({ ...prev, loading: !prev.code, error: '' }));
       try {
         const res = await rpc.call('totpCode', { id: accountId });
+        const nextRemaining = Number(res?.remainingSeconds || 30) || 30;
+        remainingRef.current = nextRemaining;
         setState({
           code: String(res?.code || ''),
           period: Number(res?.period || 30) || 30,
-          remaining: Number(res?.remainingSeconds || 30) || 30,
+          remaining: nextRemaining,
           loading: false,
           error: '',
         });
@@ -440,24 +478,26 @@ export function createAccountUiContext(app) {
           loading: false,
           error: String((err && err.message) || err),
         }));
+      } finally {
+        fetchingRef.current = false;
       }
     }, [accountId, enabled]);
 
     useEffect(() => {
       if (!enabled || !accountId) {
+        remainingRef.current = 0;
         setState({ code: '', period: 30, remaining: 0, loading: false, error: '' });
         return undefined;
       }
       void fetchCode();
       const timer = window.setInterval(() => {
-        setState((prev) => {
-          if (!prev.code) return prev;
-          if (prev.remaining <= 1) {
-            void fetchCode();
-            return { ...prev, remaining: 0 };
-          }
-          return { ...prev, remaining: prev.remaining - 1 };
-        });
+        if (remainingRef.current <= 0) return;
+        const nextRemaining = remainingRef.current - 1;
+        remainingRef.current = nextRemaining;
+        setState((prev) => (prev.code ? { ...prev, remaining: Math.max(0, nextRemaining) } : prev));
+        if (nextRemaining <= 0) {
+          void fetchCode();
+        }
       }, 1000);
       return () => window.clearInterval(timer);
     }, [accountId, enabled, fetchCode]);
@@ -699,7 +739,7 @@ export function createAccountUiContext(app) {
         h('input', {
           type: 'range',
           min: 8,
-          max: 64,
+          max: 128,
           value: length,
           onChange: (event) => setLength(Number(event.target.value) || 20),
           className: 'h-1.5 flex-1 accent-[var(--accent-seed)]',
@@ -869,6 +909,8 @@ export function createAccountUiContext(app) {
     siteDomainOf,
     siteHueOf,
     siteInitialOf,
+    shortcutFor,
+    boundDomainsOf,
     accountMatchesEnv,
     tagsOf,
     splitListText,

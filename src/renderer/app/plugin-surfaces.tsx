@@ -6,6 +6,7 @@
  */
 import { Component, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
 import { Icon } from '@/components/icons';
+import { Button } from '@/components/ui/button';
 import type { PluginSurfaceProps } from '@/lib/plugin-sdk-types';
 
 interface BoundaryProps {
@@ -44,13 +45,9 @@ export class PluginBoundary extends Component<BoundaryProps, BoundaryState> {
         <pre className="overflow-auto rounded-[var(--radius-md)] border border-border bg-muted/30 p-3 text-xs">
           {error.message}
         </pre>
-        <button
-          type="button"
-          className="self-start rounded-[var(--radius-md)] border border-border px-3 py-1.5 text-xs hover:bg-accent"
-          onClick={() => this.setState({ error: undefined })}
-        >
+        <Button size="xs" variant="outline" className="self-start" onClick={() => this.setState({ error: undefined })}>
           重试渲染
-        </button>
+        </Button>
       </div>
     );
   }

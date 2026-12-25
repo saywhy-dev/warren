@@ -14,6 +14,7 @@ export interface PluginStoreSnapshot {
   settings: AppSettings;
   registry: PluginRegistry;
   loaded: boolean;
+  loadError: string | null;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -46,6 +47,7 @@ let state: PluginStoreSnapshot = {
   settings: DEFAULT_SETTINGS,
   registry: emptyRegistry(),
   loaded: false,
+  loadError: null,
 };
 
 let started = false;
@@ -67,6 +69,7 @@ export function resetPluginStoreForTests(): void {
     settings: DEFAULT_SETTINGS,
     registry: emptyRegistry(),
     loaded: false,
+    loadError: null,
   };
   emit();
 }
@@ -126,10 +129,18 @@ export async function refreshPluginsAndSettings(reloadPlugins = true): Promise<v
       settings: nextSettings,
       registry,
       loaded: true,
+      loadError: null,
     };
     emit();
   } catch (error) {
     console.error('[plugin-store] 刷新插件状态失败:', error);
+    if (seq === refreshSeq) {
+      state = {
+        ...state,
+        loadError: formatUiError(error, '加载插件状态失败'),
+      };
+      emit();
+    }
   }
 }
 

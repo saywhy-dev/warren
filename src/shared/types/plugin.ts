@@ -62,6 +62,8 @@ export interface PluginSurfaceDecl {
   path?: string;
   /** 可选快捷键提示（例如 commandBarAction / popover） */
   shortcut?: string;
+  /** 仅 inspectorTab：停机环境是否仍可打开（默认 true；显式设为 false 允许离线打开）。 */
+  requiresRunning?: boolean;
 }
 
 export interface PluginCommandDecl {

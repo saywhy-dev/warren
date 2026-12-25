@@ -3,6 +3,13 @@
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 import { createExtraFieldsSection } from './account-editor-extra.js';
+import {
+  ACCOUNT_LIMITS,
+  ADVANCED_MATCH_FIELDS,
+  EMPTY_ACCOUNT_FORM,
+  SELECTOR_FIELDS,
+  validateAccountForm,
+} from './account-editor-validation.js';
 
 export function createAccountEditorView(ctx) {
   const {
@@ -35,30 +42,8 @@ export function createAccountEditorView(ctx) {
   const { useCallback, useEffect, useRef, useState } = React;
   const { ExtraFieldsSection } = createExtraFieldsSection(ctx);
 
-  const EMPTY_FORM = {
-    name: '',
-    url: '',
-    username: '',
-    password: '',
-    totpSecret: '',
-    tags: '',
-    note: '',
-    pinned: false,
-    urlsText: '',
-    allowedHostsText: '',
-    displayAliasesText: '',
-    envIdsText: '',
-    appHintsText: '',
-    manualVerificationHint: '',
-    selUsername: '',
-    selPassword: '',
-    selTotp: '',
-    selSubmit: '',
-    extraRows: [],
-  };
-
   function formFromAccount(account) {
-    if (!account) return { ...EMPTY_FORM, extraRows: [] };
+    if (!account) return { ...EMPTY_ACCOUNT_FORM, extraRows: [] };
     const sel = account.selectors || {};
     const keys = Array.isArray(account.extraFieldKeys) ? account.extraFieldKeys : [];
     return {
@@ -83,26 +68,6 @@ export function createAccountEditorView(ctx) {
       extraRows: keys.map((key) => ({ origKey: key, key, value: '', loaded: false })),
     };
   }
-
-  const SELECTOR_FIELDS = [
-    ['selUsername', '账号选择器 (username)', '#username 或 {"kind":"label","text":"账号"}'],
-    ['selPassword', '密码选择器 (password)', 'input[type="password"]'],
-    ['selTotp', 'TOTP 选择器 (totp)', 'input[autocomplete="one-time-code"]'],
-    ['selSubmit', '提交按钮选择器 (submit)', 'button[type="submit"]'],
-  ];
-
-  const ADVANCED_MATCH_FIELDS = [
-    ['urlsText', '额外匹配网址（urls）', '每行或逗号分隔多个备用登录 URL', true, 'min-h-16 font-mono text-xs'],
-    [
-      'allowedHostsText',
-      '域名白名单（allowedHosts）',
-      '例如：login.example.com, *.example.com',
-      true,
-      'min-h-16 font-mono text-xs',
-    ],
-    ['displayAliasesText', '显示别名（displayAliases）', '逗号分隔别名或备用域名', false, ''],
-    ['envIdsText', '偏好环境 ID（envIds）', '逗号分隔环境 ID，如：cap, dev', false, 'font-mono text-xs'],
-  ];
 
   function AccountEditorView({
     editing,
@@ -129,6 +94,8 @@ export function createAccountEditorView(ctx) {
     const [totpLoadError, setTotpLoadError] = useState('');
     const [extraLoadErrors, setExtraLoadErrors] = useState({});
     const [detecting, setDetecting] = useState(false);
+    const [touched, setTouched] = useState({});
+    const [submitted, setSubmitted] = useState(false);
     const passwordDirtyRef = useRef(false);
     const totpDirtyRef = useRef(false);
     const dirtyExtraKeysRef = useRef(new Set());
@@ -256,8 +223,11 @@ export function createAccountEditorView(ctx) {
       };
     }, [editing, loadPasswordField, loadTotpField, loadExtraField]);
 
+    const validation = validateAccountForm(form, splitListText);
+    const fieldErrorOf = (key) => (submitted || touched[key] ? validation.errors[key] || '' : '');
     const setField = (key, value) => {
       setFormDirty(true);
+      setTouched((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
       onClearSaveError?.();
       setForm((prev) => ({ ...prev, [key]: value }));
     };
@@ -286,7 +256,11 @@ export function createAccountEditorView(ctx) {
 
     const submit = async (event) => {
       event.preventDefault();
-      if (!form.name.trim()) return shell.notify('error', '站点名称不能为空');
+      setSubmitted(true);
+      if (validation.firstError) {
+        if (validation.errors.allowedHostsText || validation.errors.manualVerificationHint) setAdvancedOpen(true);
+        return shell.notify('error', '请修正表单错误', validation.firstError);
+      }
 
       const selectors = {};
       for (const [k, rawVal] of [
@@ -379,24 +353,43 @@ export function createAccountEditorView(ctx) {
         h(Button, { type: 'button', size: 'xs', variant: 'outline', onClick: onRetry }, '重试读取'),
       );
 
-    const renderInputField = (fieldKey, label, opts = {}) =>
-      h(
+    const renderInputField = (fieldKey, label, opts = {}) => {
+      const maxLen = opts.maxLength ?? ACCOUNT_LIMITS[fieldKey];
+      const errText = fieldErrorOf(fieldKey);
+      const valStr = String(form[fieldKey] ?? '');
+      return h(
         Field,
         { key: fieldKey },
         h(
-          FieldLabel,
-          opts.id ? { htmlFor: opts.id, className: opts.labelClass } : { className: opts.labelClass },
-          label,
+          'div',
+          { className: 'flex items-center justify-between gap-2' },
+          h(
+            FieldLabel,
+            opts.id ? { htmlFor: opts.id, className: opts.labelClass } : { className: opts.labelClass },
+            label,
+          ),
+          maxLen
+            ? h(
+                'span',
+                { className: 'font-mono text-[10px] text-subtle-foreground tabular-nums' },
+                `${valStr.length}/${maxLen}`,
+              )
+            : null,
         ),
         h(opts.multiline ? Textarea : Input, {
           ...(opts.id ? { id: opts.id } : {}),
           ...(opts.autoComplete ? { autoComplete: opts.autoComplete } : {}),
+          ...(maxLen ? { maxLength: maxLen } : {}),
+          ...(errText ? { 'aria-invalid': true } : {}),
           value: form[fieldKey],
           placeholder: opts.placeholder,
-          className: opts.className,
+          className: cn(opts.className, errText && 'border-danger-border'),
+          onBlur: () => setTouched((prev) => ({ ...prev, [fieldKey]: true })),
           onChange: (event) => setField(fieldKey, event.target.value),
         }),
+        errText ? h('p', { role: 'alert', className: 'text-[11px] text-danger-text' }, errText) : null,
       );
+    };
 
     const updateExtraRow = (idx, patch) =>
       setForm((prev) => ({
@@ -450,7 +443,7 @@ export function createAccountEditorView(ctx) {
           h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: onCancel }, '取消'),
           h(
             Button,
-            { type: 'submit', size: 'sm', disabled: busy || !form.name.trim() },
+            { type: 'submit', size: 'sm', disabled: busy || Boolean(validation.firstError && submitted) },
             h(Icon, { name: 'Save', className: 'size-3.5' }),
             busy ? '保存中…' : editing ? '保存修改' : '创建账号',
           ),
@@ -504,6 +497,7 @@ export function createAccountEditorView(ctx) {
                   h(Input, {
                     id: 'acc-password',
                     type: showPassword ? 'text' : 'password',
+                    maxLength: ACCOUNT_LIMITS.password,
                     value: form.password,
                     autoComplete: 'off',
                     placeholder: passwordPlaceholder,
@@ -563,6 +557,7 @@ export function createAccountEditorView(ctx) {
                 h(FieldLabel, { htmlFor: 'acc-totp' }, 'TOTP 密钥 / otpauth URI'),
                 h(Input, {
                   id: 'acc-totp',
+                  maxLength: ACCOUNT_LIMITS.totpSecret,
                   value: form.totpSecret,
                   autoComplete: 'off',
                   placeholder:

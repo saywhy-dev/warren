@@ -63,6 +63,8 @@ export interface PluginInspectorTab {
   id: string;
   title: string;
   icon?: string;
+  /** 停机环境是否要求运行中才能打开（默认 true；显式 false 允许离线打开）。 */
+  requiresRunning?: boolean;
   component: ComponentType<PluginSurfaceProps>;
 }
 
@@ -192,6 +194,8 @@ export interface PluginAppApi {
   host: PluginHostApi;
   /** 宿主外壳协同能力（关闭/调整浮窗、切页、开设置、开标签、高亮页面元素、跨窗通知）。 */
   shell: PluginShellApi;
+  /** 当前插件各面已声明/绑定的快捷键映射（surfaceId -> accelerator）。 */
+  shortcuts?: Readonly<Record<string, string>>;
   /** 当前插件自己的设置快照；secret 只有 configured，没有 value。 */
   settings: PluginSettingValue[];
   /** 便利 hook：返回 settings 快照，并可走现有 `plugins()` 刷新。 */

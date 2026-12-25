@@ -159,6 +159,15 @@ export interface TooltipLayerState {
   targetUrl: TargetUrlPreviewState | null;
 }
 
+export type OverlayCommandBarResult =
+  | { command: 'openSettings'; section?: string }
+  | { command: 'openPluginPage'; pluginId: string; surfaceId: string }
+  | { command: 'openPluginPopover'; pluginId: string; surfaceId: string }
+  | { command: 'openPluginInspectorTab'; pluginId: string; surfaceId: string }
+  | { command: 'triggerPluginCommandBarAction'; pluginId: string; surfaceId: string; environmentId?: string }
+  | { command: 'pluginRunCommand'; pluginId: string; pluginCommand: string; environmentId?: string }
+  | { command: string; section?: string; pluginId?: string; surfaceId?: string; environmentId?: string };
+
 export type OverlayRequest =
   | { kind: 'create-env'; initialGroupId?: string }
   | { kind: 'edit-env'; environment: Environment }

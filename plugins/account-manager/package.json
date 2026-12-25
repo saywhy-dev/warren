@@ -128,7 +128,8 @@
           "kind": "inspectorTab",
           "id": "site-accounts",
           "title": "账号",
-          "icon": "User"
+          "icon": "User",
+          "requiresRunning": false
         },
         {
           "kind": "popover",

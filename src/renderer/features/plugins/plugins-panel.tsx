@@ -16,11 +16,18 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { disclosureChevronClassName } from '@/lib/disclosure-motion';
+import { formatLocalTime } from '@/lib/format';
 import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import { PERMISSION_TIERS } from '@shared/permissions';
-import type { InstalledPlugin, OfficialPluginCatalogItem, OfficialPluginPreview, PluginPolicy } from '@shared/types';
+import type {
+  InstalledPlugin,
+  OfficialPluginCatalogItem,
+  OfficialPluginPreview,
+  PluginLogEntry,
+  PluginPolicy,
+} from '@shared/types';
 import { PERMISSION_LABELS, PluginCard, type PluginUninstallResidualNotice } from './plugin-card';
 import { hostEnvApi } from '@/lib/host-bridge';
 
@@ -42,10 +49,12 @@ export function PluginsPanel({
   onChanged,
   plugins,
   pluginErrors,
+  loadError = null,
 }: {
   onChanged: () => void;
   plugins: InstalledPlugin[];
   pluginErrors: Array<{ pluginId: string; message: string }>;
+  loadError?: string | null;
 }) {
   const [officialItems, setOfficialItems] = useState<OfficialPluginCatalogItem[]>([]);
   const [officialError, setOfficialError] = useState<string | null>(null);
@@ -53,6 +62,9 @@ export function PluginsPanel({
   const [preview, setPreview] = useState<OfficialPluginPreview | null>(null);
   const [installingOfficial, setInstallingOfficial] = useState(false);
   const [uninstallResiduals, setUninstallResiduals] = useState<PluginUninstallResidualNotice[]>([]);
+  const [reloadingErrorId, setReloadingErrorId] = useState<string | null>(null);
+  const [errorLogs, setErrorLogs] = useState<Record<string, PluginLogEntry[]>>({});
+  const [loadingErrorLogId, setLoadingErrorLogId] = useState<string | null>(null);
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [source, setSource] = useState('');
@@ -219,6 +231,45 @@ export function PluginsPanel({
     { id: 'host', label: 'Node 宿主', count: counts.host },
   ];
 
+  const reloadFailedPlugin = async (pluginId: string) => {
+    if (reloadingErrorId !== null) return;
+    setReloadingErrorId(pluginId);
+    try {
+      await hostEnvApi.pluginReload(pluginId);
+      toast.success(`已重载插件 ${pluginId}`);
+      onChanged();
+    } catch (error) {
+      toast.error(`重载插件 ${pluginId} 失败`, {
+        description: formatUiError(error),
+      });
+    } finally {
+      setReloadingErrorId(null);
+    }
+  };
+
+  const toggleFailedPluginLogs = async (pluginId: string) => {
+    if (Object.hasOwn(errorLogs, pluginId)) {
+      setErrorLogs((prev) => {
+        const next = { ...prev };
+        delete next[pluginId];
+        return next;
+      });
+      return;
+    }
+    if (loadingErrorLogId !== null) return;
+    setLoadingErrorLogId(pluginId);
+    try {
+      const logs = await hostEnvApi.pluginLogs(pluginId, 100);
+      setErrorLogs((prev) => ({ ...prev, [pluginId]: Array.isArray(logs) ? logs : [] }));
+    } catch (error) {
+      toast.error(`读取插件 ${pluginId} 日志失败`, {
+        description: formatUiError(error),
+      });
+    } finally {
+      setLoadingErrorLogId(null);
+    }
+  };
+
   const canConfirmInstall = Boolean(
     preview && preview.archiveExists && preview.sha256Verified && preview.apiCompatible && !preview.alreadyInstalled,
   );
@@ -230,12 +281,68 @@ export function PluginsPanel({
         <code className="font-mono">host</code> 的插件拥有完整 Node 权限。只安装你信任的包。
       </p>
 
-      {pluginErrors.map((err) => (
-        <Alert key={err.pluginId} variant="destructive">
-          <AlertTitle>插件前端加载失败：{err.pluginId}</AlertTitle>
-          <AlertDescription>{err.message}</AlertDescription>
+      {loadError && (
+        <Alert variant="destructive" data-slot="plugin-store-load-error">
+          <Icon name="AlertTriangle" />
+          <AlertTitle>插件状态加载失败</AlertTitle>
+          <AlertDescription className="w-full gap-2">
+            <p>{loadError}</p>
+            <Button size="xs" variant="outline" onClick={onChanged}>
+              <Icon name="Refresh" className="size-3.5" />
+              重试加载
+            </Button>
+          </AlertDescription>
         </Alert>
-      ))}
+      )}
+
+      {pluginErrors.map((err) => {
+        const logs = errorLogs[err.pluginId];
+        const isReloading = reloadingErrorId === err.pluginId;
+        const isLoadingLogs = loadingErrorLogId === err.pluginId;
+        return (
+          <Alert key={err.pluginId} variant="destructive" data-slot="plugin-load-error-alert">
+            <AlertTitle>插件前端加载失败：{err.pluginId}</AlertTitle>
+            <AlertDescription className="w-full gap-2">
+              <p>{err.message}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={reloadingErrorId !== null}
+                  onClick={() => void reloadFailedPlugin(err.pluginId)}
+                >
+                  <Icon name="Refresh" className={cn('size-3.5', isReloading && 'animate-spin')} />
+                  {isReloading ? '重载中…' : '一键重载'}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={loadingErrorLogId !== null && !logs}
+                  onClick={() => void toggleFailedPluginLogs(err.pluginId)}
+                >
+                  <Icon name="Code" className="size-3.5" />
+                  {logs ? '收起日志' : isLoadingLogs ? '读取中…' : '查看日志'}
+                </Button>
+              </div>
+              {logs && (
+                <pre
+                  data-slot="plugin-error-logs"
+                  className="max-h-40 w-full overflow-auto rounded-[var(--radius-md)] border border-border bg-muted/30 p-2 font-mono text-[length:var(--font-size-micro)] leading-relaxed text-foreground"
+                >
+                  {logs.length
+                    ? logs
+                        .map(
+                          (entry) =>
+                            `${formatLocalTime(entry.at) || entry.at} ${entry.level.toUpperCase()} ${entry.message}`,
+                        )
+                        .join('\n')
+                    : '（暂无日志条目）'}
+                </pre>
+              )}
+            </AlertDescription>
+          </Alert>
+        );
+      })}
 
       {uninstallResiduals.map((notice) => (
         <Alert key={notice.pluginId} variant="warning" data-slot="plugin-uninstall-residuals">

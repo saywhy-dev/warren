@@ -173,81 +173,94 @@ function SettingField({
 
   if (isSecret) {
     return (
-      <div className="flex items-center justify-between gap-2 text-xs" data-slot="plugin-secret-field">
-        <span className="w-28 shrink-0 text-muted-foreground" title={setting.description}>
-          {setting.label}
-        </span>
-        <span
-          className={cn(
-            'min-w-0 flex-1 truncate',
-            setting.decryptionFailed || setting.plaintextReadOnly ? 'text-destructive' : 'text-muted-foreground',
-          )}
-        >
-          {setting.decryptionFailed
-            ? '解密失败，请重新录入'
-            : setting.plaintextReadOnly
-              ? '安全存储不可用：存量明文只读'
-              : setting.configured
-                ? '已加密配置'
-                : '未配置'}
-        </span>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          data-slot="plugin-secret-open-overlay"
-          onClick={() => void openSecretOverlay()}
-        >
-          {setting.configured || setting.decryptionFailed ? '更换' : '录入'}
-        </Button>
+      <div className="flex flex-col gap-1 text-xs" data-slot="plugin-secret-field">
+        <div className="flex items-center justify-between gap-2">
+          <span className="w-28 shrink-0 text-muted-foreground">{setting.label}</span>
+          <span
+            className={cn(
+              'min-w-0 flex-1 truncate',
+              setting.decryptionFailed || setting.plaintextReadOnly ? 'text-destructive' : 'text-muted-foreground',
+            )}
+          >
+            {setting.decryptionFailed
+              ? '解密失败，请重新录入'
+              : setting.plaintextReadOnly
+                ? '安全存储不可用：存量明文只读'
+                : setting.configured
+                  ? '已加密配置'
+                  : '未配置'}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            data-slot="plugin-secret-open-overlay"
+            onClick={() => void openSecretOverlay()}
+          >
+            {setting.configured || setting.decryptionFailed ? '更换' : '录入'}
+          </Button>
+        </div>
+        {setting.description && (
+          <p className="pl-[7.5rem] text-[length:var(--font-size-micro)] leading-relaxed text-muted-foreground">
+            {setting.description}
+          </p>
+        )}
       </div>
     );
   }
 
   return (
-    <div className="flex items-center gap-2 text-xs">
-      <span className="w-28 shrink-0 text-muted-foreground" title={setting.description}>
-        {setting.label}
-      </span>
+    <div className="flex flex-col gap-1 text-xs" data-slot="plugin-setting-field">
+      <div className="flex items-center gap-2">
+        <span className="w-28 shrink-0 text-muted-foreground">{setting.label}</span>
 
-      {setting.options ? (
-        <Select
-          disabled={busy}
-          value={String(setting.value ?? '')}
-          onValueChange={(value) => {
-            if (!value) return;
-            void save(value);
-          }}
+        {setting.options ? (
+          <Select
+            disabled={busy}
+            value={String(setting.value ?? '')}
+            onValueChange={(value) => {
+              if (!value) return;
+              void save(value);
+            }}
+          >
+            <SelectTrigger className="flex-1 text-xs" aria-label={setting.label}>
+              <SelectValue>{(value) => formatOptionLabel(String(value ?? ''))}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {setting.options.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {formatOptionLabel(option)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          <Input
+            type="text"
+            value={draft}
+            disabled={busy}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeEvent(event) || event.key !== 'Enter') return;
+              void save();
+            }}
+            className="flex-1 text-xs"
+          />
+        )}
+
+        {!setting.options && (
+          <Button variant="ghost" disabled={busy} onClick={() => void save()}>
+            {busy ? '保存中…' : '保存'}
+          </Button>
+        )}
+      </div>
+      {setting.description && (
+        <p
+          data-slot="plugin-setting-description"
+          className="pl-[7.5rem] text-[length:var(--font-size-micro)] leading-relaxed text-muted-foreground"
         >
-          <SelectTrigger className="flex-1 text-xs" aria-label={setting.label}>
-            <SelectValue>{(value) => formatOptionLabel(String(value ?? ''))}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {setting.options.map((option) => (
-              <SelectItem key={option} value={option}>
-                {formatOptionLabel(option)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      ) : (
-        <Input
-          type="text"
-          value={draft}
-          disabled={busy}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (isImeEvent(event) || event.key !== 'Enter') return;
-            void save();
-          }}
-          className="flex-1 text-xs"
-        />
-      )}
-
-      {!setting.options && (
-        <Button variant="ghost" disabled={busy} onClick={() => void save()}>
-          {busy ? '保存中…' : '保存'}
-        </Button>
+          {setting.description}
+        </p>
       )}
     </div>
   );

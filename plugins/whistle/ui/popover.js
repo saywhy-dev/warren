@@ -408,8 +408,8 @@ export function createPopoverViews(ctx) {
                     activeIntents.length > 0
                       ? h(
                           Alert,
-                          { className: 'border-[var(--warning)]/35 bg-[var(--warning)]/10 px-2.5 py-2' },
-                          h(Icon, { name: 'Zap', className: 'size-3.5 text-[var(--warning)]' }),
+                          { className: 'border-warning/35 bg-warning-soft px-2.5 py-2' },
+                          h(Icon, { name: 'Zap', className: 'size-3.5 text-warning-text' }),
                           h(
                             AlertTitle,
                             { className: 'text-xs text-foreground' },

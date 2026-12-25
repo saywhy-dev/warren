@@ -363,7 +363,10 @@ describe('v2.1 Wave Δ-1 全量回归断言', () => {
       /const removed = await run\(\s*\(\) => rpc\.call\('remove',[\s\S]*?if \(removed === null\) return;/,
     );
 
-    const doctor = readFileSync(path.join(REPO_ROOT, 'plugins/whistle/ui/traffic-doctor.js'), 'utf8');
+    const doctor =
+      readFileSync(path.join(REPO_ROOT, 'plugins/whistle/ui/traffic-doctor.js'), 'utf8') +
+      '\n' +
+      readFileSync(path.join(REPO_ROOT, 'plugins/whistle/ui/tab-doctor.js'), 'utf8');
     expect(doctor).toContain('const targetEnvId = environmentId || instance.environmentId;');
     expect(doctor).toContain("'代理状态读取失败', agentError");
     expect(doctor).toMatch(/doctorRes[\s\S]*?: doctorError\s*\? null\s*: h\('p',[\s\S]*?'正在体检…'\)/);
