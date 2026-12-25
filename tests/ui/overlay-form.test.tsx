@@ -4,6 +4,7 @@ import { CommandBarCard } from '@/app/overlay-command-bar';
 import { CreateEnvCard, EditEnvCard } from '@/app/overlay-dialogs';
 import { FormCard } from '@/app/overlay-form';
 import { OverlayRoot } from '@/app/overlay-root';
+import { hostEnvApi } from '@/lib/host-bridge';
 import type { Environment, OverlayFormRequest, OverlayRequest } from '@shared/types';
 import { installMockEnvApi } from './setup';
 
@@ -46,7 +47,7 @@ describe('声明式表单', () => {
     render(<FormCard request={REQUEST} />);
     fireEvent.click(screen.getByRole('button', { name: '创建' }));
     expect(await screen.findByText('必填')).toBeTruthy();
-    expect(window.envApi.resolveOverlay).not.toHaveBeenCalled();
+    expect(hostEnvApi.resolveOverlay).not.toHaveBeenCalled();
   });
 
   it('提交按类型交值：number 是数字、空数字是空串、switch 与 checkbox 是布尔', async () => {
@@ -65,7 +66,7 @@ describe('声明式表单', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: '同时删除插件数据' }));
     fireEvent.click(screen.getByRole('button', { name: '创建' }));
     await waitFor(() =>
-      expect(window.envApi.resolveOverlay).toHaveBeenCalledWith({
+      expect(hostEnvApi.resolveOverlay).toHaveBeenCalledWith({
         name: '生产',
         port: '',
         notify: true,
@@ -103,7 +104,7 @@ describe('声明式表单', () => {
     expect((screen.getByLabelText('端口') as HTMLInputElement).value).toBe('8080');
     expect(screen.getByText('B')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
-    expect(window.envApi.resolveOverlay).toHaveBeenCalledWith({
+    expect(hostEnvApi.resolveOverlay).toHaveBeenCalledWith({
       name: '生产',
       port: 8080,
       mode: 'b',
@@ -116,7 +117,7 @@ describe('声明式表单', () => {
     render(<FormCard request={REQUEST} />);
     expect(screen.getByText(/来自 测试插件/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(window.envApi.resolveOverlay).toHaveBeenCalledWith(null);
+    expect(hostEnvApi.resolveOverlay).toHaveBeenCalledWith(null);
   });
 
   it('OverlayCard 具备固定底栏与可滚动主体，且 pending 期防重提交', async () => {

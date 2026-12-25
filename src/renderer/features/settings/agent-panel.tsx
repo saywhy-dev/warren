@@ -9,6 +9,7 @@ import { cn, copyText } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { AgentSkillStatus, CliLauncherStatus } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const SKILLS_META = getSettingMeta('agent.skills');
 const CLI_LAUNCHER_META = getSettingMeta('agent.cli-launcher');
@@ -36,7 +37,7 @@ export function AgentPanel() {
   const [launcherBusy, setLauncherBusy] = useState<'install' | 'repair' | 'uninstall' | null>(null);
 
   const refreshLauncherStatus = useCallback(async () => {
-    const readStatus = window.envApi.cliLauncherStatus;
+    const readStatus = hostEnvApi.cliLauncherStatus;
     if (typeof readStatus !== 'function') return;
     setLauncherLoading(true);
     try {
@@ -53,7 +54,7 @@ export function AgentPanel() {
 
   useEffect(() => {
     let cancelled = false;
-    void window.envApi
+    void hostEnvApi
       .agentSkills()
       .then((list) => {
         if (!cancelled) {
@@ -73,7 +74,7 @@ export function AgentPanel() {
 
   useEffect(() => {
     let cancelled = false;
-    const readStatus = window.envApi.cliLauncherStatus;
+    const readStatus = hostEnvApi.cliLauncherStatus;
     if (typeof readStatus !== 'function') return undefined;
     void readStatus()
       .then((next) => {
@@ -94,7 +95,7 @@ export function AgentPanel() {
     if (launcherBusy !== null) return;
     setLauncherBusy(mode);
     try {
-      const result = await window.envApi.installCliLauncher(
+      const result = await hostEnvApi.installCliLauncher(
         mode === 'repair' ? { forceOverwriteWarren: true } : undefined,
       );
       if (result?.status) setLauncherStatus(result.status);
@@ -116,7 +117,7 @@ export function AgentPanel() {
     if (launcherBusy !== null) return;
     setLauncherBusy('uninstall');
     try {
-      const result = await window.envApi.uninstallCliLauncher(launcherStatus?.launcherPath);
+      const result = await hostEnvApi.uninstallCliLauncher(launcherStatus?.launcherPath);
       if (result?.status) setLauncherStatus(result.status);
       if (result?.ok) {
         toast.success(result.message || '已卸载 warren 命令行启动器');
@@ -143,7 +144,7 @@ export function AgentPanel() {
   const install = async (targetId: string) => {
     setInstalling(targetId);
     try {
-      const { path } = await window.envApi.agentInstallSkill(targetId);
+      const { path } = await hostEnvApi.agentInstallSkill(targetId);
       toast.success('Skill 已同步（含已启用插件）', { description: path });
       setTick((value) => value + 1);
     } catch (error) {
@@ -158,7 +159,7 @@ export function AgentPanel() {
   const refreshAll = async () => {
     setRefreshingAll(true);
     try {
-      const updated = await window.envApi.agentRefreshSkills();
+      const updated = await hostEnvApi.agentRefreshSkills();
       toast.success(updated.length ? `已同步 ${updated.length} 个 Skill 目录` : '所有已安装目录均已是最新');
       setTick((value) => value + 1);
     } catch (error) {

@@ -10,6 +10,7 @@ import { environmentActions } from '@/state/environment-store';
 import { cardSurfaceClass } from '@/theme/surface';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { MemoryPressureLevel, MemorySnapshot } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const OVERVIEW_META = getSettingMeta('memory.overview');
 
@@ -204,7 +205,7 @@ export function MemoryOverviewCard({ snapshot, loading, busyAction, onRefresh, o
           disabled={busyAction !== null}
           onClick={() =>
             void onRunAction('reclaim-shell', async () => {
-              const res = await window.envApi.reclaimShellSurfaces();
+              const res = await hostEnvApi.reclaimShellSurfaces();
               if (res.reclaimed > 0) toast.success(`已回收 ${res.reclaimed} 个空闲浮层进程`);
               else toast.info('当前没有可回收的空闲浮层进程');
             })

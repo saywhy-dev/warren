@@ -195,14 +195,14 @@ test('D-01：CLI --purge-data 与 RPC plugin.uninstall 完整透传 purgeData �
     { method: 'plugin.uninstall', params: { id: 'com.test.c', purgeData: true } },
   ]);
 
-  // RPC 服务端透传给 plugins.uninstall(id, { purgeData })
-  const received: Array<{ id: string; options: { purgeData?: boolean } | undefined }> = [];
+  // RPC 服务端强制透传 adminCaller='agent-rpc' 与 purgeData 给 plugins.uninstall
+  const received: Array<{ id: string; purgeData: boolean | undefined; adminCaller: string | undefined }> = [];
   const deps = {
     manager: {} as never,
     store: {} as never,
     plugins: {
-      uninstall: async (id: string, options?: { purgeData?: boolean }) => {
-        received.push({ id, options });
+      uninstall: async (id: string, options?: { purgeData?: boolean; adminCaller?: string }) => {
+        received.push({ id, purgeData: options?.purgeData, adminCaller: options?.adminCaller });
       },
     } as never,
     isPackaged: false,
@@ -211,7 +211,7 @@ test('D-01：CLI --purge-data 与 RPC plugin.uninstall 完整透传 purgeData �
   await dispatchRpc(deps, 'plugin.uninstall', { id: 'com.test.a' });
   await dispatchRpc(deps, 'plugin.uninstall', { id: 'com.test.b', purgeData: true });
   assert.deepEqual(received, [
-    { id: 'com.test.a', options: { purgeData: false } },
-    { id: 'com.test.b', options: { purgeData: true } },
+    { id: 'com.test.a', purgeData: false, adminCaller: 'agent-rpc' },
+    { id: 'com.test.b', purgeData: true, adminCaller: 'agent-rpc' },
   ]);
 });

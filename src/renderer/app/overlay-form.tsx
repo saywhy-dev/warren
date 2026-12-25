@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { isImeEvent } from '@/lib/utils';
 import type { OverlayFormField, OverlayFormRequest, OverlayFormValues } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 function blockImeEnter(event: ReactKeyboardEvent<HTMLInputElement>): void {
   if (event.key === 'Enter' && isImeEvent(event)) {
@@ -81,7 +82,7 @@ export function FormCard({
   const cancel = () => {
     if (submittingRef.current) return;
     if (onRequestClose) onRequestClose();
-    else void window.envApi.resolveOverlay(null);
+    else void hostEnvApi.resolveOverlay(null);
   };
 
   const submit = () => {
@@ -97,7 +98,7 @@ export function FormCard({
     if (Object.keys(nextErrors).length > 0) return;
     submittingRef.current = true;
     setSubmitting(true);
-    void Promise.resolve(window.envApi.resolveOverlay(values)).finally(() => {
+    void Promise.resolve(hostEnvApi.resolveOverlay(values)).finally(() => {
       submittingRef.current = false;
       setSubmitting(false);
     });
@@ -129,6 +130,16 @@ export function FormCard({
       }
     >
       <div className="flex flex-col gap-3.5 py-1">
+        {request.pluginSource && (
+          <div
+            data-slot="plugin-form-source-banner"
+            className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-border-strong bg-muted/40 px-3 py-2 text-xs text-foreground"
+          >
+            <span className="font-medium">
+              来自插件：{request.pluginSource.name} ({request.pluginSource.id})
+            </span>
+          </div>
+        )}
         {request.fields.map((field) => {
           const error = errors[field.key];
           const ref =

@@ -40,6 +40,10 @@ export interface DispatchOptions {
   protocolVersion?: unknown;
   /** 可覆盖服务端声明的最低兼容客户端协议版本（默认 MIN_COMPATIBLE_RPC_PROTOCOL）。 */
   minCompatibleClientProtocol?: number;
+  /** RPC 连接级取消信号与连接标识（供审批卡撤回与 prepare 限流）。 */
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  connectionKey?: string;
 }
 
 export type VersionedRpcResponse = RpcResponse & {
@@ -210,7 +214,12 @@ export function findRpcMethods(query?: string): RpcMethodMeta[] {
   return RPC_METHODS.filter((m) => m.name.toLowerCase().includes(q) || m.summary.toLowerCase().includes(q));
 }
 
-function buildContext(deps: DispatchDeps, method: string, params: Record<string, unknown>): RpcContext {
+function buildContext(
+  deps: DispatchDeps,
+  method: string,
+  params: Record<string, unknown>,
+  options?: DispatchOptions,
+): RpcContext {
   const str = (key: string): string => {
     const value = params[key];
     if (typeof value !== 'string' || !value) throw new RpcError('BAD_REQUEST', `missing string param: ${key}`);
@@ -263,6 +272,11 @@ function buildContext(deps: DispatchDeps, method: string, params: Record<string,
     space,
     leaseId,
     tab,
+    signal: options?.signal,
+    deadlineAt:
+      options?.deadlineAt ??
+      (typeof params.deadlineAt === 'number' && Number.isFinite(params.deadlineAt) ? params.deadlineAt : undefined),
+    connectionKey: options?.connectionKey,
     str,
     optStr,
     num,
@@ -320,7 +334,7 @@ export async function dispatchRpc(
       deps.manager.wake(targetEnvId);
     }
 
-    const ctx = buildContext(deps, method, params);
+    const ctx = buildContext(deps, method, params, options);
     switch (endpoint.gate) {
       case 'write':
       case 'dialog':
@@ -350,13 +364,18 @@ export async function handleRpcRequestLine(
   deps: DispatchDeps,
   token: string,
   line: string,
-  options?: { minCompatibleClientProtocol?: number },
+  options?: {
+    minCompatibleClientProtocol?: number;
+    signal?: AbortSignal;
+    deadlineAt?: number;
+    connectionKey?: string;
+  },
 ): Promise<VersionedRpcResponse> {
   const versionMeta = {
     protocolVersion: RPC_PROTOCOL_VERSION,
     minCompatibleClientProtocol: options?.minCompatibleClientProtocol ?? MIN_COMPATIBLE_RPC_PROTOCOL,
   };
-  let request: RpcRequest & { token?: string; protocolVersion?: unknown };
+  let request: RpcRequest & { token?: string; protocolVersion?: unknown; deadlineAt?: unknown };
   try {
     request = JSON.parse(line);
   } catch {
@@ -369,11 +388,17 @@ export async function handleRpcRequestLine(
     request.protocolVersion !== undefined;
   const clientProtocolForCheck = hasProtocolVersion ? request.protocolVersion : 1;
   const protocolCompat = evaluateIncomingRpcProtocol(clientProtocolForCheck, versionMeta.minCompatibleClientProtocol);
+  const reqDeadlineAt =
+    options?.deadlineAt ??
+    (typeof request?.deadlineAt === 'number' && Number.isFinite(request.deadlineAt) ? request.deadlineAt : undefined);
   try {
     if (request.token !== token) throw new RpcError('UNAUTHORIZED', 'invalid token');
     const result = await dispatchRpc(deps, request.method, request.params ?? {}, {
       protocolVersion: clientProtocolForCheck,
       minCompatibleClientProtocol: versionMeta.minCompatibleClientProtocol,
+      signal: options?.signal,
+      deadlineAt: reqDeadlineAt,
+      connectionKey: options?.connectionKey,
     });
     return {
       id: request.id,

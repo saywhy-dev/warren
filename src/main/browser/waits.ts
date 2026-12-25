@@ -13,7 +13,14 @@ import type {
   WaitEventKind,
   WaitPredicate,
 } from '../../shared/types.ts';
-import type { PageContext } from './ctx.ts';
+import {
+  abortableSleep,
+  activeCallDeadlineAt,
+  activeCallSignal,
+  cancelledError,
+  throwIfCallCancelled,
+  type PageContext,
+} from './ctx.ts';
 import { ELEMENT_VISIBLE_JS } from './dom-scripts.ts';
 import { evaluate } from './escape.ts';
 import { ACTION_TIMEOUT_DEFAULT, evalOnNode, nodeIdFor } from './page-helpers.ts';
@@ -22,12 +29,26 @@ import { matchUrl } from './matcher.ts';
 import { readAxNodes } from './ax-tree.ts';
 import { setFileChooserInterception } from './session.ts';
 
+function clampedDeadline(timeoutMs: number, explicitDeadline?: number): number {
+  const local = Date.now() + Math.max(0, timeoutMs);
+  const ext = explicitDeadline ?? activeCallDeadlineAt();
+  return ext !== undefined ? Math.min(local, ext) : local;
+}
+
+function clampedTimeoutMs(timeoutMs: number, explicitDeadline?: number): number {
+  const ext = explicitDeadline ?? activeCallDeadlineAt();
+  if (ext === undefined) return Math.max(0, timeoutMs);
+  return Math.max(0, Math.min(timeoutMs, ext - Date.now()));
+}
+
 /** 老三种 predicate 原样保留；新增 url/function/loadState/event。 */
 export async function waitFor(
   ctx: PageContext,
   predicate: WaitPredicate,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; deadlineAt?: number } = {},
 ): Promise<void> {
+  const signal = options.signal ?? activeCallSignal();
+  throwIfCallCancelled(signal);
   if (predicate.url !== undefined) {
     await waitForURL(ctx, predicate.url, options);
     return;
@@ -44,8 +65,9 @@ export async function waitFor(
     await waitForEvent(ctx, predicate.event, options);
     return;
   }
-  const deadline = Date.now() + (options.timeoutMs ?? 15_000);
+  const deadline = clampedDeadline(options.timeoutMs ?? 15_000, options.deadlineAt);
   for (;;) {
+    throwIfCallCancelled(signal);
     try {
       if (predicate.text) {
         const nodes = await readAxNodes(ctx, 2000);
@@ -65,40 +87,46 @@ export async function waitFor(
       } else {
         return;
       }
-    } catch {
+    } catch (e) {
+      if ((e as { code?: string })?.code === 'PLUGIN_CALL_CANCELLED' || signal?.aborted) throw e;
       // 页面正在导航，DOM 会短暂不可用
     }
+    throwIfCallCancelled(signal);
     if (Date.now() > deadline) {
       throw richErr('TIMEOUT', `waitFor timed out: ${JSON.stringify(predicate)}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await abortableSleep(150, signal);
   }
 }
 
 export async function waitForURL(
   ctx: PageContext,
   matcher: UrlMatcher,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; deadlineAt?: number } = {},
 ): Promise<{ url: string }> {
-  const deadline = Date.now() + (options.timeoutMs ?? 15_000);
+  const signal = options.signal ?? activeCallSignal();
+  const deadline = clampedDeadline(options.timeoutMs ?? 15_000, options.deadlineAt);
   for (;;) {
+    throwIfCallCancelled(signal);
     const url = ctx.wc.getURL();
     if (matchUrl(url, matcher)) return { url };
     if (Date.now() > deadline) {
       throw richErr('TIMEOUT', `waitForURL timed out: ${JSON.stringify(matcher)} (at ${url})`);
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await abortableSleep(150, signal);
   }
 }
 
 export async function waitForSelector(
   ctx: PageContext,
   target: TargetInput,
-  options: { state?: SelectorState; timeoutMs?: number } = {},
+  options: { state?: SelectorState; timeoutMs?: number; signal?: AbortSignal; deadlineAt?: number } = {},
 ): Promise<{ ref?: string }> {
+  const signal = options.signal ?? activeCallSignal();
   const state = options.state ?? 'visible';
-  const deadline = Date.now() + (options.timeoutMs ?? ACTION_TIMEOUT_DEFAULT);
+  const deadline = clampedDeadline(options.timeoutMs ?? ACTION_TIMEOUT_DEFAULT, options.deadlineAt);
   for (;;) {
+    throwIfCallCancelled(signal);
     try {
       const found = await resolveQuiet(ctx, target);
       if (found) {
@@ -108,13 +136,15 @@ export async function waitForSelector(
         return {};
       }
     } catch (error) {
+      if ((error as { code?: string })?.code === 'PLUGIN_CALL_CANCELLED' || signal?.aborted) throw error;
       if ((error as { code?: string })?.code === 'TARGET_AMBIGUOUS') throw error;
       if (state === 'detached' || state === 'hidden') return {};
     }
+    throwIfCallCancelled(signal);
     if (Date.now() > deadline) {
       throw richErr('TIMEOUT', `waitForSelector timed out: ${JSON.stringify(target)} state=${state}`);
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await abortableSleep(150, signal);
   }
 }
 
@@ -169,49 +199,54 @@ export async function waitForFunction(
   ctx: PageContext,
   fn: string,
   arg?: unknown,
-  options: { timeoutMs?: number; polling?: number } = {},
+  options: { timeoutMs?: number; polling?: number; signal?: AbortSignal; deadlineAt?: number } = {},
 ): Promise<unknown> {
-  const deadline = Date.now() + (options.timeoutMs ?? 15_000);
+  const signal = options.signal ?? activeCallSignal();
+  const deadline = clampedDeadline(options.timeoutMs ?? 15_000, options.deadlineAt);
   const polling = options.polling ?? 150;
   for (;;) {
+    throwIfCallCancelled(signal);
     try {
-      const value = await evaluate(ctx, fn, arg, { timeoutMs: 5000 });
+      const value = await evaluate(ctx, fn, arg, { timeoutMs: Math.max(100, Math.min(5000, deadline - Date.now())) });
       if (value) return value;
     } catch (e) {
-      // 页面正在导航 → 下一轮再试；但 dialog 开着要立刻报出来，
-      // 吞掉它会变成一条看不出原因的 TIMEOUT
-      if ((e as { code?: string }).code === 'DIALOG_OPEN') throw e;
+      if ((e as { code?: string })?.code === 'DIALOG_OPEN') throw e;
+      if ((e as { code?: string })?.code === 'PLUGIN_CALL_CANCELLED' || signal?.aborted) throw e;
     }
+    throwIfCallCancelled(signal);
     if (Date.now() > deadline) {
       throw richErr('TIMEOUT', `waitForFunction timed out: ${fn.slice(0, 120)}`);
     }
-    await new Promise((r) => setTimeout(r, polling));
+    await abortableSleep(polling, signal);
   }
 }
 
 export async function waitForLoadState(
   ctx: PageContext,
   state: LoadState = 'load',
-  options: { timeoutMs?: number; idleMs?: number } = {},
+  options: { timeoutMs?: number; idleMs?: number; signal?: AbortSignal; deadlineAt?: number } = {},
 ): Promise<void> {
-  const timeoutMs = options.timeoutMs ?? 15_000;
+  const signal = options.signal ?? activeCallSignal();
+  throwIfCallCancelled(signal);
+  const timeoutMs = clampedTimeoutMs(options.timeoutMs ?? 15_000, options.deadlineAt);
   if (state === 'commit') {
-    const url = await waitForCommit(ctx, timeoutMs);
+    const url = await waitForCommit(ctx, timeoutMs, signal);
     if (url === null) throw richErr('TIMEOUT', `waitForLoadState(commit) timed out at ${ctx.wc.getURL()}`);
     return;
   }
   if (state === 'domcontentloaded') {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = clampedDeadline(timeoutMs, options.deadlineAt);
     for (;;) {
+      throwIfCallCancelled(signal);
       const rs = await readyState(ctx);
       if (rs && rs !== 'loading') return;
       if (!ctx.wc.isLoading() && rs === '') return; // 已处在目标态
       if (Date.now() > deadline) throw richErr('TIMEOUT', 'waitForLoadState(domcontentloaded) timed out');
-      await new Promise((r) => setTimeout(r, 150));
+      await abortableSleep(150, signal);
     }
   }
   // load / networkidle
-  const loaded = await awaitLoad(ctx, state, timeoutMs, options.idleMs);
+  const loaded = await awaitLoad(ctx, state, timeoutMs, options.idleMs, signal);
   if (loaded.timedOut) {
     throw richErr(
       'TIMEOUT',
@@ -220,28 +255,40 @@ export async function waitForLoadState(
   }
 }
 
-export async function waitForTimeout(_ctx: PageContext, ms: number): Promise<void> {
-  await new Promise((r) => setTimeout(r, Math.max(0, ms)));
+export async function waitForTimeout(
+  _ctx: PageContext,
+  ms: number,
+  options: { signal?: AbortSignal } = {},
+): Promise<void> {
+  await abortableSleep(ms, options.signal);
 }
 
 export async function waitForEvent(
   ctx: PageContext,
   kind: WaitEventKind,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; deadlineAt?: number } = {},
 ): Promise<PageEvent> {
-  const deadline = Date.now() + (options.timeoutMs ?? 15_000);
+  const signal = options.signal ?? activeCallSignal();
+  throwIfCallCancelled(signal);
+  const deadline = clampedDeadline(options.timeoutMs ?? 15_000, options.deadlineAt);
   // 拦截只在等 fileChooser 期间开启：常开会让「人」点文件框时不再弹原生对话框
   const armed = kind === 'fileChooser';
   if (armed) await setFileChooserInterception(ctx.wc, true).catch(() => {});
   try {
-    return await waitForEventLoop(ctx, kind, deadline);
+    return await waitForEventLoop(ctx, kind, deadline, signal);
   } finally {
     if (armed) await setFileChooserInterception(ctx.wc, false).catch(() => {});
   }
 }
 
-async function waitForEventLoop(ctx: PageContext, kind: WaitEventKind, deadline: number): Promise<PageEvent> {
+async function waitForEventLoop(
+  ctx: PageContext,
+  kind: WaitEventKind,
+  deadline: number,
+  signal?: AbortSignal,
+): Promise<PageEvent> {
   for (;;) {
+    throwIfCallCancelled(signal);
     if (kind === 'dialog') {
       const d = ctx.pending.takeDialogEvent();
       if (d) return d;
@@ -267,7 +314,7 @@ async function waitForEventLoop(ctx: PageContext, kind: WaitEventKind, deadline:
       const hint = kind === 'popup' ? '（被拦的走 popup.denied 事件，可查 events.list）' : '';
       throw richErr('TIMEOUT', `waitForEvent(${kind}) timed out${hint}`);
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await abortableSleep(150, signal);
   }
 }
 
@@ -279,31 +326,45 @@ export async function awaitLoad(
   waitUntil: 'commit' | 'domcontentloaded' | 'load' | 'networkidle' | undefined,
   timeoutMs: number,
   idleMs?: number,
+  explicitSignal?: AbortSignal,
 ): Promise<{ url: string; committed: boolean; timedOut: boolean }> {
+  const signal = explicitSignal ?? activeCallSignal();
+  throwIfCallCancelled(signal);
   const wc = ctx.wc;
   if (waitUntil === 'commit') {
-    const url = await waitForCommit(ctx, timeoutMs);
+    const url = await waitForCommit(ctx, timeoutMs, signal);
     return { url: url ?? wc.getURL(), committed: url !== null, timedOut: url === null };
   }
   if (waitUntil === 'domcontentloaded' || waitUntil === 'load' || waitUntil === 'networkidle') {
-    const loaded = new Promise<boolean>((resolve) => {
+    const loaded = new Promise<boolean>((resolve, reject) => {
       let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        wc.off('did-stop-loading', onDone);
+        wc.off('did-fail-load', onDone);
+      };
       const finish = (byEvent: boolean) => () => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        wc.off('did-stop-loading', onDone);
-        wc.off('did-fail-load', onDone);
+        cleanup();
         resolve(byEvent);
       };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(cancelledError());
+      };
       const onDone = finish(true);
-      const timer = setTimeout(finish(false), timeoutMs);
+      const timer = setTimeout(finish(false), Math.max(0, timeoutMs));
+      signal?.addEventListener('abort', onAbort, { once: true });
       if (!wc.isLoading()) {
         // 已处在目标态直接返回
         if (waitUntil === 'domcontentloaded') {
           void readyState(ctx).then((rs) => {
             if (rs !== 'loading') onDone();
-            else {
+            else if (!settled) {
               wc.once('did-stop-loading', onDone);
               wc.once('did-fail-load', onDone);
             }
@@ -317,30 +378,51 @@ export async function awaitLoad(
       }
     });
     const byEvent = await loaded;
-    if (byEvent && waitUntil === 'networkidle') await awaitIdle(ctx, timeoutMs, idleMs);
+    if (byEvent && waitUntil === 'networkidle') await awaitIdle(ctx, timeoutMs, idleMs, signal);
     return { url: wc.getURL(), committed: true, timedOut: !byEvent };
   }
   return { url: wc.getURL(), committed: true, timedOut: false };
 }
 
-export function waitForCommit(ctx: PageContext, timeoutMs: number): Promise<string | null> {
+export function waitForCommit(
+  ctx: PageContext,
+  timeoutMs: number,
+  explicitSignal?: AbortSignal,
+): Promise<string | null> {
+  const signal = explicitSignal ?? activeCallSignal();
+  if (signal?.aborted) return Promise.reject(cancelledError());
   const wc = ctx.wc;
   const before = wc.getURL();
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve(wc.getURL() !== before ? wc.getURL() : null);
-    }, timeoutMs);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(
+      () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(wc.getURL() !== before ? wc.getURL() : null);
+      },
+      Math.max(0, timeoutMs),
+    );
     const onNav = (_e: unknown, url: string) => {
-      if (url !== before) {
+      if (url !== before && !settled) {
+        settled = true;
         cleanup();
         resolve(url);
       }
     };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(cancelledError());
+    };
     const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       wc.off('did-navigate', onNav as never);
     };
+    signal?.addEventListener('abort', onAbort, { once: true });
     wc.on('did-navigate', onNav as never);
   });
 }
@@ -358,14 +440,21 @@ export async function readyState(ctx: PageContext): Promise<string> {
 }
 
 /** networkidle：该 tab 在途非流式请求为 0 且最近 idleMs 没有新的网络活动。 */
-async function awaitIdle(ctx: PageContext, timeoutMs: number, idleMs = 500): Promise<void> {
+async function awaitIdle(
+  ctx: PageContext,
+  timeoutMs: number,
+  idleMs = 500,
+  explicitSignal?: AbortSignal,
+): Promise<void> {
+  const signal = explicitSignal ?? activeCallSignal();
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    throwIfCallCancelled(signal);
     const inFlight = ctx.inFlightCount ? ctx.inFlightCount() : 0;
     const since = Date.now() - ctx.lastActivityAt();
     if (inFlight === 0 && since >= idleMs) return;
     if (Date.now() > deadline) return;
-    await new Promise((r) => setTimeout(r, Math.min(100, idleMs)));
+    await abortableSleep(Math.min(100, idleMs), signal);
   }
 }
 
@@ -394,10 +483,12 @@ export async function smartSettle(
   // 2) 短暂等待在途请求清零（最多占总预算一半）
   const netDeadline = Math.min(deadline, started + Math.floor(maxWaitMs * 0.6));
   while (Date.now() < netDeadline) {
+    throwIfCallCancelled();
     const inFlight = ctx.inFlightCount ? ctx.inFlightCount() : 0;
     if (inFlight === 0) break;
-    await new Promise((r) => setTimeout(r, 60));
+    await abortableSleep(60);
   }
+  throwIfCallCancelled();
 
   // 3) DOM Mutation 安静窗口检测（隔离世界，不污染页面）
   const remaining = Math.max(0, deadline - Date.now());

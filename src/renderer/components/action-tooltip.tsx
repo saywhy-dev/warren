@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import { Kbd } from '@/components/ui/kbd';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 interface ActionTooltipProps {
   label: string;
@@ -23,12 +24,12 @@ export function ActionTooltip({ label, description, shortcut, side = 'bottom', c
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   // 触发元素被卸载（切 tab、关抽屉）时不留孤儿浮层。
-  useEffect(() => () => void window.envApi.hideTooltip(), []);
+  useEffect(() => () => void hostEnvApi.hideTooltip(), []);
 
   const show = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    void window.envApi.showTooltip({
+    void hostEnvApi.showTooltip({
       anchor: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       side,
       label,
@@ -38,7 +39,7 @@ export function ActionTooltip({ label, description, shortcut, side = 'bottom', c
   };
 
   return (
-    <Tooltip onOpenChange={(open) => (open ? show() : void window.envApi.hideTooltip())}>
+    <Tooltip onOpenChange={(open) => (open ? show() : void hostEnvApi.hideTooltip())}>
       <TooltipTrigger ref={triggerRef} render={children} />
       <TooltipContent side={side} className="sr-only">
         <span className="inline-flex items-center gap-2 font-medium">

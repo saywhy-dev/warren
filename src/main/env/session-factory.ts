@@ -35,6 +35,7 @@ import { validateProxyUrl } from '../../shared/validation.ts';
 export interface SessionFactoryDeps {
   store: Store;
   onChange: () => void;
+  hasActiveDownload?: (id: string) => boolean;
   emitBusEvent?: (type: PluginBusEventType, environmentId: string, payload: Record<string, unknown>) => void;
   createInterceptor?: (id: string, record: (type: string, message: string) => void) => NetInterceptable;
 }
@@ -49,14 +50,18 @@ const ALLOWED_ENV_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-
 export class EnvSessionFactory {
   #store: Store;
   #onChange: () => void;
+  #hasActiveDownload?: (id: string) => boolean;
   #sessions = new Map<string, Session>();
   #trustedCas = new Map<string, X509Certificate | undefined>();
+  #networkQueues = new Map<string, Promise<unknown>>();
+  #lastEffectiveProxy = new Map<string, string | null>();
   #netOps: EnvironmentNetOps;
   #telemetry: Telemetry;
 
   constructor(deps: SessionFactoryDeps) {
     this.#store = deps.store;
     this.#onChange = deps.onChange;
+    this.#hasActiveDownload = deps.hasActiveDownload;
     this.#netOps = new EnvironmentNetOps({
       record: (type, message, actor, envId) => this.#store.record(makeEvent(type, message, actor, envId)),
       onChange: () => this.#onChange(),
@@ -253,23 +258,62 @@ export class EnvSessionFactory {
     };
   }
 
-  /** 同步环境网络出口（代理与自定义 CA）到已创建的 Session，避免配置变更或休眠唤醒后分裂。 */
+  /**
+   * 同步环境网络出口（代理与自定义 CA）到已创建的 Session：
+   * - 按单环境 `networkGen` Promise 链串行化（PB5 / H6）；
+   * - 队列内一律重新读取 `store.configFor(id)` 最新权威配置，绝不使用跨 `await` 传入的陈旧快照；
+   * - 仅当有效 `proxy` 实际发生变化（且无活跃下载，或强制安全回退）时才调 `closeAllConnections()`（M5）。
+   */
   async syncSessionNetwork(
     id: string,
-    config: EnvironmentConfig,
+    _staleConfig?: EnvironmentConfig,
     ses: Session | undefined = this.#sessions.get(id),
+    options?: { forceCloseConnections?: boolean },
   ): Promise<ReturnType<typeof parseCa>> {
     if (!ses) return undefined;
-    // 复验代理配置：存量非法代理必须显式抛错阻断，绝不静默降级直连
-    const validatedProxy = config.proxy === undefined ? null : validateProxyUrl(config.proxy);
-    /*
-     * **清掉代理也要显式设一次**。Session 是缓存的（`#sessions`），只在有代理时调
-     * `setProxy` 的话，解绑之后这个 session 会**继续用上一次的代理**——配置里写着「直连」，
-     * 流量还在走旧代理。实测：`env update --proxy=none` 之后重启环境，页面照样失败。
-     */
-    await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
-    // 证书钩子要早于第一次导航：结果会被网络服务缓存，晚装就对已经验过的域名不生效
-    return this.applyTrustedCa(id, ses, config.trustedCa);
+    const prev = this.#networkQueues.get(id) ?? Promise.resolve();
+    const task = prev
+      .catch(() => undefined)
+      .then(async () => {
+        const latest = this.#store.configFor(id);
+        if (!latest) return undefined;
+        // 复验代理配置：存量非法代理必须显式抛错阻断，绝不静默降级直连
+        const validatedProxy = latest.proxy === undefined ? null : validateProxyUrl(latest.proxy);
+        const hadPrev = this.#lastEffectiveProxy.has(id);
+        const prevProxy = this.#lastEffectiveProxy.get(id) ?? null;
+        await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
+        this.#lastEffectiveProxy.set(id, validatedProxy);
+
+        const proxyChanged = hadPrev && prevProxy !== validatedProxy;
+        if (proxyChanged) {
+          const activeDownload = Boolean(this.#hasActiveDownload?.(id));
+          if (options?.forceCloseConnections || !activeDownload) {
+            const closeFn = (ses as Session & { closeAllConnections?: () => Promise<void> }).closeAllConnections;
+            if (typeof closeFn === 'function') {
+              await closeFn.call(ses).catch(() => undefined);
+            }
+          } else {
+            this.#store.record(
+              makeEvent(
+                'environment.proxyCloseDeferred',
+                `环境 ${id} 代理已变更，但存在活跃下载，已跳过中断现有连接`,
+                'system',
+                id,
+              ),
+            );
+          }
+        }
+        // 证书钩子要早于第一次导航：结果会被网络服务缓存，晚装就对已经验过的域名不生效
+        return this.applyTrustedCa(id, ses, latest.trustedCa);
+      });
+    this.#networkQueues.set(id, task);
+    try {
+      return await task;
+    } finally {
+      if (this.#networkQueues.get(id) === task) {
+        this.#networkQueues.delete(id);
+      }
+    }
   }
 
   /** 启动环境前准备 Session：落目录、清/设代理、装 CA 验签、挂拦截器与扩展。 */
@@ -277,25 +321,44 @@ export class EnvSessionFactory {
     id: string,
     config: EnvironmentConfig,
   ): Promise<{ session: Session; trustedCa: ReturnType<typeof parseCa> }> {
-    if (config.proxy !== undefined) validateProxyUrl(config.proxy);
-    await mkdir(config.storagePath, { recursive: true });
-    const ses = this.sessionFor(id, config.storagePath);
-    const trustedCa = await this.syncSessionNetwork(id, config, ses);
+    const latest = this.#store.configFor(id) ?? config;
+    if (latest.proxy !== undefined) validateProxyUrl(latest.proxy);
+    await mkdir(latest.storagePath, { recursive: true });
+    const ses = this.sessionFor(id, latest.storagePath);
+    const trustedCa = await this.syncSessionNetwork(id, undefined, ses);
     // 拦截器要在第一个页面加载之前挂上：晚挂的请求会走真实网络
     this.#netOps.for(id).attach(ses);
     // 扩展也要在**第一个页面加载之前**装上，否则内容脚本注入不到首个页面
-    await this.#loadExtensions(id, ses, config.storagePath);
+    await this.#loadExtensions(id, ses, latest.storagePath);
     return { session: ses, trustedCa };
   }
 
-  /** 透明唤醒用的同步准备：重挂拦截器并按当前配置同步 CA 验签钩子。 */
+  /** 透明唤醒用的同步准备：同步代理快照、重挂拦截器并按当前配置同步 CA 验签钩子。 */
   prepareWakeSession(
     id: string,
     config: EnvironmentConfig,
   ): { session: Session; trustedCa: ReturnType<typeof parseCa> } {
-    if (config.proxy !== undefined) validateProxyUrl(config.proxy);
-    const ses = this.sessionFor(id, config.storagePath);
-    const trustedCa = this.applyTrustedCa(id, ses, config.trustedCa);
+    const latest = this.#store.configFor(id) ?? config;
+    const validatedProxy = latest.proxy === undefined ? null : validateProxyUrl(latest.proxy);
+    const ses = this.sessionFor(id, latest.storagePath);
+    const prev = this.#networkQueues.get(id) ?? Promise.resolve();
+    const syncProxyTask = prev
+      .catch(() => undefined)
+      .then(async () => {
+        await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
+        this.#lastEffectiveProxy.set(id, validatedProxy);
+      })
+      .catch((error) => {
+        console.warn(`[session-factory] 唤醒同步环境 ${id} 代理失败:`, error instanceof Error ? error.message : error);
+      });
+    this.#networkQueues.set(id, syncProxyTask);
+    void syncProxyTask.finally(() => {
+      if (this.#networkQueues.get(id) === syncProxyTask) {
+        this.#networkQueues.delete(id);
+      }
+    });
+    this.#lastEffectiveProxy.set(id, validatedProxy);
+    const trustedCa = this.applyTrustedCa(id, ses, latest.trustedCa);
     this.#netOps.for(id).attach(ses);
     return { session: ses, trustedCa };
   }

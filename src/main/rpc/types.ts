@@ -57,6 +57,12 @@ export interface RpcContext {
   space: SpaceId;
   leaseId?: string;
   tab?: TabRef;
+  /** RPC 连接级取消信号（socket close 时 abort，驱动审批卡撤回）。 */
+  signal?: AbortSignal;
+  /** 调用方声明的绝对截止时间 epoch ms（驱动审批超时预算裁剪）。 */
+  deadlineAt?: number;
+  /** 当前 RPC socket 连接标识（驱动单连接 prepareInstall 限流）。 */
+  connectionKey?: string;
   str(key: string): string;
   optStr(key: string): string | undefined;
   num(key: string): number | undefined;

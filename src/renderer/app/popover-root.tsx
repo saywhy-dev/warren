@@ -13,7 +13,11 @@ import { formatBytes, formatMemoryKb } from '@/lib/format';
 import { formatUiError } from '@/lib/labels';
 import { useStandaloneThemeSync } from '@/lib/theme';
 import { cn, isImeEvent } from '@/lib/utils';
-import { usePluginState } from '@/state/plugin-store';
+import { hostEnvApi } from '@/lib/host-bridge';
+import { loadPluginApps } from '@/lib/plugin-runtime';
+import { emptyRegistry, type PluginRegistry } from '@/lib/plugin-sdk-types';
+import { applyThemePreference } from '@/lib/theme';
+import { DEFAULT_SKIN_ID } from '@shared/skin';
 import { elevatedMenuSurfaceClass, menuItemInteractiveClass } from '@/theme/surface';
 import { redactUrl } from '@shared/redact';
 import {
@@ -49,7 +53,7 @@ export function AddressSuggestView({ props }: { props: PopoverPropsMap['address-
       const nextHeight = clampPopoverHeight(rawHeight + 12, ADDRESS_SUGGEST_MIN_HEIGHT, ADDRESS_SUGGEST_MAX_HEIGHT);
       if (Math.abs(nextHeight - lastReportedHeightRef.current) < 1) return;
       lastReportedHeightRef.current = nextHeight;
-      void window.envApi.updatePopover('address-suggest', {
+      void hostEnvApi.updatePopover('address-suggest', {
         size: { width: preferredWidth, height: nextHeight },
       });
     };
@@ -68,7 +72,7 @@ export function AddressSuggestView({ props }: { props: PopoverPropsMap['address-
   const handleHover = (index: number) => {
     if (activeIndex === index) return;
     setHoverOverride({ index, base: highlighted });
-    void window.envApi.dispatchPopoverAction({
+    void hostEnvApi.dispatchPopoverAction({
       id: 'address-suggest',
       action: 'hover',
       payload: index,
@@ -105,7 +109,7 @@ export function AddressSuggestView({ props }: { props: PopoverPropsMap['address-
               onMouseMove={() => handleHover(index)}
               onMouseDown={(event) => {
                 event.preventDefault();
-                void window.envApi.dispatchPopoverAction({
+                void hostEnvApi.dispatchPopoverAction({
                   id: 'address-suggest',
                   action: 'pick',
                   payload: entry.url,
@@ -145,7 +149,7 @@ function FindInPageView({ props }: { props: PopoverPropsMap['find-in-page'] }) {
   }, []);
 
   useEffect(() => {
-    return window.envApi.onFindResult((next) => {
+    return hostEnvApi.onFindResult((next) => {
       if (next.envId === envId) setResult(next);
     });
   }, [envId]);
@@ -153,23 +157,23 @@ function FindInPageView({ props }: { props: PopoverPropsMap['find-in-page'] }) {
   useEffect(() => {
     if (!envId) return;
     if (!query) {
-      void window.envApi.stopFindInPage(envId, space);
+      void hostEnvApi.stopFindInPage(envId, space);
       return;
     }
     const timer = window.setTimeout(() => {
-      void window.envApi.findInPage(envId, space, query, { forward: true, findNext: false });
+      void hostEnvApi.findInPage(envId, space, query, { forward: true, findNext: false });
     }, 60);
     return () => window.clearTimeout(timer);
   }, [envId, space, query]);
 
   const close = () => {
-    if (envId) void window.envApi.stopFindInPage(envId, space);
-    void window.envApi.closePopover('find-in-page');
+    if (envId) void hostEnvApi.stopFindInPage(envId, space);
+    void hostEnvApi.closePopover('find-in-page');
   };
 
   const step = (forward: boolean) => {
     if (!envId || !query) return;
-    void window.envApi.findInPage(envId, space, query, { forward, findNext: true });
+    void hostEnvApi.findInPage(envId, space, query, { forward, findNext: true });
   };
 
   const total = result?.matches ?? 0;
@@ -244,7 +248,7 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
     let deltaVersion = 0;
     const pull = () => {
       const startVersion = deltaVersion;
-      void window.envApi.downloads(envId).then((list) => {
+      void hostEnvApi.downloads(envId).then((list) => {
         if (cancelled) return;
         if (deltaVersion === startVersion) {
           setItems(list);
@@ -263,8 +267,8 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
     };
     pull();
     const unsubDownload =
-      typeof window.envApi.onDownloadDelta === 'function'
-        ? window.envApi.onDownloadDelta((payload) => {
+      typeof hostEnvApi.onDownloadDelta === 'function'
+        ? hostEnvApi.onDownloadDelta((payload) => {
             const download = payload?.download;
             if (!download?.downloadId || download.envId !== envId) return;
             deltaVersion += 1;
@@ -277,7 +281,7 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
             });
           })
         : undefined;
-    const unsubEnv = window.envApi.onEnvDelta((payload) => {
+    const unsubEnv = hostEnvApi.onEnvDelta((payload) => {
       if (!payload?.reason || payload.reason === 'downloads') pull();
     });
     return () => {
@@ -300,7 +304,7 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
           variant="ghost"
           title="关闭"
           aria-label="关闭下载记录"
-          onClick={() => void window.envApi.closePopover('downloads')}
+          onClick={() => void hostEnvApi.closePopover('downloads')}
         >
           <Icon name="X" className="size-3.5" />
         </IconButton>
@@ -335,7 +339,7 @@ function DownloadsView({ props }: { props: PopoverPropsMap['downloads'] }) {
                     variant="ghost"
                     title="在 Finder 中显示"
                     aria-label="在 Finder 中显示"
-                    onClick={() => void window.envApi.revealDownload(item.downloadId)}
+                    onClick={() => void hostEnvApi.revealDownload(item.downloadId)}
                   >
                     <Icon name="FolderOpen" className="size-3.5" />
                   </IconButton>
@@ -359,9 +363,9 @@ function ViewportView({ props }: { props: PopoverPropsMap['viewport'] }) {
 
   const choose = async (preset: ViewportPresetId) => {
     if (!envId) return;
-    await window.envApi.setViewportPreset(envId, space, preset);
-    await window.envApi.dispatchPopoverAction({ id: 'viewport', action: 'preset', payload: preset });
-    await window.envApi.closePopover('viewport');
+    await hostEnvApi.setViewportPreset(envId, space, preset);
+    await hostEnvApi.dispatchPopoverAction({ id: 'viewport', action: 'preset', payload: preset });
+    await hostEnvApi.closePopover('viewport');
   };
 
   return (
@@ -398,20 +402,55 @@ function ViewportView({ props }: { props: PopoverPropsMap['viewport'] }) {
 }
 
 function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover'] }) {
-  const { registry, loaded } = usePluginState();
   const { pluginId, surfaceId, environmentId, space, url } = props;
+  const [registry, setRegistry] = useState<PluginRegistry>(() => emptyRegistry());
+  const [loadedPluginId, setLoadedPluginId] = useState<string | null>(null);
+  const loaded = loadedPluginId === pluginId;
+
+  // PA3 / M2：PopoverHost 仅按需加载当前 pluginId 单个插件，不加载其他无关插件
+  useEffect(() => {
+    let active = true;
+    const syncSingle = async () => {
+      try {
+        const [plugins, settings] = await Promise.all([hostEnvApi.plugins(), hostEnvApi.settings()]);
+        if (!active) return;
+        if (settings) {
+          applyThemePreference(settings.theme ?? 'dark', settings.skin ?? DEFAULT_SKIN_ID, settings.skinOverrides);
+        }
+        const nextRegistry = await loadPluginApps(Array.isArray(plugins) ? plugins : [], {
+          mode: 'popover',
+          onlyPluginId: pluginId,
+        });
+        if (!active) return;
+        setRegistry(nextRegistry);
+        setLoadedPluginId(pluginId);
+      } catch (error) {
+        console.warn('[popover-root] 按需加载插件面板失败:', error);
+        if (active) setLoadedPluginId(pluginId);
+      }
+    };
+    void syncSingle();
+    const unsub = hostEnvApi.onPluginChanged((payload) => {
+      if (payload?.reason === 'settings') return;
+      void syncSingle();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [pluginId]);
 
   const surface = registry.popovers.find((item) => item.pluginId === pluginId && item.id === surfaceId);
   const railPage = registry.railPages.find((item) => item.pluginId === pluginId);
   const inspectorTab = registry.inspectorTabs.find((item) => item.pluginId === pluginId);
 
   const closePopover = () => {
-    void window.envApi.closePopover('plugin-popover');
+    void hostEnvApi.closePopover('plugin-popover');
   };
   const openPluginPage = (targetSurfaceId?: string) => {
     const id = targetSurfaceId ?? railPage?.id;
     if (!id) return;
-    void window.envApi.dispatchPopoverAction({
+    void hostEnvApi.dispatchPopoverAction({
       id: 'plugin-popover',
       action: 'openPluginPage',
       payload: { pluginId, surfaceId: id },
@@ -421,7 +460,7 @@ function PluginPopoverView({ props }: { props: PopoverPropsMap['plugin-popover']
   const openInspectorTab = (targetSurfaceId?: string) => {
     const id = targetSurfaceId ?? inspectorTab?.id;
     if (!id) return;
-    void window.envApi.dispatchPopoverAction({
+    void hostEnvApi.dispatchPopoverAction({
       id: 'plugin-popover',
       action: 'openInspectorTab',
       payload: { pluginId, surfaceId: id },
@@ -531,7 +570,7 @@ export function MemoryQuickView() {
   const [notice, setNotice] = useState<QuickNotice | null>(null);
 
   const pull = () => {
-    void window.envApi
+    void hostEnvApi
       .memorySnapshot()
       .then((next) => {
         if (next) setSnapshot(next);
@@ -543,7 +582,7 @@ export function MemoryQuickView() {
     let active = true;
     const load = () => {
       if (document.hidden) return;
-      void window.envApi
+      void hostEnvApi
         .memorySnapshot()
         .then((next) => {
           if (active && next) setSnapshot(next);
@@ -592,8 +631,8 @@ export function MemoryQuickView() {
     setNotice(null);
     try {
       const res = requestOptions
-        ? await window.envApi.hibernate(envId, requestOptions)
-        : await window.envApi.hibernate(envId);
+        ? await hostEnvApi.hibernate(envId, requestOptions)
+        : await hostEnvApi.hibernate(envId);
       if (res.ok) {
         setDirtyConfirm((prev) => (prev?.envId === envId ? null : prev));
         setNotice({ tone: 'success', text: `已休眠「${envName}」；唤醒时页面会重新加载` });
@@ -648,7 +687,7 @@ export function MemoryQuickView() {
           variant="ghost"
           title="关闭 (Esc)"
           aria-label="关闭"
-          onClick={() => void window.envApi.closePopover('memory-quick')}
+          onClick={() => void hostEnvApi.closePopover('memory-quick')}
         >
           <Icon name="X" className="size-3.5" />
         </IconButton>
@@ -762,7 +801,7 @@ export function MemoryQuickView() {
             size="sm"
             variant="secondary"
             disabled={busy || (snapshot?.reclaimableMemoryKb ?? 0) === 0}
-            onClick={() => void runQuick(() => window.envApi.hibernateBackground())}
+            onClick={() => void runQuick(() => hostEnvApi.hibernateBackground())}
           >
             休眠后台
           </Button>
@@ -770,7 +809,7 @@ export function MemoryQuickView() {
             size="sm"
             variant="ghost"
             disabled={busy}
-            onClick={() => void runQuick(() => window.envApi.sleepIdleTabs())}
+            onClick={() => void runQuick(() => hostEnvApi.sleepIdleTabs())}
           >
             释放标签
           </Button>
@@ -779,8 +818,8 @@ export function MemoryQuickView() {
           size="sm"
           variant="outline"
           onClick={() => {
-            void window.envApi.dispatchPopoverAction({ id: 'memory-quick', action: 'openMemoryPanel' });
-            void window.envApi.closePopover('memory-quick');
+            void hostEnvApi.dispatchPopoverAction({ id: 'memory-quick', action: 'openMemoryPanel' });
+            void hostEnvApi.closePopover('memory-quick');
           }}
         >
           完整面板
@@ -800,8 +839,21 @@ export function PopoverRoot() {
   useStandaloneThemeSync(state?.id !== 'plugin-popover');
 
   useEffect(() => {
-    void window.envApi.getPopoverState().then(setState);
-    return window.envApi.onPopoverState(setState);
+    let alive = true;
+    let pushed = false;
+    const unsub = hostEnvApi.onPopoverState((next) => {
+      if (!alive) return;
+      pushed = true;
+      setState(next);
+    });
+    void hostEnvApi.getPopoverState().then((initial) => {
+      if (!alive || pushed) return;
+      setState(initial);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -809,7 +861,7 @@ export function PopoverRoot() {
       if (event.key === 'Escape' && state) {
         if (event.defaultPrevented || isImeEvent(event)) return;
         event.preventDefault();
-        void window.envApi.closePopover(state.id);
+        void hostEnvApi.closePopover(state.id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -830,7 +882,7 @@ export function PopoverRoot() {
           tabIndex={-1}
           aria-label="关闭浮窗"
           data-slot="popover-backdrop"
-          onMouseDown={() => void window.envApi.closePopover(state.id)}
+          onMouseDown={() => void hostEnvApi.closePopover(state.id)}
           className="fixed inset-0 cursor-default bg-transparent"
         />
         <div className="relative z-10 h-full w-full">

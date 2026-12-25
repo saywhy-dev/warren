@@ -34,12 +34,13 @@ import { GROUP_NAME_MAX } from '@shared/validation';
 import { SidebarEnvRow } from './sidebar-env-row';
 import { SidebarGroupHeader } from './sidebar-group-header';
 import { openEnvironmentContextMenu, openGroupContextMenu } from './sidebar-menus';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const DRAG_CLASS = 'select-none [app-region:drag] [-webkit-app-region:drag]';
 const NO_DRAG_CLASS = '[app-region:no-drag] [-webkit-app-region:no-drag]';
 
 async function createGroup(): Promise<void> {
-  const values = await window.envApi.openOverlay<OverlayFormValues>({
+  const values = await hostEnvApi.openOverlay<OverlayFormValues>({
     kind: 'form',
     title: '新建分组',
     description: '分组只影响侧栏的组织方式，不影响运行时。',
@@ -51,7 +52,7 @@ async function createGroup(): Promise<void> {
   const name = typeof values?.name === 'string' ? values.name.trim() : '';
   if (!name) return;
   try {
-    await window.envApi.groupCreate(name);
+    await hostEnvApi.groupCreate(name);
   } catch (error) {
     toast.error('新建分组失败', { description: formatUiError(error) });
   }
@@ -372,11 +373,11 @@ export function EnvironmentSidebar({
 
   // 左环境轨永久可见，仅在窗口隐藏到后台时暂停 15s 内存采样
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.envApi?.memorySnapshot) return;
+    if (typeof window === 'undefined' || !hostEnvApi?.memorySnapshot) return;
     let active = true;
     const pull = () => {
       if (document.hidden) return;
-      void window.envApi
+      void hostEnvApi
         .memorySnapshot()
         .then((snap) => {
           if (active && snap) setMemorySnap(snap);
@@ -400,7 +401,7 @@ export function EnvironmentSidebar({
 
   const openMemoryQuickPopover = (event: MouseEvent<HTMLButtonElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    void window.envApi.openPopover({
+    void hostEnvApi.openPopover({
       id: 'memory-quick',
       anchorRect: {
         x: Math.round(rect.x),
@@ -922,7 +923,7 @@ export function EnvironmentSidebar({
                 data-slot="sidebar-create-env"
                 aria-label="新建环境"
                 className="rounded-full"
-                onClick={() => void window.envApi.openOverlay({ kind: 'create-env' })}
+                onClick={() => void hostEnvApi.openOverlay({ kind: 'create-env' })}
               >
                 <Icon name="Plus" className="size-4" />
               </IconButton>
@@ -1098,7 +1099,7 @@ export function EnvironmentSidebar({
                 data-slot="sidebar-create-env"
                 aria-label="新建环境"
                 className="size-8"
-                onClick={() => void window.envApi.openOverlay({ kind: 'create-env' })}
+                onClick={() => void hostEnvApi.openOverlay({ kind: 'create-env' })}
               >
                 <Icon name="Plus" />
               </IconButton>

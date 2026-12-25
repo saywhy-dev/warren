@@ -2,7 +2,7 @@
  * 指针类动作：click / dblclick / hover / drag / dropFiles。
  */
 import type { ActionReceipt, ClickOptions, DragOptions, NavigationReceipt, TargetInput } from '../../shared/types.ts';
-import type { PageContext } from './ctx.ts';
+import { activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
 import { checkActionable, isVisibleFloatingFlyout, requiredStates, runAction } from './actionability.ts';
 import { dispatchMouseClick, emitVisualAction, moveAlongPath, tname } from './actions.ts';
 import { richErr } from './errors.ts';
@@ -171,6 +171,8 @@ export async function drag(
       };
       const steps = Math.max(2, opts.steps ?? 12);
       const { button, buttons } = mouseButtonParams(opts.button ?? 'left');
+      const signal = activeCallSignal();
+      throwIfCallCancelled(signal);
       await ctx.sendInput('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
         x: s.x,
@@ -187,26 +189,35 @@ export async function drag(
         clickCount: 1,
         pointerType: 'mouse',
       });
-      for (let i = 1; i <= steps; i++) {
-        const x = s.x + ((t.x - s.x) * i) / steps;
-        const y = s.y + ((t.y - s.y) * i) / steps;
-        await ctx.sendInput('Input.dispatchMouseEvent', {
-          type: 'mouseMoved',
-          x,
-          y,
-          buttons,
-          pointerType: 'mouse',
-        });
+      let releasedAt = { x: s.x, y: s.y };
+      try {
+        for (let i = 1; i <= steps; i++) {
+          if (signal?.aborted) break;
+          const x = s.x + ((t.x - s.x) * i) / steps;
+          const y = s.y + ((t.y - s.y) * i) / steps;
+          releasedAt = { x, y };
+          await ctx.sendInput('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x,
+            y,
+            buttons,
+            pointerType: 'mouse',
+          });
+        }
+      } finally {
+        await ctx
+          .sendInput('Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            x: releasedAt.x,
+            y: releasedAt.y,
+            button,
+            buttons: 0,
+            clickCount: 1,
+            pointerType: 'mouse',
+          })
+          .catch(() => {});
       }
-      await ctx.sendInput('Input.dispatchMouseEvent', {
-        type: 'mouseReleased',
-        x: t.x,
-        y: t.y,
-        button,
-        buttons: 0,
-        clickCount: 1,
-        pointerType: 'mouse',
-      });
+      throwIfCallCancelled(signal);
       const lastMouse = lastMouseOf(ctx.wc);
       lastMouse.x = t.x;
       lastMouse.y = t.y;

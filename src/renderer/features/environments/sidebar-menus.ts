@@ -5,6 +5,7 @@ import type { PluginEnvAction } from '@/lib/plugin-sdk-types';
 import { copyText } from '@/lib/utils';
 import type { Environment, Group, NativeMenuItem, OverlayFormValues } from '@shared/types';
 import { GROUP_NAME_MAX } from '@shared/validation';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 export interface EnvMenuActions {
   pinnedEnvIds?: readonly string[];
@@ -98,7 +99,7 @@ export async function openEnvironmentContextMenu(
 
   items.push({ type: 'separator' }, { id: 'remove', label: '删除环境…' });
 
-  const picked = await window.envApi.popupMenu(items, {
+  const picked = await hostEnvApi.popupMenu(items, {
     x: Math.round(event.clientX),
     y: Math.round(event.clientY),
   });
@@ -115,7 +116,7 @@ export async function openEnvironmentContextMenu(
   else if (picked === 'copy:url' && env.currentUrl) copyWithToast(env.currentUrl, '已复制当前 URL');
   else if (picked === 'open:external' && env.currentUrl) window.open(env.currentUrl, '_blank');
   else if (picked === 'edit') {
-    void window.envApi.openOverlay({ kind: 'edit-env', environment: env });
+    void hostEnvApi.openOverlay({ kind: 'edit-env', environment: env });
   } else if (picked.startsWith('move:')) {
     const targetId = picked.slice(5);
     actions.onMoveToGroup(env.id, targetId === '__ungrouped__' ? undefined : targetId);
@@ -127,7 +128,7 @@ export async function openEnvironmentContextMenu(
     const action = pluginActions.find((item) => item.pluginId === pluginId && item.id === actionId);
     if (action) actions.onRunPluginAction?.(action.pluginId, action.command, env.id);
   } else if (picked === 'remove') {
-    const confirmed = await window.envApi.openOverlay<boolean>({
+    const confirmed = await hostEnvApi.openOverlay<boolean>({
       kind: 'confirm',
       title: `删除环境「${env.name}」？`,
       description: '该环境的独立浏览器存储（Cookie、登录态）会一并删除，无法撤销。',
@@ -162,16 +163,16 @@ export async function openGroupContextMenu(
     { id: 'remove', label: '删除分组（环境保留）' },
   ];
 
-  const picked = await window.envApi.popupMenu(items, {
+  const picked = await hostEnvApi.popupMenu(items, {
     x: Math.round(event.clientX),
     y: Math.round(event.clientY),
   });
   if (!picked) return;
 
   if (picked === 'create-env') {
-    void window.envApi.openOverlay({ kind: 'create-env', initialGroupId: group.id });
+    void hostEnvApi.openOverlay({ kind: 'create-env', initialGroupId: group.id });
   } else if (picked === 'rename') {
-    const next = await window.envApi.openOverlay<OverlayFormValues>({
+    const next = await hostEnvApi.openOverlay<OverlayFormValues>({
       kind: 'form',
       title: '重命名分组',
       submitLabel: '保存',
@@ -193,7 +194,7 @@ export async function openGroupContextMenu(
       `已复制 ${groupEnvs.length} 个环境的 CLI 寻址`,
     );
   } else if (picked === 'remove') {
-    const confirmed = await window.envApi.openOverlay<boolean>({
+    const confirmed = await hostEnvApi.openOverlay<boolean>({
       kind: 'confirm',
       title: `删除分组「${group.name}」？`,
       description: '组内环境会保留并移出分组，不会被删除。',

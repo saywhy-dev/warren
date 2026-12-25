@@ -25,6 +25,7 @@ import { cn, isImeEvent } from '@/lib/utils';
 import { setSettingsQuery, useNavigationState, type SettingsSection } from '@/state/navigation-store';
 import { cardSurfaceClass } from '@/theme/surface';
 import type { Environment, InstalledPlugin } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 export type { SettingsSection };
 
@@ -232,7 +233,7 @@ export function SettingsPage({
   // 冷启动停留在非「通用与外观」分区时也主动查询环境变量接管状态，确保搜索可直接命中 general.env-overrides
   useEffect(() => {
     let cancelled = false;
-    const readEnvOverrides = window.envApi.settingsEnvOverrides;
+    const readEnvOverrides = hostEnvApi.settingsEnvOverrides;
     if (typeof readEnvOverrides !== 'function') return;
     void readEnvOverrides()
       .then((list) => {

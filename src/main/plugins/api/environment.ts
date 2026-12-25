@@ -12,9 +12,13 @@ import type { CapabilitySpec } from './types.ts';
 export type PluginEnvironmentView = Omit<Environment, 'leaseId' | 'leaseExpiresAt'>;
 
 export function toPluginEnvironment(env: Environment): PluginEnvironmentView {
-  const copy: Environment = { ...env };
+  const copy = { ...env } as Environment & Record<string, unknown>;
   delete copy.leaseId;
   delete copy.leaseExpiresAt;
+  delete copy.proxyBeforePlugin;
+  delete copy.caBeforePlugin;
+  delete copy.proxyOwnerPlugin;
+  delete copy.caOwnerPlugin;
   return copy;
 }
 
@@ -45,12 +49,23 @@ export const environmentCapabilities: Record<string, CapabilitySpec> = {
       const patch = (input ?? {}) as { id?: unknown; proxy?: unknown; trustedCa?: unknown };
       const id = text(patch.id);
       const normalizedProxy = patch.proxy === undefined ? undefined : validateProxyUrl(patch.proxy as string | null);
-      const updated = await deps.manager.update(id, {
-        // null / '' / 'none' 均由 validateProxyUrl 归一为 null（解绑代理回直连）
+      const pluginPatch = {
+        // null / '' / 'none' 均由 validateProxyUrl 归一为 null（解绑代理恢复前置快照）
         ...(normalizedProxy === undefined ? {} : { proxy: normalizedProxy }),
         ...(patch.trustedCa === null || patch.trustedCa === '' ? { trustedCa: null } : {}),
         ...(typeof patch.trustedCa === 'string' && patch.trustedCa ? { trustedCa: patch.trustedCa } : {}),
-      });
+      };
+      const manager = deps.manager as typeof deps.manager & {
+        updateByPlugin?: (
+          envId: string,
+          pluginId: string,
+          p: { proxy?: string | null; trustedCa?: string | null },
+        ) => Promise<Environment>;
+      };
+      const updated =
+        typeof manager.updateByPlugin === 'function'
+          ? await manager.updateByPlugin(id, deps.pluginId, pluginPatch)
+          : await deps.manager.update(id, pluginPatch);
       return toPluginEnvironment(updated);
     },
   },

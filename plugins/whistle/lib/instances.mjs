@@ -387,23 +387,18 @@ export async function bindEnvironment(host, input) {
   const proxy = `http://127.0.0.1:${instance.port}`;
   await host.environment.update({ id: environmentId, proxy, trustedCa: caPath });
 
-  // proxy 只在 start() 时生效，所以「绑上就生效」必须重启
+  // 主进程 syncSessionNetwork 已自动热同步 proxy / trustedCa 并切断旧代理连接，不再冗余强杀重启环境
   const wasRunning = environment.status === 'running';
-  if (wasRunning) {
-    await host.environment.stop(environmentId);
-    await host.environment.start(environmentId);
-  }
-  await host.log.info(`${environmentId} 已绑定到实例 ${instance.storage}（${proxy}）${wasRunning ? '，已重启' : ''}`);
+  await host.log.info(`${environmentId} 已绑定到实例 ${instance.storage}（${proxy}，热同步生效）`);
   await notifyChanged(host, 'bind', { storage: instance.storage, environmentId });
   return {
     environmentId,
     proxy,
     trustedCa: caPath,
-    restarted: wasRunning,
-    // 证书失败会被网络服务按域名缓存；tab 上的验签兜底会绕过它，但也把限制说清楚
+    restarted: false,
     ...(wasRunning
       ? {
-          note: '若该域名此前已报过证书错，Chromium 会缓存失败结果；新标签会走验签兜底，若旧标签仍失败请重开该标签。',
+          note: '代理与根证书已热同步生效；若某域名此前缓存了证书错误，请刷新或重开该标签。',
         }
       : {}),
     ...(await listInstances(host)),
@@ -416,14 +411,9 @@ export async function unbindEnvironment(host, input) {
   const environment = await host.environment.get(environmentId);
   if (!environment) fail('ENV_NOT_FOUND', `没有环境 ${environmentId}`);
   await host.environment.update({ id: environmentId, proxy: null, trustedCa: null });
-  const wasRunning = environment.status === 'running';
-  if (wasRunning) {
-    await host.environment.stop(environmentId);
-    await host.environment.start(environmentId);
-  }
-  await host.log.info(`${environmentId} 已解绑代理`);
+  await host.log.info(`${environmentId} 已解绑并恢复前置代理配置（热同步生效）`);
   await notifyChanged(host, 'unbind', { environmentId });
-  return { environmentId, restarted: wasRunning, ...(await listInstances(host)) };
+  return { environmentId, restarted: false, ...(await listInstances(host)) };
 }
 
 /**

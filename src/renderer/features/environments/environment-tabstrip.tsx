@@ -7,6 +7,7 @@ import { TabShape } from '@/components/ui/tab-shape';
 import { capturePointerDrag, cn, copyText } from '@/lib/utils';
 import { controlRingFocusClass } from '@/theme/surface';
 import type { NativeMenuItem, TabRef, TabState } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 interface Props {
   tabs: TabState[];
@@ -410,7 +411,7 @@ export function EnvironmentTabstrip({
       { id: 'close-right', label: '关闭右侧', enabled: !locked && index < tabs.length - 1 },
     ];
 
-    const picked = await window.envApi.popupMenu(items, {
+    const picked = await hostEnvApi.popupMenu(items, {
       x: Math.round(event.clientX),
       y: Math.round(event.clientY),
     });

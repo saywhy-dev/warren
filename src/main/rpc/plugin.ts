@@ -22,29 +22,49 @@ export const pluginRpcEndpoints: RpcDomainTable = {
   'plugin.install': {
     kind: 'change',
     summary: '从本地路径或包源安装插件',
-    params: ['source', 'displaySource?'],
+    params: ['source'],
     gate: 'none',
-    handler: (ctx) =>
-      ctx.deps.plugins.install(ctx.str('source'), {
-        displaySource: ctx.optStr('displaySource'),
-      }),
+    handler: (ctx) => {
+      if (ctx.params.displaySource !== undefined) {
+        throw new RpcError('PLUGIN_PARAM_FORBIDDEN', 'agent-rpc 通道禁止传入 displaySource 参数');
+      }
+      return ctx.deps.plugins.install(ctx.str('source'), {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      });
+    },
   },
   'plugin.update': {
     kind: 'change',
     summary: '更新已安装插件',
-    params: ['id', 'stagedSource?'],
+    params: ['id'],
     gate: 'none',
-    handler: (ctx) =>
-      ctx.deps.plugins.update(ctx.str('id'), {
-        stagedSource: ctx.optStr('stagedSource'),
-      }),
+    handler: (ctx) => {
+      if (ctx.params.stagedSource !== undefined) {
+        throw new RpcError('PLUGIN_PARAM_FORBIDDEN', 'agent-rpc 通道禁止传入 stagedSource 参数');
+      }
+      return ctx.deps.plugins.update(ctx.str('id'), {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      });
+    },
   },
   'plugin.enable': {
     kind: 'change',
     summary: '启用插件',
     params: ['id'],
     gate: 'none',
-    handler: (ctx) => ctx.deps.plugins.enable(ctx.str('id')),
+    handler: (ctx) =>
+      ctx.deps.plugins.enable(ctx.str('id'), {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      }),
   },
   'plugin.disable': {
     kind: 'change',
@@ -52,7 +72,12 @@ export const pluginRpcEndpoints: RpcDomainTable = {
     params: ['id'],
     gate: 'none',
     handler: async (ctx) => {
-      await ctx.deps.plugins.disable(ctx.str('id'));
+      await ctx.deps.plugins.disable(ctx.str('id'), 'disable', {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      });
       return { ok: true };
     },
   },
@@ -64,6 +89,10 @@ export const pluginRpcEndpoints: RpcDomainTable = {
     handler: async (ctx) => {
       const result = await ctx.deps.plugins.uninstall(ctx.str('id'), {
         purgeData: ctx.params.purgeData === true,
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
       });
       return { ok: true, ...result };
     },
@@ -73,7 +102,13 @@ export const pluginRpcEndpoints: RpcDomainTable = {
     summary: '为插件授予指定权限',
     params: ['id', 'permissions'],
     gate: 'none',
-    handler: (ctx) => ctx.deps.plugins.grant(ctx.str('id'), (ctx.params.permissions as Permission[]) ?? []),
+    handler: (ctx) =>
+      ctx.deps.plugins.grant(ctx.str('id'), (ctx.params.permissions as Permission[]) ?? [], {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      }),
   },
   'plugin.reload': {
     kind: 'change',
@@ -94,14 +129,26 @@ export const pluginRpcEndpoints: RpcDomainTable = {
     summary: '写入插件配置项',
     params: ['id', 'key', 'value'],
     gate: 'none',
-    handler: (ctx) => ctx.deps.plugins.setSetting(ctx.str('id'), ctx.str('key'), ctx.str('value')),
+    handler: (ctx) =>
+      ctx.deps.plugins.setSetting(ctx.str('id'), ctx.str('key'), ctx.str('value'), {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      }),
   },
   'plugin.setSkillExposed': {
     kind: 'change',
     summary: '开关指定插件向 Agent 暴露 Skill',
     params: ['id', 'exposed'],
     gate: 'none',
-    handler: (ctx) => ctx.deps.plugins.setSkillExposed(ctx.str('id'), Boolean(ctx.params.exposed)),
+    handler: (ctx) =>
+      ctx.deps.plugins.setSkillExposed(ctx.str('id'), Boolean(ctx.params.exposed), {
+        adminCaller: 'agent-rpc',
+        signal: ctx.signal,
+        deadlineAt: ctx.deadlineAt,
+        connectionKey: ctx.connectionKey,
+      }),
   },
   'plugin.readSkill': {
     kind: 'read',
@@ -124,6 +171,7 @@ export const pluginRpcEndpoints: RpcDomainTable = {
         leaseId: ctx.leaseId,
         environmentId: ctx.optStr('environmentId'),
         caller: 'agent',
+        signal: ctx.signal,
       }),
   },
   'plugin.run': {
@@ -136,6 +184,7 @@ export const pluginRpcEndpoints: RpcDomainTable = {
         environmentId: typeof ctx.params.env === 'string' ? ctx.params.env : '',
         input: ctx.params.input,
         leaseId: ctx.leaseId,
+        signal: ctx.signal,
       }),
   },
   'skills.compose': {

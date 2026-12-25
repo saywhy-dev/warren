@@ -210,7 +210,7 @@ describe('Wave 3：悬浮灵动岛避让锚点、人工接管轻提示条与检�
     fireEvent.click(document.querySelector('[data-slot="human-takeover-release"]')!);
     expect(onRelease).toHaveBeenCalledWith('env-1');
 
-    // 未传 onRelease 时直接回退调用 window.envApi.release
+    // 未传 onRelease 时直接回退调用 hostEnvApi.release
     rerender(
       <TooltipProvider>
         <EnvironmentStage {...baseProps} current={makeEnv({ activeSpaceId: 'agent', agentOwner: 'human' })} />

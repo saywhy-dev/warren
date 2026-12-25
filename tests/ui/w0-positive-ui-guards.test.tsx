@@ -4,6 +4,7 @@ import { CreateEnvCard } from '@/app/overlay-dialogs';
 import { EnvironmentFleetWall } from '@/features/environments/environment-fleet-wall';
 import { GeneralPanel } from '@/features/settings/general-panel';
 import { refreshPluginsAndSettings } from '@/state/plugin-store';
+import { hostEnvApi } from '@/lib/host-bridge';
 import type { AppSettings, ConsoleEntry, Environment } from '@shared/types';
 import { validateProxyUrl } from '@shared/validation';
 import { installControllableBridge, installControllableMethod } from './helpers/controllable-bridge';
@@ -46,15 +47,15 @@ describe('W0 正向 UI 守护与可控异步测试桥', () => {
   });
 
   it('controllable-bridge 支持乱序先发后回 resolve、持久化 reject 注入与调用历史记录', async () => {
-    const originalConsole = window.envApi.console;
+    const originalConsole = hostEnvApi.console;
     const consoleHandle = installControllableMethod('console');
     const completionOrder: string[] = [];
 
-    const first = window.envApi.console('env-a').then((rows) => {
+    const first = hostEnvApi.console('env-a').then((rows) => {
       completionOrder.push(rows[0]?.message ?? '');
       return rows;
     });
-    const second = window.envApi.console('env-b').then((rows) => {
+    const second = hostEnvApi.console('env-b').then((rows) => {
       completionOrder.push(rows[0]?.message ?? '');
       return rows;
     });
@@ -77,20 +78,20 @@ describe('W0 正向 UI 守护与可控异步测试桥', () => {
     expect(consoleHandle.pending).toHaveLength(0);
 
     // 注入 reject
-    const third = window.envApi.console('env-c');
+    const third = hostEnvApi.console('env-c');
     const diskError = new Error('SQLITE_FULL: 磁盘空间不足');
     consoleHandle.rejectLatest(diskError);
     await expect(third).rejects.toThrow('SQLITE_FULL');
     expect(consoleHandle.calls[2]?.status).toBe('rejected');
 
     consoleHandle.restore();
-    expect(window.envApi.console).toBe(originalConsole);
+    expect(hostEnvApi.console).toBe(originalConsole);
 
     // 批量桥共享跨方法递增调用顺序，且对重名方法去重、restore() 仅还原自身包装
-    const originalSettings = window.envApi.settings;
+    const originalSettings = hostEnvApi.settings;
     const bridge = installControllableBridge(['settings', 'console', 'console']);
-    const settingsPromise = window.envApi.settings();
-    const consolePromise = window.envApi.console('env-x');
+    const settingsPromise = hostEnvApi.settings();
+    const consolePromise = hostEnvApi.console('env-x');
     expect(bridge.calls.map((c) => c.method)).toEqual(['settings', 'console']);
     expect(bridge.calls.map((c) => c.globalOrder)).toEqual([0, 1]);
     bridge.methods.console.resolve(0, []);
@@ -102,14 +103,14 @@ describe('W0 正向 UI 守护与可控异步测试桥', () => {
     const outer = installControllableMethod('console');
     const outerMock = outer.mock;
     inner.restore();
-    expect(window.envApi.console).toBe(outerMock);
+    expect(hostEnvApi.console).toBe(outerMock);
     outer.restore();
-    expect(window.envApi.console).toBe(inner.mock);
+    expect(hostEnvApi.console).toBe(inner.mock);
     inner.restore();
 
     bridge.restoreAll();
-    expect(window.envApi.settings).toBe(originalSettings);
-    expect(window.envApi.console).toBe(originalConsole);
+    expect(hostEnvApi.settings).toBe(originalSettings);
+    expect(hostEnvApi.console).toBe(originalConsole);
   });
 
   it('新建环境弹窗代理漏协议报错后保留已填环境名草稿，补齐协议后创建成功', async () => {

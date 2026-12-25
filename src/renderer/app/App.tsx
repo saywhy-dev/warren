@@ -31,6 +31,7 @@ import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { configureTelemetryTarget, telemetryActions, useTelemetryState } from '@/state/telemetry-store';
 import { computeThreeColumnHorizontalBudget, MAIN_STAGE_MIN_WIDTH } from '@/state/workbench-layout';
 import type { NavigationAction, SpaceId, SpaceLayoutMode, TabRef } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const SettingsPage = lazy(() => import('@/features/settings/settings-page').then((m) => ({ default: m.SettingsPage })));
 
@@ -298,7 +299,7 @@ export function App() {
   }, [isDuplicateShortcut]);
 
   const openCommandBar = useCallback(() => {
-    void window.envApi
+    void hostEnvApi
       .openOverlay<{
         command?: string;
         section?: SettingsSection;
@@ -338,7 +339,7 @@ export function App() {
 
   // ⌘K 全局命令栏 / ⌘\ 双面同屏 / ⌘E 实时巡检墙
   useEffect(() => {
-    return window.envApi.onBrowserShortcut((shortcut) => {
+    return hostEnvApi.onBrowserShortcut((shortcut) => {
       if (shortcut === 'commandBar') openCommandBar();
       else if (shortcut === 'toggleSplit') handleToggleSplitShortcut();
       else if (shortcut === 'fleetWall') handleFleetShortcut();
@@ -347,7 +348,7 @@ export function App() {
 
   // 响应侧栏内存速览 Popover 的「打开完整内存面板」动作
   useEffect(() => {
-    return window.envApi.onPopoverAction((event) => {
+    return hostEnvApi.onPopoverAction((event) => {
       if (event.id === 'memory-quick' && event.action === 'openMemoryPanel') {
         openSettings('memory');
       }
@@ -364,7 +365,7 @@ export function App() {
 
   // 响应原生 Agent 灵动岛「查看完整轨迹」：切回环境工作台并路由至统一检查器互斥打开逻辑
   useEffect(() => {
-    return window.envApi.onOpenInspector((payload) => {
+    return hostEnvApi.onOpenInspector((payload) => {
       if (payload.envId) {
         selectEnvFromView(payload.envId);
       }
@@ -388,7 +389,7 @@ export function App() {
         target instanceof Element &&
         target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"]'),
       );
-      const isDarwin = window.envApi.platform === 'darwin';
+      const isDarwin = hostEnvApi.platform === 'darwin';
       const primaryMod = isDarwin ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (!inEditable && primaryMod && !event.shiftKey && !event.altKey) {
         const key = event.key.toLowerCase();
@@ -470,7 +471,7 @@ export function App() {
 
   // 订阅主进程权威 spaceLayoutMode 广播，作废在途过期同步请求，确保原子对齐
   useEffect(() => {
-    return window.envApi.onSpaceLayoutMode((mode) => {
+    return hostEnvApi.onSpaceLayoutMode((mode) => {
       const next: SpaceLayoutMode = mode === 'split' ? 'split' : 'single';
       layoutSyncSeqRef.current += 1;
       prevLayoutModeRef.current = next;
@@ -485,7 +486,7 @@ export function App() {
     const requested = effectiveLayoutMode;
     const seq = ++layoutSyncSeqRef.current;
     prevLayoutModeRef.current = requested;
-    const syncTask = window.envApi
+    const syncTask = hostEnvApi
       .setSpaceLayoutMode(requested)
       .then((res): SpaceLayoutMode | undefined => {
         if (seq !== layoutSyncSeqRef.current) return undefined;
@@ -514,7 +515,7 @@ export function App() {
   useEffect(() => {
     const grid = workbenchGridRef.current;
     if (hideNativeView) {
-      void window.envApi.setViewVisible(false).catch((err) => {
+      void hostEnvApi.setViewVisible(false).catch((err) => {
         console.warn('[warren] setViewVisible(false) failed:', err instanceof Error ? err.message : String(err));
       });
       return;
@@ -538,7 +539,7 @@ export function App() {
           return false;
         }
         try {
-          await window.envApi.setSplitViewport({
+          await hostEnvApi.setSplitViewport({
             primary: {
               x: Math.round(primaryRect.x),
               y: Math.round(primaryRect.y),
@@ -563,7 +564,7 @@ export function App() {
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return false;
       try {
-        await window.envApi.setViewport({
+        await hostEnvApi.setViewport({
           x: Math.round(rect.x),
           y: Math.round(rect.y),
           width: Math.round(rect.width),
@@ -583,7 +584,7 @@ export function App() {
       const reported = await report();
       if (!cancelled && reported && !visibleNotified) {
         visibleNotified = true;
-        void window.envApi.setViewVisible(true).catch((err) => {
+        void hostEnvApi.setViewVisible(true).catch((err) => {
           console.warn('[warren] setViewVisible(true) failed:', err instanceof Error ? err.message : String(err));
         });
       }
@@ -694,7 +695,7 @@ export function App() {
       : {}),
   } as CSSProperties;
 
-  const showReplacedCompactDragBar = stageReplaced && sidebarMode === 'compact' && window.envApi.platform === 'darwin';
+  const showReplacedCompactDragBar = stageReplaced && sidebarMode === 'compact' && hostEnvApi.platform === 'darwin';
 
   return (
     <TooltipProvider>

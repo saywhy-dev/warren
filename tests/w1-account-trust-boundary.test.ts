@@ -28,6 +28,7 @@ interface RecordedFill {
 interface RecordedEvent {
   type: string;
   message: string;
+  actor?: string;
 }
 
 interface RecordedLog {
@@ -140,8 +141,8 @@ async function withTrustHarness(
       storage,
       settings: { get: () => ({}) } as never,
       descriptors: [],
-      record: (type, message) => {
-        events.push({ type, message });
+      record: (type, message, actor) => {
+        events.push({ type, message, actor });
       },
       log: (level, message) => {
         logs.push({ level, message });
@@ -301,8 +302,9 @@ test('F21 域名三态与非法域名防静默退化：create / update / importA
       },
       { caller: 'agent' },
     );
-    const domainEvent = events.find((ev) => ev.type === 'account.domainUpdated');
-    assert.ok(domainEvent, 'Agent 修改绑定域名必须发出 account.domainUpdated 审计事件');
+    const domainEvent = events.find((ev) => ev.type === 'plugin.com.warren.accounts.account.domainUpdated');
+    assert.ok(domainEvent, 'Agent 修改绑定域名必须发出 plugin.com.warren.accounts.account.domainUpdated 审计事件');
+    assert.equal(domainEvent.actor, 'agent', 'Agent 触发的 events.emit 必须真实透传 actor=agent');
     const summary = JSON.parse(domainEvent.message) as {
       id: number;
       caller: string;
@@ -324,9 +326,9 @@ test('F21 域名三态与非法域名防静默退化：create / update / importA
     events.length = 0;
     await runtime.rpc('update', { id: restricted.id, note: '仅改备注' }, { caller: 'agent' });
     assert.equal(
-      events.some((ev) => ev.type === 'account.domainUpdated'),
+      events.some((ev) => ev.type === 'plugin.com.warren.accounts.account.domainUpdated'),
       false,
-      '未触碰域名字段时不应记录 account.domainUpdated',
+      '未触碰域名字段时不应记录 plugin.com.warren.accounts.account.domainUpdated',
     );
 
     // 6. importAccounts（新增 + overwrite）遇到非法域名回滚且保留既有记录

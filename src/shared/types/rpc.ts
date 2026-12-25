@@ -56,6 +56,8 @@ import type {
   NativeMenuItem,
   OpenInspectorPayload,
   OverlayRequest,
+  OverlayFormRequest,
+  OverlayFormValues,
   OverlayTooltipRequest,
   TooltipLayerState,
   PopoverActionEvent,
@@ -246,6 +248,13 @@ export interface EnvApi {
   openOverlay<T = unknown>(request: OverlayRequest): Promise<T | null>;
   getOverlayState(): Promise<OverlayRequest | null>;
   resolveOverlay(result: unknown): Promise<void>;
+  /** 专属审批确认通道（仅独立 OverlayHost webContents + 一次性 nonce 有效）。 */
+  resolvePluginApproval(nonce: string, approved: boolean): Promise<boolean>;
+  /** 独立 OverlayHost 秘密录入提交（明文零字节经过主窗 JS）。 */
+  submitSecretFromOverlay(
+    target: { kind: 'plugin-secret'; pluginId: string; key: string },
+    value: string,
+  ): Promise<void>;
   onOverlayState(callback: (request: OverlayRequest | null) => void): () => void;
   /** 主窗 foreground tooltip：画在原生 overlay 层，命中测试穿透回网页。 */
   showTooltip(request: OverlayTooltipRequest): Promise<void>;
@@ -323,15 +332,19 @@ export interface EnvApi {
   pluginConfigSet(id: string, key: string, value: string): Promise<InstalledPlugin>;
   pluginSetSkillExposed(id: string, exposed: boolean): Promise<InstalledPlugin>;
   pluginReadSkill(id: string): Promise<PluginSkillDocument>;
-  /** 调插件后端的方法（白名单在清单的 contributes.rpc 里）。 */
-  pluginRpc(id: string, method: string, input?: unknown): Promise<PluginRpcResponse>;
-  /**
-   * 插件前端只读宿主能力的窄通道（白名单在 shared/plugin-host-api.ts）。
-   *
-   * 和 `pluginRpc` 一样：主进程只校验目标插件，不校验调用方身份——
-   * 插件前端同 realm，不是安全边界。见 plugins/README.md 的信任说明。
-   */
-  pluginHostRead(id: string, method: string, environmentId?: string, args?: unknown[]): Promise<PluginRpcResponse>;
+  /** 调插件后端的方法（凭 capabilityToken 鉴权反查真实 pluginId，防跨插件混淆代理）。 */
+  pluginRpc(token: string, method: string, input?: unknown): Promise<PluginRpcResponse>;
+  /** 插件前端只读宿主能力的窄通道（凭 capabilityToken 鉴权）。 */
+  pluginHostRead(token: string, method: string, environmentId?: string, args?: unknown[]): Promise<PluginRpcResponse>;
+  /** 插件外壳开页（主进程按 capabilityToken 强制校验 browser.navigate / http(s) / environment.write）。 */
+  pluginShellOpenTab(token: string, environmentId: string, url: string, space?: SpaceId): Promise<TabState>;
+  /** 插件外壳高亮元素（主进程按 capabilityToken 强制校验 browser.dom.read）。 */
+  pluginShellHighlight(token: string, environmentId: string, selector?: string, space?: SpaceId): Promise<void>;
+  /** 插件请求宿主原生表单（主进程按 capabilityToken 强制注入来源横幅防钓鱼）。 */
+  pluginOpenForm(
+    token: string,
+    request: Omit<OverlayFormRequest, 'kind' | 'pluginSource'>,
+  ): Promise<OverlayFormValues | null>;
   /** 跑插件的一次性命令（环境菜单里的插件动作走这条）。 */
   pluginRun(
     id: string,

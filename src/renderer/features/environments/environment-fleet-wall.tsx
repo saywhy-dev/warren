@@ -36,6 +36,7 @@ import type {
   TargetAbsentReason,
 } from '@shared/types';
 import { DirtyHibernateDialog } from './dirty-hibernate-dialog';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 export type FleetFilter = 'all' | 'attention' | 'agent' | 'running' | 'inactive';
 
@@ -116,7 +117,7 @@ function estimateCompactRowHeight(containerWidth: number): number {
 }
 
 function hasWindowSurfaceStateApi(): boolean {
-  return typeof window !== 'undefined' && typeof window.envApi?.windowSurfaceState === 'function';
+  return typeof window !== 'undefined' && typeof hostEnvApi?.windowSurfaceState === 'function';
 }
 
 interface FleetVirtualRow {
@@ -909,14 +910,14 @@ export function EnvironmentFleetWall({
     };
 
     const unsub =
-      typeof window !== 'undefined' && typeof window.envApi?.onWindowSurfaceState === 'function'
-        ? window.envApi.onWindowSurfaceState((nextState) => {
+      typeof window !== 'undefined' && typeof hostEnvApi?.onWindowSurfaceState === 'function'
+        ? hostEnvApi.onWindowSurfaceState((nextState) => {
             receivedPush = true;
             applySurface(Boolean(nextState.surfaceVisible));
           })
         : undefined;
     if (hasWindowSurfaceStateApi()) {
-      void window.envApi
+      void hostEnvApi
         .windowSurfaceState()
         .then((nextState) => {
           if (receivedPush) return;
@@ -1393,10 +1394,10 @@ export function EnvironmentFleetWall({
       if (options?.manual && mountedRef.current) setRefreshing(true);
       try {
         const items = options?.manual
-          ? await window.envApi.captureThumbnails(payload, { mode: 'user-manual-refresh' })
+          ? await hostEnvApi.captureThumbnails(payload, { mode: 'user-manual-refresh' })
           : options?.mode
-            ? await window.envApi.captureThumbnails(payload, { mode: options.mode })
-            : await window.envApi.captureThumbnails(payload);
+            ? await hostEnvApi.captureThumbnails(payload, { mode: options.mode })
+            : await hostEnvApi.captureThumbnails(payload);
         if (!mountedRef.current || seq !== requestSeqRef.current || !Array.isArray(items)) return;
         const allowedKeys = latestActiveKeysRef.current;
         setThumbnails((prev) => {
@@ -1582,7 +1583,7 @@ export function EnvironmentFleetWall({
     async (env: Environment, target: CardTargetInfo) => {
       if (env.status === 'running' && target.space === 'agent' && env.activeSpaceId !== 'agent') {
         try {
-          await window.envApi.spaceSelect(env.id, 'agent');
+          await hostEnvApi.spaceSelect(env.id, 'agent');
         } catch (err) {
           console.warn('[fleet-wall] spaceSelect(agent) failed:', err instanceof Error ? err.message : String(err));
         }

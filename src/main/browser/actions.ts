@@ -2,7 +2,7 @@
  * 弹窗与下载动作 + 动作层共享的输入/视觉反馈原语（`pointer-actions.ts` / `form-actions.ts` 共用）。
  */
 import type { DownloadStatus, TargetInput } from '../../shared/types.ts';
-import type { PageContext } from './ctx.ts';
+import { activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
 import { richErr } from './errors.ts';
 import { mousePath, STEP_DELAY_MS, type Point } from './input-synthesis.ts';
 import { lastMouseOf, takePendingRelease } from './mouse-state.ts';
@@ -77,7 +77,7 @@ export async function moveAlongPath(ctx: PageContext, to: Point, humanize?: bool
   lastMouse.y = to.y;
 }
 
-/** 向指定坐标派发完整的鼠标按下/抬起序列（默认先移动鼠标）。 */
+/** 向指定坐标派发完整的鼠标按下/抬起序列（原子输入边界：按下后即使 abort 也必先补齐抬起再抛错，上限 150ms）。 */
 export async function dispatchMouseClick(
   ctx: PageContext,
   point: Point,
@@ -91,7 +91,10 @@ export async function dispatchMouseClick(
     delay?: number;
   } = {},
 ): Promise<void> {
+  const signal = activeCallSignal();
+  throwIfCallCancelled(signal);
   if (opts.move !== false) await moveAlongPath(ctx, point, opts.humanize);
+  throwIfCallCancelled(signal);
   const button = opts.button ?? 'left';
   const buttons = opts.buttons ?? 1;
   const clickCount = opts.clickCount ?? 1;
@@ -106,17 +109,23 @@ export async function dispatchMouseClick(
     modifiers,
     pointerType: 'mouse',
   });
-  if (opts.delay) await new Promise((r) => setTimeout(r, opts.delay));
-  await ctx.sendInput('Input.dispatchMouseEvent', {
-    type: 'mouseReleased',
-    x: point.x,
-    y: point.y,
-    button,
-    buttons: 0,
-    clickCount,
-    modifiers,
-    pointerType: 'mouse',
-  });
+  try {
+    if (opts.delay) await new Promise((r) => setTimeout(r, Math.min(150, Math.max(0, opts.delay!))));
+  } finally {
+    await ctx
+      .sendInput('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: point.x,
+        y: point.y,
+        button,
+        buttons: 0,
+        clickCount,
+        modifiers,
+        pointerType: 'mouse',
+      })
+      .catch(() => {});
+  }
+  throwIfCallCancelled(signal);
 }
 
 /** 若上次点击被 JS Dialog 截断留下未闭合的 `mousePressed`，在关闭弹窗后立即补发 `mouseReleased`。 */

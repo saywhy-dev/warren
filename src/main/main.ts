@@ -5,8 +5,10 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  Notification,
   powerSaveBlocker,
   protocol,
+  safeStorage,
   session,
   Tray,
   webContents,
@@ -28,7 +30,9 @@ import { createMainLogger } from './logger.ts';
 import { MemoryMonitor } from './memory-monitor.ts';
 import { warrenPaths } from './paths.ts';
 import { registerPluginProtocol } from './plugin-protocol.ts';
+import { PluginApprovalGate } from './plugins/approval-gate.ts';
 import { PluginHost } from './plugins/host';
+import { createSafeStorageCipher } from './plugins/secret-cipher.ts';
 import { RpcServer } from './rpc';
 import { Store } from './store';
 import { AppUpdate } from './updates/app-update.ts';
@@ -508,6 +512,9 @@ app.whenReady().then(async () => {
         window.webContents.focus();
       }
     },
+    onClosed: () => {
+      plugins?.approvalGate.notifyOverlayClosed();
+    },
   });
   popoverHost = new PopoverHost({
     mainWindow: window,
@@ -522,6 +529,9 @@ app.whenReady().then(async () => {
       if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
         window.webContents.send('popover:dismissed', payload);
       }
+    },
+    onBeforeReload: (webContentsId) => {
+      plugins?.revokeCapabilityTokensForWebContents(webContentsId);
     },
   });
   tooltipHost = new TooltipHost({
@@ -616,12 +626,59 @@ app.whenReady().then(async () => {
     skillSyncTimer.unref();
   };
 
+  const approvalGate = new PluginApprovalGate({
+    isHeadless: () => START_HIDDEN || !window || window.isDestroyed(),
+    isWindowVisible: () => Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized()),
+    waitWindowVisible: (timeoutMs, signal) =>
+      new Promise<boolean>((resolve) => {
+        if (!window || window.isDestroyed()) return resolve(false);
+        if (window.isVisible() && !window.isMinimized()) return resolve(true);
+        let settled = false;
+        const done = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          window?.off('show', onVisible);
+          window?.off('restore', onVisible);
+          resolve(ok);
+        };
+        const onVisible = () => {
+          if (window && !window.isDestroyed() && window.isVisible() && !window.isMinimized()) done(true);
+        };
+        const onAbort = () => done(false);
+        const timer = setTimeout(() => done(false), timeoutMs);
+        timer.unref();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        window.on('show', onVisible);
+        window.on('restore', onVisible);
+      }),
+    notifyHiddenWindow: (title, body) => {
+      try {
+        if (Notification.isSupported()) {
+          new Notification({ title, body }).show();
+        }
+      } catch {
+        // 系统通知不可用时仅跳过
+      }
+      if (process.platform === 'darwin') {
+        app.dock?.bounce('informational');
+      }
+    },
+    isOverlayOpen: () => Boolean(overlayHost?.isOpen),
+    openApprovalOverlay: (request) => overlayHost?.open<boolean>(request) ?? Promise.resolve(null),
+    cancelApprovalOverlay: (nonce) => {
+      overlayHost?.cancelApproval(nonce);
+    },
+  });
+
   plugins = new PluginHost({
     root: path.join(coreDir, 'plugins'),
     manager,
     store,
     db: store.database,
     appVersion: app.getVersion(),
+    approvalGate,
     onSignal: (pluginId, channel, payload) => {
       window?.webContents.send('plugin:signal', { pluginId, channel, payload });
       popoverHost?.broadcast('plugin:signal', { pluginId, channel, payload });
@@ -632,6 +689,12 @@ app.whenReady().then(async () => {
       scheduleSkillSync();
     },
   });
+  // app.whenReady() 后注入 safeStorage 并执行一次性存量明文秘密迁移（H4）
+  try {
+    plugins.setSecretCipher(createSafeStorageCipher(safeStorage));
+  } catch (error) {
+    logger.warn('secret-cipher', '初始化 safeStorage 加密迁移失败', error);
+  }
   // 第一阶段轻加载（仅读注册表并标记 starting），不阻塞主窗加载与 IPC 注册
   await plugins.loadState();
   pluginProtocol.invalidate();

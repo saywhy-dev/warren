@@ -169,9 +169,10 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handleShell('env:clearCache', (id: string) => deps.getManager().clearCache(id));
   handleCoreShell('system:clearAllCaches', () => deps.getManager().clearAllCaches());
   handleCoreShell('env:remove', (id: string) => deps.getManager().remove(id));
-  handleCoreShell(
+  ipcMain.handle(
     'env:update',
-    (
+    async (
+      event,
       id: string,
       patch: {
         name?: string;
@@ -180,15 +181,41 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
         headed?: boolean;
         approval?: ApprovalMode | null;
       },
-    ) => deps.getManager().update(id, patch),
+    ) => {
+      const mainWc = deps.getWindow()?.webContents;
+      const overlayWc = deps.getOverlayHost()?.webContents;
+      if (event.sender !== mainWc && event.sender !== overlayWc) {
+        throw new Error('unauthorized sender');
+      }
+      // 仅对主窗发起的 approval / proxy 修改执行二次确认（排除独立 OverlayHost 编辑弹窗自身）
+      if (event.sender === mainWc && (patch.approval !== undefined || patch.proxy !== undefined)) {
+        await requireUnofficialGovernanceConfirm(`修改环境 ${id} 安全/代理配置`);
+      }
+      return deps.getManager().update(id, patch);
+    },
   );
 
   // 审批策略只有界面 IPC 能写；RPC 侧故意只暴露只读 settings.get
   handleShell('settings:get', () => deps.store.appSettings());
   handleShell('settings:envOverrides', () => activeSettingsEnvOverrides(startupEnv, deps.store.appSettings()));
-  handle('settings:set', (patch: Partial<AppSettings>) => {
-    const prev = deps.store.appSettings();
+  const requireUnofficialGovernanceConfirm = async (label: string): Promise<void> => {
+    const mainWcId = deps.getWindow()?.webContents.id;
+    if (!deps.getPlugins().hasUnofficialAppMounted(mainWcId)) return;
+    await deps.getPlugins().approvalGate.request({
+      adminCaller: 'trusted-ui',
+      actionKind: 'ui-governance',
+      policy: deps.store.appSettings().pluginPolicy ?? 'ask',
+      pluginId: 'host',
+      pluginName: label,
+      canonicalArgs: { label },
+    });
+  };
+  handle('settings:set', async (patch: Partial<AppSettings>) => {
     const sanitized = sanitizeAppSettingsPatch(patch);
+    if (sanitized.controlPolicy !== undefined || sanitized.pluginPolicy !== undefined) {
+      await requireUnofficialGovernanceConfirm('修改安全策略设置');
+    }
+    const prev = deps.store.appSettings();
     const next = Object.keys(sanitized).length > 0 ? deps.store.setAppSettings(sanitized) : prev;
     const prevResolved = resolveEffectiveSettings(prev, startupEnv);
     const nextResolved = resolveEffectiveSettings(next, startupEnv);
@@ -433,6 +460,12 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   });
 
   handle('overlay:open', (request: OverlayRequest) => {
+    // H1：硬拒渲染层通过通用 overlay:open 伪造安全审批卡（防钓鱼与顶卡 DoS）
+    if (request?.kind === 'pluginApproval') {
+      throw Object.assign(new Error('OVERLAY_KIND_FORBIDDEN: 禁止渲染层打开 pluginApproval 系统审批浮层'), {
+        code: 'OVERLAY_KIND_FORBIDDEN',
+      });
+    }
     // 声明式表单是插件给的数据，必须在信任边界上校验；不合法就直接抛给调用方。
     const normalized = request?.kind === 'form' ? normalizeFormRequest(request) : request;
     // tooltip 与链接预览在顶层独立子窗口，会画在新打开的原生浮层之上；开浮层前全部收掉。
@@ -443,6 +476,47 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   handleShell('overlay:resolve', (result: unknown) => {
     deps.getOverlayHost()?.resolve(result);
   });
+  // H1：专属审批确认通道，仅接受独立 OverlayHost webContents 发起且匹配一次性 approvalNonce
+  ipcMain.handle('overlay:approvalResolve', (event, nonce: string, approved: boolean) => {
+    const overlayHost = deps.getOverlayHost();
+    if (!overlayHost?.webContents || event.sender !== overlayHost.webContents) {
+      throw new Error('unauthorized approval sender');
+    }
+    if (typeof nonce !== 'string' || !nonce) return false;
+    return overlayHost.resolveApproval(nonce, approved === true);
+  });
+  // M8：独立 OverlayHost 秘密录入提交（明文零字节经过主窗渲染进程 JS）
+  ipcMain.handle(
+    'overlay:submitSecret',
+    async (event, target: { kind: 'plugin-secret'; pluginId: string; key: string }, value: string) => {
+      const overlayHost = deps.getOverlayHost();
+      if (!overlayHost?.webContents || event.sender !== overlayHost.webContents) {
+        throw new Error('unauthorized secret sender');
+      }
+      if (
+        !target ||
+        target.kind !== 'plugin-secret' ||
+        typeof target.pluginId !== 'string' ||
+        typeof target.key !== 'string'
+      ) {
+        throw new Error('invalid secret target');
+      }
+      if (typeof value !== 'string') throw new Error('invalid secret value');
+      // M8 加固：校验目标 key 在该插件清单中确实声明且 type === 'secret'
+      const descriptors = await deps.getPlugins().settingDescriptors(target.pluginId);
+      const desc = descriptors.find((item) => item.key === target.key);
+      if (!desc || desc.type !== 'secret') {
+        throw Object.assign(
+          new Error(`PLUGIN_SETTING_INVALID: ${target.pluginId}.${target.key} 不是 secret 类型配置`),
+          {
+            code: 'PLUGIN_SETTING_INVALID',
+          },
+        );
+      }
+      await deps.getPlugins().setSetting(target.pluginId, target.key, value, { adminCaller: 'trusted-ui' });
+      deps.broadcastPluginChanged('plugins');
+    },
+  );
   // 仅主窗（唯一有原生视图之外这层 DOM 的窗口）能发 tooltip。
   handle('tooltip:show', (request: OverlayTooltipRequest) =>
     deps.getTooltipHost()?.show(normalizeTooltipRequest(request)),
@@ -516,11 +590,56 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     return result;
   };
 
-  handleShell('plugin:list', () => deps.getPlugins().list());
+  const trackedSenders = new Set<number>();
+  const resolveTokenPlugin = (sender: WebContents, token: string): string => {
+    const resolved = deps.getPlugins().resolveCapabilityToken(sender.id, token);
+    if (!resolved) {
+      throw Object.assign(new Error('PLUGIN_CAPABILITY_TOKEN_INVALID: 无效或已失效的插件能力令牌'), {
+        code: 'PLUGIN_CAPABILITY_TOKEN_INVALID',
+      });
+    }
+    return resolved.pluginId;
+  };
+  ipcMain.handle('plugin:list', async (event) => {
+    if (
+      !isAuthorizedShellSender(
+        event.sender,
+        deps.getWindow(),
+        deps.getOverlayHost(),
+        deps.getPopoverHost(),
+        deps.getTooltipHost(),
+      )
+    ) {
+      throw new Error('unauthorized sender');
+    }
+    if (!trackedSenders.has(event.sender.id)) {
+      trackedSenders.add(event.sender.id);
+      const senderId = event.sender.id;
+      const revokeAll = () => {
+        deps.getPlugins().revokeCapabilityTokensForWebContents(senderId);
+      };
+      event.sender.on('did-start-navigation', (_ev, _url, _isInPlace, isMainFrame) => {
+        if (isMainFrame) revokeAll();
+      });
+      event.sender.on('did-navigate', () => {
+        revokeAll();
+      });
+      event.sender.on('render-process-gone', () => {
+        revokeAll();
+      });
+      event.sender.once('destroyed', () => {
+        trackedSenders.delete(senderId);
+        revokeAll();
+      });
+    }
+    const items = await deps.getPlugins().list();
+    return deps.getPlugins().issueCapabilityTokens(event.sender.id, items);
+  });
   handleShell('plugin:officialCatalog', () => deps.getPlugins().officialCatalog());
   handle('plugin:previewOfficial', (id: string) => deps.getPlugins().previewOfficial(id));
   handle('plugin:installOfficial', async (id: string) => {
-    const plugin = await deps.getPlugins().installOfficial(id);
+    await requireUnofficialGovernanceConfirm(`安装官方插件 ${id}`);
+    const plugin = await deps.getPlugins().installOfficial(id, { adminCaller: 'trusted-ui' });
     deps.broadcastPluginChanged('install');
     return plugin;
   });
@@ -529,7 +648,10 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     deps.broadcastPluginChanged('plugins');
     return deps.getPlugins().list();
   });
-  handle('plugin:update', (id: string) => pluginsChanged(() => deps.getPlugins().update(id)));
+  handle('plugin:update', async (id: string) => {
+    await requireUnofficialGovernanceConfirm(`更新插件 ${id}`);
+    return pluginsChanged(() => deps.getPlugins().update(id, { adminCaller: 'trusted-ui' }));
+  });
   handle('app:updateStatus', () => deps.getAppUpdate?.()?.status() ?? { currentVersion: '0.0.0', available: false });
   handle(
     'app:checkUpdate',
@@ -562,35 +684,188 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     }),
   );
   handle('cli:uninstallLauncher', (targetPath?: string) => uninstallCliLauncher(cliLauncherOptions(targetPath)));
-  handle('plugin:enable', (id: string) => pluginsChanged(() => deps.getPlugins().enable(id)));
+  handle('plugin:enable', async (id: string) => {
+    await requireUnofficialGovernanceConfirm(`启用插件 ${id}`);
+    return pluginsChanged(() => deps.getPlugins().enable(id, { adminCaller: 'trusted-ui' }));
+  });
   handle('plugin:disable', (id: string) => pluginsChanged(() => deps.getPlugins().disable(id)));
-  handle('plugin:uninstall', (id: string, options?: PluginUninstallOptions) =>
-    pluginsChanged(() => deps.getPlugins().uninstall(id, options)),
-  );
+  handle('plugin:uninstall', async (id: string, options?: PluginUninstallOptions) => {
+    if (options?.purgeData === true) {
+      await requireUnofficialGovernanceConfirm(`彻底卸载并清空插件 ${id} 数据`);
+    }
+    return pluginsChanged(() => deps.getPlugins().uninstall(id, { ...options, adminCaller: 'trusted-ui' }));
+  });
   handle('plugin:reload', (id: string) => pluginsChanged(() => deps.getPlugins().reload(id)));
-  handle('plugin:grant', (id: string, permissions: Permission[]) => deps.getPlugins().grant(id, permissions));
+  handle('plugin:grant', async (id: string, permissions: Permission[]) => {
+    await requireUnofficialGovernanceConfirm(`授予插件 ${id} 权限`);
+    return deps.getPlugins().grant(id, permissions, { adminCaller: 'trusted-ui' });
+  });
   handle('plugin:logs', (id: string, limit?: number) => deps.getPlugins().logs(id, limit));
-  handle('plugin:configSet', (id: string, key: string, value: string) =>
-    pluginsChanged(() => deps.getPlugins().setSetting(id, key, value)),
-  );
-  handle('plugin:setSkillExposed', (id: string, exposed: boolean) =>
-    pluginsChanged(() => deps.getPlugins().setSkillExposed(id, exposed)),
-  );
+  handle('plugin:configSet', async (id: string, key: string, value: string) => {
+    await requireUnofficialGovernanceConfirm(`修改插件 ${id} 配置 ${key}`);
+    return pluginsChanged(() => deps.getPlugins().setSetting(id, key, value, { adminCaller: 'trusted-ui' }));
+  });
+  handle('plugin:setSkillExposed', async (id: string, exposed: boolean) => {
+    await requireUnofficialGovernanceConfirm(`修改插件 ${id} Skill 暴露开关`);
+    return pluginsChanged(() => deps.getPlugins().setSkillExposed(id, exposed, { adminCaller: 'trusted-ui' }));
+  });
   handle('plugin:readSkill', (id: string) => deps.getPlugins().readSkill(id));
-  handleShell('plugin:rpc', (id: string, method: string, input?: unknown) =>
-    deps.getPlugins().rpc(id, method, input, { caller: 'ui' }),
+  ipcMain.handle('plugin:rpc', (event, token: string, method: string, input?: unknown) => {
+    if (
+      !isAuthorizedShellSender(
+        event.sender,
+        deps.getWindow(),
+        deps.getOverlayHost(),
+        deps.getPopoverHost(),
+        deps.getTooltipHost(),
+      )
+    ) {
+      throw new Error('unauthorized sender');
+    }
+    const resolved = deps.getPlugins().resolveCapabilityToken(event.sender.id, token);
+    if (!resolved) {
+      return {
+        ok: false,
+        code: 'PLUGIN_CAPABILITY_TOKEN_INVALID',
+        message: '无效或已失效的插件能力令牌',
+      };
+    }
+    return deps.getPlugins().rpc(resolved.pluginId, method, input, { caller: 'ui' });
+  });
+  ipcMain.handle(
+    'plugin:hostRead',
+    (event, token: string, method: string, environmentId?: string, args?: unknown[]) => {
+      if (
+        !isAuthorizedShellSender(
+          event.sender,
+          deps.getWindow(),
+          deps.getOverlayHost(),
+          deps.getPopoverHost(),
+          deps.getTooltipHost(),
+        )
+      ) {
+        throw new Error('unauthorized sender');
+      }
+      const resolved = deps.getPlugins().resolveCapabilityToken(event.sender.id, token);
+      if (!resolved) {
+        return {
+          ok: false,
+          code: 'PLUGIN_CAPABILITY_TOKEN_INVALID',
+          message: '无效或已失效的插件能力令牌',
+        };
+      }
+      return deps.getPlugins().hostRead(resolved.pluginId, method, environmentId, args ?? []);
+    },
   );
-  handleShell('plugin:hostRead', (id: string, method: string, environmentId?: string, args?: unknown[]) =>
-    deps.getPlugins().hostRead(id, method, environmentId, args ?? []),
+  // H1：app.shell.openTab / highlight 下沉主进程，凭 capabilityToken 强制权限与协议校验
+  ipcMain.handle(
+    'plugin:shellOpenTab',
+    async (event, token: string, environmentId: string, url: string, space: SpaceId = 'person') => {
+      if (
+        !isAuthorizedShellSender(
+          event.sender,
+          deps.getWindow(),
+          deps.getOverlayHost(),
+          deps.getPopoverHost(),
+          deps.getTooltipHost(),
+        )
+      ) {
+        throw new Error('unauthorized sender');
+      }
+      const pluginId = resolveTokenPlugin(event.sender, token);
+      if (space !== 'person' && space !== 'agent') {
+        throw Object.assign(new Error(`BAD_REQUEST: 非法的 space 参数: ${String(space)}`), { code: 'BAD_REQUEST' });
+      }
+      if (!deps.getPlugins().hasPermission(pluginId, 'browser.navigate')) {
+        throw Object.assign(new Error(`PLUGIN_PERMISSION_DENIED: 插件 ${pluginId} 缺少 browser.navigate 权限`), {
+          code: 'PLUGIN_PERMISSION_DENIED',
+        });
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw Object.assign(new Error(`PLUGIN_URL_FORBIDDEN: 非法 URL: ${url}`), { code: 'PLUGIN_URL_FORBIDDEN' });
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw Object.assign(new Error(`PLUGIN_URL_FORBIDDEN: 仅允许 http/https 协议，拒绝 ${parsed.protocol}`), {
+          code: 'PLUGIN_URL_FORBIDDEN',
+        });
+      }
+      const mgr = deps.getManager();
+      const env = mgr.get(environmentId);
+      if (!env) {
+        throw Object.assign(new Error(`ENV_NOT_FOUND: 找不到环境 ${environmentId}`), { code: 'ENV_NOT_FOUND' });
+      }
+      if (env.status !== 'running') {
+        if (!deps.getPlugins().hasPermission(pluginId, 'environment.write')) {
+          throw Object.assign(
+            new Error(`ENV_NOT_RUNNING: 环境 ${environmentId} 未运行，且插件 ${pluginId} 缺少 environment.write 权限`),
+            { code: 'ENV_NOT_RUNNING' },
+          );
+        }
+        await mgr.start(environmentId);
+      }
+      return mgr.newTab(environmentId, parsed.toString(), { activate: true }, space);
+    },
   );
-  handleShell('plugin:run', (id: string, command: string, environmentId?: string) =>
-    pluginsChanged(() => deps.getPlugins().run(id, command, { environmentId: environmentId ?? '', caller: 'ui' })),
+  ipcMain.handle(
+    'plugin:shellHighlight',
+    async (event, token: string, environmentId: string, selector?: string, space: SpaceId = 'person') => {
+      if (
+        !isAuthorizedShellSender(
+          event.sender,
+          deps.getWindow(),
+          deps.getOverlayHost(),
+          deps.getPopoverHost(),
+          deps.getTooltipHost(),
+        )
+      ) {
+        throw new Error('unauthorized sender');
+      }
+      const pluginId = resolveTokenPlugin(event.sender, token);
+      if (space !== 'person' && space !== 'agent') {
+        throw Object.assign(new Error(`BAD_REQUEST: 非法的 space 参数: ${String(space)}`), { code: 'BAD_REQUEST' });
+      }
+      if (!deps.getPlugins().hasPermission(pluginId, 'browser.dom.read')) {
+        throw Object.assign(new Error(`PLUGIN_PERMISSION_DENIED: 插件 ${pluginId} 缺少 browser.dom.read 权限`), {
+          code: 'PLUGIN_PERMISSION_DENIED',
+        });
+      }
+      await deps
+        .getManager()
+        .controllerFor(environmentId, undefined, space)
+        .highlight(selector ? { kind: 'selector', selector } : undefined);
+    },
   );
+  // M11：plugin:openForm 强制注入不可覆盖的真实 pluginSource 横幅
+  ipcMain.handle('plugin:openForm', async (event, token: string, request: Record<string, unknown>) => {
+    if (event.sender !== deps.getWindow()?.webContents) {
+      throw new Error('unauthorized sender');
+    }
+    const pluginId = resolveTokenPlugin(event.sender, token);
+    const list = await deps.getPlugins().list();
+    const meta = list.find((item) => item.id === pluginId);
+    const normalized = normalizeFormRequest({ ...request, kind: 'form' });
+    const withVerifiedSource = {
+      ...normalized,
+      pluginSource: { id: pluginId, name: meta?.name ?? pluginId },
+    };
+    deps.getTooltipHost()?.hideAll();
+    return deps.getOverlayHost()?.open(withVerifiedSource) ?? null;
+  });
+  // PA3：移除 plugin:run 外层 redundant pluginsChanged 广播；H1：非官方 app 挂载时主窗发起必须二次确认
+  handleShell('plugin:run', async (id: string, command: string, environmentId?: string) => {
+    await requireUnofficialGovernanceConfirm(`运行插件 ${id} 命令 ${command}`);
+    return deps.getPlugins().run(id, command, { environmentId: environmentId ?? '', caller: 'ui' });
+  });
   handle('plugin:installSource', async (source: string) => {
-    const plugin = await pluginsChanged(() => deps.getPlugins().install(source));
+    await requireUnofficialGovernanceConfirm(`安装插件源 ${source}`);
+    const plugin = await pluginsChanged(() => deps.getPlugins().install(source, { adminCaller: 'trusted-ui' }));
     return { cancelled: false, plugin };
   });
   handle('plugin:installFromDialog', async () => {
+    await requireUnofficialGovernanceConfirm('从本地目录安装插件');
     const win = deps.getWindow();
     if (!win) return { cancelled: true };
     const result = await dialog.showOpenDialog(win, {
@@ -598,7 +873,9 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
       properties: ['openDirectory'],
     });
     if (result.canceled || !result.filePaths[0]) return { cancelled: true };
-    const plugin = await pluginsChanged(() => deps.getPlugins().install(`path:${result.filePaths[0]!}`));
+    const plugin = await pluginsChanged(() =>
+      deps.getPlugins().install(`path:${result.filePaths[0]!}`, { adminCaller: 'trusted-ui' }),
+    );
     return { cancelled: false, plugin };
   });
 }

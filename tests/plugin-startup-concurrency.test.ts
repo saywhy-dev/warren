@@ -159,7 +159,7 @@ test('PluginLifecycle：后台激活中途 disable 或 dispose 时通过 epoch �
   }
 });
 
-test('hashPluginDir 并发读盘结果与串行参考算法字节级等价，并跳过 node_modules 与运行时库', async () => {
+test('hashPluginDir 计入 node_modules 实际文件内容 SHA-256、可检出等长篡改，并跳过运行时库（M12）', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'warren-hash-dir-'));
   try {
     await mkdir(path.join(root, 'ui', 'nested'), { recursive: true });
@@ -168,27 +168,36 @@ test('hashPluginDir 并发读盘结果与串行参考算法字节级等价，并
     await writeFile(path.join(root, 'server.js'), 'module.exports = {};');
     await writeFile(path.join(root, 'ui', 'a.js'), 'export const a = 1;');
     await writeFile(path.join(root, 'ui', 'nested', 'b.js'), 'export const b = 2;');
-    await writeFile(path.join(root, 'node_modules', 'dep', 'index.js'), 'ignored');
+    await writeFile(path.join(root, 'node_modules', 'dep', 'index.js'), 'export const v = 1;');
     await writeFile(path.join(root, 'data.db'), 'runtime-sqlite');
     await writeFile(path.join(root, 'data.db-wal'), 'runtime-wal');
 
     const referenceHash = async (dir: string): Promise<string> => {
-      const hash = createHash('sha256');
+      const items: Array<{ relative: string; digest: string }> = [];
       const walk = async (current: string, prefix: string): Promise<void> => {
         const entries = (await readdir(current, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
         for (const entry of entries) {
           const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
           if (entry.isDirectory()) {
-            if (entry.name === 'node_modules') continue;
             await walk(path.join(current, entry.name), relative);
             continue;
           }
           if (isRuntimeFile(entry.name)) continue;
-          hash.update(relative);
-          hash.update(await readFile(path.join(current, entry.name)));
+          const fileSha = createHash('sha256')
+            .update(await readFile(path.join(current, entry.name)))
+            .digest('hex');
+          items.push({ relative, digest: fileSha });
         }
       };
       await walk(dir, '');
+      const hash = createHash('sha256');
+      for (const item of items) {
+        hash.update('F\0');
+        hash.update(item.relative);
+        hash.update('\0');
+        hash.update(item.digest);
+        hash.update('\0');
+      }
       return hash.digest('hex');
     };
 
@@ -196,13 +205,18 @@ test('hashPluginDir 并发读盘结果与串行参考算法字节级等价，并
     const actual = await hashPluginDir(root);
     assert.equal(actual, expected);
 
-    // 改 ignored 文件不影响摘要；改代码文件必须改变摘要
+    // 改运行时库不影响摘要
     await writeFile(path.join(root, 'data.db'), 'changed-runtime-data');
-    await writeFile(path.join(root, 'node_modules', 'dep', 'index.js'), 'changed-dep');
     assert.equal(await hashPluginDir(root), expected);
 
+    // M12：改 node_modules（即使是等长字节篡改）必须改变摘要
+    await writeFile(path.join(root, 'node_modules', 'dep', 'index.js'), 'export const v = 2;');
+    const afterDepTamper = await hashPluginDir(root);
+    assert.notEqual(afterDepTamper, expected);
+
+    // 改业务文件同样改变摘要
     await writeFile(path.join(root, 'ui', 'nested', 'b.js'), 'export const b = 3;');
-    assert.notEqual(await hashPluginDir(root), expected);
+    assert.notEqual(await hashPluginDir(root), afterDepTamper);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

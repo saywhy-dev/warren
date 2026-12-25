@@ -1,8 +1,8 @@
 /**
- * 插件包安装、更新、卸载、目录摘要与权限/设置配置。
+ * 插件包安装、更新、卸载、目录摘要（含 `node_modules` 内容哈希缓存）与权限/设置配置。
  */
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, readlink, rename, rm, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -14,15 +14,18 @@ import {
   validatePluginPackage,
   type PluginPackage,
 } from './package.ts';
+import { isSameFingerprint, type ApprovalFingerprint } from './approval-gate.ts';
 import { readOfficialArchiveSpec } from './official-catalog.ts';
 import { tierOf, type Permission } from '../../shared/permissions.ts';
 import { pluginAutoApproves } from '../domain/approval.ts';
 import type { PluginState } from './registry.ts';
-import { PluginSettings } from './settings.ts';
-import { cleanupPreparedPlugin, movePreparedPlugin, preparePluginSource } from './source.ts';
+import { createUnavailableCipher, type SecretCipher } from './secret-cipher.ts';
+import { PluginSettings, type SharedSecretCache } from './settings.ts';
+import { cleanupPreparedPlugin, movePreparedPlugin, preparePluginSource, type PreparedPlugin } from './source.ts';
 import { loadPluginSkillEntry, type PluginSkillEntry } from '../skills/composer.ts';
 import type {
   InstalledPlugin,
+  PluginAdminCaller,
   PluginDisposeReason,
   PluginSettingDescriptor,
   PluginSkillDocument,
@@ -42,42 +45,123 @@ export function pluginError(code: string, message: string): never {
 }
 
 const HASH_READ_CONCURRENCY = 16;
+const AGENT_PREPARE_MAX_CONCURRENCY = 1;
+const AGENT_PREPARE_MAX_QUEUE = 2;
+const AGENT_PREPARE_RATE_LIMIT = 3;
+const AGENT_PREPARE_RATE_WINDOW_MS = 60_000;
 
+interface CachedFileHash {
+  mtimeNs: bigint;
+  ino: bigint;
+  size: bigint;
+  sha256: string;
+}
+
+const FILE_HASH_CACHE = new Map<string, CachedFileHash>();
+
+/**
+ * 计算插件目录（含 `node_modules` 实际文件内容与软链目标）的 SHA-256 摘要，
+ * 使用 `(mtimeNs, ino, size)` 内存缓存加速二次校验并可检出等长字节篡改（M12）。
+ */
 export async function hashPluginDir(dir: string): Promise<string> {
-  const files: Array<{ relative: string; fullPath: string }> = [];
+  const entriesList: Array<
+    { kind: 'file'; relative: string; fullPath: string } | { kind: 'symlink'; relative: string; target: string }
+  > = [];
+
   const collect = async (current: string, prefix: string): Promise<void> => {
     const entries = (await readdir(current, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const fullPath = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = await readlink(fullPath);
+        entriesList.push({ kind: 'symlink', relative, target });
+        continue;
+      }
       if (entry.isDirectory()) {
-        if (entry.name === 'node_modules') continue;
-        await collect(path.join(current, entry.name), relative);
+        await collect(fullPath, relative);
         continue;
       }
       if (isRuntimeFile(entry.name)) continue;
-      files.push({ relative, fullPath: path.join(current, entry.name) });
+      if (entry.isFile()) {
+        entriesList.push({ kind: 'file', relative, fullPath });
+      }
     }
   };
   await collect(dir, '');
 
-  const buffers: Buffer[] = Array.from({ length: files.length });
+  const fileItems = entriesList.filter(
+    (item): item is { kind: 'file'; relative: string; fullPath: string } => item.kind === 'file',
+  );
+  const fileHashes = new Map<string, string>();
   let cursor = 0;
-  const workers = Array.from({ length: Math.min(HASH_READ_CONCURRENCY, files.length) }, async () => {
+  const workers = Array.from({ length: Math.min(HASH_READ_CONCURRENCY, fileItems.length) }, async () => {
     while (true) {
       const index = cursor;
       cursor += 1;
-      if (index >= files.length) break;
-      buffers[index] = await readFile(files[index]!.fullPath);
+      if (index >= fileItems.length) break;
+      const item = fileItems[index]!;
+      const st = await stat(item.fullPath, { bigint: true });
+      const cached = FILE_HASH_CACHE.get(item.fullPath);
+      if (cached && cached.mtimeNs === st.mtimeNs && cached.ino === st.ino && cached.size === st.size) {
+        fileHashes.set(item.fullPath, cached.sha256);
+        continue;
+      }
+      const data = await readFile(item.fullPath);
+      const digest = createHash('sha256').update(data).digest('hex');
+      if (FILE_HASH_CACHE.size > 50_000) FILE_HASH_CACHE.clear();
+      FILE_HASH_CACHE.set(item.fullPath, {
+        mtimeNs: st.mtimeNs,
+        ino: st.ino,
+        size: st.size,
+        sha256: digest,
+      });
+      fileHashes.set(item.fullPath, digest);
     }
   });
   await Promise.all(workers);
 
   const hash = createHash('sha256');
-  for (let index = 0; index < files.length; index += 1) {
-    hash.update(files[index]!.relative);
-    hash.update(buffers[index]!);
+  for (const item of entriesList) {
+    if (item.kind === 'symlink') {
+      hash.update('L\0');
+      hash.update(item.relative);
+      hash.update('\0');
+      hash.update(item.target);
+      hash.update('\0');
+    } else {
+      hash.update('F\0');
+      hash.update(item.relative);
+      hash.update('\0');
+      hash.update(fileHashes.get(item.fullPath)!);
+      hash.update('\0');
+    }
   }
   return hash.digest('hex');
+}
+
+export interface PreparedInstall {
+  prepared: PreparedPlugin;
+  preparedDigest: string;
+  adminCaller: PluginAdminCaller;
+  trustedDisplaySource?: string;
+}
+
+export interface PrepareInstallOptions {
+  adminCaller?: PluginAdminCaller;
+  displaySource?: string;
+  expectedSha256?: string;
+  offline?: boolean;
+  connectionKey?: string;
+  expectedId?: string;
+}
+
+export interface CommitPreparedOptions {
+  keepEnabled: boolean;
+  expectedId?: string;
+  adminCaller?: PluginAdminCaller;
+  trustedDisplaySource?: string;
+  skipFingerprintCheck?: boolean;
 }
 
 export interface InstallerDeps {
@@ -86,13 +170,16 @@ export interface InstallerDeps {
   db: DatabaseSync;
   appVersion: string;
   officialCatalogDir?: string;
+  getCipher?: () => SecretCipher;
+  secretCache?: SharedSecretCache;
   restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
   getState: () => PluginState;
   saveState: () => Promise<void>;
   statusOf: (id: string) => { status: PluginStatus; detail?: string };
   setStatus: (id: string, status: { status: PluginStatus; detail?: string }) => void;
   deleteStatus: (id: string) => void;
-  disable: (id: string, reason?: PluginDisposeReason) => Promise<void>;
+  /** 必须注入无锁内部实现（严禁回调 PluginHost 公开门面，B3） */
+  disable: (id: string, reason?: PluginDisposeReason, options?: { skipProxyRestore?: boolean }) => Promise<void>;
   activate: (pkg: PluginPackage) => Promise<void>;
   reload: (id: string) => Promise<InstalledPlugin>;
   onChange: () => void;
@@ -103,6 +190,9 @@ export class PluginInstaller {
   #skillCache = new Map<string, PluginSkillEntry>();
   #packageCache = new Map<string, { pkg: PluginPackage; dir: string; installedAt: string }>();
   #dirEntriesCache?: string[];
+  #agentPrepareActive = 0;
+  #agentPrepareWaiters: Array<() => void> = [];
+  #agentPrepareRates = new Map<string, number[]>();
 
   constructor(deps: InstallerDeps) {
     this.#deps = deps;
@@ -168,6 +258,8 @@ export class PluginInstaller {
       dir: this.dirFor(id),
       pluginId: id,
       db: this.#deps.db,
+      cipher: this.#deps.getCipher ? this.#deps.getCipher() : createUnavailableCipher(),
+      secretCache: this.#deps.secretCache,
     });
     await settings.load();
     if (pkg) await settings.seedDefaults(pkg.contributes.settings);
@@ -268,36 +360,132 @@ export class PluginInstaller {
     return this.decorate(pkg, this.dirFor(id));
   }
 
-  /** 安装一个 official / path / npm / git 包。默认 disabled，必须显式 enable。 */
-  async install(
-    source: string,
-    options: { displaySource?: string; expectedSha256?: string; offline?: boolean } = {},
-  ): Promise<InstalledPlugin> {
-    return this.#installFromSource(source, {
-      keepEnabled: false,
-      displaySource: options.displaySource,
-      expectedSha256: options.expectedSha256,
-      offline: options.offline,
-    });
+  #enforceAgentPrepareRateLimit(connectionKey: string): void {
+    const now = Date.now();
+    const list = (this.#agentPrepareRates.get(connectionKey) ?? []).filter(
+      (ts) => now - ts < AGENT_PREPARE_RATE_WINDOW_MS,
+    );
+    if (list.length >= AGENT_PREPARE_RATE_LIMIT) {
+      this.#agentPrepareRates.set(connectionKey, list);
+      pluginError(
+        'PLUGIN_PREPARE_RATE_LIMITED',
+        `单连接插件准备请求过于频繁（上限 ${AGENT_PREPARE_RATE_LIMIT} 次/分钟），请稍后重试`,
+      );
+    }
+    list.push(now);
+    this.#agentPrepareRates.set(connectionKey, list);
   }
 
-  /** 按安装时记录的来源重新解析、安装；启用中的插件失败会回滚到旧版本。 */
-  async update(
-    id: string,
-    options: { stagedSource?: string; expectedSha256?: string; offline?: boolean } = {},
-  ): Promise<InstalledPlugin> {
-    const install = this.#deps.getState().installs[id];
-    if (!install?.source) {
-      pluginError('PLUGIN_SOURCE_MISSING', `插件 ${id} 没有可更新的安装源`);
+  async #acquireAgentPrepareSlot(): Promise<() => void> {
+    if (this.#agentPrepareActive < AGENT_PREPARE_MAX_CONCURRENCY) {
+      this.#agentPrepareActive += 1;
+      return () => this.#releaseAgentPrepareSlot();
     }
-    const sourceToPrepare = options.stagedSource || install.source;
-    return this.#installFromSource(sourceToPrepare, {
-      keepEnabled: true,
-      expectedId: id,
-      displaySource: options.stagedSource ? install.source : undefined,
-      expectedSha256: options.expectedSha256,
-      offline: options.offline,
+    if (this.#agentPrepareWaiters.length >= AGENT_PREPARE_MAX_QUEUE) {
+      pluginError('PLUGIN_PREPARE_QUEUE_FULL', '插件安装准备队列已满，请等待前序任务完成');
+    }
+    await new Promise<void>((resolve) => {
+      this.#agentPrepareWaiters.push(resolve);
     });
+    this.#agentPrepareActive += 1;
+    return () => this.#releaseAgentPrepareSlot();
+  }
+
+  #releaseAgentPrepareSlot(): void {
+    this.#agentPrepareActive = Math.max(0, this.#agentPrepareActive - 1);
+    const next = this.#agentPrepareWaiters.shift();
+    if (next) next();
+  }
+
+  /**
+   * 三段式安装 · 阶段一（锁外）：解包到 `.staging` 唯一目录并计算含 `node_modules` 的内容哈希。
+   * 调用方必须在最外层 `try / finally` 调用 `cleanupPrepared(item)`。
+   */
+  async prepareInstall(source: string, options: PrepareInstallOptions = {}): Promise<PreparedInstall> {
+    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
+    let releaseSlot: (() => void) | undefined;
+    if (adminCaller === 'agent-rpc') {
+      this.#enforceAgentPrepareRateLimit(options.connectionKey ?? 'global-agent-rpc');
+      releaseSlot = await this.#acquireAgentPrepareSlot();
+    }
+
+    try {
+      const trimmedSource = source.trim();
+      let prepareOptions: {
+        expectedSha256?: string;
+        offline?: boolean;
+        archivePath?: string;
+        officialCatalogDir?: string;
+      } = {
+        expectedSha256: options.expectedSha256,
+        offline: options.offline,
+        officialCatalogDir: this.#deps.officialCatalogDir,
+      };
+      if (trimmedSource.startsWith('official:')) {
+        const officialId = trimmedSource.slice(9).trim();
+        const spec = await readOfficialArchiveSpec(officialId, this.#deps.officialCatalogDir);
+        prepareOptions = {
+          archivePath: spec.archivePath,
+          expectedSha256: options.expectedSha256 ?? spec.sha256,
+          offline: true,
+          officialCatalogDir: spec.catalogDir,
+        };
+      }
+
+      const prepared = await preparePluginSource(trimmedSource, path.join(this.#deps.root, '.staging'), prepareOptions);
+      try {
+        const pkg = prepared.package;
+        if (options.expectedId && pkg.id !== options.expectedId) {
+          pluginError('PLUGIN_ID_MISMATCH', `更新源是 ${pkg.id}，不是 ${options.expectedId}`);
+        }
+        if (pkg.engines?.warren && !satisfiesEngines(pkg.engines.warren, this.#deps.appVersion)) {
+          pluginError('PLUGIN_ENGINE_MISMATCH', `插件要求 warren ${pkg.engines.warren}，当前 ${this.#deps.appVersion}`);
+        }
+        const preparedDigest = await hashPluginDir(prepared.dir);
+        return {
+          prepared,
+          preparedDigest,
+          adminCaller,
+          trustedDisplaySource: adminCaller === 'trusted-ui' ? options.displaySource : undefined,
+        };
+      } catch (error) {
+        await cleanupPreparedPlugin(prepared).catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      releaseSlot?.();
+    }
+  }
+
+  /** 采集审批前状态快照指纹，供锁内 commit 逐字段防 TOCTOU 复验（H2）。 */
+  async captureFingerprint(id: string, preparedDigest?: string): Promise<ApprovalFingerprint> {
+    const target = this.dirFor(id);
+    const existed = Boolean(await stat(target).catch(() => null));
+    const state = this.#deps.getState();
+    const previousPackage = existed ? await this.readPackage(id).catch(() => null) : null;
+    const install = state.installs[id];
+    const policy = this.#deps.store.appSettings().pluginPolicy ?? 'ask';
+    const granted = [...(state.granted[id] ?? [])];
+    const grantedSet = new Set(granted);
+    const revoked = previousPackage
+      ? needsUserConfirmation(previousPackage.permissions).filter((permission) => !grantedSet.has(permission))
+      : [];
+    return {
+      existed,
+      installedDigest: install?.digest ?? '',
+      runtime: previousPackage?.runtime,
+      hasApp: Boolean(previousPackage?.app),
+      granted,
+      revoked,
+      enabled: state.enabled.includes(id),
+      policy,
+      ...(preparedDigest ? { preparedDigest } : {}),
+    };
+  }
+
+  async cleanupPrepared(item: PreparedInstall | undefined): Promise<void> {
+    if (!item) return;
+    await cleanupPreparedPlugin(item.prepared).catch(() => undefined);
   }
 
   async #copyRuntimeData(from: string, to: string): Promise<void> {
@@ -327,162 +515,232 @@ export class PluginInstaller {
     }
   }
 
-  async #installFromSource(
+  /**
+   * 三段式安装 · 阶段三（锁内）：逐字段复验指纹、搬入同一产物、重算摘要防篡改、激活并按需回退代理。
+   */
+  async commitPrepared(
+    item: PreparedInstall,
+    expectedFingerprint: ApprovalFingerprint,
+    options: CommitPreparedOptions,
+  ): Promise<InstalledPlugin> {
+    const { prepared, preparedDigest } = item;
+    const pkg = prepared.package;
+    const id = pkg.id;
+    const adminCaller: PluginAdminCaller = options.adminCaller ?? item.adminCaller;
+    const actor = adminCaller === 'agent-rpc' ? 'agent' : 'human';
+
+    if (options.expectedId && id !== options.expectedId) {
+      pluginError('PLUGIN_ID_MISMATCH', `更新源是 ${id}，不是 ${options.expectedId}`);
+    }
+
+    if (!options.skipFingerprintCheck) {
+      const actualFp = await this.captureFingerprint(id, preparedDigest);
+      if (!isSameFingerprint(expectedFingerprint, actualFp)) {
+        pluginError('PLUGIN_APPROVAL_STALE', `插件 ${id} 状态在审批期间已发生变化，请重新发起操作`);
+      }
+    }
+
+    const target = this.dirFor(id);
+    const state = this.#deps.getState();
+    const previousInstall = state.installs[id];
+    const previousGranted = [...(state.granted[id] ?? [])];
+    const previousEnabled = state.enabled.includes(id);
+    const added = diffPermissions(previousGranted, pkg.permissions).added;
+    const backupRoot = path.join(this.#deps.root, '.backup');
+    const backup = path.join(backupRoot, `${id}-${Date.now()}`);
+    const existed = Boolean(await stat(target).catch(() => null));
+    const previousPackage = existed ? await this.readPackage(id).catch(() => null) : null;
+    const previousRuntime = previousPackage?.runtime;
+    const runtimeEscalated = previousRuntime === 'sandbox' && pkg.runtime === 'host';
+    const appAdded = existed && !previousPackage?.app && Boolean(pkg.app);
+    const previousDeclared = new Set(previousPackage?.permissions ?? []);
+    const addedConfirmPermissions = needsUserConfirmation(pkg.permissions).filter(
+      (permission) => !previousDeclared.has(permission) && !previousGranted.includes(permission),
+    );
+    const permissionEscalated = existed && addedConfirmPermissions.length > 0;
+
+    await this.#deps.disable(id, existed ? 'update' : 'disable').catch(() => undefined);
+    await mkdir(backupRoot, { recursive: true });
+    if (existed) await rename(target, backup);
+
+    try {
+      await movePreparedPlugin(prepared, target);
+      // 激活前重算 managedDir 内容摘要并与 preparedDigest 比对（H2 / M12）
+      const movedDigest = await hashPluginDir(target);
+      if (movedDigest !== preparedDigest) {
+        pluginError('PLUGIN_PREPARED_TAMPERED', `搬入后插件 ${id} 产物摘要与审批摘要不一致，已中止并回滚`);
+      }
+      if (existed) await this.#copyRuntimeData(backup, target);
+
+      state.granted[id] = pkg.permissions.filter(
+        (permission) => tierOf(permission) === 'granted' || previousGranted.includes(permission),
+      );
+      // 安全边界：更新时若从 sandbox 提权为 host、新增前端 app，或新增此前未获授予的 confirm 层权限，强制停用等待人工重新授权
+      const keepEnabled =
+        options.keepEnabled && previousEnabled && !runtimeEscalated && !appAdded && !permissionEscalated;
+      state.enabled = state.enabled.filter((entry) => entry !== id);
+      if (keepEnabled) state.enabled.push(id);
+      const displaySource =
+        adminCaller === 'trusted-ui' ? (options.trustedDisplaySource ?? item.trustedDisplaySource) : undefined;
+      const recordedSource = displaySource || prepared.source;
+      const recordedResolved =
+        displaySource && displaySource.startsWith('path:') ? path.resolve(displaySource.slice(5)) : prepared.resolved;
+      const officialSha256 =
+        prepared.source === `official:${id}` && !displaySource && prepared.officialSha256
+          ? prepared.officialSha256
+          : undefined;
+      state.installs[id] = {
+        installedAt: new Date().toISOString(),
+        digest: movedDigest,
+        version: pkg.version,
+        packageName: pkg.packageName,
+        source: recordedSource,
+        resolved: recordedResolved,
+        ...(officialSha256 ? { officialSha256 } : {}),
+      };
+      await this.#deps.saveState();
+      this.#deps.setStatus(id, { status: 'disabled' });
+      // 搬入新目录并落盘后、发通知与激活前立即失效协议缓存（M3）
+      this.#deps.onChange();
+
+      if (keepEnabled) {
+        await this.#deps.activate(pkg);
+        const current = this.#deps.statusOf(id);
+        if (current.status !== 'running') {
+          throw current.detail ? new Error(current.detail) : new Error(`插件 ${id} 更新后无法激活`);
+        }
+      }
+
+      if (existed) await rm(backup, { recursive: true, force: true });
+      // PB5 (PW1)：若 update 结束时插件未处于 running 态（如提权停用），回退其托管的环境代理/CA
+      if (this.#deps.statusOf(id).status !== 'running' && this.#deps.restoreProxiesForPlugin) {
+        await this.#deps.restoreProxiesForPlugin(id).catch((error) => {
+          console.warn(`[plugins:update] 回退插件 ${id} 托管配置失败:`, error instanceof Error ? error.message : error);
+        });
+      }
+
+      this.invalidateMetadataCache(id);
+      this.#deps.onChange();
+      this.#deps.store.record({
+        id: crypto.randomUUID(),
+        type: previousInstall ? 'plugin.updated' : 'plugin.installed',
+        actor,
+        message: `plugin ${id}@${pkg.version} ${previousInstall ? 'updated' : 'installed'}`,
+        createdAt: new Date().toISOString(),
+      });
+      if (added.length) {
+        this.#deps.store.record({
+          id: crypto.randomUUID(),
+          type: 'plugin.permissions.added',
+          actor: 'system',
+          message: `[${id}] 新增权限: ${added.join(', ')}（confirm 层要用户在设置里批准）`,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      if (permissionEscalated) {
+        this.#deps.store.record({
+          id: crypto.randomUUID(),
+          type: 'plugin.permissions.escalated',
+          actor: 'system',
+          message: `[${id}] 更新后新增待确认权限 (${addedConfirmPermissions.join(', ')})，已自动停用，请重新授权后启用`,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      if (runtimeEscalated) {
+        this.#deps.store.record({
+          id: crypto.randomUUID(),
+          type: 'plugin.runtime.escalated',
+          actor: 'system',
+          message: `[${id}] 更新后 runtime 从 sandbox 变为 host（全权 Node 进程），已自动停用，请人工核验后重新启用`,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      return this.one(id);
+    } catch (error) {
+      await rm(target, { recursive: true, force: true });
+      if (existed) await rename(backup, target);
+      if (previousInstall) state.installs[id] = previousInstall;
+      else delete state.installs[id];
+      if (previousGranted.length) state.granted[id] = previousGranted;
+      else delete state.granted[id];
+      state.enabled = state.enabled.filter((entry) => entry !== id);
+      if (previousEnabled) state.enabled.push(id);
+      await this.#deps.saveState();
+      this.invalidateMetadataCache(id);
+      if (previousEnabled) {
+        await this.#deps.activate(await this.readPackage(id)).catch(() => undefined);
+      }
+      if (this.#deps.statusOf(id).status !== 'running' && this.#deps.restoreProxiesForPlugin) {
+        await this.#deps.restoreProxiesForPlugin(id).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  /** 安装一个 official / path / npm / git 包（无审批内部便捷入口，默认 disabled）。 */
+  async install(
     source: string,
     options: {
-      keepEnabled: boolean;
-      expectedId?: string;
       displaySource?: string;
       expectedSha256?: string;
       offline?: boolean;
-    },
+      adminCaller?: PluginAdminCaller;
+      connectionKey?: string;
+    } = {},
   ): Promise<InstalledPlugin> {
-    const trimmedSource = source.trim();
-    let prepareOptions: {
+    const item = await this.prepareInstall(source, options);
+    try {
+      const fp = await this.captureFingerprint(item.prepared.package.id, item.preparedDigest);
+      return await this.commitPrepared(item, fp, {
+        keepEnabled: false,
+        adminCaller: item.adminCaller,
+        trustedDisplaySource: item.trustedDisplaySource,
+        skipFingerprintCheck: true,
+      });
+    } finally {
+      await this.cleanupPrepared(item);
+    }
+  }
+
+  /** 按安装时记录的来源重新解析、安装；启用中的插件失败会回滚到旧版本。 */
+  async update(
+    id: string,
+    options: {
+      stagedSource?: string;
       expectedSha256?: string;
       offline?: boolean;
-      archivePath?: string;
-      officialCatalogDir?: string;
-    } = {
+      adminCaller?: PluginAdminCaller;
+      connectionKey?: string;
+    } = {},
+  ): Promise<InstalledPlugin> {
+    const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
+    if (adminCaller === 'agent-rpc' && options.stagedSource !== undefined) {
+      pluginError('PLUGIN_PARAM_FORBIDDEN', 'agent-rpc 通道禁止传入 stagedSource 参数');
+    }
+    const install = this.#deps.getState().installs[id];
+    if (!install?.source) {
+      pluginError('PLUGIN_SOURCE_MISSING', `插件 ${id} 没有可更新的安装源`);
+    }
+    const sourceToPrepare = options.stagedSource || install.source;
+    const item = await this.prepareInstall(sourceToPrepare, {
+      adminCaller,
+      expectedId: id,
+      displaySource: options.stagedSource ? install.source : undefined,
       expectedSha256: options.expectedSha256,
       offline: options.offline,
-      officialCatalogDir: this.#deps.officialCatalogDir,
-    };
-    if (trimmedSource.startsWith('official:')) {
-      const officialId = trimmedSource.slice(9).trim();
-      const spec = await readOfficialArchiveSpec(officialId, this.#deps.officialCatalogDir);
-      prepareOptions = {
-        archivePath: spec.archivePath,
-        expectedSha256: options.expectedSha256 ?? spec.sha256,
-        offline: true,
-        officialCatalogDir: spec.catalogDir,
-      };
-    }
-
-    const prepared = await preparePluginSource(trimmedSource, path.join(this.#deps.root, '.staging'), prepareOptions);
+      connectionKey: options.connectionKey,
+    });
     try {
-      const pkg = prepared.package;
-      if (options.expectedId && pkg.id !== options.expectedId) {
-        pluginError('PLUGIN_ID_MISMATCH', `更新源是 ${pkg.id}，不是 ${options.expectedId}`);
-      }
-      if (pkg.engines?.warren && !satisfiesEngines(pkg.engines.warren, this.#deps.appVersion)) {
-        pluginError('PLUGIN_ENGINE_MISMATCH', `插件要求 warren ${pkg.engines.warren}，当前 ${this.#deps.appVersion}`);
-      }
-
-      const id = pkg.id;
-      const target = this.dirFor(id);
-      const state = this.#deps.getState();
-      const previousInstall = state.installs[id];
-      const previousGranted = [...(state.granted[id] ?? [])];
-      const previousEnabled = state.enabled.includes(id);
-      const added = diffPermissions(previousGranted, pkg.permissions).added;
-      const backupRoot = path.join(this.#deps.root, '.backup');
-      const backup = path.join(backupRoot, `${id}-${Date.now()}`);
-      const existed = Boolean(await stat(target).catch(() => null));
-      const previousPackage = existed ? await this.readPackage(id).catch(() => null) : null;
-      const previousRuntime = previousPackage?.runtime;
-      const runtimeEscalated = previousRuntime === 'sandbox' && pkg.runtime === 'host';
-      const previousDeclared = new Set(previousPackage?.permissions ?? []);
-      const addedConfirmPermissions = needsUserConfirmation(pkg.permissions).filter(
-        (permission) => !previousDeclared.has(permission) && !previousGranted.includes(permission),
-      );
-      const permissionEscalated = existed && addedConfirmPermissions.length > 0;
-
-      await this.#deps.disable(id, existed ? 'update' : 'disable').catch(() => undefined);
-      await mkdir(backupRoot, { recursive: true });
-      if (existed) await rename(target, backup);
-
-      try {
-        await movePreparedPlugin(prepared, target);
-        if (existed) await this.#copyRuntimeData(backup, target);
-
-        state.granted[id] = pkg.permissions.filter(
-          (permission) => tierOf(permission) === 'granted' || previousGranted.includes(permission),
-        );
-        // 安全边界：更新时若从 sandbox 提权为 host，或新增此前未获授予的 confirm 层权限，强制停用等待人工重新授权
-        const keepEnabled = options.keepEnabled && previousEnabled && !runtimeEscalated && !permissionEscalated;
-        state.enabled = state.enabled.filter((entry) => entry !== id);
-        if (keepEnabled) state.enabled.push(id);
-        const recordedSource = options.displaySource || prepared.source;
-        const recordedResolved =
-          options.displaySource && options.displaySource.startsWith('path:')
-            ? path.resolve(options.displaySource.slice(5))
-            : prepared.resolved;
-        state.installs[id] = {
-          installedAt: new Date().toISOString(),
-          digest: await hashPluginDir(target),
-          version: pkg.version,
-          packageName: pkg.packageName,
-          source: recordedSource,
-          resolved: recordedResolved,
-        };
-        await this.#deps.saveState();
-        this.#deps.setStatus(id, { status: 'disabled' });
-
-        if (keepEnabled) {
-          await this.#deps.activate(pkg);
-          const current = this.#deps.statusOf(id);
-          if (current.status !== 'running') {
-            throw current.detail ? new Error(current.detail) : new Error(`插件 ${id} 更新后无法激活`);
-          }
-        }
-
-        if (existed) await rm(backup, { recursive: true, force: true });
-        this.invalidateMetadataCache(id);
-        this.#deps.onChange();
-        this.#deps.store.record({
-          id: crypto.randomUUID(),
-          type: previousInstall ? 'plugin.updated' : 'plugin.installed',
-          actor: 'human',
-          message: `plugin ${id}@${pkg.version} ${previousInstall ? 'updated' : 'installed'}`,
-          createdAt: new Date().toISOString(),
-        });
-        if (added.length) {
-          this.#deps.store.record({
-            id: crypto.randomUUID(),
-            type: 'plugin.permissions.added',
-            actor: 'system',
-            message: `[${id}] 新增权限: ${added.join(', ')}（confirm 层要用户在设置里批准）`,
-            createdAt: new Date().toISOString(),
-          });
-        }
-        if (permissionEscalated) {
-          this.#deps.store.record({
-            id: crypto.randomUUID(),
-            type: 'plugin.permissions.escalated',
-            actor: 'system',
-            message: `[${id}] 更新后新增待确认权限 (${addedConfirmPermissions.join(', ')})，已自动停用，请重新授权后启用`,
-            createdAt: new Date().toISOString(),
-          });
-        }
-        if (runtimeEscalated) {
-          this.#deps.store.record({
-            id: crypto.randomUUID(),
-            type: 'plugin.runtime.escalated',
-            actor: 'system',
-            message: `[${id}] 更新后 runtime 从 sandbox 变为 host（全权 Node 进程），已自动停用，请人工核验后重新启用`,
-            createdAt: new Date().toISOString(),
-          });
-        }
-        return this.one(id);
-      } catch (error) {
-        await rm(target, { recursive: true, force: true });
-        if (existed) await rename(backup, target);
-        if (previousInstall) state.installs[id] = previousInstall;
-        else delete state.installs[id];
-        if (previousGranted.length) state.granted[id] = previousGranted;
-        else delete state.granted[id];
-        state.enabled = state.enabled.filter((entry) => entry !== id);
-        if (previousEnabled) state.enabled.push(id);
-        await this.#deps.saveState();
-        this.invalidateMetadataCache(id);
-        if (previousEnabled) {
-          await this.#deps.activate(await this.readPackage(id)).catch(() => undefined);
-        }
-        throw error;
-      }
+      const fp = await this.captureFingerprint(id, item.preparedDigest);
+      return await this.commitPrepared(item, fp, {
+        keepEnabled: true,
+        expectedId: id,
+        adminCaller,
+        trustedDisplaySource: options.stagedSource ? install.source : undefined,
+        skipFingerprintCheck: true,
+      });
     } finally {
-      await cleanupPreparedPlugin(prepared);
+      await this.cleanupPrepared(item);
     }
   }
 
@@ -514,13 +772,18 @@ export class PluginInstaller {
     return found.length > 0 ? found : [dir];
   }
 
-  async uninstall(id: string, options: { purgeData?: boolean } = {}): Promise<PluginUninstallResult> {
+  async uninstall(
+    id: string,
+    options: { purgeData?: boolean; adminCaller?: PluginAdminCaller } = {},
+  ): Promise<PluginUninstallResult> {
     const purgeData = options.purgeData === true;
-    await this.#deps.disable(id).catch((error) => {
+    const actor = options.adminCaller === 'agent-rpc' ? 'agent' : 'human';
+    // 卸载路径跳过 disable 内置回退，由下方在 worker 退出后独占执行并收集 restoredProxyEnvIds
+    await this.#deps.disable(id, 'disable', { skipProxyRestore: true }).catch((error) => {
       console.warn(`[plugins:uninstall] disable ${id} 失败，继续卸载:`, error instanceof Error ? error.message : error);
     });
 
-    // 在删除 plugin_values 之前先执行代理恢复钩子（例如 com.warren.whistle 需读取已登记端口列表）
+    // 在删除 plugin_values 之前先执行代理恢复钩子（worker 已在 disable 中确认退出）
     let restoredProxyEnvIds: string[] = [];
     if (this.#deps.restoreProxiesForPlugin) {
       try {
@@ -611,7 +874,7 @@ export class PluginInstaller {
     this.#deps.store.record({
       id: crypto.randomUUID(),
       type: 'plugin.uninstalled',
-      actor: 'human',
+      actor,
       message: `plugin ${id} uninstalled${purgeData ? ' (purged data)' : ''}`,
       createdAt: new Date().toISOString(),
     });
@@ -647,7 +910,7 @@ export class PluginInstaller {
     const pkg = await this.readPackage(id);
     const settings = await this.settingsFor(id, pkg);
     await settings.set(pkg.contributes.settings, key, value);
-    // 设置变了要重载，插件才会用上新值（reload 自己会 onChange）
+    // 设置变了要重载，插件才会用上新值（必须调用无锁内部 reload，B3）
     if (this.#deps.getState().enabled.includes(id)) return this.#deps.reload(id);
     this.#deps.onChange();
     return this.one(id);

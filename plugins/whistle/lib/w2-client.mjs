@@ -116,12 +116,18 @@ export function isExecutable(file) {
   }
 }
 
-/** 数据根：`WHISTLE_PATH` 优先，否则 `WARREN_HOME/whistle`。所有实例共用一张根证书。 */
+/**
+ * 数据根：`settings.whistlePath` 优先；新建默认收拢至 `<WARREN_HOME>/core/plugin-data/com.warren.whistle/whistle`，
+ * 若旧目录 `<WARREN_HOME>/whistle` 已存在且新目录尚不存在，则读兼容回退旧目录。
+ */
 export function whistleRoot(settings) {
   const configured = String(settings?.whistlePath || '').trim();
   if (configured) return configured;
   const home = process.env.WARREN_HOME ? path.resolve(process.env.WARREN_HOME) : path.join(os.homedir(), '.warren');
-  return path.join(home, 'whistle');
+  const nextRoot = path.join(home, 'core', 'plugin-data', 'com.warren.whistle', 'whistle');
+  const legacyRoot = path.join(home, 'whistle');
+  if (!existsSync(nextRoot) && existsSync(legacyRoot)) return legacyRoot;
+  return nextRoot;
 }
 
 /**

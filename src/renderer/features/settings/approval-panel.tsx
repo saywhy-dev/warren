@@ -1,3 +1,4 @@
+import { hostEnvApi } from '@/lib/host-bridge';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -68,7 +69,7 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
   const [envOverrides, setEnvOverrides] = useState<SettingsEnvOverride[]>([]);
 
   useEffect(() => {
-    const readEnvOverrides = window.envApi.settingsEnvOverrides;
+    const readEnvOverrides = hostEnvApi.settingsEnvOverrides;
     if (typeof readEnvOverrides !== 'function') return;
     let cancelled = false;
     void readEnvOverrides()
@@ -114,7 +115,7 @@ export function ApprovalPanel({ environments }: { environments: Environment[] })
 
   const saveEnv = async (id: string, mode: ApprovalMode) => {
     try {
-      await window.envApi.update(id, { approval: mode === 'inherit' ? null : mode });
+      await hostEnvApi.update(id, { approval: mode === 'inherit' ? null : mode });
       toast.success('环境审批覆盖已更新');
     } catch (error) {
       toast.error('保存环境审批覆盖失败', {

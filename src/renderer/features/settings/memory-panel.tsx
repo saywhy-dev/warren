@@ -8,6 +8,7 @@ import type { AppSettings, MemoryEnvAttribution, MemorySnapshot, SettingsEnvOver
 import { MemoryAttributionTabs } from './memory-attribution-tabs';
 import { MemoryOverviewCard } from './memory-overview-card';
 import { MemoryPolicyForm } from './memory-policy-form';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 export { formatMemoryKb };
 
@@ -29,7 +30,7 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
 
   const pullSnapshot = useCallback(async (silent = false) => {
     try {
-      const next = await window.envApi.memorySnapshot();
+      const next = await hostEnvApi.memorySnapshot();
       setSnapshot(next);
     } catch (error) {
       if (!silent) {
@@ -49,7 +50,7 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
     let mounted = true;
     const load = () => {
       if (document.hidden) return;
-      void window.envApi
+      void hostEnvApi
         .memorySnapshot()
         .then((next) => {
           if (!mounted) return;
@@ -63,7 +64,7 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
     };
     load();
 
-    const readEnvOverrides = window.envApi.settingsEnvOverrides;
+    const readEnvOverrides = hostEnvApi.settingsEnvOverrides;
     if (typeof readEnvOverrides === 'function') {
       void readEnvOverrides()
         .then((list) => {

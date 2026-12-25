@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS environments (
   storage_path TEXT NOT NULL,
   proxy TEXT,
   trusted_ca TEXT,
+  proxy_owner_plugin TEXT,
+  ca_owner_plugin TEXT,
+  proxy_before_plugin TEXT,
+  ca_before_plugin TEXT,
   created_by TEXT,
   approval TEXT,
   start_url TEXT,
@@ -110,7 +114,7 @@ CREATE TABLE IF NOT EXISTS url_history (
 );
 CREATE INDEX IF NOT EXISTS url_history_recent ON url_history (last_visited_at DESC);
 
--- ── 凭据（密文；明文永不落盘，也没有 reveal 通道）────────────────────
+-- ── 历史废弃空表（commit 7947ff3 已移除独立 Vault 模块，仅保留表结构兼容老库；通用插件秘密改存 plugin_values scope='secret' 密文）──
 CREATE TABLE IF NOT EXISTS vault (
   ref TEXT PRIMARY KEY,
   id TEXT NOT NULL,
@@ -132,6 +136,7 @@ CREATE TABLE IF NOT EXISTS plugins (
   package_name TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT '',
   resolved TEXT NOT NULL DEFAULT '',
+  official_sha256 TEXT NOT NULL DEFAULT '',
   skill_exposed INTEGER NOT NULL DEFAULT 1,
   installed_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -267,19 +272,35 @@ function create(file: string): DatabaseSync {
   db.exec('PRAGMA temp_store = MEMORY');
   db.exec('PRAGMA cache_size = -16000');
   db.exec('PRAGMA busy_timeout = 5000');
+  // 物理擦除 delete/overwrite 释放的数据页（防止秘密明文或旧值残留在空闲页）
+  db.exec('PRAGMA secure_delete = ON');
   db.exec(SCHEMA);
   migrate(db);
   return db;
 }
 
+/** 将 WAL 回刷截断到主库；`vacuum=true` 时重排整库彻底擦除历史明文自由页。 */
+export function checkpointAndVacuum(db: DatabaseSync, options: { vacuum?: boolean } = {}): void {
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  if (options.vacuum) {
+    db.exec('VACUUM');
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  }
+}
+
 /** 后来加的列。`SCHEMA` 是 `CREATE TABLE IF NOT EXISTS`，对老库那句 CREATE 直接被跳过。 */
 const ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string, type: string]> = [
   ['environments', 'trusted_ca', 'TEXT'],
+  ['environments', 'proxy_owner_plugin', 'TEXT'],
+  ['environments', 'ca_owner_plugin', 'TEXT'],
+  ['environments', 'proxy_before_plugin', 'TEXT'],
+  ['environments', 'ca_before_plugin', 'TEXT'],
   ['environments', 'created_by', 'TEXT'],
   ['environments', 'approval', 'TEXT'],
   ['plugins', 'package_name', "TEXT NOT NULL DEFAULT ''"],
   ['plugins', 'source', "TEXT NOT NULL DEFAULT ''"],
   ['plugins', 'resolved', "TEXT NOT NULL DEFAULT ''"],
+  ['plugins', 'official_sha256', "TEXT NOT NULL DEFAULT ''"],
   ['plugins', 'skill_exposed', 'INTEGER NOT NULL DEFAULT 1'],
   ['env_tabs', 'space', "TEXT NOT NULL DEFAULT 'person'"],
   ['console_entries', 'byte_len', 'INTEGER NOT NULL DEFAULT 0'],

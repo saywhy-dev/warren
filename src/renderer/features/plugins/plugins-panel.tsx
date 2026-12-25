@@ -22,6 +22,7 @@ import { cardSurfaceClass } from '@/theme/surface';
 import { PERMISSION_TIERS } from '@shared/permissions';
 import type { InstalledPlugin, OfficialPluginCatalogItem, OfficialPluginPreview } from '@shared/types';
 import { PERMISSION_LABELS, PluginCard, type PluginUninstallResidualNotice } from './plugin-card';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 type FilterMode = 'all' | 'running' | 'pending' | 'error' | 'host';
 
@@ -61,7 +62,7 @@ export function PluginsPanel({
 
   useEffect(() => {
     let cancelled = false;
-    const readOfficial = window.envApi.officialPlugins;
+    const readOfficial = hostEnvApi.officialPlugins;
     if (typeof readOfficial !== 'function') return undefined;
     void readOfficial()
       .then((items) => {
@@ -86,7 +87,7 @@ export function PluginsPanel({
     if (previewLoadingId !== null || installingOfficial) return;
     setPreviewLoadingId(item.id);
     try {
-      const next = await window.envApi.previewOfficialPlugin(item.id);
+      const next = await hostEnvApi.previewOfficialPlugin(item.id);
       setPreview(next);
     } catch (error) {
       toast.error('读取离线安装包信息失败', {
@@ -109,7 +110,7 @@ export function PluginsPanel({
     }
     setInstallingOfficial(true);
     try {
-      await window.envApi.installOfficialPlugin(preview.item.id);
+      await hostEnvApi.installOfficialPlugin(preview.item.id);
       toast.success('已离线安装（默认停用，请核对权限后启用）');
       setPreview(null);
       onChanged();
@@ -126,7 +127,7 @@ export function PluginsPanel({
     if (installing) return;
     setInstalling(true);
     try {
-      const result = await window.envApi.pluginInstall(installSource);
+      const result = await hostEnvApi.pluginInstall(installSource);
       if (result?.cancelled) return;
       setSource('');
       if (result?.plugin) {
@@ -212,7 +213,7 @@ export function PluginsPanel({
                 variant="outline"
                 data-slot="plugin-uninstall-open-data-dir"
                 onClick={() =>
-                  void window.envApi
+                  void hostEnvApi
                     .openDataDir()
                     .catch((error) => toast.error('打开数据目录失败', { description: formatUiError(error) }))
                 }
@@ -305,11 +306,11 @@ export function PluginsPanel({
                           <AlertDescription>
                             <p>
                               {item.plaintextWarning ??
-                                '账号、密码、TOTP 与备注以明文保存在 core/plugin-data/com.warren.accounts/data.db（不接系统加密 Vault），仅限可丢弃测试/开发账号使用。'}
+                                '账号、密码、TOTP 与备注以明文保存在 core/plugin-data/com.warren.accounts/data.db，仅限可丢弃测试/开发账号使用。'}
                             </p>
                             <p>
                               {item.vaultAlternativeNote ??
-                                '高敏生产凭据请改用系统加密 Vault（由 safeStorage / macOS Keychain 加密，无 reveal 明文通道）。'}
+                                '通用插件的 secret 设置项由系统 safeStorage 加密落盘；高敏生产凭据请勿存入本明文插件。'}
                             </p>
                           </AlertDescription>
                         </Alert>
@@ -550,11 +551,11 @@ export function PluginsPanel({
                     <AlertDescription>
                       <p>
                         {preview.item.plaintextWarning ??
-                          '账号、密码、TOTP 与备注以明文保存在独立目录 core/plugin-data/com.warren.accounts/data.db（不接系统加密 Vault）。仅限可丢弃测试或开发账号。'}
+                          '账号、密码、TOTP 与备注以明文保存在独立目录 core/plugin-data/com.warren.accounts/data.db。仅限可丢弃测试或开发账号。'}
                       </p>
                       <p>
                         {preview.item.vaultAlternativeNote ??
-                          '高敏生产凭据请改用系统加密 Vault（safeStorage / macOS Keychain 加密，无 reveal 通道）。'}
+                          '通用插件的 secret 设置项由系统 safeStorage 加密落盘；高敏生产凭据请勿存入本明文插件。'}
                       </p>
                       <p>
                         未绑域名含义：未配置域名时按 Agent-first 策略打标{' '}

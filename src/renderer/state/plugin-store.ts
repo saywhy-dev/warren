@@ -7,6 +7,7 @@ import { applyThemePreference, type ApplyThemeOptions } from '@/lib/theme';
 import { DEVTOOLS_BOTTOM_SIZE, DEVTOOLS_RIGHT_SIZE } from '@shared/devtools-layout';
 import { DEFAULT_SKIN_ID } from '@shared/skin';
 import type { AppSettings, InstalledPlugin } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 export interface PluginStoreSnapshot {
   plugins: InstalledPlugin[];
@@ -89,9 +90,9 @@ function syncTheme(settings: AppSettings, options?: ApplyThemeOptions): void {
 }
 
 export async function refreshSettingsOnly(): Promise<void> {
-  if (typeof window === 'undefined' || !window.envApi) return;
+  if (typeof window === 'undefined' || !hostEnvApi) return;
   const reqSettingsSeq = ++settingsSeq;
-  const settings = await window.envApi.settings();
+  const settings = await hostEnvApi.settings();
   if (reqSettingsSeq !== settingsSeq) return;
   syncTheme(settings);
   state = { ...state, settings };
@@ -99,16 +100,22 @@ export async function refreshSettingsOnly(): Promise<void> {
 }
 
 export async function refreshPluginsAndSettings(reloadPlugins = true): Promise<void> {
-  if (typeof window === 'undefined' || !window.envApi) return;
+  if (typeof window === 'undefined' || !hostEnvApi) return;
   const seq = ++refreshSeq;
   const reqSettingsSeq = ++settingsSeq;
   try {
     const [plugins, settings] = await Promise.all([
-      reloadPlugins ? window.envApi.plugins() : Promise.resolve(state.plugins),
-      window.envApi.settings(),
+      reloadPlugins ? hostEnvApi.plugins() : Promise.resolve(state.plugins),
+      hostEnvApi.settings(),
     ]);
     if (!Array.isArray(plugins) || !settings) return;
-    const registry = reloadPlugins ? await loadPluginApps(plugins) : state.registry;
+    const registry = reloadPlugins
+      ? await loadPluginApps(plugins, {
+          onRevisionConflict: () => {
+            void refreshPluginsAndSettings(true);
+          },
+        })
+      : state.registry;
     if (seq !== refreshSeq) return;
     const nextSettings = reqSettingsSeq === settingsSeq ? settings : state.settings;
     if (reqSettingsSeq === settingsSeq) syncTheme(nextSettings);
@@ -125,10 +132,10 @@ export async function refreshPluginsAndSettings(reloadPlugins = true): Promise<v
 }
 
 export function ensurePluginStoreStarted(): void {
-  if (started || typeof window === 'undefined' || !window.envApi) return;
+  if (started || typeof window === 'undefined' || !hostEnvApi) return;
   started = true;
   void refreshPluginsAndSettings(true);
-  window.envApi.onPluginChanged((payload) => {
+  hostEnvApi.onPluginChanged((payload) => {
     if (payload?.reason === 'settings') {
       void refreshSettingsOnly();
       return;
@@ -147,7 +154,7 @@ export function usePluginState(): PluginStoreSnapshot {
 
 async function commitSettings(patch: Partial<AppSettings>, themeOptions?: ApplyThemeOptions): Promise<AppSettings> {
   const reqSettingsSeq = ++settingsSeq;
-  const next = await window.envApi.setSettings(patch);
+  const next = await hostEnvApi.setSettings(patch);
   if (reqSettingsSeq === settingsSeq) {
     const shouldAnimate =
       themeOptions?.animate ??
@@ -162,7 +169,7 @@ async function commitSettings(patch: Partial<AppSettings>, themeOptions?: ApplyT
 async function setEnvPinned(envId: string, pinned: boolean, envName?: string): Promise<boolean> {
   const label = envName || envId;
   try {
-    const baseSettings = state.loaded ? state.settings : await window.envApi.settings();
+    const baseSettings = state.loaded ? state.settings : await hostEnvApi.settings();
     const nextPinned = new Set(baseSettings.pinnedEnvIds ?? []);
     if (pinned) nextPinned.add(envId);
     else nextPinned.delete(envId);
@@ -184,7 +191,7 @@ export const pluginActions = {
   refreshAll: () => refreshPluginsAndSettings(true),
   runAction: async (pluginId: string, command: string, environmentId: string): Promise<boolean> => {
     try {
-      await window.envApi.pluginRun(pluginId, command, environmentId);
+      await hostEnvApi.pluginRun(pluginId, command, environmentId);
       return true;
     } catch (error) {
       toast.error('插件动作执行失败', {

@@ -1,3 +1,4 @@
+import { hostEnvApi } from '@/lib/host-bridge';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -463,7 +464,7 @@ export function EnvironmentStage({
     inspectorOpen && isBottomDock && !inspectorMaximized ? 'top-right-compact' : 'bottom-center';
 
   useEffect(() => {
-    void window.envApi.setShieldDockAnchor(shieldDockAnchor).catch((err) => {
+    void hostEnvApi.setShieldDockAnchor(shieldDockAnchor).catch((err) => {
       console.warn('[warren] sync shield dock anchor failed:', err instanceof Error ? err.message : String(err));
     });
   }, [shieldDockAnchor]);
@@ -485,7 +486,7 @@ export function EnvironmentStage({
   }, [onInspectorMaximizedChange, onDevToolsDockedChange]);
 
   useEffect(() => {
-    return window.envApi.onTargetUrl((payload) => setHoverTarget(payload));
+    return hostEnvApi.onTargetUrl((payload) => setHoverTarget(payload));
   }, []);
 
   const syncPagePrefs = useCallback(async () => {
@@ -493,10 +494,10 @@ export function EnvironmentStage({
     const envId = current.id;
     const spaceId = activeSpaceId;
     const [z, p, d, dl] = await Promise.all([
-      window.envApi.getZoom(envId, spaceId),
-      window.envApi.getViewportPreset(envId, spaceId),
-      window.envApi.getDevToolsState(),
-      window.envApi.downloads(envId),
+      hostEnvApi.getZoom(envId, spaceId),
+      hostEnvApi.getViewportPreset(envId, spaceId),
+      hostEnvApi.getDevToolsState(),
+      hostEnvApi.downloads(envId),
     ]);
     setPagePrefs({
       envId,
@@ -537,10 +538,10 @@ export function EnvironmentStage({
     const pullAll = () => {
       const startVersion = downloadDeltaVersion;
       void Promise.all([
-        window.envApi.getZoom(currentId, activeSpaceId),
-        window.envApi.getViewportPreset(currentId, activeSpaceId),
-        window.envApi.getDevToolsState(),
-        window.envApi.downloads(currentId),
+        hostEnvApi.getZoom(currentId, activeSpaceId),
+        hostEnvApi.getViewportPreset(currentId, activeSpaceId),
+        hostEnvApi.getDevToolsState(),
+        hostEnvApi.downloads(currentId),
       ]).then(([z, p, d, dl]) => {
         if (cancelled) return;
         const hasActive = applyDownloadList(dl, startVersion);
@@ -556,7 +557,7 @@ export function EnvironmentStage({
     };
     const pullDownloads = () => {
       const startVersion = downloadDeltaVersion;
-      void window.envApi.downloads(currentId).then((dl) => {
+      void hostEnvApi.downloads(currentId).then((dl) => {
         if (cancelled) return;
         const hasActive = applyDownloadList(dl, startVersion);
         setPagePrefs((prev) =>
@@ -568,8 +569,8 @@ export function EnvironmentStage({
     };
     pullAll();
     const unsubDownload =
-      typeof window.envApi.onDownloadDelta === 'function'
-        ? window.envApi.onDownloadDelta((payload) => {
+      typeof hostEnvApi.onDownloadDelta === 'function'
+        ? hostEnvApi.onDownloadDelta((payload) => {
             const download = payload?.download;
             if (!download?.downloadId || download.envId !== currentId) return;
             downloadDeltaVersion += 1;
@@ -582,7 +583,7 @@ export function EnvironmentStage({
             );
           })
         : undefined;
-    const unsub = window.envApi.onEnvDelta((payload) => {
+    const unsub = hostEnvApi.onEnvDelta((payload) => {
       if (payload?.reason === 'downloads') pullDownloads();
       else pullAll();
     });
@@ -611,7 +612,7 @@ export function EnvironmentStage({
 
   const closeConflictingDevTools = useCallback(
     (envId: string) => {
-      void window.envApi
+      void hostEnvApi
         .closeDevTools(envId, activeSpaceId)
         .then(() => void syncPagePrefs())
         .catch((err) => {
@@ -664,7 +665,7 @@ export function EnvironmentStage({
       if (canCheck && envId && devToolsState.open && shouldExcludeRight(devToolsState.dock)) {
         closeConflictingDevTools(envId);
       } else if (canCheck && envId && inspectorDock === 'right') {
-        void window.envApi
+        void hostEnvApi
           .getDevToolsState()
           .then((dt) => {
             if (dt.open && shouldExcludeRight(dt.dock, 'right', dt.size)) closeConflictingDevTools(envId);
@@ -707,7 +708,7 @@ export function EnvironmentStage({
     if (!current || !canNavigate) return;
     if (devToolsState.open) {
       dismissExclusivityNotice();
-      void window.envApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+      void hostEnvApi.closeDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
     } else {
       // 独立窗口（detach）DevTools 不占用主窗停靠区域，不拆掉双面同屏
       if (splitActive && isDockedDevToolsMode(devToolsState.dock)) {
@@ -720,7 +721,7 @@ export function EnvironmentStage({
       } else {
         dismissExclusivityNotice();
       }
-      void window.envApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+      void hostEnvApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
     }
   }, [
     current,
@@ -750,7 +751,7 @@ export function EnvironmentStage({
       } else {
         dismissExclusivityNotice();
       }
-      void window.envApi.setDevToolsDock(dock).then(() => void syncPagePrefs());
+      void hostEnvApi.setDevToolsDock(dock).then(() => void syncPagePrefs());
     },
     [
       splitActive,
@@ -773,7 +774,7 @@ export function EnvironmentStage({
           ? { ...prev, devTools: { ...prev.devTools, dock, size: nextSize } }
           : prev,
       );
-      void window.envApi.setDevToolsDock(dock, nextSize).then(() => void syncPagePrefs());
+      void hostEnvApi.setDevToolsDock(dock, nextSize).then(() => void syncPagePrefs());
     },
     [current, running, activeSpaceId, syncPagePrefs],
   );
@@ -791,7 +792,7 @@ export function EnvironmentStage({
     setPagePrefs((prev) =>
       prev && prev.envId === current.id && prev.spaceId === activeSpaceId ? { ...prev, preset: 'auto' } : prev,
     );
-    void window.envApi.setViewportPreset(current.id, activeSpaceId, 'auto').then(() => void syncPagePrefs());
+    void hostEnvApi.setViewportPreset(current.id, activeSpaceId, 'auto').then(() => void syncPagePrefs());
   }, [current, running, activeSpaceId, syncPagePrefs]);
 
   const switchToBottomCoexist = useCallback(() => {
@@ -801,7 +802,7 @@ export function EnvironmentStage({
     setInspectorMaximized(false);
     setInspectorOpen(true);
     if (!devToolsState.open) {
-      void window.envApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
+      void hostEnvApi.openDevTools(current.id, activeSpaceId).then(() => void syncPagePrefs());
     }
   }, [
     current,
@@ -823,7 +824,7 @@ export function EnvironmentStage({
       const key = `${pluginId}:${surfaceId}`;
       if (options?.toggle && activePopoverKey === key) {
         setActivePopoverKey(null);
-        void window.envApi.closePopover('plugin-popover');
+        void hostEnvApi.closePopover('plugin-popover');
         return;
       }
       const surface = pluginPopovers.find((pop) => pop.pluginId === pluginId && pop.id === surfaceId);
@@ -848,7 +849,7 @@ export function EnvironmentStage({
       const width = options?.width ?? surface?.width ?? 360;
       const height = options?.height ?? surface?.height ?? 420;
       setActivePopoverKey(key);
-      void window.envApi.openPopover({
+      void hostEnvApi.openPopover({
         id: 'plugin-popover',
         anchorRect: resolvedAnchor,
         size: { width, height },
@@ -887,7 +888,7 @@ export function EnvironmentStage({
     if (!anchorEl) return;
     const findSpace: SpaceId = splitActive ? (anchorEl === agentStageRef?.current ? 'agent' : 'person') : activeSpaceId;
     const rect = anchorEl.getBoundingClientRect();
-    void window.envApi.openPopover({
+    void hostEnvApi.openPopover({
       id: 'find-in-page',
       anchorRect: {
         x: Math.max(Math.round(rect.left + 8), Math.round(rect.right - 340)),
@@ -904,7 +905,7 @@ export function EnvironmentStage({
   }, [current, running, splitActive, rawActiveSpaceId, activeSpaceId, agentStageRef, personStageRef, stageRef]);
 
   useEffect(() => {
-    return window.envApi.onBrowserShortcut((shortcut) => {
+    return hostEnvApi.onBrowserShortcut((shortcut) => {
       if (shortcut === 'commandBar' || shortcut === 'toggleSplit' || shortcut === 'fleetWall') return;
       if (stageReplaced || stageReplacedRef.current) return;
       if (shortcut === 'devtools') {
@@ -954,7 +955,7 @@ export function EnvironmentStage({
       }
       if (shortcut === 'zoomIn' || shortcut === 'zoomOut' || shortcut === 'zoomReset') {
         const mode = shortcut === 'zoomIn' ? 'in' : shortcut === 'zoomOut' ? 'out' : 'reset';
-        void window.envApi
+        void hostEnvApi
           .setZoom(current.id, activeSpaceId, mode)
           .then(({ factor }) =>
             setPagePrefs((prev) =>
@@ -964,11 +965,11 @@ export function EnvironmentStage({
         return;
       }
       if (shortcut === 'print') {
-        void window.envApi.printPage(current.id, activeSpaceId);
+        void hostEnvApi.printPage(current.id, activeSpaceId);
         return;
       }
       if (shortcut === 'savePage') {
-        void window.envApi.savePage(current.id, activeSpaceId);
+        void hostEnvApi.savePage(current.id, activeSpaceId);
         return;
       }
       if (typeof shortcut === 'object' && 'selectTab' in shortcut) {
@@ -1072,10 +1073,10 @@ export function EnvironmentStage({
   );
 
   useEffect(() => {
-    const unsubDismissed = window.envApi.onPopoverDismissed((payload) => {
+    const unsubDismissed = hostEnvApi.onPopoverDismissed((payload) => {
       if (payload.id === 'plugin-popover') setActivePopoverKey(null);
     });
-    const unsubAction = window.envApi.onPopoverAction((event) => {
+    const unsubAction = hostEnvApi.onPopoverAction((event) => {
       if (event.id !== 'plugin-popover') return;
       if (event.action === 'toast') {
         const { kind, title, description } = event.payload;
@@ -1110,11 +1111,11 @@ export function EnvironmentStage({
   // 切入全屏设置页/插件页时自动收起悬空浮窗；环境/空间/URL 变化时同步更新已打开的浮窗上下文
   useEffect(() => {
     if (stageReplaced) {
-      void window.envApi.closePopover('plugin-popover');
+      void hostEnvApi.closePopover('plugin-popover');
       return;
     }
     if (!activePopoverKey) return;
-    void window.envApi.updatePopover('plugin-popover', {
+    void hostEnvApi.updatePopover('plugin-popover', {
       props: {
         environmentId: current?.id,
         space: activeSpaceId,
@@ -1178,7 +1179,7 @@ export function EnvironmentStage({
       onRelease(current.id);
       return;
     }
-    void window.envApi.release(current.id, 'agent').catch((err) => {
+    void hostEnvApi.release(current.id, 'agent').catch((err) => {
       console.warn('[warren] release agent space failed:', err instanceof Error ? err.message : String(err));
     });
   };
@@ -1228,7 +1229,7 @@ export function EnvironmentStage({
           onToggleDevTools={toggleDevTools}
           onChangeDevToolsDock={changeDevToolsDock}
           onResetZoom={() => {
-            void window.envApi
+            void hostEnvApi
               .setZoom(current.id, activeSpaceId, 'reset')
               .then(({ factor }) =>
                 setPagePrefs((prev) =>

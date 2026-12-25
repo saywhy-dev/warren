@@ -10,6 +10,7 @@ import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { cardSurfaceClass } from '@/theme/surface';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { DevToolsDockMode, DomainPref, ViewportPresetId } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const DOCK_META = getSettingMeta('browser.devtools-dock');
 const VIEWPORT_META = getSettingMeta('browser.devtools-viewport');
@@ -44,7 +45,7 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
     if (!active) return;
     let cancelled = false;
     const pull = () => {
-      void window.envApi
+      void hostEnvApi
         .domainPrefs()
         .then((list) => {
           if (!cancelled) setDomainPrefs(list);
@@ -54,7 +55,7 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
         });
     };
     pull();
-    const unsub = window.envApi.onEnvDelta(pull);
+    const unsub = hostEnvApi.onEnvDelta(pull);
     return () => {
       cancelled = true;
       unsub();
@@ -73,7 +74,7 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
 
   const clearPref = async (envId: string, origin: string) => {
     try {
-      await window.envApi.clearDomainPref(envId, origin);
+      await hostEnvApi.clearDomainPref(envId, origin);
       setDomainPrefs((prev) => prev.filter((item) => !(item.envId === envId && item.origin === origin)));
     } catch (error) {
       toast.error('清除按域偏好失败', {
@@ -83,7 +84,7 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
   };
 
   const clearHistory = async () => {
-    const confirmed = await window.envApi.openOverlay<boolean>({
+    const confirmed = await hostEnvApi.openOverlay<boolean>({
       kind: 'confirm',
       title: '清理全部地址输入历史？',
       description: '将清空跨环境的地址栏输入联想记录，此操作不可撤销。',
@@ -94,7 +95,7 @@ export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
 
     setClearingHistory(true);
     try {
-      const { cleared } = await window.envApi.clearUrlHistory();
+      const { cleared } = await hostEnvApi.clearUrlHistory();
       toast.success(`已清理 ${cleared} 条地址输入历史`);
     } catch (error) {
       toast.error('清理地址历史失败', {

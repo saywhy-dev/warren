@@ -6,6 +6,8 @@
  * - 所有方法通过 `CapabilitySpec` 统一声明权限与 lease 规则，不散落手写守卫。
  */
 import type { PluginRpcCaller } from '../../../shared/types.ts';
+import { runWithCallSignal } from '../../browser/ctx.ts';
+import { currentDeadlineAt, currentSignal } from '../call-context.ts';
 import type { CapabilityContext, CapabilitySpec, HostApiDeps, HostHandler } from './types.ts';
 import { browserCapabilities } from './browser.ts';
 import { environmentCapabilities } from './environment.ts';
@@ -50,19 +52,36 @@ export function createHandlers(deps: HostApiDeps): Record<string, HostHandler> {
         deps.require(permission);
       }
       spec.validate?.(ctx, args);
-      if (spec.needsLease) {
-        const targetEnv = typeof spec.needsLease === 'function' ? spec.needsLease(ctx, args) : env();
-        if (targetEnv !== false) {
-          return deps.withLease(targetEnv, async (leaseId) => {
-            (deps.manager as { assertWritable?: (id: string, lease: string) => unknown }).assertWritable?.(
-              targetEnv,
-              leaseId,
-            );
-            return spec.handler(ctx, ...args);
-          });
+      const run = () => {
+        const signal = currentSignal();
+        if (signal?.aborted) {
+          throw Object.assign(new Error('PLUGIN_CALL_CANCELLED: 调用已被取消'), { code: 'PLUGIN_CALL_CANCELLED' });
         }
+        if (spec.needsLease) {
+          const targetEnv = typeof spec.needsLease === 'function' ? spec.needsLease(ctx, args) : env();
+          if (targetEnv !== false) {
+            return deps.withLease(targetEnv, async (leaseId) => {
+              if (signal?.aborted) {
+                throw Object.assign(new Error('PLUGIN_CALL_CANCELLED: 调用已被取消'), {
+                  code: 'PLUGIN_CALL_CANCELLED',
+                });
+              }
+              (deps.manager as { assertWritable?: (id: string, lease: string) => unknown }).assertWritable?.(
+                targetEnv,
+                leaseId,
+              );
+              return spec.handler(ctx, ...args);
+            });
+          }
+        }
+        return spec.handler(ctx, ...args);
+      };
+      const signal = currentSignal();
+      const deadlineAt = currentDeadlineAt();
+      if (signal || deadlineAt !== undefined) {
+        return runWithCallSignal({ signal, deadlineAt }, run);
       }
-      return spec.handler(ctx, ...args);
+      return run();
     };
   }
 

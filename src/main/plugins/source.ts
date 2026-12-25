@@ -10,14 +10,15 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
-import { chmod, cp, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { gunzip } from 'node:zlib';
 import { validatePluginPackage, type PluginPackage } from './package.ts';
 
 const execFileAsync = promisify(execFile);
+const gunzipAsync = promisify(gunzip);
 const COMMAND_TIMEOUT_MS = 180_000;
 const NPM_CACHE = path.join(os.tmpdir(), 'warren-npm-cache');
 const MAX_TAR_OUTPUT_BYTES = 256 * 1024 * 1024;
@@ -42,6 +43,8 @@ export interface PreparedPlugin {
   resolved: string;
   /** 临时工作目录，调用方搬走 dir 后删掉 */
   cleanupDir: string;
+  /** 仅 `official:` 源经 SHA-256 校验通过后填充 */
+  officialSha256?: string;
 }
 
 export interface PreparePluginSourceOptions {
@@ -370,9 +373,9 @@ function parseTarBuffer(tarBuffer: Buffer): ParsedTarEntry[] {
   return entries;
 }
 
-function inflateTgz(archiveBuffer: Buffer, archiveLabel: string): Buffer {
+async function inflateTgz(archiveBuffer: Buffer, archiveLabel: string): Promise<Buffer> {
   try {
-    return gunzipSync(archiveBuffer, { maxOutputLength: MAX_TAR_OUTPUT_BYTES });
+    return await gunzipAsync(archiveBuffer, { maxOutputLength: MAX_TAR_OUTPUT_BYTES });
   } catch (error) {
     throw sourceError(
       'PLUGIN_SOURCE_BAD_ARCHIVE',
@@ -456,7 +459,7 @@ export async function readPackageJsonFromTgz(
 ): Promise<unknown> {
   const gz = await readFile(archivePath);
   verifyArchiveBufferHash(gz, archivePath, options.expectedSha256);
-  const tarBuf = inflateTgz(gz, archivePath);
+  const tarBuf = await inflateTgz(gz, archivePath);
   const entries = parseTarBuffer(tarBuf);
   if (entries.some((entry) => entry.path === 'package' && entry.type === 'symlink')) {
     throw sourceError('PLUGIN_ARCHIVE_PATH_ESCAPE', `插件包根目录禁止为软链: ${archivePath}`);
@@ -490,7 +493,7 @@ export async function extractTgzPureNode(
 ): Promise<string> {
   const gz = await readFile(archivePath);
   verifyArchiveBufferHash(gz, archivePath, options.expectedSha256);
-  const tarBuf = inflateTgz(gz, archivePath);
+  const tarBuf = await inflateTgz(gz, archivePath);
   const entries = parseTarBuffer(tarBuf);
 
   await mkdir(destination, { recursive: true });
@@ -743,7 +746,7 @@ async function prepareFromPack(
   spec: PluginSourceSpec,
   stage: string,
   options: PreparePluginSourceOptions,
-): Promise<{ packageDir: string; resolved: string; cleanup: string; offline: boolean }> {
+): Promise<{ packageDir: string; resolved: string; cleanup: string; offline: boolean; officialSha256?: string }> {
   const work = path.join(stage, 'work');
   await mkdir(work, { recursive: true });
 
@@ -755,7 +758,13 @@ async function prepareFromPack(
     const packageDir = await extractArchive(resolvedSpec.archivePath, path.join(stage, 'unpacked'), {
       expectedSha256: resolvedSpec.sha256,
     });
-    return { packageDir, resolved: resolvedSpec.archivePath, cleanup: stage, offline: true };
+    return {
+      packageDir,
+      resolved: resolvedSpec.archivePath,
+      cleanup: stage,
+      offline: true,
+      officialSha256: resolvedSpec.sha256.toLowerCase(),
+    };
   }
 
   if (spec.kind === 'path') {
@@ -801,6 +810,11 @@ export async function preparePluginSource(
   await mkdir(stage, { recursive: true });
   try {
     const prepared = await prepareFromPack(spec, stage, options);
+    // PA3 / M3：大小写不敏感拒绝包根目录存在保留前缀 `_v`，防与 warren-plugin://<id>/_v/<rev>/ 协议路径冲突
+    const topEntries = await readdir(prepared.packageDir);
+    if (topEntries.some((entry) => entry.toLowerCase() === '_v')) {
+      throw sourceError('PLUGIN_RESERVED_PATH', '插件包根目录禁止包含保留名称 "_v"（用于协议版本前缀）');
+    }
     const raw = JSON.parse(await readFile(path.join(prepared.packageDir, 'package.json'), 'utf8'));
     const validation = validatePluginPackage(raw);
     if (!validation.ok || !validation.package) {
@@ -816,6 +830,7 @@ export async function preparePluginSource(
           ? `official:${validation.package.id}@${validation.package.version}`
           : prepared.resolved,
       cleanupDir: prepared.cleanup,
+      ...(prepared.officialSha256 ? { officialSha256: prepared.officialSha256 } : {}),
     };
   } catch (error) {
     await rm(stage, { recursive: true, force: true });
@@ -823,9 +838,14 @@ export async function preparePluginSource(
   }
 }
 
-/** 安装时把包目录搬到受管目录；分开写是为了让 host 能在 rename 失败时自己回滚。 */
+/** 安装时把包目录搬到受管目录；同文件系统优先原子 rename，`EXDEV` 回退深拷贝。 */
 export async function movePreparedPlugin(prepared: PreparedPlugin, target: string): Promise<void> {
-  await cp(prepared.dir, target, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+  try {
+    await rename(prepared.dir, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
+    await cp(prepared.dir, target, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+  }
 }
 
 export async function cleanupPreparedPlugin(prepared: PreparedPlugin): Promise<void> {

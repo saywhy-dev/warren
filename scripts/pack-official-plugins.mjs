@@ -292,7 +292,7 @@ function buildCatalogDefinitions() {
           '离线安装包已内嵌生产依赖 node_modules/whistle，安装与运行均不依赖外部 npm 或系统 w2。',
         ],
         uninstallRegularImpact:
-          '停止插件运行、撤销授权与密钥、移除合成 Skill、将指向 Whistle 本地端口的环境代理恢复为直连，并完整保留 core/plugin-data/com.warren.whistle 数据。',
+          '停止插件运行、撤销授权与密钥、移除合成 Skill、将由 Whistle 接管的环境代理/CA 恢复为接管前快照（无原代理则恢复直连），并完整保留 core/plugin-data/com.warren.whistle 数据。',
         uninstallPurgeImpact:
           '除常规卸载全部动作外，一并物理删除 core/plugin-data/com.warren.whistle、插件 KV/设置与日志；若部分文件被占用会诚实列出残留路径。',
       },
@@ -308,16 +308,16 @@ function buildCatalogDefinitions() {
         dataDirRelative: 'core/plugin-data/com.warren.accounts',
         whenToUse: '需要为测试环境、联调站点或可丢弃开发账号做站点匹配与自动填充，并阻止 Agent 读取明文凭据时。',
         whenNotToUse:
-          '高敏生产账号、银行/企业 SSO 主账号或需要系统硬件加密保护的长期密钥——此类凭据请改用内置加密 Vault。',
+          '高敏生产账号、银行/企业 SSO 主账号或需要强硬件/操作系统密钥链隔离保护的长期密钥（本插件按明文存放，严禁用于生产敏感凭据）。',
         securityNotes: [
           'runtime 为 "sandbox"：运行在 node:vm 中（挡误用与越权，不挡恶意代码，请勿误视为强安全沙箱）。',
           'Agent 通道（caller !== "ui"）永远不返回明文密码、TOTP 种子、自定义字段或明文用户名，仅提供 hasPassword/hasTotp 与脱敏 hint。',
           '域名限制为三态契约：未配域名时按 Agent-first 策略打标 unrestricted（「未设域名限制」）；已配域名严格校验；非法域名拒绝保存且不退化为空限制。',
         ],
         plaintextWarning:
-          '本插件为明确产品例外：账号、密码、TOTP 密钥与备注以明文保存在独立目录 core/plugin-data/com.warren.accounts/data.db（不接系统加密 Vault）。仅限测试或可丢弃开发账号使用。',
+          '本插件为明确产品例外：账号、密码、TOTP 密钥与备注以明文保存在独立目录 core/plugin-data/com.warren.accounts/data.db（不扩散至核心库或其他插件）。仅限测试或可丢弃开发账号使用。',
         vaultAlternativeNote:
-          '高敏生产凭据请改用 Warren 内置加密 Vault（由操作系统 safeStorage / macOS Keychain 加密，无 reveal 明文通道，仅暴露 vault.list 脱敏摘要与 vault.fill）。',
+          '提示：核心 Vault 子系统已在 commit 7947ff3 移除；通用插件的 type:"secret" 设置项由系统 safeStorage 加密落盘，vault.fill 权限仅门控受控秘密填入页面（host.browser.fillSecret）。',
         uninstallRegularImpact:
           '停止插件运行、撤销授权与 secret 密钥、移除合成 Skill，并完整保留 core/plugin-data/com.warren.accounts/data.db 以便重装恢复。',
         uninstallPurgeImpact:

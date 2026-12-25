@@ -237,6 +237,14 @@ export interface EnvironmentConfig {
    * docs/WHISTLE-PLUGIN-PLAN.md §3.3）。空 = 走 Chromium 默认校验。
    */
   trustedCa?: string;
+  /** 当前接管 `proxy` 的插件 ID（为空表示非插件受管）。 */
+  proxyOwnerPlugin?: string;
+  /** 当前接管 `trustedCa` 的插件 ID（为空表示非插件受管）。 */
+  caOwnerPlugin?: string;
+  /** 插件首次接管 `proxy` 前的原始值快照（用于安全回退恢复，防误置直连暴露真实出口 IP）。 */
+  proxyBeforePlugin?: string;
+  /** 插件首次接管 `trustedCa` 前的原始值快照。 */
+  caBeforePlugin?: string;
   /** 谁建的。`env.create` 走 RPC 记 agent、走界面 IPC 记 human。 */
   createdBy: Creator;
   /** `undefined` = 跟随全局策略。**只有界面能改**（见计划 §3.4）。 */

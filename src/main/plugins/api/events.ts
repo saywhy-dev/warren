@@ -3,6 +3,8 @@
  */
 import type { CapabilitySpec } from './types.ts';
 
+const PLUGIN_EVENT_SUBTYPE_RE = /^[a-zA-Z0-9_-]{1,32}(\.[a-zA-Z0-9_-]{1,32}){0,3}$/;
+
 export const eventsCapabilities: Record<string, CapabilitySpec> = {
   'log.debug': {
     handler: ({ deps, text }, ...args) => deps.log('debug', args.map(text).join(' ')),
@@ -17,9 +19,16 @@ export const eventsCapabilities: Record<string, CapabilitySpec> = {
     handler: ({ deps, text }, ...args) => deps.log('error', args.map(text).join(' ')),
   },
   'events.emit': {
-    handler: ({ deps, text }, type, message) => {
-      deps.record(text(type), text(message));
-      return { ok: true };
+    handler: ({ deps, caller, text }, type, message) => {
+      const subType = text(type).trim();
+      if (!PLUGIN_EVENT_SUBTYPE_RE.test(subType)) {
+        throw Object.assign(new Error(`PLUGIN_EVENT_TYPE_INVALID: 非法的插件子事件名 ${JSON.stringify(subType)}`), {
+          code: 'PLUGIN_EVENT_TYPE_INVALID',
+        });
+      }
+      const actor = caller() === 'ui' ? 'human' : 'agent';
+      deps.record(`plugin.${deps.pluginId}.${subType}`, text(message), actor);
+      return { ok: true, type: `plugin.${deps.pluginId}.${subType}`, actor };
     },
   },
   'events.subscribe': {
@@ -42,8 +51,8 @@ export const eventsCapabilities: Record<string, CapabilitySpec> = {
     },
   },
   'ui.notify': {
-    handler: ({ deps, text }, message) => {
-      deps.record('plugin.notify', text(message));
+    handler: ({ deps, caller, text }, message) => {
+      deps.record('plugin.notify', text(message), caller() === 'ui' ? 'human' : 'agent');
       return { ok: true };
     },
   },

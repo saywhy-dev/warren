@@ -55,8 +55,8 @@ export class EnvironmentRepository {
     this.#db()
       .prepare(
         `INSERT OR REPLACE INTO environments
-           (id, name, storage_path, proxy, trusted_ca, created_by, approval, start_url, headed, group_id, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, name, storage_path, proxy, trusted_ca, proxy_owner_plugin, ca_owner_plugin, proxy_before_plugin, ca_before_plugin, created_by, approval, start_url, headed, group_id, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         config.id,
@@ -64,6 +64,10 @@ export class EnvironmentRepository {
         config.storagePath,
         config.proxy ?? null,
         config.trustedCa ?? null,
+        config.proxyOwnerPlugin ?? null,
+        config.caOwnerPlugin ?? null,
+        config.proxyBeforePlugin ?? null,
+        config.caBeforePlugin ?? null,
         config.createdBy,
         config.approval ?? null,
         config.startUrl ?? null,
@@ -182,22 +186,189 @@ export class EnvironmentRepository {
   }
 
   update(id: string, patch: EnvironmentPatch): Environment {
-    const config = this.configFor(id);
-    if (!config) {
-      throw Object.assign(new Error(`ENV_NOT_FOUND: unknown environment ${id}`), { code: 'ENV_NOT_FOUND' });
-    }
-    const next: EnvironmentConfig = {
-      ...config,
-      ...(patch.name === undefined ? {} : { name: validateEnvironmentName(patch.name) }),
-      ...(patch.proxy === undefined ? {} : { proxy: validateProxyUrl(patch.proxy) ?? undefined }),
-      ...(patch.trustedCa === undefined ? {} : { trustedCa: patch.trustedCa ?? undefined }),
-      ...(patch.approval === undefined ? {} : { approval: patch.approval ?? undefined }),
-      ...(patch.startUrl === undefined ? {} : { startUrl: validateStartUrl(patch.startUrl) }),
-      ...(patch.headed === undefined ? {} : { headed: patch.headed }),
-      updatedAt: new Date().toISOString(),
-    };
-    this.insertConfig(next);
-    return toEnvironment(next);
+    const db = this.#db();
+    return tx(db, () => {
+      const config = this.configFor(id);
+      if (!config) {
+        throw Object.assign(new Error(`ENV_NOT_FOUND: unknown environment ${id}`), { code: 'ENV_NOT_FOUND' });
+      }
+      const nextProxy = patch.proxy === undefined ? config.proxy : (validateProxyUrl(patch.proxy) ?? undefined);
+      let nextTrustedCa = patch.trustedCa === undefined ? config.trustedCa : (patch.trustedCa ?? undefined);
+      let proxyOwnerPlugin = config.proxyOwnerPlugin;
+      let proxyBeforePlugin = config.proxyBeforePlugin;
+      let caOwnerPlugin = config.caOwnerPlugin;
+      let caBeforePlugin = config.caBeforePlugin;
+
+      // 人类/外部显式修改 proxy：仅当实际代理值发生变化时才清空 proxy 归属与前置快照，并在未显式传 trustedCa 时自动回退残留受管 CA（M9）
+      const proxyActuallyChanged = patch.proxy !== undefined && nextProxy !== (config.proxy ?? undefined);
+      if (proxyActuallyChanged) {
+        proxyOwnerPlugin = undefined;
+        proxyBeforePlugin = undefined;
+        if (patch.trustedCa === undefined && caOwnerPlugin) {
+          nextTrustedCa = caBeforePlugin ?? undefined;
+          caOwnerPlugin = undefined;
+          caBeforePlugin = undefined;
+        }
+      }
+      const caActuallyChanged = patch.trustedCa !== undefined && nextTrustedCa !== (config.trustedCa ?? undefined);
+      if (caActuallyChanged) {
+        caOwnerPlugin = undefined;
+        caBeforePlugin = undefined;
+      }
+
+      const next: EnvironmentConfig = {
+        ...config,
+        ...(patch.name === undefined ? {} : { name: validateEnvironmentName(patch.name) }),
+        proxy: nextProxy,
+        trustedCa: nextTrustedCa,
+        proxyOwnerPlugin,
+        caOwnerPlugin,
+        proxyBeforePlugin,
+        caBeforePlugin,
+        ...(patch.approval === undefined ? {} : { approval: patch.approval ?? undefined }),
+        ...(patch.startUrl === undefined ? {} : { startUrl: validateStartUrl(patch.startUrl) }),
+        ...(patch.headed === undefined ? {} : { headed: patch.headed }),
+        updatedAt: new Date().toISOString(),
+      };
+      this.insertConfig(next);
+      return toEnvironment(next);
+    });
+  }
+
+  /**
+   * 插件更新环境代理/CA（单 SQLite 同步事务，零中间 await）：
+   * - 首次接管快照原值进 `*_before_plugin` 并记 `*_owner_plugin`；
+   * - 传 `null` 释放时必须匹配当前归属，否则抛 `PLUGIN_CONFIG_NOT_OWNED`，匹配则恢复前置快照。
+   */
+  updateByPlugin(
+    id: string,
+    pluginId: string,
+    patch: { proxy?: string | null; trustedCa?: string | null },
+  ): Environment {
+    const db = this.#db();
+    return tx(db, () => {
+      const config = this.configFor(id);
+      if (!config) {
+        throw Object.assign(new Error(`ENV_NOT_FOUND: unknown environment ${id}`), { code: 'ENV_NOT_FOUND' });
+      }
+      let nextProxy = config.proxy;
+      let proxyOwnerPlugin = config.proxyOwnerPlugin;
+      let proxyBeforePlugin = config.proxyBeforePlugin;
+      let nextTrustedCa = config.trustedCa;
+      let caOwnerPlugin = config.caOwnerPlugin;
+      let caBeforePlugin = config.caBeforePlugin;
+
+      if (patch.proxy !== undefined) {
+        const normalized = validateProxyUrl(patch.proxy);
+        if (normalized === null) {
+          if (proxyOwnerPlugin !== pluginId) {
+            throw Object.assign(
+              new Error(`PLUGIN_CONFIG_NOT_OWNED: 环境 ${id} 的 proxy 当前不由插件 ${pluginId} 托管`),
+              { code: 'PLUGIN_CONFIG_NOT_OWNED' },
+            );
+          }
+          nextProxy = proxyBeforePlugin ?? undefined;
+          proxyOwnerPlugin = undefined;
+          proxyBeforePlugin = undefined;
+        } else {
+          if (proxyOwnerPlugin && proxyOwnerPlugin !== pluginId) {
+            throw Object.assign(
+              new Error(`PLUGIN_CONFIG_NOT_OWNED: 环境 ${id} 的 proxy 正由插件 ${proxyOwnerPlugin} 托管`),
+              { code: 'PLUGIN_CONFIG_NOT_OWNED' },
+            );
+          }
+          if (!proxyOwnerPlugin) {
+            proxyBeforePlugin = config.proxy ?? undefined;
+            proxyOwnerPlugin = pluginId;
+          }
+          nextProxy = normalized;
+        }
+      }
+
+      if (patch.trustedCa !== undefined) {
+        const normalizedCa = patch.trustedCa === null || patch.trustedCa === '' ? null : patch.trustedCa;
+        if (normalizedCa === null) {
+          if (caOwnerPlugin !== pluginId) {
+            throw Object.assign(
+              new Error(`PLUGIN_CONFIG_NOT_OWNED: 环境 ${id} 的 trustedCa 当前不由插件 ${pluginId} 托管`),
+              { code: 'PLUGIN_CONFIG_NOT_OWNED' },
+            );
+          }
+          nextTrustedCa = caBeforePlugin ?? undefined;
+          caOwnerPlugin = undefined;
+          caBeforePlugin = undefined;
+        } else {
+          if (caOwnerPlugin && caOwnerPlugin !== pluginId) {
+            throw Object.assign(
+              new Error(`PLUGIN_CONFIG_NOT_OWNED: 环境 ${id} 的 trustedCa 正由插件 ${caOwnerPlugin} 托管`),
+              { code: 'PLUGIN_CONFIG_NOT_OWNED' },
+            );
+          }
+          if (!caOwnerPlugin) {
+            caBeforePlugin = config.trustedCa ?? undefined;
+            caOwnerPlugin = pluginId;
+          }
+          nextTrustedCa = normalizedCa;
+        }
+      }
+
+      const next: EnvironmentConfig = {
+        ...config,
+        proxy: nextProxy,
+        trustedCa: nextTrustedCa,
+        proxyOwnerPlugin,
+        caOwnerPlugin,
+        proxyBeforePlugin,
+        caBeforePlugin,
+        updatedAt: new Date().toISOString(),
+      };
+      this.insertConfig(next);
+      return toEnvironment(next);
+    });
+  }
+
+  /** 单事务回退指定插件托管的所有环境 proxy/trustedCa 至前置快照值，返回受影响环境 ID 列表。 */
+  revertPluginManagedConfigs(pluginId: string): string[] {
+    const db = this.#db();
+    return tx(db, () => {
+      const rows = db
+        .prepare('SELECT * FROM environments WHERE proxy_owner_plugin = ? OR ca_owner_plugin = ?')
+        .all(pluginId, pluginId) as Row[];
+      const reverted: string[] = [];
+      const now = new Date().toISOString();
+      for (const row of rows) {
+        const config = rowToConfig(row);
+        let nextProxy = config.proxy;
+        let proxyOwnerPlugin = config.proxyOwnerPlugin;
+        let proxyBeforePlugin = config.proxyBeforePlugin;
+        let nextTrustedCa = config.trustedCa;
+        let caOwnerPlugin = config.caOwnerPlugin;
+        let caBeforePlugin = config.caBeforePlugin;
+
+        if (proxyOwnerPlugin === pluginId) {
+          nextProxy = proxyBeforePlugin ?? undefined;
+          proxyOwnerPlugin = undefined;
+          proxyBeforePlugin = undefined;
+        }
+        if (caOwnerPlugin === pluginId) {
+          nextTrustedCa = caBeforePlugin ?? undefined;
+          caOwnerPlugin = undefined;
+          caBeforePlugin = undefined;
+        }
+        this.insertConfig({
+          ...config,
+          proxy: nextProxy,
+          trustedCa: nextTrustedCa,
+          proxyOwnerPlugin,
+          caOwnerPlugin,
+          proxyBeforePlugin,
+          caBeforePlugin,
+          updatedAt: now,
+        });
+        reverted.push(config.id);
+      }
+      return reverted;
+    });
   }
 
   remove(id: string): void {

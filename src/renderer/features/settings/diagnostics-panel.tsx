@@ -9,6 +9,7 @@ import { cn, copyText } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { SystemDiagnosticCheck, SystemDiagnosticsReport } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const DOCTOR_META = getSettingMeta('diagnostics.doctor');
 const RUNTIME_META = getSettingMeta('diagnostics.runtime-info');
@@ -39,7 +40,7 @@ export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) 
     setLoading(true);
     setLoadError(null);
     try {
-      const next = await window.envApi.systemDoctor();
+      const next = await hostEnvApi.systemDoctor();
       setReport(next);
     } catch (error) {
       const msg = formatUiError(error, '系统自检未能完成，请稍后重试');
@@ -55,7 +56,7 @@ export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) 
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    void window.envApi
+    void hostEnvApi
       .systemDoctor()
       .then((next) => {
         if (!cancelled) {
@@ -82,14 +83,14 @@ export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) 
 
   const openDataDir = async () => {
     try {
-      await window.envApi.openDataDir();
+      await hostEnvApi.openDataDir();
     } catch (error) {
       toast.error('打开数据目录失败', { description: formatUiError(error) });
     }
   };
 
   const clearHistory = async () => {
-    const confirmed = await window.envApi.openOverlay<boolean>({
+    const confirmed = await hostEnvApi.openOverlay<boolean>({
       kind: 'confirm',
       title: '清理全部地址输入历史？',
       description: '将清空跨环境的地址栏输入联想记录，此操作不可撤销。',
@@ -100,7 +101,7 @@ export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) 
 
     setClearingHistory(true);
     try {
-      const { cleared } = await window.envApi.clearUrlHistory();
+      const { cleared } = await hostEnvApi.clearUrlHistory();
       toast.success(`已清理 ${cleared} 条地址历史`);
     } catch (error) {
       toast.error('清理地址历史失败', { description: formatUiError(error) });

@@ -2,9 +2,57 @@
  * 页面级共享上下文：拆开的模块（snapshot / waits / actions / escape / keymouse / ops）
  * 都只依赖这个接口，不依赖 controller 类本身，避免模块之间互相 import。
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { WebContents } from 'electron';
 import type { RefTable } from './refs.ts';
 import type { ActionReceipt, ActionSideEffects, PageEvent, RefHealNotice, TargetInput } from '../../shared/types.ts';
+
+export interface CallCancellationContext {
+  signal?: AbortSignal;
+  deadlineAt?: number;
+}
+
+const callSignalStorage = new AsyncLocalStorage<CallCancellationContext>();
+
+export function runWithCallSignal<T>(ctx: CallCancellationContext, fn: () => T): T {
+  return callSignalStorage.run(ctx, fn);
+}
+
+export function activeCallSignal(): AbortSignal | undefined {
+  return callSignalStorage.getStore()?.signal;
+}
+
+export function activeCallDeadlineAt(): number | undefined {
+  return callSignalStorage.getStore()?.deadlineAt;
+}
+
+export function cancelledError(): Error & { code: string } {
+  return Object.assign(new Error('PLUGIN_CALL_CANCELLED: 调用已被取消'), { code: 'PLUGIN_CALL_CANCELLED' });
+}
+
+export function throwIfCallCancelled(signal?: AbortSignal): void {
+  const effective = signal ?? activeCallSignal();
+  if (effective?.aborted) {
+    throw cancelledError();
+  }
+}
+
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  const effective = signal ?? activeCallSignal();
+  const clamped = Math.max(0, ms);
+  if (effective?.aborted) return Promise.reject(cancelledError());
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(cancelledError());
+    };
+    const timer = setTimeout(() => {
+      effective?.removeEventListener('abort', onAbort);
+      resolve();
+    }, clamped);
+    effective?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /**
  * 环境级待处理队列（popup / download）与 dialog 的读取口。

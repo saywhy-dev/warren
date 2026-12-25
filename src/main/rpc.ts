@@ -49,6 +49,9 @@ export class RpcServer {
     await unlink(SOCKET_PATH).catch(() => {});
 
     this.#server = createServer((socket) => {
+      const connectionKey = crypto.randomUUID();
+      const connAbort = new AbortController();
+      socket.once('close', () => connAbort.abort());
       let buffer = '';
       let chain = Promise.resolve();
       const drain = () => {
@@ -62,7 +65,10 @@ export class RpcServer {
         if (lines.length === 0) return;
         chain = chain.then(async () => {
           for (const line of lines) {
-            const response = await handleRpcRequestLine(this.#dispatchDeps, this.#token, line);
+            const response = await handleRpcRequestLine(this.#dispatchDeps, this.#token, line, {
+              connectionKey,
+              signal: connAbort.signal,
+            });
             if (!socket.destroyed) socket.write(JSON.stringify(response) + '\n');
           }
         });
@@ -71,7 +77,10 @@ export class RpcServer {
         buffer += chunk.toString('utf8');
         drain();
       });
-      socket.on('error', () => socket.destroy());
+      socket.on('error', () => {
+        connAbort.abort();
+        socket.destroy();
+      });
     });
 
     await new Promise<void>((resolve, reject) => {

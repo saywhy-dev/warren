@@ -1,6 +1,1 @@
-declare module '*.css';
-declare module '*.png';
-declare module '*.svg';
-
-declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
-declare const MAIN_WINDOW_VITE_NAME: string;
+/// <reference types="vite/client" />

@@ -35,6 +35,7 @@ import {
 } from '@shared/skin';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { AppSettings, AppUpdateStatus, SettingsEnvOverride, ThemePreference, UpdateInterval } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const THEME_META = getSettingMeta('general.theme');
 const SKIN_META = getSettingMeta('general.skin');
@@ -190,7 +191,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   // 挂载仅做轻量版本预热与只读环境变量接管检查，绝不在首屏跑重型 systemDoctor()
   useEffect(() => {
     let cancelled = false;
-    void window.envApi
+    void hostEnvApi
       .appUpdateStatus()
       .then((status) => {
         if (!cancelled && status) setUpdate(status);
@@ -199,7 +200,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
         console.warn('[general-panel] 读取应用版本失败:', formatUiError(error));
       });
 
-    const readEnvOverrides = window.envApi.settingsEnvOverrides;
+    const readEnvOverrides = hostEnvApi.settingsEnvOverrides;
     if (typeof readEnvOverrides === 'function') {
       void readEnvOverrides()
         .then((list) => {
@@ -337,8 +338,8 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
   const checkUpdate = async () => {
     setChecking(true);
     try {
-      setUpdate(await window.envApi.appCheckUpdate());
-      await window.envApi.pluginCheckUpdates();
+      setUpdate(await hostEnvApi.appCheckUpdate());
+      await hostEnvApi.pluginCheckUpdates();
     } catch (error) {
       toast.error('检查更新失败', { description: formatUiError(error) });
     } finally {
@@ -351,7 +352,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
     setDownloading(true);
     setUpdate((prev) => (prev ? { ...prev, downloading: true, cancelled: false, error: undefined } : prev));
     try {
-      const next = await window.envApi.appDownloadUpdate();
+      const next = await hostEnvApi.appDownloadUpdate();
       if (seq !== downloadSeqRef.current) return;
       setUpdate(next);
       if (next.downloaded) toast.success('安装包已下载并校验', { description: next.downloaded.path });
@@ -370,7 +371,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
     downloadSeqRef.current += 1;
     setCancellingUpdate(true);
     try {
-      const next = await window.envApi.appCancelUpdate();
+      const next = await hostEnvApi.appCancelUpdate();
       setUpdate(next);
       setDownloading(false);
       toast.success('已取消下载');
@@ -388,7 +389,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
     }
     setLoadingDataDir(true);
     try {
-      const report = await window.envApi.systemDoctor();
+      const report = await hostEnvApi.systemDoctor();
       cachedDataDir = report.dataDir;
       setDataDir(report.dataDir);
     } catch (error) {
@@ -400,7 +401,7 @@ export function GeneralPanel({ expandPaletteNonce = null, onEnvOverridesChange }
 
   const openDataDir = async () => {
     try {
-      await window.envApi.openDataDir();
+      await hostEnvApi.openDataDir();
     } catch (error) {
       toast.error('打开数据目录失败', { description: formatUiError(error) });
     }

@@ -33,7 +33,7 @@ import { VIEWPORT_PRESET_SPECS } from '../../shared/viewport-presets.ts';
 import { validateNavigationUrl } from '../../shared/validation.ts';
 import { acceptDialog, dismissDialog, downloadCancel, downloadSaveAs, downloadStatus } from './actions.ts';
 import { readAxFrames } from './ax-tree.ts';
-import type { PageContext, PendingSink, VisualActionEvent } from './ctx.ts';
+import { abortableSleep, type PageContext, type PendingSink, type VisualActionEvent } from './ctx.ts';
 import { richErr } from './errors.ts';
 import { cdp, clearDataForOrigin, evaluate, fetchPage } from './escape.ts';
 import { fill, focus, press, selectOption, setChecked, setInputFiles } from './form-actions.ts';
@@ -276,7 +276,17 @@ export class BrowserController {
       if (Date.now() > deadline) {
         throw richErr('TIMEOUT', `输入命令 ${method} 超时（>${ACTION_TIMEOUT_DEFAULT}ms）`);
       }
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await abortableSleep(20).catch((err) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') {
+          setPendingRelease(this.#wc, {
+            x: Number(params.x ?? 0),
+            y: Number(params.y ?? 0),
+            button: String(params.button ?? 'left'),
+            clickCount: Number(params.clickCount ?? 1),
+          });
+        }
+        throw err;
+      });
     }
   }
 

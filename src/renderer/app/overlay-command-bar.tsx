@@ -7,6 +7,7 @@ import { cn, isImeEvent } from '@/lib/utils';
 import { elevatedDialogSurfaceClass, menuItemInteractiveClass } from '@/theme/surface';
 import { redactProxyUrl, redactUrl } from '@shared/redact';
 import type { Environment, Group, InstalledPlugin } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 interface CommandItem {
   id: string;
@@ -87,17 +88,14 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
-    void Promise.all([
-      window.envApi.list(),
-      window.envApi.groups(),
-      window.envApi.selected(),
-      window.envApi.plugins(),
-    ]).then(([list, groupList, cur, pluginList]) => {
-      setEnvs(list);
-      setGroups(groupList);
-      setSelectedId(cur);
-      setPlugins(pluginList);
-    });
+    void Promise.all([hostEnvApi.list(), hostEnvApi.groups(), hostEnvApi.selected(), hostEnvApi.plugins()]).then(
+      ([list, groupList, cur, pluginList]) => {
+        setEnvs(list);
+        setGroups(groupList);
+        setSelectedId(cur);
+        setPlugins(pluginList);
+      },
+    );
     return () => cancelAnimationFrame(frame);
   }, []);
 
@@ -117,9 +115,9 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           subtitle: space === 'agent' ? 'Agent Space' : '我的空间',
           keywords: `${query} url open new tab`,
           run: async () => {
-            if (current.status !== 'running') await window.envApi.start(current.id);
-            await window.envApi.tabCreate(current.id, space, parsedUrl, true);
-            await window.envApi.resolveOverlay({ command: 'openUrl', url: parsedUrl });
+            if (current.status !== 'running') await hostEnvApi.start(current.id);
+            await hostEnvApi.tabCreate(current.id, space, parsedUrl, true);
+            await hostEnvApi.resolveOverlay({ command: 'openUrl', url: parsedUrl });
           },
         },
         ...(current.status === 'running'
@@ -132,8 +130,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
                 subtitle: current.name,
                 keywords: `${query} url goto navigate`,
                 run: async () => {
-                  await window.envApi.humanNavigate(current.id, space, { kind: 'goto', url: parsedUrl });
-                  await window.envApi.resolveOverlay({ command: 'navigate', url: parsedUrl });
+                  await hostEnvApi.humanNavigate(current.id, space, { kind: 'goto', url: parsedUrl });
+                  await hostEnvApi.resolveOverlay({ command: 'navigate', url: parsedUrl });
                 },
               },
             ]
@@ -166,9 +164,9 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         subtitle: envSubtitle,
         keywords: `${env.id} ${env.name} ${safeProxy} switch select 切换 环境`,
         run: async () => {
-          if (env.status !== 'running') await window.envApi.start(env.id);
-          await window.envApi.select(env.id);
-          await window.envApi.resolveOverlay({ command: 'select', envId: env.id });
+          if (env.status !== 'running') await hostEnvApi.start(env.id);
+          await hostEnvApi.select(env.id);
+          await hostEnvApi.resolveOverlay({ command: 'select', envId: env.id });
         },
       });
     }
@@ -183,9 +181,9 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         subtitle: `切换至「${firstEnv.name}」`,
         keywords: `${group.name} group fenzu`,
         run: async () => {
-          if (firstEnv.status !== 'running') await window.envApi.start(firstEnv.id);
-          await window.envApi.select(firstEnv.id);
-          await window.envApi.resolveOverlay({ command: 'select', envId: firstEnv.id });
+          if (firstEnv.status !== 'running') await hostEnvApi.start(firstEnv.id);
+          await hostEnvApi.select(firstEnv.id);
+          await hostEnvApi.resolveOverlay({ command: 'select', envId: firstEnv.id });
         },
       });
     }
@@ -200,8 +198,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           shortcut: '⌘T',
           keywords: 'new tab xinjian biaoqian',
           run: async () => {
-            await window.envApi.tabCreate(current.id, space);
-            await window.envApi.resolveOverlay({ command: 'newTab' });
+            await hostEnvApi.tabCreate(current.id, space);
+            await hostEnvApi.resolveOverlay({ command: 'newTab' });
           },
         },
         {
@@ -212,8 +210,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           subtitle: current.name,
           keywords: 'space agent person qiehuan',
           run: async () => {
-            await window.envApi.spaceSelect(current.id, space === 'person' ? 'agent' : 'person');
-            await window.envApi.resolveOverlay({ command: 'spaceSelect' });
+            await hostEnvApi.spaceSelect(current.id, space === 'person' ? 'agent' : 'person');
+            await hostEnvApi.resolveOverlay({ command: 'spaceSelect' });
           },
         },
         {
@@ -224,8 +222,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           shortcut: '⌥⌘I',
           keywords: 'devtools chrome inspect kaifazhe',
           run: async () => {
-            await window.envApi.openDevTools(current.id, space);
-            await window.envApi.resolveOverlay({ command: 'devtools' });
+            await hostEnvApi.openDevTools(current.id, space);
+            await hostEnvApi.resolveOverlay({ command: 'devtools' });
           },
         },
         {
@@ -236,8 +234,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           subtitle: current.name,
           keywords: 'devtools dock right panel youce',
           run: async () => {
-            await window.envApi.openDevTools(current.id, space, 'right');
-            await window.envApi.resolveOverlay({ command: 'devtools' });
+            await hostEnvApi.openDevTools(current.id, space, 'right');
+            await hostEnvApi.resolveOverlay({ command: 'devtools' });
           },
         },
         {
@@ -248,8 +246,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           subtitle: current.name,
           keywords: 'devtools dock bottom dibu',
           run: async () => {
-            await window.envApi.openDevTools(current.id, space, 'bottom');
-            await window.envApi.resolveOverlay({ command: 'devtools' });
+            await hostEnvApi.openDevTools(current.id, space, 'bottom');
+            await hostEnvApi.resolveOverlay({ command: 'devtools' });
           },
         },
         {
@@ -260,8 +258,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           subtitle: current.name,
           keywords: 'devtools detach window duli',
           run: async () => {
-            await window.envApi.openDevTools(current.id, space, 'detach');
-            await window.envApi.resolveOverlay({ command: 'devtools' });
+            await hostEnvApi.openDevTools(current.id, space, 'detach');
+            await hostEnvApi.resolveOverlay({ command: 'devtools' });
           },
         },
       );
@@ -279,7 +277,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
             subtitle: plugin.name,
             keywords: `plugin page ${plugin.id} ${plugin.name} ${surface.title}`,
             run: async () => {
-              await window.envApi.resolveOverlay({
+              await hostEnvApi.resolveOverlay({
                 command: 'openPluginPage',
                 pluginId: plugin.id,
                 surfaceId: surface.id,
@@ -298,7 +296,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
             subtitle: '扩展配置',
             keywords: `settings plugin ${plugin.id} ${plugin.name} ${surface.title}`,
             run: async () => {
-              await window.envApi.resolveOverlay({
+              await hostEnvApi.resolveOverlay({
                 command: 'openSettings',
                 section: `plugin:${plugin.id}:${surface.id}`,
               });
@@ -317,7 +315,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
             shortcut: surface.shortcut,
             keywords: `plugin popover quick ${plugin.id} ${plugin.name} ${surface.title} ${surface.description ?? ''}`,
             run: async () => {
-              await window.envApi.resolveOverlay({
+              await hostEnvApi.resolveOverlay({
                 command: 'openPluginPopover',
                 pluginId: plugin.id,
                 surfaceId: surface.id,
@@ -336,7 +334,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
             subtitle: `${plugin.name} · 工作台`,
             keywords: `plugin inspector tab ${plugin.id} ${plugin.name} ${surface.title}`,
             run: async () => {
-              await window.envApi.resolveOverlay({
+              await hostEnvApi.resolveOverlay({
                 command: 'openPluginInspectorTab',
                 pluginId: plugin.id,
                 surfaceId: surface.id,
@@ -356,8 +354,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
           shortcut: surface.shortcut,
           keywords: `${plugin.id} ${plugin.name} ${surface.title} ${surface.description ?? ''} plugin command`,
           run: async () => {
-            await window.envApi.pluginRun(plugin.id, surface.command!, current?.id);
-            await window.envApi.resolveOverlay({ command: 'pluginRun', pluginId: plugin.id, action: surface.id });
+            await hostEnvApi.pluginRun(plugin.id, surface.command!, current?.id);
+            await hostEnvApi.resolveOverlay({ command: 'pluginRun', pluginId: plugin.id, action: surface.id });
           },
         });
       }
@@ -371,8 +369,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         subtitle: '释放非当前查看且非持权环境的渲染进程，保留登录态',
         keywords: 'memory hibernate sleep background idle xiumian neicun shifang',
         run: async () => {
-          await window.envApi.hibernateBackground();
-          await window.envApi.resolveOverlay({ command: 'memoryHibernateBackground' });
+          await hostEnvApi.hibernateBackground();
+          await hostEnvApi.resolveOverlay({ command: 'memoryHibernateBackground' });
         },
       },
       {
@@ -383,8 +381,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         subtitle: '休眠后台标签渲染进程，点击标签时自动恢复',
         keywords: 'memory tab sleep idle release biaoqian xiumian neicun',
         run: async () => {
-          await window.envApi.sleepIdleTabs();
-          await window.envApi.resolveOverlay({ command: 'memorySleepIdleTabs' });
+          await hostEnvApi.sleepIdleTabs();
+          await hostEnvApi.resolveOverlay({ command: 'memorySleepIdleTabs' });
         },
       },
       {
@@ -395,8 +393,8 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         subtitle: '仅清理磁盘/内存缓存，保留所有环境的 Cookie 与登录态',
         keywords: 'memory clear cache http qingli huancun',
         run: async () => {
-          await window.envApi.clearAllCaches();
-          await window.envApi.resolveOverlay({ command: 'memoryClearAllCaches' });
+          await hostEnvApi.clearAllCaches();
+          await hostEnvApi.resolveOverlay({ command: 'memoryClearAllCaches' });
         },
       },
     );
@@ -409,7 +407,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         subtitle: item.subtitle,
         keywords: item.keywords,
         run: async () => {
-          await window.envApi.resolveOverlay({ command: 'openSettings', section: item.section });
+          await hostEnvApi.resolveOverlay({ command: 'openSettings', section: item.section });
         },
       });
     }

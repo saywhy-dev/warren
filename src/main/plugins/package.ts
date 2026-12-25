@@ -66,11 +66,16 @@ const PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const COMMAND_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const RPC_METHOD_RE = /^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*$/;
 
-/** 插件目录内的相对路径：不许绝对路径、不许 `..`、不许盘符。 */
+/** 插件目录内的相对路径：不许绝对路径、不许 `..`、不许盘符、不许顶层保留前缀 `_v`。 */
 export function isSafeRelativePath(entry: string): boolean {
   if (!entry || entry.startsWith('/') || entry.startsWith('\\')) return false;
   if (entry.includes('..')) return false;
   if (/^[a-zA-Z]:/.test(entry)) return false;
+  const normalized = entry
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .toLowerCase();
+  if (normalized === '_v' || normalized.startsWith('_v/')) return false;
   return true;
 }
 

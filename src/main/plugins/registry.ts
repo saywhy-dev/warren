@@ -13,6 +13,8 @@ export interface PluginInstallRecord {
   packageName: string;
   source: string;
   resolved: string;
+  /** 仅随包 `official:` 源通过 SHA-256 校验安装时记录，用于防伪造官方 ID 绕过二次确认。 */
+  officialSha256?: string;
 }
 
 export interface PluginState {
@@ -64,6 +66,9 @@ export async function loadPluginState(db: DatabaseSync): Promise<PluginState> {
       packageName: String(row.package_name ?? ''),
       source: String(row.source ?? ''),
       resolved: String(row.resolved ?? ''),
+      ...(typeof row.official_sha256 === 'string' && row.official_sha256
+        ? { officialSha256: row.official_sha256 }
+        : {}),
     };
     const exposed = row.skill_exposed === undefined || row.skill_exposed === null ? true : Boolean(row.skill_exposed);
     if (!exposed) {
@@ -81,8 +86,8 @@ export function savePluginState(db: DatabaseSync, state: PluginState): void {
     db.exec('DELETE FROM plugins');
     const insert = db.prepare(
       `INSERT OR REPLACE INTO plugins
-         (id, enabled, granted, digest, version, package_name, source, resolved, skill_exposed, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, enabled, granted, digest, version, package_name, source, resolved, official_sha256, skill_exposed, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const [id, install] of Object.entries(state.installs)) {
       const exposed = state.skillExposed?.[id] === false ? 0 : 1;
@@ -95,6 +100,7 @@ export function savePluginState(db: DatabaseSync, state: PluginState): void {
         install.packageName ?? '',
         install.source ?? '',
         install.resolved ?? '',
+        install.officialSha256 ?? '',
         exposed,
         install.installedAt ?? now,
         now,

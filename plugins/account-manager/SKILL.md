@@ -7,7 +7,7 @@ description: 使用 Warren 账号管理插件（com.warren.accounts）进行测�
 
 管理**仅限测试/可丢弃账号**的明文账号库，并通过宿主受控通道向 `Agent Space` 页面填入账号、密码、扩展字段与动态 TOTP 验证码。
 
-- **存储与卸载边界**：明文保存在独立于插件代码目录的 `WARREN_HOME/core/plugin-data/com.warren.accounts/data.db`，与由系统 `safeStorage` 加密、仅提供 `vault.list` / `vault.fill` 且永远无 `reveal` 通道的 Vault 严格区分。高敏/生产凭据请改用 Vault。默认卸载保留 `data.db`（撤销授权与密钥），彻底销毁需在卸载时勾选清除插件数据（或 `--purge-data`）。
+- **存储与卸载边界**：明文保存在独立于插件代码目录的 `WARREN_HOME/core/plugin-data/com.warren.accounts/data.db`（仅限测试/可丢弃账号，严禁扩散至核心库或其他插件；历史独立 Vault 子系统已在 commit `7947ff3` 移除，`vault.fill` 权限仅门控受控秘密填入页面）。默认卸载保留 `data.db`（撤销授权与密钥），彻底销毁需在卸载时勾选清除插件数据（或 `--purge-data`）。
 
 ## 安全与访问边界
 

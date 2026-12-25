@@ -100,8 +100,10 @@ export interface EnvironmentPatch {
 }
 
 export function toEnvironment(config: EnvironmentConfig, patch: Partial<Environment> = {}): Environment {
+  // 严禁对外 DTO 暴露插件接管前快照（可能含带明文密码的企业代理 URL）
+  const { proxyBeforePlugin: _pb, caBeforePlugin: _cb, ...publicConfig } = config;
   return {
-    ...config,
+    ...publicConfig,
     status: 'stopped',
     owner: 'none',
     activeSpaceId: 'person',

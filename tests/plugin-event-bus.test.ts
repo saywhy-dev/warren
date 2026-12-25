@@ -177,9 +177,10 @@ test('PluginHost 集成：权限门控、过滤分发、disable / reload / 子�
               { name: 'subscribeNow', summary: '手动订阅' },
               { name: 'unsubscribeNow', summary: '取消订阅' },
               { name: 'received', summary: '查看收到的事件' },
-              { name: 'hang', summary: '挂起' },
+              { name: 'hang', summary: '异步挂起（软取消）' },
+              { name: 'hangSpin', summary: '同步死循环（强杀）' },
             ],
-            rpc: ['subscribeNow', 'unsubscribeNow', 'received', 'hang'],
+            rpc: ['subscribeNow', 'unsubscribeNow', 'received', 'hang', 'hangSpin'],
           },
         },
       }),
@@ -209,6 +210,9 @@ test('PluginHost 集成：权限门控、过滤分发、disable / reload / 子�
         },
         async hang() {
           await new Promise(() => {});
+        },
+        hangSpin() {
+          while (true) {}
         },
       };
       `,
@@ -305,7 +309,7 @@ test('PluginHost 集成：权限门控、过滤分发、disable / reload / 子�
     await host.disable(sandboxPkg.id);
     assert.equal(host.subscriptionCount(sandboxPkg.id), 0);
 
-    // 5. 超时强杀后 subscriptionCount 归零且标记 crashed
+    // 5. 异步挂起走 PA4 软取消保留 worker；同步死循环无 cancel-ack 强杀后 subscriptionCount 归零且标记 crashed
     await host.enable(sandboxPkg.id);
     await host.run(sandboxPkg.id, 'subscribeNow', { environmentId: '', input: {} });
     assert.equal(host.subscriptionCount(sandboxPkg.id), 1);
@@ -316,9 +320,23 @@ test('PluginHost 集成：权限门控、过滤分发、disable / reload / 子�
         () => host.run(sandboxPkg.id, 'hang', { environmentId: '' }),
         (error: Error & { code?: string }) => error.code === 'PLUGIN_TIMEOUT',
       );
+      assert.equal(host.subscriptionCount(sandboxPkg.id), 1);
+      assert.equal(host.isCrashed(sandboxPkg.id), false);
+
+      const spinStarted = Date.now();
+      await assert.rejects(
+        () => host.run(sandboxPkg.id, 'hangSpin', { environmentId: '' }),
+        (error: Error & { code?: string }) => error.code === 'PLUGIN_TIMEOUT',
+      );
+      assert.ok(Date.now() - spinStarted < 950, '同步死循环超时应立即 reject，不等 1500ms cancel-ack');
     } finally {
       if (prevTimeout === undefined) delete process.env.WARREN_PLUGIN_TIMEOUT_MS;
       else process.env.WARREN_PLUGIN_TIMEOUT_MS = prevTimeout;
+    }
+    // 后台会在 1500ms 无 cancel-ack 后强杀子进程并触发 onCrash 归零订阅
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && (!host.isCrashed(sandboxPkg.id) || host.subscriptionCount(sandboxPkg.id) !== 0)) {
+      await sleep(50);
     }
     assert.equal(host.subscriptionCount(sandboxPkg.id), 0);
     assert.equal(host.statusOf(sandboxPkg.id).status, 'error');

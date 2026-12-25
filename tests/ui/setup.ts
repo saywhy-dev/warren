@@ -506,6 +506,8 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     openOverlay: openOverlay as EnvApi['openOverlay'],
     getOverlayState: vi.fn(async () => null),
     resolveOverlay: vi.fn(async () => {}),
+    resolvePluginApproval: vi.fn(async () => true),
+    submitSecretFromOverlay: vi.fn(async () => {}),
     onOverlayState: vi.fn(noopUnsub),
     showTooltip,
     hideTooltip,
@@ -534,7 +536,9 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
         _options?: { hard?: boolean; expectedDocumentVersion?: number },
       ) => {
         const envs =
-          typeof window !== 'undefined' && typeof window.envApi?.list === 'function' ? await window.envApi.list() : [];
+          typeof window !== 'undefined' && typeof window.__WARREN_TEST_ENV_API__?.list === 'function'
+            ? await window.__WARREN_TEST_ENV_API__.list()
+            : [];
         const env = envs.find((item) => item.id === id);
         const spaceTabs = env?.spaces.find((item) => item.id === space)?.tabs;
         const tabs = spaceTabs ?? env?.tabs?.filter((item) => item.space === space) ?? [];
@@ -616,6 +620,9 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     })),
     pluginRpc: vi.fn(async () => ({ ok: true as const, data: null })),
     pluginHostRead: vi.fn(async () => ({ ok: true as const, data: null })),
+    pluginShellOpenTab: vi.fn(async () => EMPTY_TAB),
+    pluginShellHighlight: vi.fn(async () => {}),
+    pluginOpenForm: vi.fn(async () => null),
     pluginRun: vi.fn(async (id, command) => ({ pluginId: id, command, result: null })),
     onPluginSignal: vi.fn(noopUnsub),
     setViewport: vi.fn(async () => {}),
@@ -642,7 +649,7 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     ...overrides,
   } satisfies EnvApi;
 
-  Object.defineProperty(window, 'envApi', {
+  Object.defineProperty(window, '__WARREN_TEST_ENV_API__', {
     value: base,
     configurable: true,
     writable: true,

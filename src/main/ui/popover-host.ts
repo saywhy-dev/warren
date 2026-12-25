@@ -20,12 +20,15 @@ export interface PopoverHostOptions {
   loadUrl: (surface: 'popover') => { devUrl?: string; filePath?: string };
   onAction: (event: PopoverActionEvent) => void;
   onDismissed: (payload: { id: PopoverId; reason: string }) => void;
+  onBeforeReload?: (webContentsId: number) => void;
 }
 
 interface Slot {
   win: BrowserWindow;
   ready: Promise<void>;
   focusable: boolean;
+  lastPluginPopoverId?: string;
+  openSeq: number;
 }
 
 /**
@@ -41,6 +44,7 @@ export class PopoverHost {
   #loadUrl: PopoverHostOptions['loadUrl'];
   #onAction: PopoverHostOptions['onAction'];
   #onDismissed: PopoverHostOptions['onDismissed'];
+  #onBeforeReload?: PopoverHostOptions['onBeforeReload'];
   #nonFocusable?: Slot;
   #focusable?: Slot;
   #activeId: PopoverId | null = null;
@@ -62,6 +66,7 @@ export class PopoverHost {
     this.#loadUrl = options.loadUrl;
     this.#onAction = options.onAction;
     this.#onDismissed = options.onDismissed;
+    this.#onBeforeReload = options.onBeforeReload;
 
     this.#mainWindow.on('move', this.#onMove);
     this.#mainWindow.on('resize', this.#onResize);
@@ -119,8 +124,48 @@ export class PopoverHost {
     if (this.#mainWindow.isDestroyed()) return;
     const focusable = Boolean(options.focusable);
     const slot = this.#ensureSlot(focusable);
+    const slotSeq = ++slot.openSeq;
     await slot.ready;
-    if (seq !== this.#seq || this.#mainWindow.isDestroyed() || slot.win.isDestroyed()) return;
+    if (seq !== this.#seq || slotSeq !== slot.openSeq || this.#mainWindow.isDestroyed() || slot.win.isDestroyed()) {
+      return;
+    }
+
+    // PA3 / M2：只要此前承载过 plugin-popover 且本次并非同一 pluginId（含切往另一插件或切回宿主内置浮窗），
+    // 先清 lastPluginPopoverId 并吊销能力令牌，再 reload() 重置干净 JS Realm
+    const nextPluginId = options.id === 'plugin-popover' ? options.props.pluginId : undefined;
+    const mustResetRealm = Boolean(slot.lastPluginPopoverId && slot.lastPluginPopoverId !== nextPluginId);
+    if (mustResetRealm && !slot.win.webContents.isDestroyed()) {
+      slot.lastPluginPopoverId = undefined;
+      this.#onBeforeReload?.(slot.win.webContents.id);
+      const finished = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const onFinish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          if (!slot.win.webContents.isDestroyed()) {
+            slot.win.webContents.off('did-finish-load', onFinish);
+          }
+          resolve(false);
+        }, 1500);
+        timer.unref?.();
+        slot.win.webContents.once('did-finish-load', onFinish);
+        slot.win.webContents.reload();
+      });
+      if (seq !== this.#seq || slotSeq !== slot.openSeq || this.#mainWindow.isDestroyed() || slot.win.isDestroyed()) {
+        return;
+      }
+      if (finished && nextPluginId) {
+        slot.lastPluginPopoverId = nextPluginId;
+      }
+    } else if (nextPluginId) {
+      slot.lastPluginPopoverId = nextPluginId;
+    }
 
     // 切槽时先藏掉另一个
     this.#stopHoverBridge();
@@ -331,7 +376,7 @@ export class PopoverHost {
       });
     }
 
-    const slot: Slot = { win, ready, focusable };
+    const slot: Slot = { win, ready, focusable, openSeq: 0 };
     if (focusable) this.#focusable = slot;
     else this.#nonFocusable = slot;
     return slot;

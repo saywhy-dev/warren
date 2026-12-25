@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import { elevatedTooltipSurfaceClass } from '@/theme/surface';
 import { redactUrl } from '@shared/redact';
 import type { OverlayTooltipRequest, TargetUrlPreviewState, TooltipLayerState, ViewportRect } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const GAP = 8;
 const TARGET_URL_INSET = 6;
@@ -151,13 +152,13 @@ export function TooltipRoot() {
     const apply = (raw: TooltipLayerState | OverlayTooltipRequest | null) => {
       setLayerState(normalizeTooltipLayerState(raw));
     };
-    void window.envApi
+    void hostEnvApi
       .getTooltipState()
       .then(apply)
       .catch((err) => {
         console.warn('[tooltip-root] getTooltipState failed:', err instanceof Error ? err.message : String(err));
       });
-    return window.envApi.onTooltipState((raw) => apply(raw));
+    return hostEnvApi.onTooltipState((raw) => apply(raw));
   }, []);
 
   return <NativeTooltip request={layerState.tooltip} targetUrl={layerState.targetUrl} />;

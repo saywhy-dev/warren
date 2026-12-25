@@ -105,6 +105,8 @@ const api: EnvApi = {
     ipcRenderer.invoke('overlay:open', request) as Promise<T | null>,
   getOverlayState: () => ipcRenderer.invoke('overlay:current'),
   resolveOverlay: (result) => ipcRenderer.invoke('overlay:resolve', result),
+  resolvePluginApproval: (nonce, approved) => ipcRenderer.invoke('overlay:approvalResolve', nonce, approved),
+  submitSecretFromOverlay: (target, value) => ipcRenderer.invoke('overlay:submitSecret', target, value),
   onOverlayState: (callback) => subscribe('overlay:state', callback),
   showTooltip: (request) => ipcRenderer.invoke('tooltip:show', request),
   hideTooltip: () => ipcRenderer.invoke('tooltip:hide'),
@@ -154,9 +156,14 @@ const api: EnvApi = {
   pluginConfigSet: (id, key, value) => ipcRenderer.invoke('plugin:configSet', id, key, value),
   pluginSetSkillExposed: (id, exposed) => ipcRenderer.invoke('plugin:setSkillExposed', id, exposed),
   pluginReadSkill: (id) => ipcRenderer.invoke('plugin:readSkill', id),
-  pluginRpc: (id, method, input) => ipcRenderer.invoke('plugin:rpc', id, method, input),
-  pluginHostRead: (id, method, environmentId, args) =>
-    ipcRenderer.invoke('plugin:hostRead', id, method, environmentId, args),
+  pluginRpc: (token, method, input) => ipcRenderer.invoke('plugin:rpc', token, method, input),
+  pluginHostRead: (token, method, environmentId, args) =>
+    ipcRenderer.invoke('plugin:hostRead', token, method, environmentId, args),
+  pluginShellOpenTab: (token, environmentId, url, space) =>
+    ipcRenderer.invoke('plugin:shellOpenTab', token, environmentId, url, space),
+  pluginShellHighlight: (token, environmentId, selector, space) =>
+    ipcRenderer.invoke('plugin:shellHighlight', token, environmentId, selector, space),
+  pluginOpenForm: (token, request) => ipcRenderer.invoke('plugin:openForm', token, request),
   pluginRun: (id, command, environmentId) => ipcRenderer.invoke('plugin:run', id, command, environmentId),
   onPluginSignal: (callback) => subscribe('plugin:signal', callback),
   setViewport: (viewport) => ipcRenderer.invoke('layout:viewport', viewport),
@@ -173,4 +180,12 @@ const api: EnvApi = {
     subscribe<{ reason?: string } | undefined>('plugin:changed', (payload) => callback(payload ?? {})),
 };
 
-contextBridge.exposeInMainWorld('envApi', api);
+// PA2 / H1：一次性领牌——隔离上下文内单次发放，二次调用抛错，不再暴露 window.envApi
+let claimed = false;
+contextBridge.exposeInMainWorld('__warrenClaimEnvApi', (): EnvApi => {
+  if (claimed) {
+    throw new Error('ENV_API_ALREADY_CLAIMED: privileged host bridge already claimed');
+  }
+  claimed = true;
+  return api;
+});

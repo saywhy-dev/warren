@@ -78,7 +78,7 @@ export interface LifecycleDeps {
     Store,
     'create' | 'remove' | 'update' | 'configFor' | 'runningSnapshot' | 'saveRunning' | 'tabsFor' | 'saveTabs' | 'record'
   > &
-    Partial<Pick<Store, 'createWithStatus'>>;
+    Partial<Pick<Store, 'createWithStatus' | 'updateByPlugin' | 'revertPluginManagedConfigs'>>;
   prepareSession: (
     id: string,
     config: EnvironmentConfig,
@@ -87,7 +87,11 @@ export interface LifecycleDeps {
     id: string,
     config: EnvironmentConfig,
   ) => { session: Session; trustedCa: X509Certificate | undefined };
-  syncSessionNetwork?: (id: string, config: EnvironmentConfig) => Promise<void>;
+  syncSessionNetwork?: (
+    id: string,
+    config?: EnvironmentConfig,
+    options?: { forceCloseConnections?: boolean },
+  ) => Promise<void>;
   clearStorageData: (id: string) => Promise<void>;
   dropNet: (id: string) => void;
   ensureDirectory?: (dir: string) => Promise<void>;
@@ -587,10 +591,46 @@ export class EnvLifecycle {
 
   async update(id: string, patch: EnvironmentPatch): Promise<Environment> {
     const updated = this.#deps.store.update(id, patch);
-    await this.#deps.syncSessionNetwork?.(id, updated);
+    await this.#deps.syncSessionNetwork?.(id);
     this.#deps.store.record(makeEvent('environment.updated', `environment ${id} updated`, 'human', id));
     this.#deps.onChange();
     return this.#deps.decorate(updated);
+  }
+
+  async updateByPlugin(
+    id: string,
+    pluginId: string,
+    patch: { proxy?: string | null; trustedCa?: string | null },
+  ): Promise<Environment> {
+    const updated = this.#deps.store.updateByPlugin
+      ? this.#deps.store.updateByPlugin(id, pluginId, patch)
+      : this.#deps.store.update(id, patch);
+    await this.#deps.syncSessionNetwork?.(id);
+    this.#deps.store.record(
+      makeEvent('environment.updated', `environment ${id} updated by plugin ${pluginId}`, 'agent', id),
+    );
+    this.#deps.onChange();
+    return this.#deps.decorate(updated);
+  }
+
+  async revertPluginManagedConfigs(pluginId: string): Promise<string[]> {
+    const revertedIds = this.#deps.store.revertPluginManagedConfigs
+      ? this.#deps.store.revertPluginManagedConfigs(pluginId)
+      : [];
+    for (const envId of revertedIds) {
+      // 同步刷新 running 与 dormant/已缓存 Session（forceCloseConnections 切断旧代理复用连接）
+      await this.#deps.syncSessionNetwork?.(envId, undefined, { forceCloseConnections: true });
+      this.#deps.store.record(
+        makeEvent(
+          'environment.proxyReverted',
+          `环境 ${envId} 已恢复插件 ${pluginId} 接管前的代理/CA 配置快照`,
+          'system',
+          envId,
+        ),
+      );
+    }
+    if (revertedIds.length > 0) this.#deps.onChange();
+    return revertedIds;
   }
 
   onSpaceEmpty(id: string, space: SpaceId): void {

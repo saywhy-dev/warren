@@ -25,6 +25,7 @@ import type {
   ViewportRect,
 } from '@shared/types';
 import { AddressBarRightControls } from './address-bar-controls';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 function splitUrlDisplay(raw: string): { prefix: string; host: string; rest: string } | null {
   if (!raw) return null;
@@ -200,7 +201,7 @@ export function EnvironmentAddressBar({
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void window.envApi
+      void hostEnvApi
         .historySuggest(historyQuery, 12)
         .then((entries) => {
           if (cancelled) return;
@@ -224,7 +225,7 @@ export function EnvironmentAddressBar({
     return () => {
       if (suggestOpenRef.current) {
         suggestOpenRef.current = false;
-        void window.envApi.closePopover('address-suggest');
+        void hostEnvApi.closePopover('address-suggest');
       }
     };
   }, []);
@@ -233,7 +234,7 @@ export function EnvironmentAddressBar({
     if (!suggestionsVisible || !boxRef.current) {
       if (suggestOpenRef.current) {
         suggestOpenRef.current = false;
-        void window.envApi.closePopover('address-suggest');
+        void hostEnvApi.closePopover('address-suggest');
       }
       return;
     }
@@ -242,7 +243,7 @@ export function EnvironmentAddressBar({
     const props = { query: historyQuery, entries: history, highlighted, width };
     if (!suggestOpenRef.current) {
       suggestOpenRef.current = true;
-      void window.envApi.openPopover({
+      void hostEnvApi.openPopover({
         id: 'address-suggest',
         anchorRect: {
           x: Math.round(rect.left),
@@ -257,7 +258,7 @@ export function EnvironmentAddressBar({
         props,
       });
     } else {
-      void window.envApi.updatePopover('address-suggest', { props });
+      void hostEnvApi.updatePopover('address-suggest', { props });
     }
   }, [suggestionsVisible, historyQuery, history, highlighted]);
 
@@ -282,7 +283,7 @@ export function EnvironmentAddressBar({
       onNavigate({ kind: 'goto', url: target });
     }
     setHistoryOpen(false);
-    void window.envApi.closePopover('address-suggest');
+    void hostEnvApi.closePopover('address-suggest');
     inputRef.current?.blur();
   };
 
@@ -292,7 +293,7 @@ export function EnvironmentAddressBar({
   });
 
   useEffect(() => {
-    const unsubAction = window.envApi.onPopoverAction((event) => {
+    const unsubAction = hostEnvApi.onPopoverAction((event) => {
       if (event.id === 'address-suggest') {
         if (event.action === 'hover') {
           setHighlighted(event.payload);
@@ -305,7 +306,7 @@ export function EnvironmentAddressBar({
         presetChangedRef.current?.(event.payload);
       }
     });
-    const unsubDismissed = window.envApi.onPopoverDismissed((payload) => {
+    const unsubDismissed = hostEnvApi.onPopoverDismissed((payload) => {
       if (payload.id === 'address-suggest') {
         suggestOpenRef.current = false;
         setHistoryOpen(false);
@@ -327,7 +328,7 @@ export function EnvironmentAddressBar({
   const openReloadMenu = async (event: MouseEvent) => {
     event.preventDefault();
     if (!editable) return;
-    const picked = await window.envApi.popupMenu(
+    const picked = await hostEnvApi.popupMenu(
       [
         { id: 'reload', label: '重新加载页面', accelerator: 'CmdOrCtrl+R' },
         { id: 'hard-reload', label: '忽略缓存硬刷新', accelerator: 'CmdOrCtrl+Shift+R' },
@@ -341,7 +342,7 @@ export function EnvironmentAddressBar({
   const openDevToolsMenu = async (event: MouseEvent) => {
     event.preventDefault();
     if (!editable) return;
-    const picked = await window.envApi.popupMenu(
+    const picked = await hostEnvApi.popupMenu(
       [
         { label: 'DevTools 停靠位置', enabled: false },
         { id: 'right', label: '右侧停靠', type: 'checkbox', checked: devToolsDock === 'right' },
@@ -359,7 +360,7 @@ export function EnvironmentAddressBar({
     const el = anchor ?? viewportBtnRef.current ?? pageToolsBtnRef.current;
     if (!envId || !running || !el) return;
     const rect = el.getBoundingClientRect();
-    void window.envApi.openPopover({
+    void hostEnvApi.openPopover({
       id: 'viewport',
       anchorRect: {
         x: Math.round(rect.left),
@@ -379,7 +380,7 @@ export function EnvironmentAddressBar({
     const el = anchor ?? downloadBtnRef.current ?? pageToolsBtnRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    void window.envApi.openPopover({
+    void hostEnvApi.openPopover({
       id: 'downloads',
       anchorRect: {
         x: Math.round(rect.left),
@@ -419,7 +420,7 @@ export function EnvironmentAddressBar({
         items.push({ id: `inspectorTab:${tab.pluginId}:${tab.id}`, label: tab.title, enabled: running });
       }
     }
-    const picked = await window.envApi.popupMenu(items, {
+    const picked = await hostEnvApi.popupMenu(items, {
       x: Math.round(rect.left),
       y: Math.round(rect.bottom + 4),
     });
@@ -458,7 +459,7 @@ export function EnvironmentAddressBar({
       items.push({ id: `page:${page.id}`, label: `打开「${page.title}」全屏管理页` });
     }
     if (items.length === 0) return;
-    const picked = await window.envApi.popupMenu(items, {
+    const picked = await hostEnvApi.popupMenu(items, {
       x: Math.round(event.clientX),
       y: Math.round(event.clientY),
     });
@@ -597,7 +598,7 @@ export function EnvironmentAddressBar({
                 onBlur={() => {
                   setEditing(false);
                   setHistoryOpen(false);
-                  void window.envApi.closePopover('address-suggest');
+                  void hostEnvApi.closePopover('address-suggest');
                 }}
                 onKeyDown={(event) => {
                   if (isImeEvent(event)) return;
@@ -619,7 +620,7 @@ export function EnvironmentAddressBar({
                   if (event.key === 'Escape') {
                     if (historyOpen) {
                       setHistoryOpen(false);
-                      void window.envApi.closePopover('address-suggest');
+                      void hostEnvApi.closePopover('address-suggest');
                       return;
                     }
                     setEditing(false);

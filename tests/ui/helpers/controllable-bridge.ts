@@ -93,9 +93,9 @@ export function installControllableMethod<K extends AsyncEnvApiMethod>(
   method: K,
   options: ControllableBridgeOptions = {},
 ): ControllableMethodHandle<K> {
-  const target = options.target ?? window.envApi;
+  const target = options.target ?? window.__WARREN_TEST_ENV_API__;
   if (!target) {
-    throw new Error('window.envApi 未初始化，请先在测试中运行 setup.ts 或 installMockEnvApi()');
+    throw new Error('window.__WARREN_TEST_ENV_API__ 未初始化，请先在测试中运行 setup.ts 或 installMockEnvApi()');
   }
   const original = target[method];
   const calls: BridgeCallRecord<K>[] = [];
@@ -175,7 +175,7 @@ export interface ControllableBridgeHandle<M extends readonly AsyncEnvApiMethod[]
  */
 export function installControllableBridge<const M extends readonly AsyncEnvApiMethod[]>(
   methodNames: M,
-  target: EnvApi = window.envApi,
+  target: EnvApi = window.__WARREN_TEST_ENV_API__!,
 ): ControllableBridgeHandle<M> {
   const sharedCalls: BridgeCallRecord<AsyncEnvApiMethod>[] = [];
   const handles = {} as { [K in M[number]]: ControllableMethodHandle<K> };

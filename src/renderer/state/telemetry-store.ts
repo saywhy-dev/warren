@@ -1,3 +1,4 @@
+import { hostEnvApi } from '@/lib/host-bridge';
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { formatUiError } from '@/lib/labels';
@@ -173,7 +174,7 @@ function syncTimer(): void {
 }
 
 async function pullNavOnly(): Promise<void> {
-  if (typeof window === 'undefined' || !window.envApi) return;
+  if (typeof window === 'undefined' || !hostEnvApi) return;
   const { envId, running, space } = target;
   if (!envId || !running) {
     if (state.nav !== undefined) {
@@ -184,7 +185,7 @@ async function pullNavOnly(): Promise<void> {
   }
   const seq = ++pullSeq;
   try {
-    const nav = (await window.envApi.navState(envId, space)) ?? undefined;
+    const nav = (await hostEnvApi.navState(envId, space)) ?? undefined;
     if (seq !== pullSeq) return;
     if (target.envId !== envId || target.space !== space || !target.running) return;
     state = { ...state, envId, space, nav };
@@ -195,7 +196,7 @@ async function pullNavOnly(): Promise<void> {
 }
 
 async function pullTelemetry(telemetryOnly = false): Promise<void> {
-  if (typeof window === 'undefined' || !window.envApi) return;
+  if (typeof window === 'undefined' || !hostEnvApi) return;
   const { envId, running, space, activeTabId, inspectorOpen, inspectorTab } = target;
   if (!envId || !running) {
     if (state.logs.length || state.requests.length || state.rules.length || state.hits.length || state.nav) {
@@ -215,7 +216,7 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
   }
   const seq = ++pullSeq;
   try {
-    const navPromise = telemetryOnly ? Promise.resolve(state.nav) : window.envApi.navState(envId, space);
+    const navPromise = telemetryOnly ? Promise.resolve(state.nav) : hostEnvApi.navState(envId, space);
     if (!inspectorOpen) {
       const nav = (await navPromise) ?? undefined;
       if (seq !== pullSeq) return;
@@ -227,17 +228,17 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
     const [nav, consoleResult, networkResult, rulesResult, hits] = await Promise.all([
       navPromise,
       inspectorTab === 'console'
-        ? typeof window.envApi.consolePage === 'function'
-          ? window.envApi.consolePage(envId, { limit: 300 })
-          : window.envApi.console(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
+        ? typeof hostEnvApi.consolePage === 'function'
+          ? hostEnvApi.consolePage(envId, { limit: 300 })
+          : hostEnvApi.console(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
         : Promise.resolve(null),
       inspectorTab === 'network'
-        ? typeof window.envApi.networkPage === 'function'
-          ? window.envApi.networkPage(envId, { limit: 300 })
-          : window.envApi.network(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
+        ? typeof hostEnvApi.networkPage === 'function'
+          ? hostEnvApi.networkPage(envId, { limit: 300 })
+          : hostEnvApi.network(envId).then((entries) => ({ entries, historyTruncated: false, stats: undefined }))
         : Promise.resolve(null),
-      inspectorTab === 'rules' ? window.envApi.netRules(envId) : Promise.resolve(null),
-      inspectorTab === 'rules' ? window.envApi.netHits(envId, 100) : Promise.resolve(state.hits),
+      inspectorTab === 'rules' ? hostEnvApi.netRules(envId) : Promise.resolve(null),
+      inspectorTab === 'rules' ? hostEnvApi.netHits(envId, 100) : Promise.resolve(state.hits),
     ]);
     if (seq !== pullSeq) return;
     if (target.envId !== envId || !target.running) return;
@@ -265,9 +266,9 @@ async function pullTelemetry(telemetryOnly = false): Promise<void> {
 }
 
 function ensureTelemetryListeners(): void {
-  if (started || typeof window === 'undefined' || !window.envApi) return;
+  if (started || typeof window === 'undefined' || !hostEnvApi) return;
   started = true;
-  unsubscribeEnvDelta = window.envApi.onEnvDelta((payload) => {
+  unsubscribeEnvDelta = hostEnvApi.onEnvDelta((payload) => {
     if (payload?.reason === 'downloads') return;
     if (!target.envId || !target.running) return;
     if (target.inspectorOpen) void pullTelemetry(false);
@@ -410,7 +411,7 @@ export const telemetryActions = {
     state = { ...state, snapshotLoading: true, snapshotError: undefined };
     emit();
     try {
-      const data = await window.envApi.snapshot(id, space, { expectedKey, requestId });
+      const data = await hostEnvApi.snapshot(id, space, { expectedKey, requestId });
       if (!isCurrent()) return;
       if (!matchesSnapshotTarget(data?.actualKey, { envId: id, space, tabId, documentVersion }, true)) {
         state = {
@@ -449,7 +450,7 @@ export const telemetryActions = {
   },
   readCookies: async (id: string): Promise<void> => {
     try {
-      const list = await window.envApi.cookies(id);
+      const list = await hostEnvApi.cookies(id);
       if (target.envId === id) {
         state = { ...state, cookies: list };
         emit();
@@ -462,7 +463,7 @@ export const telemetryActions = {
   },
   toggleNetRule: async (id: string, ruleId: string, enabled: boolean): Promise<void> => {
     try {
-      await window.envApi.netRuleSet(id, ruleId, enabled);
+      await hostEnvApi.netRuleSet(id, ruleId, enabled);
       await pullTelemetry(true);
     } catch (error) {
       toast.error('改网络规则失败', {
@@ -471,9 +472,9 @@ export const telemetryActions = {
     }
   },
   refreshStats: async (id: string): Promise<TelemetryEnvStats | null> => {
-    if (typeof window === 'undefined' || typeof window.envApi?.telemetryStats !== 'function') return null;
+    if (typeof window === 'undefined' || typeof hostEnvApi?.telemetryStats !== 'function') return null;
     try {
-      const stats = await window.envApi.telemetryStats(id);
+      const stats = await hostEnvApi.telemetryStats(id);
       if (target.envId === id) {
         state = { ...state, telemetryStats: stats, telemetryHealth: stats.health };
         emit();
@@ -485,9 +486,9 @@ export const telemetryActions = {
     }
   },
   clearEnvTelemetry: async (id: string): Promise<boolean> => {
-    if (typeof window === 'undefined' || typeof window.envApi?.clearEnvTelemetry !== 'function') return false;
+    if (typeof window === 'undefined' || typeof hostEnvApi?.clearEnvTelemetry !== 'function') return false;
     try {
-      const stats = await window.envApi.clearEnvTelemetry(id);
+      const stats = await hostEnvApi.clearEnvTelemetry(id);
       if (stats.rowCount > 0) {
         if (target.envId === id || state.envId === id) {
           state = {
@@ -526,9 +527,9 @@ export const telemetryActions = {
     }
   },
   retryTelemetryWrites: async (): Promise<TelemetryHealthState | null> => {
-    if (typeof window === 'undefined' || typeof window.envApi?.retryTelemetryWrites !== 'function') return null;
+    if (typeof window === 'undefined' || typeof hostEnvApi?.retryTelemetryWrites !== 'function') return null;
     try {
-      const health = await window.envApi.retryTelemetryWrites();
+      const health = await hostEnvApi.retryTelemetryWrites();
       state = {
         ...state,
         telemetryHealth: health,

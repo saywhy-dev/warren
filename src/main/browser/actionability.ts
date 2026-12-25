@@ -3,7 +3,13 @@
  * （`checkVisibility`、`display:contents`、`inert` 祖先、禁用 `<fieldset>`、DOM Clobbering 防护、
  * Portal 浮层免滚动识别、CDP `DOM.getNodeForLocation` 命中归属、顶层模态检测与 AX 语义遮挡描述）。
  */
-import type { PageContext } from './ctx.ts';
+import {
+  abortableSleep,
+  activeCallDeadlineAt,
+  activeCallSignal,
+  throwIfCallCancelled,
+  type PageContext,
+} from './ctx.ts';
 import { evaluateHitAcceptance, hitTestLocation, localQuadClickPoint } from './click-point.ts';
 import { ACTIONABILITY_STATE_JS } from './dom-scripts.ts';
 import { richErr } from './errors.ts';
@@ -64,6 +70,9 @@ export function isRetryable(error: unknown): boolean {
 export interface ActionRetryOptions<T> {
   name: string;
   timeoutMs?: number;
+  /** 可选软取消信号与绝对截止时间（缺省自动继承当前 AsyncLocalStorage 调用上下文）。 */
+  signal?: AbortSignal;
+  deadlineAt?: number;
   /** 遇到联动表单短暂 disabled（如上级下拉触发下级解锁）时的最小宽限等待窗口 ms（默认 1500）。 */
   disabledGraceMs?: number;
   attempt: (retry: number) => Promise<T>;
@@ -71,27 +80,36 @@ export interface ActionRetryOptions<T> {
 
 /**
  * 动作重试循环。每次 attempt **重新解析目标**——DOM 重渲染后拿到的是新节点。
- * 不可重试的错误直接抛原错，不要把它们拖到超时。
+ * 不可重试的错误直接抛原错，不要把它们拖到超时；收到 `signal` 中止则 `< 50ms` 立即停步。
  */
 export async function runAction<T>(options: ActionRetryOptions<T>): Promise<T> {
+  const signal = options.signal ?? activeCallSignal();
   const baseTimeoutMs = options.timeoutMs ?? ACTION_TIMEOUT_DEFAULT;
   const startedAt = Date.now();
-  let deadline = startedAt + baseTimeoutMs;
+  const externalDeadline = options.deadlineAt ?? activeCallDeadlineAt();
+  let deadline =
+    externalDeadline !== undefined ? Math.min(startedAt + baseTimeoutMs, externalDeadline) : startedAt + baseTimeoutMs;
   const disabledGraceMs = options.disabledGraceMs ?? (options.timeoutMs === undefined ? 1500 : 0);
   const history: string[] = [];
   let lastDetails: Record<string, unknown> | undefined;
   for (let retry = 0; ; retry++) {
+    throwIfCallCancelled(signal);
     try {
       return await options.attempt(retry);
     } catch (error) {
       const errObj = error as { code?: string; message?: string; details?: { data?: Record<string, unknown> } };
       const code = errObj?.code ?? 'ERROR';
+      if (code === 'PLUGIN_CALL_CANCELLED' || signal?.aborted) throw error;
       const message = errObj?.message ?? String(error);
       if (errObj?.details?.data) lastDetails = errObj.details.data;
       history.push(`#${retry + 1} ${code}: ${message.slice(0, 200)}`);
       if (!isRetryable(error)) throw error;
       if (disabledGraceMs > 0 && /disabled/i.test(message)) {
-        deadline = Math.max(deadline, startedAt + disabledGraceMs);
+        const graceTarget = startedAt + disabledGraceMs;
+        deadline =
+          externalDeadline !== undefined
+            ? Math.min(Math.max(deadline, graceTarget), externalDeadline)
+            : Math.max(deadline, graceTarget);
       }
       if (Date.now() >= deadline) {
         throw richErr(
@@ -100,7 +118,7 @@ export async function runAction<T>(options: ActionRetryOptions<T>): Promise<T> {
           lastDetails ? { data: lastDetails } : undefined,
         );
       }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(50 * (retry + 1), 500)));
+      await abortableSleep(Math.min(50 * (retry + 1), 500), signal);
     }
   }
 }

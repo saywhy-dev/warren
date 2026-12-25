@@ -7,6 +7,7 @@ import {
   type SkinColorOverrides,
 } from '@shared/skin';
 import type { ThemePreference } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 export type ResolvedTheme = 'dark' | 'light';
 
@@ -196,7 +197,7 @@ export function useStandaloneThemeSync(enabled = true): void {
     let disposed = false;
 
     const pull = () => {
-      void window.envApi
+      void hostEnvApi
         .settings()
         .then((settings) => {
           if (disposed || !settings) return;
@@ -211,7 +212,7 @@ export function useStandaloneThemeSync(enabled = true): void {
     };
 
     pull();
-    const unsubDelta = window.envApi.onEnvDelta((payload) => {
+    const unsubDelta = hostEnvApi.onEnvDelta((payload) => {
       if (!payload?.reason || payload.reason === 'settings') pull();
     });
 

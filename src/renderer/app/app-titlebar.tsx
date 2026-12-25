@@ -2,6 +2,7 @@ import { EnvironmentSpaceSwitcher } from '@/features/environments/environment-sp
 import { EnvironmentTabstrip } from '@/features/environments/environment-tabstrip';
 import { cn } from '@/lib/utils';
 import type { Environment, SpaceId, TabRef, TabState } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const DRAG_CLASS = 'select-none [app-region:drag] [-webkit-app-region:drag]';
 const NO_DRAG_CLASS = '[app-region:no-drag] [-webkit-app-region:no-drag]';
@@ -63,7 +64,7 @@ export function AppTitlebar({
   onTabToggleMute,
   onTabSleep,
 }: Props) {
-  const compactDarwinClearance = sidebarCompact && window.envApi.platform === 'darwin';
+  const compactDarwinClearance = sidebarCompact && hostEnvApi.platform === 'darwin';
 
   return (
     <header

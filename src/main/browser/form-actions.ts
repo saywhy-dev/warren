@@ -9,7 +9,7 @@ import type {
   SelectValue,
   TargetInput,
 } from '../../shared/types.ts';
-import type { PageContext } from './ctx.ts';
+import { abortableSleep, activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
 import { checkActionable, requiredStates, runAction } from './actionability.ts';
 import { dispatchMouseClick, emitVisualAction, tname } from './actions.ts';
 import { ACTIVE_READBACK_JS, FILL_ASSIGN_JS, FILL_PREPARE_JS, RESOLVE_FILL_CONTROL_FN } from './dom-scripts.ts';
@@ -155,7 +155,7 @@ async function tryFillGridCell(
       await ctx.sendInput('Input.dispatchKeyEvent', eDown!);
       await ctx.sendInput('Input.dispatchKeyEvent', eUp!);
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await abortableSleep(150);
   }
   if (!editorReady) return null;
 
@@ -182,7 +182,7 @@ async function tryFillGridCell(
   const [enterDown, enterUp] = keyEvents('Enter');
   await ctx.sendInput('Input.dispatchKeyEvent', enterDown!);
   await ctx.sendInput('Input.dispatchKeyEvent', enterUp!);
-  await new Promise((r) => setTimeout(r, 150));
+  await abortableSleep(150);
 
   // 3. 检查是否出现校验错误并读回单元格新值
   const verify = (await evalOnNode(
@@ -810,10 +810,16 @@ export async function press(
       },
     });
   }
+  const signal = activeCallSignal();
+  throwIfCallCancelled(signal);
   const events = keyEvents(chord, { modifiers: heldModifiers(ctx.wc) });
   await ctx.sendInput('Input.dispatchKeyEvent', events[0] as Record<string, unknown>);
-  if (opts.delay) await new Promise((r) => setTimeout(r, opts.delay));
-  await ctx.sendInput('Input.dispatchKeyEvent', events[1] as Record<string, unknown>);
+  try {
+    if (opts.delay) await new Promise((r) => setTimeout(r, Math.min(150, Math.max(0, opts.delay!))));
+  } finally {
+    await ctx.sendInput('Input.dispatchKeyEvent', events[1] as Record<string, unknown>).catch(() => {});
+  }
+  throwIfCallCancelled(signal);
   return { ok: true, ...ctx.pending.receiptSince(since) };
 }
 

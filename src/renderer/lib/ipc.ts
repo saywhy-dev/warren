@@ -1,8 +1,6 @@
 /**
- * preload 通过 contextBridge 暴露的 IPC 面。
- *
- * 类型定义在 `@shared/types`（跨进程单一来源），这里只做全局声明，
- * 让渲染层可以 `window.envApi.xxx()` 而不用到处 import。
+ * 渲染层 IPC 类型再导出（运行时特权桥统一经 `@/lib/host-bridge` 的 `hostEnvApi` 获取，
+ * 生产态不再暴露 `window.envApi`）。
  */
 import type {
   EnvApi,
@@ -12,12 +10,6 @@ import type {
   SpaceLayoutMode,
   SplitViewportRects,
 } from '@shared/types';
-
-declare global {
-  interface Window {
-    envApi: EnvApi;
-  }
-}
 
 export type {
   EnvApi,

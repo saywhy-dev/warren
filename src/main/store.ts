@@ -166,6 +166,12 @@ export class Store {
     createdBy?: Creator;
   }): { environment: Environment; created: boolean } => this.#envs.createWithStatus(input);
   update = (id: string, patch: EnvironmentPatch): Environment => this.#envs.update(id, patch);
+  updateByPlugin = (
+    id: string,
+    pluginId: string,
+    patch: { proxy?: string | null; trustedCa?: string | null },
+  ): Environment => this.#envs.updateByPlugin(id, pluginId, patch);
+  revertPluginManagedConfigs = (pluginId: string): string[] => this.#envs.revertPluginManagedConfigs(pluginId);
   remove = (id: string): void => this.#envs.remove(id);
   moveToGroup = (id: string, groupId: string | undefined): Environment => this.#envs.moveToGroup(id, groupId);
   reorderEnvironments = (groupId: string | undefined, orderedIds: string[]): void =>

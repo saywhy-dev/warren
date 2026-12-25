@@ -1,3 +1,4 @@
+import './lib/host-bridge';
 import React, { Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ErrorBoundary } from './app/error-boundary';

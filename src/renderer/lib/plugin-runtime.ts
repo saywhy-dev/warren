@@ -1,17 +1,15 @@
 /**
- * 插件前端运行时。
- *
- * 插件产物是一个普通 ESM bundle，由主进程通过 `warren-plugin://<id>/app.js` 供给。
- * 这里做三件事：
- * 1. 把宿主 React / rpc / 信号钩子注入传给 `register(app)`（插件不打包第二份 React）；
- * 2. `import()` 插件的 bundle，调它的 `register(app)`；
- * 3. 收集它注册的「面」，**只接受清单里声明过的**（fail closed）。
- *
- * 面本身由 warren 自己的组件渲染，插件只提供组件与数据。
+ * 插件前端运行时（PA2 / PA3）：
+ * - 统一使用保留版本前缀 URL `warren-plugin://<id>/_v/<rev>/<app>`，换版或 `409` 自动清理缓存重拉；
+ * - 主窗口按 `(pluginId, rev, hasUiMount)` 增量缓存，异步 `await register(api)` 并保存 `cleanup`；
+ * - `app.settings` 为动态 getter，确保跳过重跑 `register` 后仍读最新设置；
+ * - `PopoverRoot` 走 `mode: 'popover'` 仅按需加载当前 `onlyPluginId` 且 `envBadge` 为 no-op；
+ * - `rpc / hostRead / openTab / highlight / openForm` 一律绑定主进程签发的 `capabilityToken`（绝不自报 `pluginId`）。
  */
 import { useEffect, useRef } from 'react';
 import * as React from 'react';
 import { toast } from 'sonner';
+import { hostEnvApi } from '@/lib/host-bridge';
 import {
   openPluginPage,
   openSettings,
@@ -27,9 +25,25 @@ import {
   setPluginEnvBadge,
   type PluginEnvBadge,
 } from '@/lib/plugin-badges';
-import { emptyRegistry, type PluginAppApi, type PluginRegistry } from '@/lib/plugin-sdk-types';
+import {
+  emptyRegistry,
+  type PluginAppApi,
+  type PluginCommandBarAction,
+  type PluginInspectorTab,
+  type PluginPopoverSurface,
+  type PluginRailPage,
+  type PluginRegistry,
+  type PluginSettingsSection,
+  type PluginStatusBadge,
+} from '@/lib/plugin-sdk-types';
 import { PLUGIN_UI } from '@/lib/plugin-ui';
-import type { InstalledPlugin, OverlayFormRequest, OverlayFormValues, PluginSignal } from '@shared/types';
+import type {
+  InstalledPlugin,
+  OverlayFormRequest,
+  OverlayFormValues,
+  PluginSettingValue,
+  PluginSignal,
+} from '@shared/types';
 
 function isPopoverWindow(): boolean {
   if (typeof window === 'undefined') return false;
@@ -57,34 +71,96 @@ export function usePluginSignal(pluginId: string, channel: string, handler: (pay
   });
   useEffect(
     () =>
-      window.envApi.onPluginSignal((signal: PluginSignal) => {
+      hostEnvApi.onPluginSignal((signal: PluginSignal) => {
         if (signal.pluginId === pluginId && signal.channel === channel) ref.current(signal.payload);
       }),
     [pluginId, channel],
   );
 }
 
-async function callPluginRpc<T>(pluginId: string, method: string, input?: unknown): Promise<T> {
-  const response = await window.envApi.pluginRpc(pluginId, method, input);
+async function callPluginRpc<T>(capabilityToken: string, method: string, input?: unknown): Promise<T> {
+  const response = await hostEnvApi.pluginRpc(capabilityToken, method, input);
   if (!response.ok) {
     throw Object.assign(new Error(response.message ?? '插件调用失败'), { code: response.code });
   }
   return response.result as T;
 }
 
-async function callHostRead<T>(pluginId: string, method: string, environmentId?: string, args?: unknown[]): Promise<T> {
-  const response = await window.envApi.pluginHostRead(pluginId, method, environmentId, args);
+async function callHostRead<T>(
+  capabilityToken: string,
+  method: string,
+  environmentId?: string,
+  args?: unknown[],
+): Promise<T> {
+  const response = await hostEnvApi.pluginHostRead(capabilityToken, method, environmentId, args);
   if (!response.ok) {
     throw Object.assign(new Error(response.message ?? '宿主只读调用失败'), { code: response.code });
   }
   return response.result as T;
 }
 
-function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation: number): PluginAppApi {
+/** 模块级最新插件设置表：供 `app.settings` 动态 getter 在增量缓存复用期间实时读到新值。 */
+const latestSettingsByPlugin = new Map<string, PluginSettingValue[]>();
+
+interface RegistrySlice {
+  railPages: PluginRailPage[];
+  settingsSections: PluginSettingsSection[];
+  inspectorTabs: PluginInspectorTab[];
+  popovers: PluginPopoverSurface[];
+  commandBarActions: PluginCommandBarAction[];
+  statusBadges: PluginStatusBadge[];
+}
+
+function emptySlice(): RegistrySlice {
+  return {
+    railPages: [],
+    settingsSections: [],
+    inspectorTabs: [],
+    popovers: [],
+    commandBarActions: [],
+    statusBadges: [],
+  };
+}
+
+interface MountedEntry {
+  key: string;
+  rev: string;
+  hasUiMount: boolean;
+  capabilityToken: string;
+  slice: RegistrySlice;
+  cleanup?: () => unknown;
+}
+
+export type PluginLoadMode = 'main' | 'popover';
+
+export interface LoadPluginAppsOptions {
+  mode?: PluginLoadMode;
+  onlyPluginId?: string;
+  /** 检测到 409 版本失配冲突时触发单轮重拉回调（带防环冷却保护）。 */
+  onRevisionConflict?: (pluginId: string) => void;
+}
+
+const mountedByMode = new Map<PluginLoadMode, Map<string, MountedEntry>>();
+
+function mountedMapFor(mode: PluginLoadMode): Map<string, MountedEntry> {
+  let map = mountedByMode.get(mode);
+  if (!map) {
+    map = new Map<string, MountedEntry>();
+    mountedByMode.set(mode, map);
+  }
+  return map;
+}
+
+function createApi(
+  plugin: InstalledPlugin,
+  slice: RegistrySlice,
+  generation: number,
+  mode: PluginLoadMode,
+): PluginAppApi {
+  const token = plugin.capabilityToken ?? '';
   const declared = new Set(plugin.contributes.surfaces.map((surface) => `${surface.kind}:${surface.id}`));
   const accept = (kind: string, id: string): void => {
     if (!declared.has(`${kind}:${id}`)) {
-      // 清单没声明的面一律拒绝加载：安装前看到的和实际挂上的必须是同一份
       throw Object.assign(new Error(`插件注册了清单未声明的面 ${kind}/${id}`), {
         code: 'PLUGIN_SURFACE_UNDECLARED',
       });
@@ -96,21 +172,20 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
     React,
     h: React.createElement,
     ui: PLUGIN_UI,
-    rpc: { call: (method, input) => callPluginRpc(plugin.id, method, input) },
+    rpc: { call: (method, input) => callPluginRpc(token, method, input) },
     host: {
       environment: {
-        list: () => callHostRead(plugin.id, 'environment.list'),
-        get: (id) => callHostRead(plugin.id, 'environment.get', undefined, [id]),
-        activeContext: () => callHostRead(plugin.id, 'environment.activeContext'),
+        list: () => callHostRead(token, 'environment.list'),
+        get: (id) => callHostRead(token, 'environment.get', undefined, [id]),
+        activeContext: () => callHostRead(token, 'environment.activeContext'),
       },
       browser: {
-        info: (environmentId, options) =>
-          callHostRead(plugin.id, 'browser.info', environmentId, options ? [options] : []),
+        info: (environmentId, options) => callHostRead(token, 'browser.info', environmentId, options ? [options] : []),
       },
     },
     shell: {
-      closePopover: () => window.envApi.closePopover('plugin-popover'),
-      resizePopover: (size) => window.envApi.updatePopover('plugin-popover', { size }),
+      closePopover: () => hostEnvApi.closePopover('plugin-popover'),
+      resizePopover: (size) => hostEnvApi.updatePopover('plugin-popover', { size }),
       openPopover: (surfaceId, options) => {
         requestPluginPopover(plugin.id, surfaceId, options);
       },
@@ -122,12 +197,12 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
           return;
         }
         if (isPopoverWindow()) {
-          void window.envApi.dispatchPopoverAction({
+          void hostEnvApi.dispatchPopoverAction({
             id: 'plugin-popover',
             action: 'openPluginPage',
             payload: { pluginId: plugin.id, surfaceId: targetId },
           });
-          void window.envApi.closePopover('plugin-popover');
+          void hostEnvApi.closePopover('plugin-popover');
           return;
         }
         openPluginPage(plugin.id, targetId);
@@ -138,12 +213,12 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
           return;
         }
         if (isPopoverWindow()) {
-          void window.envApi.dispatchPopoverAction({
+          void hostEnvApi.dispatchPopoverAction({
             id: 'plugin-popover',
             action: 'openSettings',
             payload: { section },
           });
-          void window.envApi.closePopover('plugin-popover');
+          void hostEnvApi.closePopover('plugin-popover');
           return;
         }
         openSettings(section);
@@ -152,30 +227,26 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
         const targetId = surfaceId ?? plugin.contributes.surfaces.find((s) => s.kind === 'inspectorTab')?.id;
         if (!targetId) return;
         if (isPopoverWindow()) {
-          void window.envApi.dispatchPopoverAction({
+          void hostEnvApi.dispatchPopoverAction({
             id: 'plugin-popover',
             action: 'openInspectorTab',
             payload: { pluginId: plugin.id, surfaceId: targetId },
           });
-          void window.envApi.closePopover('plugin-popover');
+          void hostEnvApi.closePopover('plugin-popover');
           return;
         }
         requestPluginInspector(plugin.id, targetId);
       },
+      // H1：openTab / highlight 统一走主进程凭 capabilityToken 鉴权（禁渲染层越权启环境或跳特权页）
       openTab: async (environmentId, url, space = 'person') => {
-        try {
-          await window.envApi.tabCreate(environmentId, space, url, true);
-        } catch {
-          await window.envApi.start(environmentId);
-          await window.envApi.tabCreate(environmentId, space, url, true);
-        }
+        await hostEnvApi.pluginShellOpenTab(token, environmentId, url, space);
       },
       highlight: async (environmentId, selector, space = 'person') => {
-        await window.envApi.highlightElement(environmentId, space, selector);
+        await hostEnvApi.pluginShellHighlight(token, environmentId, selector, space);
       },
       notify: (kind, title, description) => {
         if (isPopoverWindow()) {
-          void window.envApi.dispatchPopoverAction({
+          void hostEnvApi.dispatchPopoverAction({
             id: 'plugin-popover',
             action: 'toast',
             payload: { kind, title, description },
@@ -187,22 +258,33 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
         else toast.success(title, description ? { description } : undefined);
       },
       openForm: async (request) => {
-        // 独立浮窗是独立 BrowserWindow，主窗的浮层会被它自己挡住；那里请用插件自己的内联表单。
         if (isPopoverWindow()) {
           throw Object.assign(new Error('独立浮窗不能用宿主表单'), { code: 'PLUGIN_FORM_UNSUPPORTED_SURFACE' });
         }
-        // kind 由宿主补：插件侧类型是「表单内容」，不带传输层的判别字段。显式注解让漏掉 kind 直接编译失败。
-        const form: OverlayFormRequest = { ...request, kind: 'form' };
-        return window.envApi.openOverlay<OverlayFormValues>(form);
+        const {
+          kind: _ignored,
+          pluginSource: _ignoredSource,
+          ...payload
+        } = request as OverlayFormRequest & {
+          pluginSource?: unknown;
+        };
+        void _ignored;
+        void _ignoredSource;
+        return hostEnvApi.pluginOpenForm(token, payload);
       },
     },
-    settings: plugin.settings,
+    get settings() {
+      return latestSettingsByPlugin.get(plugin.id) ?? plugin.settings;
+    },
     useSettings: () => {
-      const [values, setValues] = React.useState(plugin.settings);
+      const [values, setValues] = React.useState(latestSettingsByPlugin.get(plugin.id) ?? plugin.settings);
       const refresh = React.useCallback(async () => {
-        const list = await window.envApi.plugins();
+        const list = await hostEnvApi.plugins();
         const own = list.find((item) => item.id === plugin.id);
-        if (own) setValues(own.settings);
+        if (own) {
+          latestSettingsByPlugin.set(plugin.id, own.settings);
+          setValues(own.settings);
+        }
       }, []);
       return { values, isLoading: false, refresh };
     },
@@ -211,11 +293,11 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
     surfaces: {
       railPage: (surface) => {
         accept('railPage', surface.id);
-        registry.railPages.push({ ...surface, kind: 'railPage', pluginId: plugin.id });
+        slice.railPages.push({ ...surface, kind: 'railPage', pluginId: plugin.id });
       },
       settingsSection: (surface) => {
         accept('settingsSection', surface.id);
-        registry.settingsSections.push({
+        slice.settingsSections.push({
           ...surface,
           kind: 'settingsSection',
           pluginId: plugin.id,
@@ -223,22 +305,29 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
       },
       inspectorTab: (surface) => {
         accept('inspectorTab', surface.id);
-        registry.inspectorTabs.push({ ...surface, kind: 'inspectorTab', pluginId: plugin.id });
+        slice.inspectorTabs.push({ ...surface, kind: 'inspectorTab', pluginId: plugin.id });
       },
       popover: (surface) => {
         accept('popover', surface.id);
-        registry.popovers.push({ ...surface, kind: 'popover', pluginId: plugin.id });
+        slice.popovers.push({ ...surface, kind: 'popover', pluginId: plugin.id });
       },
       commandBarAction: (surface) => {
         accept('commandBarAction', surface.id);
-        registry.commandBarActions.push({ ...surface, kind: 'commandBarAction', pluginId: plugin.id });
+        slice.commandBarActions.push({ ...surface, kind: 'commandBarAction', pluginId: plugin.id });
       },
       statusBadge: (surface) => {
         accept('statusBadge', surface.id);
-        registry.statusBadges.push({ ...surface, kind: 'statusBadge', pluginId: plugin.id });
+        slice.statusBadges.push({ ...surface, kind: 'statusBadge', pluginId: plugin.id });
       },
       envBadge: (surface) => {
         accept('envBadge', surface.id);
+        // Popover 子窗模式：envBadge 返回无副作用 no-op setter
+        if (mode === 'popover') {
+          return {
+            set: () => {},
+            clear: () => {},
+          };
+        }
         registerPluginBadgeSurface(plugin.id, generation, surface.id);
         return {
           set: (envId, badge: PluginEnvBadge | null) =>
@@ -252,20 +341,44 @@ function createApi(plugin: InstalledPlugin, registry: PluginRegistry, generation
 
 interface LoadedBundle {
   key: string;
-  register: (app: PluginAppApi) => void;
+  register: (app: PluginAppApi) => unknown;
 }
 
 /**
- * 同一个 bundle 只 import 一次。
- *
- * **两层缓存都要按摘要失效**，少一层都会让「改完插件前端却还是旧行为」：
- * 1. 这个 Map —— 按摘要换键；
- * 2. **浏览器的模块表** —— `import()` 的结果按 URL 永久缓存，光换 Map 键没用，
- *    所以 URL 上要带 `?v=<摘要>`（实测：不加的话重装插件后 rail 标题还是旧的）。
- *
- * 摘要变了就重新拉；版本号只用于展示。
+ * 保留前缀 `/_v/<rev>/<app>` 精确失效 ES Module Map（PA3 / M3）：
+ * 换版时清除旧 key，且若遇到 `409 Conflict` 直接清理缓存待重新挂载。
  */
 const bundleCache = new Map<string, Promise<LoadedBundle>>();
+
+export function pluginBundleUrl(pluginId: string, revision: string, entry: string): string {
+  const cleanEntry = entry.replace(/^\/+/, '');
+  return `warren-plugin://${pluginId}/_v/${encodeURIComponent(revision)}/${cleanEntry}`;
+}
+
+export function clearPluginBundleCache(pluginId?: string): void {
+  if (!pluginId) {
+    bundleCache.clear();
+    return;
+  }
+  const prefix = `${pluginId}@`;
+  for (const key of [...bundleCache.keys()]) {
+    if (key.startsWith(prefix)) bundleCache.delete(key);
+  }
+}
+
+const conflictRetryTimestamps = new Map<string, number>();
+const CONFLICT_RETRY_COOLDOWN_MS = 2_000;
+
+async function probeRevisionConflict(url: string, errorMessage: string): Promise<boolean> {
+  if (/\b409\b|revision conflict/i.test(errorMessage)) return true;
+  if (typeof fetch !== 'function') return false;
+  try {
+    const resp = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    return resp.status === 409;
+  } catch {
+    return false;
+  }
+}
 
 async function loadBundle(plugin: InstalledPlugin): Promise<LoadedBundle> {
   const revision = plugin.digest || plugin.version;
@@ -274,13 +387,25 @@ async function loadBundle(plugin: InstalledPlugin): Promise<LoadedBundle> {
   if (cached) return cached;
 
   const promise = (async (): Promise<LoadedBundle> => {
-    const url = `warren-plugin://${plugin.id}/${plugin.app}?v=${encodeURIComponent(revision)}`;
-    // @vite-ignore：这个 URL 是运行期才知道的，Vite 不能去分析它
-    const module = (await import(/* @vite-ignore */ url)) as {
-      default?: unknown;
-      register?: unknown;
-    };
-    const register = (module.default ?? module.register) as ((app: PluginAppApi) => void) | undefined;
+    const url = pluginBundleUrl(plugin.id, revision, plugin.app!);
+    let module: { default?: unknown; register?: unknown };
+    try {
+      // @vite-ignore：运行时协议 URL，Vite 不能静态分析
+      module = (await import(/* @vite-ignore */ url)) as {
+        default?: unknown;
+        register?: unknown;
+      };
+    } catch (error) {
+      const msg = (error as Error)?.message ?? String(error);
+      if (await probeRevisionConflict(url, msg)) {
+        clearPluginBundleCache(plugin.id);
+        throw Object.assign(new Error(`409 revision conflict: ${plugin.id}@${revision}`), {
+          code: 'PLUGIN_REVISION_CONFLICT',
+        });
+      }
+      throw error;
+    }
+    const register = (module.default ?? module.register) as ((app: PluginAppApi) => unknown) | undefined;
     if (typeof register !== 'function') {
       throw new Error('插件前端必须 default 导出一个 register(app) 函数');
     }
@@ -292,20 +417,49 @@ async function loadBundle(plugin: InstalledPlugin): Promise<LoadedBundle> {
   return promise;
 }
 
+function appendSlice(registry: PluginRegistry, slice: RegistrySlice): void {
+  registry.railPages.push(...slice.railPages);
+  registry.settingsSections.push(...slice.settingsSections);
+  registry.inspectorTabs.push(...slice.inspectorTabs);
+  registry.popovers.push(...slice.popovers);
+  registry.statusBadges.push(...slice.statusBadges);
+  for (const action of slice.commandBarActions) {
+    const idx = registry.commandBarActions.findIndex(
+      (item) => item.pluginId === action.pluginId && item.id === action.id,
+    );
+    if (idx >= 0) registry.commandBarActions[idx] = action;
+    else registry.commandBarActions.push(action);
+  }
+}
+
+export function resetPluginRuntimeForTests(): void {
+  bundleCache.clear();
+  latestSettingsByPlugin.clear();
+  mountedByMode.clear();
+  conflictRetryTimestamps.clear();
+}
+
 /**
- * 载入所有「启用 + 有前端 + 拿到 ui.mount」的插件。
- *
- * 一个插件加载失败不影响其它插件：错误记进 registry.errors，界面上单独显示。
+ * 载入「启用 + 有前端 + 拿到 ui.mount」的插件。
+ * - `mode === 'main'`：增量缓存复用 `(rev, hasUiMount, capabilityToken)` 未变的插件，不重跑 `register(app)`；
+ * - `mode === 'popover'`：仅按需加载 `onlyPluginId` 指定的单个插件，`envBadge` 返回 no-op。
  */
-export async function loadPluginApps(plugins: InstalledPlugin[]): Promise<PluginRegistry> {
+export async function loadPluginApps(
+  plugins: InstalledPlugin[],
+  options: LoadPluginAppsOptions = {},
+): Promise<PluginRegistry> {
+  const mode: PluginLoadMode = options.mode ?? 'main';
+  const mounted = mountedMapFor(mode);
   const registry = emptyRegistry();
   const activeBadgePlugins = new Set<string>();
-  const targets: InstalledPlugin[] = [];
+  const liveIds = new Set<string>();
+  const targets: Array<{ plugin: InstalledPlugin; rev: string; key: string; reused?: MountedEntry }> = [];
 
   for (const plugin of plugins) {
-    // 声明式的面不需要前端 bundle，但必须跟 plugin.enabled 一致；
-    // 不能要求 plugin.app，否则「启用但没有前端 bundle」的插件会被误删。
-    if (plugin.enabled) {
+    latestSettingsByPlugin.set(plugin.id, plugin.settings);
+    if (options.onlyPluginId && plugin.id !== options.onlyPluginId) continue;
+
+    if (plugin.enabled && mode === 'main') {
       for (const surface of plugin.contributes.surfaces) {
         if (surface.kind === 'envAction' && surface.command) {
           registry.envActions.push({
@@ -316,48 +470,129 @@ export async function loadPluginApps(plugins: InstalledPlugin[]): Promise<Plugin
             command: surface.command,
           });
         } else if (surface.kind === 'commandBarAction' && surface.command) {
-          registry.commandBarActions.push({
-            kind: 'commandBarAction',
-            pluginId: plugin.id,
-            id: surface.id,
-            title: surface.title,
-            description: surface.description,
-            icon: surface.icon,
-            shortcut: surface.shortcut,
-            command: surface.command,
-          });
+          const exists = registry.commandBarActions.some(
+            (item) => item.pluginId === plugin.id && item.id === surface.id,
+          );
+          if (!exists) {
+            registry.commandBarActions.push({
+              kind: 'commandBarAction',
+              pluginId: plugin.id,
+              id: surface.id,
+              title: surface.title,
+              description: surface.description,
+              icon: surface.icon,
+              shortcut: surface.shortcut,
+              command: surface.command,
+            });
+          }
         }
       }
     }
 
     if (!plugin.enabled || !plugin.app) continue;
-    if (!plugin.granted.includes('ui.mount')) {
+    const hasUiMount = plugin.granted.includes('ui.mount');
+    if (!hasUiMount) {
       registry.errors.push({ pluginId: plugin.id, message: '没有 ui.mount 权限，界面没有加载' });
       continue;
     }
-    targets.push(plugin);
+    const rev = plugin.digest || plugin.version;
+    const key = `${plugin.id}@${rev}`;
+    const token = plugin.capabilityToken ?? '';
+    liveIds.add(plugin.id);
+    const prev = mounted.get(plugin.id);
+    if (prev && prev.rev === rev && prev.hasUiMount === hasUiMount && prev.capabilityToken === token) {
+      targets.push({ plugin, rev, key, reused: prev });
+    } else {
+      targets.push({ plugin, rev, key });
+    }
   }
 
-  // 并发拉取各插件前端 ESM bundle，随后按原始清单顺序注册，保持界面顺序确定
-  const loaded = await Promise.allSettled(targets.map((plugin) => loadBundle(plugin)));
-  for (let index = 0; index < targets.length; index += 1) {
-    const plugin = targets[index]!;
-    const settled = loaded[index]!;
-    if (settled.status === 'rejected') {
-      registry.errors.push({ pluginId: plugin.id, message: (settled.reason as Error).message });
+  // 停用 / 卸载 / 权限撤销的插件：执行 cleanup 并清除 bundleCache
+  for (const [id, entry] of [...mounted.entries()]) {
+    if (options.onlyPluginId && id !== options.onlyPluginId) continue;
+    if (!liveIds.has(id)) {
+      mounted.delete(id);
+      bundleCache.delete(entry.key);
+      try {
+        await entry.cleanup?.();
+      } catch (error) {
+        console.warn(`[plugin:${id}] cleanup 失败:`, error);
+      }
+    }
+  }
+
+  const toFetch = targets.filter((t) => !t.reused);
+  const fetchedMap = new Map<string, PromiseSettledResult<LoadedBundle>>();
+  if (toFetch.length > 0) {
+    const settled = await Promise.allSettled(toFetch.map((t) => loadBundle(t.plugin)));
+    for (let i = 0; i < toFetch.length; i += 1) {
+      fetchedMap.set(toFetch[i]!.plugin.id, settled[i]!);
+    }
+  }
+
+  for (const target of targets) {
+    const { plugin, rev, key, reused } = target;
+    if (reused) {
+      if (mode === 'main') activeBadgePlugins.add(plugin.id);
+      appendSlice(registry, reused.slice);
       continue;
     }
+
+    const prev = mounted.get(plugin.id);
+    if (prev) {
+      mounted.delete(plugin.id);
+      if (prev.key !== key) bundleCache.delete(prev.key);
+      try {
+        await prev.cleanup?.();
+      } catch (error) {
+        console.warn(`[plugin:${plugin.id}] 旧实例 cleanup 失败:`, error);
+      }
+    }
+
+    const settled = fetchedMap.get(plugin.id)!;
+    if (settled.status === 'rejected') {
+      const msg = (settled.reason as Error).message ?? String(settled.reason);
+      const isConflict =
+        (settled.reason as { code?: string })?.code === 'PLUGIN_REVISION_CONFLICT' ||
+        /\b409\b|revision conflict/i.test(msg);
+      if (isConflict) {
+        clearPluginBundleCache(plugin.id);
+        const now = Date.now();
+        const last = conflictRetryTimestamps.get(plugin.id) ?? 0;
+        if (options.onRevisionConflict && now - last >= CONFLICT_RETRY_COOLDOWN_MS) {
+          conflictRetryTimestamps.set(plugin.id, now);
+          options.onRevisionConflict(plugin.id);
+        }
+      }
+      registry.errors.push({ pluginId: plugin.id, message: msg });
+      continue;
+    }
+
+    const slice = emptySlice();
     try {
-      const generation = beginPluginLoad(plugin.id, plugin.digest || plugin.version);
-      activeBadgePlugins.add(plugin.id);
-      settled.value.register(createApi(plugin, registry, generation));
+      const generation = mode === 'main' ? beginPluginLoad(plugin.id, rev) : 0;
+      if (mode === 'main') activeBadgePlugins.add(plugin.id);
+      const maybeCleanup = await settled.value.register(createApi(plugin, slice, generation, mode));
+      const cleanup = typeof maybeCleanup === 'function' ? (maybeCleanup as () => unknown) : undefined;
+      mounted.set(plugin.id, {
+        key,
+        rev,
+        hasUiMount: true,
+        capabilityToken: plugin.capabilityToken ?? '',
+        slice,
+        cleanup,
+      });
+      appendSlice(registry, slice);
     } catch (error) {
-      activeBadgePlugins.delete(plugin.id);
+      if (mode === 'main') activeBadgePlugins.delete(plugin.id);
       registry.errors.push({ pluginId: plugin.id, message: (error as Error).message });
     }
   }
 
-  // 停用 / 卸载 / 加载失败的插件，badge 立刻消失。
-  prunePluginBadges(activeBadgePlugins);
+  if (mode === 'main') {
+    prunePluginBadges(activeBadgePlugins);
+  }
   return registry;
 }
+
+export type { OverlayFormValues };

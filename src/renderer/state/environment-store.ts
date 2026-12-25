@@ -1,3 +1,4 @@
+import { hostEnvApi } from '@/lib/host-bridge';
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { formatUiError } from '@/lib/labels';
@@ -200,7 +201,7 @@ export async function refreshEvents(options?: {
   afterId?: number;
   limit?: number;
 }): Promise<void> {
-  if (typeof window === 'undefined' || !window.envApi) return;
+  if (typeof window === 'undefined' || !hostEnvApi) return;
   if (eventsFetching) {
     pendingEventsRefresh = true;
     return;
@@ -208,11 +209,11 @@ export async function refreshEvents(options?: {
   eventsFetching = true;
   const seq = ++eventsSeq;
   try {
-    if (typeof window.envApi.eventsPage === 'function') {
+    if (typeof hostEnvApi.eventsPage === 'function') {
       const incremental =
         options?.afterId !== undefined || (options?.beforeId === undefined && lastFetchedEventCursor > 0);
       const afterId = options?.afterId ?? (incremental ? lastFetchedEventCursor : undefined);
-      const page = await window.envApi.eventsPage({
+      const page = await hostEnvApi.eventsPage({
         ...(options?.envId ? { envId: options.envId } : {}),
         ...(options?.beforeId !== undefined ? { beforeId: options.beforeId } : {}),
         ...(afterId !== undefined && afterId > 0 ? { afterId } : {}),
@@ -227,7 +228,7 @@ export async function refreshEvents(options?: {
       state = { ...state, events: nextEvents };
       emit();
     } else {
-      const events = await window.envApi.events(options?.envId);
+      const events = await hostEnvApi.events(options?.envId);
       if (seq !== eventsSeq) return;
       lastFetchedEventCursor = Math.max(lastFetchedEventCursor, clientState.latestEventCursor, events.length);
       state = { ...state, events };
@@ -261,13 +262,13 @@ export function setEventsObserverActive(active: boolean, envId?: string): void {
 }
 
 async function fetchAuthoritativeSnapshot(): Promise<WorkspaceSnapshot> {
-  if (typeof window.envApi.workspaceSnapshot === 'function') {
-    return window.envApi.workspaceSnapshot();
+  if (typeof hostEnvApi.workspaceSnapshot === 'function') {
+    return hostEnvApi.workspaceSnapshot();
   }
   const [environments, groups, selectedId] = await Promise.all([
-    window.envApi.list(),
-    window.envApi.groups(),
-    window.envApi.selected(),
+    hostEnvApi.list(),
+    hostEnvApi.groups(),
+    hostEnvApi.selected(),
   ]);
   return {
     streamId: clientState.streamId ?? 'legacy-stream',
@@ -281,7 +282,7 @@ async function fetchAuthoritativeSnapshot(): Promise<WorkspaceSnapshot> {
 
 function triggerResyncSnapshot(): Promise<void> {
   if (resyncInFlightPromise) return resyncInFlightPromise;
-  if (typeof window === 'undefined' || !window.envApi) return Promise.resolve();
+  if (typeof window === 'undefined' || !hostEnvApi) return Promise.resolve();
   clientState = markWorkspaceResyncInFlight(clientState);
   const seq = ++refreshSeq;
   const run = (async () => {
@@ -338,13 +339,13 @@ function handleWorkspaceDelta(delta: WorkspaceDelta): void {
 }
 
 function ensureWorkspaceSubscriptions(): void {
-  if (subscribed || typeof window === 'undefined' || !window.envApi) return;
+  if (subscribed || typeof window === 'undefined' || !hostEnvApi) return;
   subscribed = true;
-  if (typeof window.envApi.onWorkspaceDelta === 'function') {
-    unsubscribeWorkspaceDelta = window.envApi.onWorkspaceDelta(handleWorkspaceDelta);
+  if (typeof hostEnvApi.onWorkspaceDelta === 'function') {
+    unsubscribeWorkspaceDelta = hostEnvApi.onWorkspaceDelta(handleWorkspaceDelta);
   }
-  if (typeof window.envApi.onDownloadDelta === 'function') {
-    unsubscribeDownloadDelta = window.envApi.onDownloadDelta((payload) => {
+  if (typeof hostEnvApi.onDownloadDelta === 'function') {
+    unsubscribeDownloadDelta = hostEnvApi.onDownloadDelta((payload) => {
       if (!payload?.download?.downloadId) return;
       downloadsById = {
         ...downloadsById,
@@ -353,21 +354,21 @@ function ensureWorkspaceSubscriptions(): void {
       emitDownloads();
     });
   }
-  if (typeof window.envApi.onEnvDelta === 'function') {
-    unsubscribeLegacyEnvDelta = window.envApi.onEnvDelta((payload) => {
+  if (typeof hostEnvApi.onEnvDelta === 'function') {
+    unsubscribeLegacyEnvDelta = hostEnvApi.onEnvDelta((payload) => {
       // 下载进度变更与非工作台实体表变更（settings / domainPrefs）绝不触发工作台重拉
       if (payload?.reason === 'downloads' || payload?.reason === 'settings' || payload?.reason === 'domainPrefs') {
         return;
       }
       // 工作台实体状态由 workspaceSnapshot() + onWorkspaceDelta 唯一驱动；仅兼容未暴露 onWorkspaceDelta 的旧宿主
-      if (typeof window.envApi.onWorkspaceDelta === 'function') return;
+      if (typeof hostEnvApi.onWorkspaceDelta === 'function') return;
       void refreshEnvironments();
     });
   }
 }
 
 export async function refreshEnvironments(): Promise<void> {
-  if (typeof window === 'undefined' || !window.envApi) return;
+  if (typeof window === 'undefined' || !hostEnvApi) return;
   ensureWorkspaceSubscriptions();
   if (refreshing || resyncInFlightPromise) {
     pendingRefresh = true;
@@ -422,7 +423,7 @@ export async function retryLoadEnvironments(): Promise<void> {
 }
 
 export function ensureEnvironmentStoreStarted(): void {
-  if (started || typeof window === 'undefined' || !window.envApi) return;
+  if (started || typeof window === 'undefined' || !hostEnvApi) return;
   started = true;
   // 严格先注册增量订阅暂存早到包，再发起首份权威快照拉取
   ensureWorkspaceSubscriptions();
@@ -466,10 +467,10 @@ export const environmentActions = {
   dismissDirtyHibernate: () => {
     if (state.pendingDirtyHibernate) setPendingDirtyHibernate(undefined);
   },
-  select: (id: string) => runAction(() => window.envApi.select(id), '切换环境失败'),
-  selectSpace: (id: string, space: SpaceId) => runAction(() => window.envApi.spaceSelect(id, space), '切换空间失败'),
-  start: (id: string) => runAction(() => window.envApi.start(id), '启动失败'),
-  stop: (id: string) => runAction(() => window.envApi.stop(id), '停止失败'),
+  select: (id: string) => runAction(() => hostEnvApi.select(id), '切换环境失败'),
+  selectSpace: (id: string, space: SpaceId) => runAction(() => hostEnvApi.spaceSelect(id, space), '切换空间失败'),
+  start: (id: string) => runAction(() => hostEnvApi.start(id), '启动失败'),
+  stop: (id: string) => runAction(() => hostEnvApi.stop(id), '停止失败'),
   hibernate: async (id: string, options?: { discardUnsaved?: boolean; confirmToken?: string }): Promise<boolean> => {
     const env = state.environments.find((item) => item.id === id);
     const isDiscard = options?.discardUnsaved === true;
@@ -480,9 +481,7 @@ export const environmentActions = {
       : undefined;
 
     try {
-      const res = requestOptions
-        ? await window.envApi.hibernate(id, requestOptions)
-        : await window.envApi.hibernate(id);
+      const res = requestOptions ? await hostEnvApi.hibernate(id, requestOptions) : await hostEnvApi.hibernate(id);
       if (res.ok) {
         if (state.pendingDirtyHibernate?.envId === id) setPendingDirtyHibernate(undefined);
         toast.success(`环境 ${env?.name ?? id} 已休眠；保留登录状态与标签网址，唤醒时页面会重新加载`);
@@ -520,34 +519,34 @@ export const environmentActions = {
   },
   hibernateBackground: () =>
     runAction(async () => {
-      const res = await window.envApi.hibernateBackground();
+      const res = await hostEnvApi.hibernateBackground();
       if (res.count > 0) toast.success(`已休眠 ${res.count} 个后台环境`);
       else toast.info('当前没有可安全休眠的后台环境');
     }, '批量休眠后台环境失败'),
-  wake: (id: string) => runAction(() => window.envApi.wake(id), '唤醒环境失败'),
+  wake: (id: string) => runAction(() => hostEnvApi.wake(id), '唤醒环境失败'),
   clearCache: (id: string) =>
     runAction(async () => {
-      const res = await window.envApi.clearEnvCache(id);
+      const res = await hostEnvApi.clearEnvCache(id);
       if (res.ok) toast.success(`已清理环境 ${id} 的 HTTP 缓存（登录态保留）`);
       else toast.info(`环境 ${id} 尚未初始化缓存`);
     }, '清理环境缓存失败'),
   clearAllCaches: () =>
     runAction(async () => {
-      const res = await window.envApi.clearAllCaches();
+      const res = await hostEnvApi.clearAllCaches();
       toast.success(`已清理 ${res.cleared} 个环境的 HTTP 缓存（登录态保留）`);
     }, '清理全部缓存失败'),
-  remove: (id: string) => runAction(() => window.envApi.remove(id), '删除失败'),
+  remove: (id: string) => runAction(() => hostEnvApi.remove(id), '删除失败'),
   takeover: (id: string, space: SpaceId = 'agent', options?: { expectedKey?: Partial<PageKey> }) =>
-    runAction(() => window.envApi.takeover(id, space, options), '接管失败'),
-  release: (id: string, space: SpaceId = 'agent') => runAction(() => window.envApi.release(id, space), '交还失败'),
-  finishAgentSession: (id: string) => runAction(() => window.envApi.finishAgentSession(id), '结束 AI 托管失败'),
+    runAction(() => hostEnvApi.takeover(id, space, options), '接管失败'),
+  release: (id: string, space: SpaceId = 'agent') => runAction(() => hostEnvApi.release(id, space), '交还失败'),
+  finishAgentSession: (id: string) => runAction(() => hostEnvApi.finishAgentSession(id), '结束 AI 托管失败'),
   approveAgentControl: async (id: string): Promise<boolean> => {
     try {
-      if (typeof window.envApi.approveAgentControl !== 'function') {
+      if (typeof hostEnvApi.approveAgentControl !== 'function') {
         toast.error('当前版本暂不支持批准控制权操作');
         return false;
       }
-      const res = await window.envApi.approveAgentControl(id);
+      const res = await hostEnvApi.approveAgentControl(id);
       await refreshEnvironments();
       if (res.approved) {
         toast.success('已批准 Agent 接管控制权');
@@ -564,11 +563,11 @@ export const environmentActions = {
   },
   rejectAgentControl: async (id: string): Promise<boolean> => {
     try {
-      if (typeof window.envApi.rejectAgentControl !== 'function') {
+      if (typeof hostEnvApi.rejectAgentControl !== 'function') {
         toast.error('当前版本暂不支持拒绝控制权操作');
         return false;
       }
-      const res = await window.envApi.rejectAgentControl(id);
+      const res = await hostEnvApi.rejectAgentControl(id);
       await refreshEnvironments();
       if (res.rejected) {
         toast.success('已拒绝此次 Agent 控制请求');
@@ -591,8 +590,8 @@ export const environmentActions = {
       emit();
     }
     try {
-      const result = await window.envApi.runOnboardingDemo(options);
-      await window.envApi.select(result.envId).catch((err) => {
+      const result = await hostEnvApi.runOnboardingDemo(options);
+      await hostEnvApi.select(result.envId).catch((err) => {
         console.warn('[environment-store] 选中协作示例环境失败:', formatUiError(err));
       });
       state = { ...state, activeDemoResult: result, selected: result.envId, demoError: undefined };
@@ -633,12 +632,12 @@ export const environmentActions = {
     }
     let removed = true;
     const ok = await runAction(async () => {
-      if (typeof window.envApi.cleanupOnboardingDemo === 'function') {
-        const res = await window.envApi.cleanupOnboardingDemo(envId);
+      if (typeof hostEnvApi.cleanupOnboardingDemo === 'function') {
+        const res = await hostEnvApi.cleanupOnboardingDemo(envId);
         removed = res.removed;
         return;
       }
-      await window.envApi.remove(envId);
+      await hostEnvApi.remove(envId);
     }, '清理示例环境失败');
     if (ok) {
       state = { ...state, activeDemoResult: undefined, demoError: undefined };
@@ -649,53 +648,53 @@ export const environmentActions = {
     }
     return ok && removed;
   },
-  renameGroup: (id: string, name: string) => runAction(() => window.envApi.groupRename(id, name), '重命名分组失败'),
-  removeGroup: (id: string) => runAction(() => window.envApi.groupRemove(id), '删除分组失败'),
+  renameGroup: (id: string, name: string) => runAction(() => hostEnvApi.groupRename(id, name), '重命名分组失败'),
+  removeGroup: (id: string) => runAction(() => hostEnvApi.groupRemove(id), '删除分组失败'),
   toggleGroup: (id: string, collapsed: boolean) =>
-    runAction(() => window.envApi.groupCollapse(id, collapsed), '切换分组失败'),
+    runAction(() => hostEnvApi.groupCollapse(id, collapsed), '切换分组失败'),
   moveToGroup: (id: string, groupId: string | undefined) =>
-    runAction(() => window.envApi.moveToGroup(id, groupId), '移动分组失败'),
+    runAction(() => hostEnvApi.moveToGroup(id, groupId), '移动分组失败'),
   tabCreate: (id: string, space: SpaceId, url?: string, activate = true) =>
-    runAction(() => window.envApi.tabCreate(id, space, url, activate), '新建标签失败'),
+    runAction(() => hostEnvApi.tabCreate(id, space, url, activate), '新建标签失败'),
   tabSelect: (id: string, space: SpaceId, ref: TabRef) =>
-    runAction(() => window.envApi.tabSelect(id, space, ref), '切换标签失败'),
+    runAction(() => hostEnvApi.tabSelect(id, space, ref), '切换标签失败'),
   tabReload: (
     id: string,
     space: SpaceId,
     ref: TabRef,
     options?: { hard?: boolean; expectedDocumentVersion?: number },
-  ) => runAction(() => window.envApi.tabReload(id, space, ref, options), '刷新标签失败'),
+  ) => runAction(() => hostEnvApi.tabReload(id, space, ref, options), '刷新标签失败'),
   tabClose: (id: string, space: SpaceId, ref: TabRef) =>
-    runAction(() => window.envApi.tabClose(id, space, ref), '关闭标签失败'),
+    runAction(() => hostEnvApi.tabClose(id, space, ref), '关闭标签失败'),
   tabCloseOthers: (id: string, space: SpaceId, ref: TabRef) =>
-    runAction(() => window.envApi.tabCloseOthers(id, space, ref), '关闭其他标签失败'),
+    runAction(() => hostEnvApi.tabCloseOthers(id, space, ref), '关闭其他标签失败'),
   tabCloseRight: (id: string, space: SpaceId, ref: TabRef) =>
-    runAction(() => window.envApi.tabCloseRight(id, space, ref), '关闭右侧标签失败'),
+    runAction(() => hostEnvApi.tabCloseRight(id, space, ref), '关闭右侧标签失败'),
   tabReorder: (id: string, space: SpaceId, from: number, to: number) =>
-    runAction(() => window.envApi.tabReorder(id, space, from, to), '调整标签顺序失败'),
-  tabReopen: (id: string, space: SpaceId) => runAction(() => window.envApi.tabReopen(id, space), '恢复关闭标签失败'),
+    runAction(() => hostEnvApi.tabReorder(id, space, from, to), '调整标签顺序失败'),
+  tabReopen: (id: string, space: SpaceId) => runAction(() => hostEnvApi.tabReopen(id, space), '恢复关闭标签失败'),
   tabMute: (id: string, space: SpaceId, ref: TabRef, muted: boolean) =>
-    runAction(() => window.envApi.tabMute(id, space, ref, muted), '切换静音失败'),
+    runAction(() => hostEnvApi.tabMute(id, space, ref, muted), '切换静音失败'),
   tabSleep: (id: string, space: SpaceId, ref: TabRef) =>
     runAction(async () => {
-      const res = await window.envApi.tabSleep(id, space, ref);
+      const res = await hostEnvApi.tabSleep(id, space, ref);
       if (!res.ok) toast.info('当前激活、加载中、发声中或打开 DevTools 的标签无法休眠');
     }, '休眠标签失败'),
   sleepIdleTabs: (id?: string) =>
     runAction(async () => {
-      const res = await window.envApi.sleepIdleTabs(id);
+      const res = await hostEnvApi.sleepIdleTabs(id);
       if (res.slept > 0) toast.success(`已休眠 ${res.slept} 个非激活标签`);
       else toast.info('没有可安全休眠的非激活标签');
     }, '释放非激活标签失败'),
   navigate: (id: string, space: SpaceId, action: NavigationAction) =>
-    runAction(() => window.envApi.humanNavigate(id, space, action), '导航失败'),
+    runAction(() => hostEnvApi.humanNavigate(id, space, action), '导航失败'),
   startAndNavigate: (id: string, space: SpaceId, url: string) =>
     runAction(async () => {
-      await window.envApi.start(id);
+      await hostEnvApi.start(id);
       try {
-        await window.envApi.humanNavigate(id, space, { kind: 'goto', url });
+        await hostEnvApi.humanNavigate(id, space, { kind: 'goto', url });
       } catch {
-        await window.envApi.tabCreate(id, space, url, true);
+        await hostEnvApi.tabCreate(id, space, url, true);
       }
     }, '启动并打开地址失败'),
 };

@@ -18,6 +18,7 @@ import {
 import { redactProxyUrl } from '@shared/redact';
 import type { Environment, PageKey, SpaceId, ViewportRect } from '@shared/types';
 import { VIEWPORT_PRESET_SPECS, type SimulatedPageLayout } from '@shared/viewport-presets';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 export type StageStateKind =
   'loading' | 'load-error' | 'empty-workspace' | 'no-selection' | 'stopped' | 'dormant' | 'running';
@@ -118,7 +119,7 @@ export function AgentConnectionDiagnosticsCard({
     setLoading(true);
     setError(null);
     try {
-      const result = await window.envApi.agentConnectionDiagnostics(targetEnvId);
+      const result = await hostEnvApi.agentConnectionDiagnostics(targetEnvId);
       setDiag(result);
     } catch (err) {
       setDiag(null);
@@ -130,7 +131,7 @@ export function AgentConnectionDiagnosticsCard({
 
   useEffect(() => {
     let cancelled = false;
-    void window.envApi
+    void hostEnvApi
       .agentConnectionDiagnostics(envId)
       .then((result) => {
         if (!cancelled) {
@@ -511,7 +512,7 @@ export function StageEmptyPlaceholder({
           <Button
             variant="outline"
             data-slot="stage-create-env-button"
-            onClick={() => void window.envApi.openOverlay({ kind: 'create-env' })}
+            onClick={() => void hostEnvApi.openOverlay({ kind: 'create-env' })}
           >
             <Icon name="Plus" />
             新建环境
@@ -537,7 +538,7 @@ export function StageEmptyPlaceholder({
             <Button
               variant="ghost"
               data-slot="stage-create-env-button"
-              onClick={() => void window.envApi.openOverlay({ kind: 'create-env' })}
+              onClick={() => void hostEnvApi.openOverlay({ kind: 'create-env' })}
             >
               <Icon name="Plus" />
               自定义新建环境
@@ -577,7 +578,7 @@ export function StageEmptyPlaceholder({
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Button
               data-slot="stage-create-env-button"
-              onClick={() => void window.envApi.openOverlay({ kind: 'create-env' })}
+              onClick={() => void hostEnvApi.openOverlay({ kind: 'create-env' })}
             >
               <Icon name="Plus" />
               新建环境
@@ -648,7 +649,7 @@ export function StageEmptyPlaceholder({
             <Button
               variant="outline"
               data-slot="stage-edit-button"
-              onClick={() => void window.envApi.openOverlay({ kind: 'edit-env', environment: current })}
+              onClick={() => void hostEnvApi.openOverlay({ kind: 'edit-env', environment: current })}
             >
               <Icon name="Pencil" />
               编辑配置

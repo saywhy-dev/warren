@@ -5,6 +5,7 @@ import type { EnvironmentManager } from '../../src/main/environments.ts';
 import { createHandlers } from '../../src/main/plugins/api/index.ts';
 import type { HostApiDeps } from '../../src/main/plugins/api/types.ts';
 import { PluginHost } from '../../src/main/plugins/host.ts';
+import { createAesTestCipher, type SecretCipher } from '../../src/main/plugins/secret-cipher.ts';
 import type { Store } from '../../src/main/store.ts';
 import type { AppSettings } from '../../src/shared/types.ts';
 
@@ -29,6 +30,7 @@ export function createTestPluginHost(
     reconnectBaseMs?: number;
     maxReconnectAttempts?: number;
     dbPath?: string;
+    secretCipher?: SecretCipher;
     onChange?: () => void;
     onSignal?: (pluginId: string, channel: string, payload: unknown) => void;
   } = {},
@@ -44,6 +46,7 @@ export function createTestPluginHost(
     store: options.store ?? createStubStore().store,
     db,
     appVersion: options.appVersion ?? '0.1.0',
+    secretCipher: options.secretCipher ?? createAesTestCipher(),
     reconnectBaseMs: options.reconnectBaseMs ?? 0,
     maxReconnectAttempts: options.maxReconnectAttempts,
     onChange: options.onChange,

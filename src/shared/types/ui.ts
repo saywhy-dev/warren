@@ -86,6 +86,8 @@ export type OverlayFormField =
 /** text / textarea / select 给字符串，number 给数字（空且非必填时为空串），switch / checkbox 给布尔。 */
 export type OverlayFormValues = Record<string, string | number | boolean>;
 
+import type { PluginApprovalActionKind } from './plugin.ts';
+
 export interface OverlayFormRequest {
   kind: 'form';
   title: string;
@@ -95,7 +97,38 @@ export interface OverlayFormRequest {
   destructive?: boolean;
   /** 谁在问：显示成标题下的一行小字（插件名），用来防冒充。 */
   source?: string;
+  /** 主进程按 `capabilityToken` 强制写入的真实插件来源横幅（不可被插件覆盖）。 */
+  pluginSource?: { id: string; name: string };
   fields: OverlayFormField[];
+}
+
+export interface PluginApprovalOverlayRequest {
+  kind: 'pluginApproval';
+  approvalNonce: string;
+  actionKind: PluginApprovalActionKind;
+  pluginId: string;
+  pluginName: string;
+  title: string;
+  summary: string;
+  /** 顶部不可折叠红色风险警示文案（B1 / M10）。 */
+  riskWarnings: string[];
+  source?: string;
+  sourceChanged?: boolean;
+  oldDigest?: string;
+  newDigest?: string;
+  permissions?: string[];
+  isDevLink?: boolean;
+  details: Array<{ label: string; value: string }>;
+}
+
+export interface SecretInputOverlayRequest {
+  kind: 'secret-input';
+  title: string;
+  description?: string;
+  label: string;
+  configured?: boolean;
+  decryptionFailed?: boolean;
+  target: { kind: 'plugin-secret'; pluginId: string; key: string };
 }
 
 /**
@@ -132,6 +165,8 @@ export type OverlayRequest =
   | { kind: 'edit-env'; environment: Environment }
   | { kind: 'confirm'; title: string; description: string; confirmLabel?: string; destructive?: boolean }
   | { kind: 'command-bar'; initialQuery?: string }
+  | PluginApprovalOverlayRequest
+  | SecretInputOverlayRequest
   | OverlayFormRequest;
 
 export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-end' | 'top-start';

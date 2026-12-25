@@ -6,6 +6,7 @@ import path from 'node:path';
 import { satisfiesEngines, validatePluginPackage } from '../src/main/plugins/package.ts';
 import { PluginStorage, KV_MAX_VALUE_BYTES } from '../src/main/plugins/storage.ts';
 import { openDatabase } from '../src/main/db.ts';
+import { createAesTestCipher } from '../src/main/plugins/secret-cipher.ts';
 import { PluginSettings } from '../src/main/plugins/settings.ts';
 import { HostRuntime } from '../src/main/plugins/runtime-host.ts';
 import { SandboxRuntime } from '../src/main/plugins/runtime-sandbox.ts';
@@ -202,6 +203,7 @@ test('settings：secret 存于独立 secret 作用域，插件前端只看到「
       dir,
       pluginId: 'com.example.notes',
       db: openDatabase(':memory:'),
+      cipher: createAesTestCipher(),
     });
     await settings.load();
     await settings.seedDefaults(descriptors);
@@ -420,7 +422,7 @@ test('sandbox 运行时：命令 / rpc / activate / dispose，且拿不到 requi
   }
 });
 
-test('sandbox 插件的异步执行有时限：永不返回的命令报 PLUGIN_TIMEOUT 并真实杀掉底层子进程', async () => {
+test('sandbox 异步挂起触发 PA4 软取消：返回 PLUGIN_TIMEOUT 且保留子进程继续服务并发请求', async () => {
   const previous = process.env.WARREN_PLUGIN_TIMEOUT_MS;
   process.env.WARREN_PLUGIN_TIMEOUT_MS = '200';
   const logs: string[] = [];
@@ -452,16 +454,12 @@ test('sandbox 插件的异步执行有时限：永不返回的命令报 PLUGIN_T
       logs.some((line) => line.startsWith('error:') && line.includes('PLUGIN_TIMEOUT')),
       '超时要在插件日志里留一条 error',
     );
-    assert.equal(runtime.crashed, true);
-    assert.equal(crashes.length, 1);
-    assert.equal(crashes[0]?.reason, 'timeout');
-    // 底层子进程必须已被真实 kill 退出
-    assert.throws(() => process.kill(pid, 0), /ESRCH/);
-    // 崩溃后未重启前调用 fail-fast 报错
-    await assert.rejects(
-      () => runtime.command('quick', {}),
-      (error: Error & { code?: string }) => error.code === 'PLUGIN_CRASHED',
-    );
+    // PA4/H3：异步挂起插件在 1500ms 内回 cancel-ack，应保持 worker 存活并继续服务后续正常请求
+    assert.equal(runtime.crashed, false);
+    assert.equal(crashes.length, 0);
+    assert.equal(runtime.pid, pid);
+    assert.doesNotThrow(() => process.kill(pid, 0));
+    assert.deepEqual(JSON.parse(JSON.stringify(await runtime.command('quick', {}))), { ok: true });
   } finally {
     await runtime.dispose();
     if (previous === undefined) delete process.env.WARREN_PLUGIN_TIMEOUT_MS;
@@ -482,11 +480,28 @@ test('sandbox 同步死循环可被 PLUGIN_TIMEOUT 强杀且 dispose 超时也�
   try {
     await runtime.start();
     const pid = runtime.pid!;
+    const t0 = Date.now();
     await assert.rejects(
       () => runtime.command('spin', {}),
       (error: Error & { code?: string }) => error.code === 'PLUGIN_TIMEOUT',
     );
-    assert.throws(() => process.kill(pid, 0), /ESRCH/);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 950, `死循环超时应立即 reject（不等 1500ms cancel-ack），实际 ${elapsed}ms`);
+    // 后台会在 1500ms 无 cancel-ack 后强杀死循环子进程，轮询确认真实退出
+    const killDeadline = Date.now() + 2500;
+    let dead = false;
+    while (Date.now() < killDeadline) {
+      try {
+        process.kill(pid, 0);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
+          dead = true;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(dead, true, '同步死循环子进程应在后台 1500ms 无响应后被强杀退出');
   } finally {
     await runtime.dispose();
   }

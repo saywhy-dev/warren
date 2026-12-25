@@ -143,6 +143,7 @@ export class EnvironmentManager {
     this.#sessions = new EnvSessionFactory({
       store,
       onChange: this.#emitChange,
+      hasActiveDownload: (id) => this.#views.downloads(id).some((item) => item.state === 'progressing'),
       emitBusEvent: (type, envId, payload) => this.#emitBusEvent(type, envId, payload),
     });
 
@@ -221,7 +222,8 @@ export class EnvironmentManager {
       monoNow: options.monoNow,
       prepareSession: (id, config) => this.#sessions.prepareSession(id, config),
       prepareWakeSession: (id, config) => this.#sessions.prepareWakeSession(id, config),
-      syncSessionNetwork: (id, config) => this.#sessions.syncSessionNetwork(id, config).then(() => undefined),
+      syncSessionNetwork: (id, config, options) =>
+        this.#sessions.syncSessionNetwork(id, config, undefined, options).then(() => undefined),
       clearStorageData: (id) => this.#sessions.clearStorageData(id),
       dropNet: (id) => this.#sessions.drop(id),
       wireDownloads: (ses, id, pendingFor) =>
@@ -598,6 +600,16 @@ export class EnvironmentManager {
   }
   update(id: string, patch: EnvironmentPatch): Promise<Environment> {
     return this.#lifecycle.update(id, patch);
+  }
+  updateByPlugin(
+    id: string,
+    pluginId: string,
+    patch: { proxy?: string | null; trustedCa?: string | null },
+  ): Promise<Environment> {
+    return this.#lifecycle.updateByPlugin(id, pluginId, patch);
+  }
+  revertPluginManagedConfigs(pluginId: string): Promise<string[]> {
+    return this.#lifecycle.revertPluginManagedConfigs(pluginId);
   }
   start(id: string): Promise<Environment> {
     return this.#lifecycle.start(id);

@@ -10,6 +10,7 @@ export interface OverlayHostOptions {
   loadUrl: (surface: 'overlay') => { devUrl?: string; filePath?: string };
   onBeforeOpen?: () => void;
   onResolved?: () => void;
+  onClosed?: () => void;
 }
 
 /**
@@ -30,8 +31,10 @@ export class OverlayHost {
   #lastUsedAt = Date.now();
   #currentRequest: OverlayRequest | null = null;
   #pendingResolve?: (value: unknown) => void;
+  #activeApprovalNonce?: string;
   #onBeforeOpen?: () => void;
   #onResolved?: () => void;
+  #onClosed?: () => void;
 
   constructor(options: OverlayHostOptions) {
     this.#window = options.window;
@@ -40,6 +43,7 @@ export class OverlayHost {
     this.#loadUrl = options.loadUrl;
     this.#onBeforeOpen = options.onBeforeOpen;
     this.#onResolved = options.onResolved;
+    this.#onClosed = options.onClosed;
   }
 
   /** 预热透明模态层；主窗口首绘完成后再调用，避免冷启动瞬间争抢渲染资源。 */
@@ -129,6 +133,7 @@ export class OverlayHost {
       this.#pendingResolve(null);
       this.#pendingResolve = undefined;
     }
+    this.#activeApprovalNonce = request.kind === 'pluginApproval' ? request.approvalNonce : undefined;
     this.#open = true;
     this.#currentRequest = request;
     this.#layers.setBounds('overlay', this.#fullBounds());
@@ -144,11 +149,53 @@ export class OverlayHost {
     });
   }
 
+  /**
+   * 通用 resolve 入口：遇到挂起的 `pluginApproval` 一律判为拒绝并告警，
+   * 阻止主窗同 Realm 代码调通用 `overlay:resolve` 自批安全审批卡（H1）。
+   */
   resolve(result: unknown): void {
+    if (this.#currentRequest?.kind === 'pluginApproval') {
+      console.warn('[overlay-host] 拦截经通用 overlay:resolve 解决 pluginApproval 的请求，按拒绝处理');
+      this.#finishResolve(false);
+      return;
+    }
+    this.#finishResolve(result ?? null);
+  }
+
+  /** 专属审批确认通道（仅限 OverlayHost webContents + 匹配一次性 approvalNonce）。 */
+  resolveApproval(nonce: string, approved: boolean): boolean {
+    if (
+      !this.#open ||
+      this.#currentRequest?.kind !== 'pluginApproval' ||
+      !this.#activeApprovalNonce ||
+      nonce !== this.#activeApprovalNonce
+    ) {
+      return false;
+    }
+    this.#finishResolve(approved === true);
+    return true;
+  }
+
+  /** 连接断开或超时时撤回匹配 nonce 的挂起审批卡（H2）。 */
+  cancelApproval(nonce: string): boolean {
+    if (
+      !this.#open ||
+      this.#currentRequest?.kind !== 'pluginApproval' ||
+      !this.#activeApprovalNonce ||
+      nonce !== this.#activeApprovalNonce
+    ) {
+      return false;
+    }
+    this.#finishResolve(null);
+    return true;
+  }
+
+  #finishResolve(result: unknown): void {
     this.#seq += 1;
     const wasOpen = this.#open;
     const done = this.#pendingResolve;
     this.#pendingResolve = undefined;
+    this.#activeApprovalNonce = undefined;
     this.#open = false;
     this.#lastUsedAt = Date.now();
     this.#currentRequest = null;
@@ -159,6 +206,7 @@ export class OverlayHost {
     done?.(result ?? null);
     if (wasOpen || done) {
       this.#onResolved?.();
+      this.#onClosed?.();
     }
   }
 

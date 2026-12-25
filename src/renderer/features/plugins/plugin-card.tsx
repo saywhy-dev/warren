@@ -1,3 +1,4 @@
+import { hostEnvApi } from '@/lib/host-bridge';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
@@ -40,7 +41,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   'storage.cookie.read': '读取原始 Cookie',
   'storage.cookie.write': '写入原始 Cookie',
   'storage.cookie.port': '受控搬运 Cookie',
-  'vault.fill': '凭据自动填充',
+  'vault.fill': '受控秘密填入页面',
   'network.observe': '观察网络请求',
   'network.fetch': '发起网络请求',
   'ui.mount': '挂载扩展界面',
@@ -106,7 +107,7 @@ function statusVariant(status: InstalledPlugin['status']): 'success' | 'warning'
   return 'outline';
 }
 
-/** 一个设置项的编辑行。secret 只显示「已配置 / 未配置」，值永远不回渲染层。 */
+/** 一个设置项的编辑行。secret 不在主窗渲染明文输入框，点击后经独立 OverlayHost 录入（M8）。 */
 function SettingField({
   plugin,
   setting,
@@ -124,8 +125,7 @@ function SettingField({
     if (busy) return;
     setBusy(true);
     try {
-      await window.envApi.pluginConfigSet(plugin.id, setting.key, nextValue);
-      if (isSecret) setDraft('');
+      await hostEnvApi.pluginConfigSet(plugin.id, setting.key, nextValue);
       toast.success(`已保存 ${setting.label}`);
       onSaved();
     } catch (error) {
@@ -136,6 +136,65 @@ function SettingField({
       setBusy(false);
     }
   };
+
+  const openSecretOverlay = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const saved = await hostEnvApi.openOverlay<boolean>({
+        kind: 'secret-input',
+        title: `设置秘密「${setting.label}」`,
+        description: `插件：${plugin.name} (${plugin.id})`,
+        label: setting.label,
+        configured: setting.configured,
+        decryptionFailed: setting.decryptionFailed,
+        target: { kind: 'plugin-secret', pluginId: plugin.id, key: setting.key },
+      });
+      if (saved) {
+        toast.success(`已更新秘密「${setting.label}」`);
+        onSaved();
+      }
+    } catch (error) {
+      toast.error('打开安全录入层失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (isSecret) {
+    return (
+      <div className="flex items-center justify-between gap-2 text-xs" data-slot="plugin-secret-field">
+        <span className="w-28 shrink-0 text-muted-foreground" title={setting.description}>
+          {setting.label}
+        </span>
+        <span
+          className={cn(
+            'min-w-0 flex-1 truncate',
+            setting.decryptionFailed || setting.plaintextReadOnly ? 'text-destructive' : 'text-muted-foreground',
+          )}
+        >
+          {setting.decryptionFailed
+            ? '解密失败，请重新录入'
+            : setting.plaintextReadOnly
+              ? '安全存储不可用：存量明文只读'
+              : setting.configured
+                ? '已加密配置'
+                : '未配置'}
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          data-slot="plugin-secret-open-overlay"
+          onClick={() => void openSecretOverlay()}
+        >
+          {setting.configured || setting.decryptionFailed ? '更换' : '录入'}
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="flex items-center gap-2 text-xs">
@@ -165,22 +224,20 @@ function SettingField({
         </Select>
       ) : (
         <Input
-          type={isSecret ? 'password' : 'text'}
+          type="text"
           value={draft}
           disabled={busy}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (isImeEvent(event) || event.key !== 'Enter') return;
-            if (!draft && isSecret) return;
             void save();
           }}
-          placeholder={isSecret ? (setting.configured ? '已配置（输入以覆盖）' : '未配置') : ''}
           className="flex-1 text-xs"
         />
       )}
 
       {!setting.options && (
-        <Button variant="ghost" disabled={busy || (!draft && isSecret)} onClick={() => void save()}>
+        <Button variant="ghost" disabled={busy} onClick={() => void save()}>
           {busy ? '保存中…' : '保存'}
         </Button>
       )}
@@ -231,7 +288,7 @@ export function PluginCard({
     if (loadingLogs) return;
     setLoadingLogs(true);
     try {
-      const next = await window.envApi.pluginLogs(plugin.id, 100);
+      const next = await hostEnvApi.pluginLogs(plugin.id, 100);
       setLogs(next);
     } catch (error) {
       toast.error('读取插件日志失败', {
@@ -246,7 +303,7 @@ export function PluginCard({
     if (loadingSkill) return;
     setLoadingSkill(true);
     try {
-      const doc = await window.envApi.pluginReadSkill(plugin.id);
+      const doc = await hostEnvApi.pluginReadSkill(plugin.id);
       setSkillDoc(doc);
       setSkillOpen(true);
     } catch (error) {
@@ -261,7 +318,7 @@ export function PluginCard({
   const uninstallPlugin = async () => {
     if (pendingAction !== null) return;
     const dataDir = `core/plugin-data/${plugin.id}`;
-    const values = await window.envApi.openOverlay<OverlayFormValues>({
+    const values = await hostEnvApi.openOverlay<OverlayFormValues>({
       kind: 'form',
       title: `卸载插件「${plugin.name.slice(0, 80)}」`,
       description:
@@ -283,7 +340,7 @@ export function PluginCard({
     await act(
       'uninstall',
       async () => {
-        const result = await window.envApi.pluginUninstall(plugin.id, { purgeData });
+        const result = await hostEnvApi.pluginUninstall(plugin.id, { purgeData });
         const restoredProxyEnvIds =
           result && typeof result === 'object' && Array.isArray(result.restoredProxyEnvIds)
             ? result.restoredProxyEnvIds
@@ -318,7 +375,7 @@ export function PluginCard({
 
   const openPluginDataDir = async () => {
     try {
-      await window.envApi.openDataDir();
+      await hostEnvApi.openDataDir();
     } catch (error) {
       toast.error('打开数据目录失败', { description: formatUiError(error) });
     }
@@ -379,7 +436,7 @@ export function PluginCard({
               size="sm"
               variant="ghost"
               disabled={actionBusy}
-              onClick={() => void act('disable', () => window.envApi.pluginDisable(plugin.id), '停用插件失败')}
+              onClick={() => void act('disable', () => hostEnvApi.pluginDisable(plugin.id), '停用插件失败')}
             >
               {pendingAction === 'disable' ? '停用中…' : '停用'}
             </Button>
@@ -387,7 +444,7 @@ export function PluginCard({
             <Button
               size="sm"
               disabled={actionBusy}
-              onClick={() => void act('enable', () => window.envApi.pluginEnable(plugin.id), '启用插件失败')}
+              onClick={() => void act('enable', () => hostEnvApi.pluginEnable(plugin.id), '启用插件失败')}
             >
               {pendingAction === 'enable' ? '启用中…' : '启用'}
             </Button>
@@ -396,7 +453,7 @@ export function PluginCard({
             title="重载插件"
             aria-label="重载插件"
             disabled={actionBusy}
-            onClick={() => void act('reload', () => window.envApi.pluginReload(plugin.id), '重载插件失败')}
+            onClick={() => void act('reload', () => hostEnvApi.pluginReload(plugin.id), '重载插件失败')}
           >
             <Icon name="Refresh" />
           </IconButton>
@@ -404,7 +461,7 @@ export function PluginCard({
             <Button
               size="sm"
               disabled={actionBusy}
-              onClick={() => void act('update', () => window.envApi.pluginUpdate(plugin.id), '更新插件失败')}
+              onClick={() => void act('update', () => hostEnvApi.pluginUpdate(plugin.id), '更新插件失败')}
             >
               {pendingAction === 'update' ? '更新中…' : '更新'}
             </Button>
@@ -463,7 +520,7 @@ export function PluginCard({
                 onCheckedChange={(checked) =>
                   void act(
                     'skill-exposed',
-                    () => window.envApi.pluginSetSkillExposed(plugin.id, checked),
+                    () => hostEnvApi.pluginSetSkillExposed(plugin.id, checked),
                     '更新 Skill 暴露设置失败',
                   )
                 }
@@ -492,7 +549,7 @@ export function PluginCard({
                 onCheckedChange={(checked) =>
                   void act(
                     'skill-exposed',
-                    () => window.envApi.pluginSetSkillExposed(plugin.id, checked),
+                    () => hostEnvApi.pluginSetSkillExposed(plugin.id, checked),
                     '更新 Skill 暴露设置失败',
                   )
                 }
@@ -566,7 +623,7 @@ export function PluginCard({
                 className="ml-2"
                 disabled={actionBusy}
                 onClick={() =>
-                  void act('grant', () => window.envApi.pluginGrant(plugin.id, plugin.needsConfirmation), '授权失败')
+                  void act('grant', () => hostEnvApi.pluginGrant(plugin.id, plugin.needsConfirmation), '授权失败')
                 }
               >
                 {pendingAction === 'grant' ? '批准中…' : '全部批准'}

@@ -19,6 +19,7 @@ export interface PluginCrashInfo {
 
 export interface PluginCallOptions {
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface PluginRuntimeAdapter {
@@ -39,6 +40,9 @@ export interface PluginInvocationContext {
   leaseId?: string;
   /** 权威调用方（由主进程在派发时登记，子进程不可伪造）。 */
   caller?: PluginRpcCaller;
+  /** 软取消信号与绝对截止时间（H3）。 */
+  signal?: AbortSignal;
+  deadlineAt?: number;
 }
 
 export interface RuntimeOptions {
@@ -52,9 +56,13 @@ export interface RuntimeOptions {
   bootstrapPath?: string;
   /** 子进程异常退出或超时强杀后的回调 */
   onCrash?: (info: PluginCrashInfo) => void;
+  /** `cancelledIds` 达上限且空闲时触发平滑回收重启 worker（严禁原地清空 `#cancelledIds`）。 */
+  onRecycle?: () => void;
 }
 
 const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+const SOFT_CANCEL_ACK_MS = 1_500;
+const MAX_CANCELLED_IDS = 1024;
 const DISPOSE_GRACE_MAX_MS = 1500;
 const KILL_REAP_WAIT_MS = 500;
 
@@ -185,6 +193,7 @@ ${spec.preamble ?? ''}
 let entry = null;
 const pending = new Map();
 const eventListeners = new Map();
+const activeAbortControllers = new Map();
 let seq = 0;
 const callContext = new AsyncLocalStorage();
 
@@ -284,7 +293,16 @@ onMessage(async (message) => {
     return;
   }
 
+  if (message.t === 'cancel') {
+    const ac = activeAbortControllers.get(message.id);
+    if (ac && !ac.signal.aborted) ac.abort();
+    send({ t: 'cancel-ack', id: message.id });
+    return;
+  }
+
   if (message.t === 'invoke') {
+    const ac = new AbortController();
+    activeAbortControllers.set(message.id, ac);
     try {
       const handler =
         message.kind === 'rpc'
@@ -296,7 +314,7 @@ onMessage(async (message) => {
         error.code = code;
         throw error;
       }
-      const ctx = { host, ...(message.ctx || {}) };
+      const ctx = { host, ...(message.ctx || {}), signal: ac.signal };
       const raw = await callContext.run(
         { id: message.id, environmentId: message.ctx?.environmentId },
         () => (message.kind === 'rpc' ? handler.call(entry, message.input, ctx) : handler.call(entry, ctx)),
@@ -305,14 +323,17 @@ onMessage(async (message) => {
       send({ t: 'result', id: message.id, ok: true, value });
     } catch (error) {
       send({ t: 'result', id: message.id, ok: false, error: serializeWorkerError(error) });
+    } finally {
+      activeAbortControllers.delete(message.id);
     }
     return;
   }
 
   if (message.t === 'dispose') {
     try {
-      if (typeof entry?.dispose === 'function') {
-        await entry.dispose({ host, ...(message.ctx || {}) });
+      const disposeFn = typeof entry?.dispose === 'function' ? entry.dispose : entry?.deactivate;
+      if (typeof disposeFn === 'function') {
+        await disposeFn.call(entry, { host, ...(message.ctx || {}) });
       }
     } catch (error) {
       send({ t: 'log', level: 'error', message: 'dispose 失败: ' + String(error?.message || error) });
@@ -333,9 +354,13 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
   #log: RuntimeOptions['log'];
   #onHostCall: (path: string, args: unknown[], context: PluginInvocationContext) => Promise<unknown>;
   #onCrash?: (info: PluginCrashInfo) => void;
+  #onRecycle?: () => void;
   #child?: WorkerProcess;
   #pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   #invocations = new Map<string | number, PluginInvocationContext>();
+  #callControllers = new Map<string, AbortController>();
+  #cancelledIds = new Set<string>();
+  #cancelAckWaiters = new Map<string, () => void>();
   #readyResolve?: () => void;
   #readyReject?: (error: Error) => void;
   #started = false;
@@ -344,6 +369,7 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
   #crashed = false;
   #crashNotified = false;
   #suppressCrashCallback = false;
+  #recycleRequested = false;
 
   constructor(options: RuntimeOptions) {
     this.#entryPath = options.entryPath;
@@ -351,6 +377,7 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
     this.#pluginId = options.pluginId;
     this.#log = options.log;
     this.#onCrash = options.onCrash;
+    this.#onRecycle = options.onRecycle;
     this.#onHostCall =
       options.onHostCall ??
       (async (callPath, args) => {
@@ -493,7 +520,16 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
       waiting.reject(exitError);
     }
     this.#pending.clear();
+    for (const [, ac] of this.#callControllers) {
+      if (!ac.signal.aborted) ac.abort(exitError);
+    }
+    this.#callControllers.clear();
+    for (const [, resolveAck] of this.#cancelAckWaiters) {
+      resolveAck();
+    }
+    this.#cancelAckWaiters.clear();
     this.#invocations.clear();
+    this.#cancelledIds.clear();
     void this.#cleanupOwnedBootstrap();
 
     if (!this.#disposing && !this.#suppressCrashCallback && wasStarted) {
@@ -547,8 +583,18 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
       this.#log((message.level as LogLevel) ?? 'info', String(message.message ?? ''));
       return;
     }
+    if (type === 'cancel-ack') {
+      const id = String(message.id);
+      const resolveAck = this.#cancelAckWaiters.get(id);
+      if (resolveAck) {
+        this.#cancelAckWaiters.delete(id);
+        resolveAck();
+      }
+      return;
+    }
     if (type === 'result') {
       const id = String(message.id);
+      this.#callControllers.delete(id);
       const waiting = this.#pending.get(id);
       if (!waiting) return;
       this.#pending.delete(id);
@@ -563,22 +609,44 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
     }
     if (type === 'host-call') {
       const id = Number(message.id);
+      const callPath = String(message.path);
       const rawParent = message.parent;
-      const parent = typeof rawParent === 'number' || typeof rawParent === 'string' ? rawParent : '';
-      const context = this.#invocations.get(parent) ?? { pluginId: this.#pluginId, caller: 'agent' as const };
+      const parent = typeof rawParent === 'number' || typeof rawParent === 'string' ? String(rawParent) : '';
+
+      // H3 硬红线：已取消调用的孤儿续体一律拒绝（仅放行收尾 log.*），绝不回落默认 agent 上下文重拿新租约！
+      if (parent && this.#cancelledIds.has(parent) && !callPath.startsWith('log.')) {
+        this.#child?.postMessage({
+          t: 'host-result',
+          id,
+          ok: false,
+          error: {
+            code: 'PLUGIN_CALL_CANCELLED',
+            message: `PLUGIN_CALL_CANCELLED: 调用已取消，拒绝孤儿续体执行 ${callPath}`,
+          },
+        });
+        return;
+      }
+
+      // 后台上下文（'' / 'activate' / 'event:*'）严禁隐式继承任何调用态 leaseId 或 environmentId
+      const isBackgroundContext = !parent || parent === 'activate' || parent.startsWith('event:');
+      const activeContext = isBackgroundContext ? undefined : this.#invocations.get(parent);
+      // 彻底禁止未知/已结束/伪造 parent 回落默认 agent 上下文（仅放行收尾 log.*）
+      if (!isBackgroundContext && !activeContext && !callPath.startsWith('log.')) {
+        this.#child?.postMessage({
+          t: 'host-result',
+          id,
+          ok: false,
+          error: {
+            code: 'PLUGIN_CALL_CANCELLED',
+            message: `PLUGIN_CALL_CANCELLED: 调用上下文已失效或不存在，拒绝执行 ${callPath}`,
+          },
+        });
+        return;
+      }
+      const context: PluginInvocationContext = activeContext ?? { pluginId: this.#pluginId, caller: 'agent' };
       try {
-        const callPath = String(message.path);
         const args = (message.args as unknown[]) ?? [];
         const value = await this.#onHostCall(callPath, args, context);
-        if (callPath === 'events.subscribe' && value && typeof value === 'object' && 'subscriptionId' in value) {
-          const subId = String((value as { subscriptionId: unknown }).subscriptionId);
-          this.#invocations.set(`event:${subId}`, {
-            pluginId: this.#pluginId,
-            caller: context.caller,
-          });
-        } else if (callPath === 'events.unsubscribe' && args[0] !== undefined) {
-          this.#invocations.delete(`event:${String(args[0])}`);
-        }
         this.#child?.postMessage({ t: 'host-result', id, ok: true, value });
       } catch (error) {
         this.#child?.postMessage({ t: 'host-result', id, ok: false, error: serializeError(error) });
@@ -586,7 +654,92 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
     }
   }
 
-  #invoke(payload: Record<string, unknown>, timeoutOverrideMs?: number): Promise<unknown> {
+  #requestRecycle(): void {
+    if (this.#recycleRequested || this.#disposing || this.#exited) return;
+    this.#recycleRequested = true;
+    if (this.#onRecycle) {
+      this.#onRecycle();
+      return;
+    }
+    const child = this.#child;
+    if (!child) return;
+    // 无外部 lifecycle 托管时直接回收当前 worker，绝不原地清空 cancelledIds 放活孤儿定时器
+    this.#crashed = true;
+    this.#suppressCrashCallback = true;
+    void this.#killAndWait(child)
+      .catch(() => undefined)
+      .finally(() => {
+        if (!this.#crashNotified) {
+          this.#crashNotified = true;
+          this.#onCrash?.({
+            code: null,
+            reason: 'timeout',
+            message: `PLUGIN_WORKER_RECYCLED: 插件 ${this.#pluginId} cancelledIds 达到上限 ${MAX_CANCELLED_IDS}，已回收 worker`,
+          });
+        }
+      });
+  }
+
+  #softCancelCall(id: string, child: WorkerProcess, error: Error): void {
+    // 1. 同步登记 cancelledIds、打断主进程侧在途 runAction/waits、清理 pending/invocations
+    this.#cancelledIds.add(id);
+    const ac = this.#callControllers.get(id);
+    this.#callControllers.delete(id);
+    if (ac && !ac.signal.aborted) ac.abort(error);
+    this.#pending.delete(id);
+    this.#invocations.delete(id);
+
+    if (this.#exited || this.#child !== child) return;
+
+    // 2. 后台等待 1500ms cancel-ack：存活则保留 worker 继续服务并发请求，死循环无响应才强杀（不阻塞上层立即 reject）
+    const ackPromise = new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (acked: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(ackTimer);
+        this.#cancelAckWaiters.delete(id);
+        resolve(acked);
+      };
+      this.#cancelAckWaiters.set(id, () => done(true));
+      const ackTimer = setTimeout(() => done(false), SOFT_CANCEL_ACK_MS);
+      ackTimer.unref?.();
+    });
+
+    try {
+      child.postMessage({ t: 'cancel', id });
+    } catch {
+      return;
+    }
+
+    void ackPromise
+      .then(async (acked) => {
+        if (acked) {
+          if (this.#cancelledIds.size >= MAX_CANCELLED_IDS && this.#pending.size === 0 && !this.#disposing) {
+            this.#requestRecycle();
+          }
+          return;
+        }
+        if (this.#exited || this.#child !== child || this.#disposing) return;
+        this.#crashed = true;
+        this.#suppressCrashCallback = true;
+        try {
+          await this.#killAndWait(child);
+        } finally {
+          if (!this.#crashNotified) {
+            this.#crashNotified = true;
+            this.#onCrash?.({ code: null, reason: 'timeout', message: error.message });
+          }
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  #invoke(
+    payload: Record<string, unknown>,
+    timeoutOverrideMs?: number,
+    externalSignal?: AbortSignal,
+  ): Promise<unknown> {
     const child = this.#child;
     if (!child || this.#exited || !this.#started) {
       return Promise.reject(
@@ -595,46 +748,66 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
         }),
       );
     }
+    if (externalSignal?.aborted) {
+      return Promise.reject(
+        Object.assign(new Error('PLUGIN_CALL_CANCELLED: 调用在发起前已取消'), { code: 'PLUGIN_CALL_CANCELLED' }),
+      );
+    }
     const id = crypto.randomUUID();
     const ms =
       typeof timeoutOverrideMs === 'number' && Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0
         ? Math.floor(timeoutOverrideMs)
         : callTimeoutMs();
+    const ac = new AbortController();
+    const deadlineAt = Date.now() + ms;
+    this.#callControllers.set(id, ac);
+
     return new Promise((resolve, reject) => {
       let settled = false;
+      const onExternalAbort = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const err = Object.assign(new Error('PLUGIN_CALL_CANCELLED: 调用已被外部取消'), {
+          code: 'PLUGIN_CALL_CANCELLED',
+        });
+        this.#softCancelCall(id, child, err);
+        reject(err);
+      };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        this.#pending.delete(id);
-        this.#invocations.delete(id);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
         const label =
           payload.kind === 'rpc'
             ? `rpc ${String(payload.name ?? '')}`
             : `命令 ${String(payload.name ?? payload.t ?? '调用')}`;
         const error = timeoutError(this.#pluginId, label, ms);
         this.#log('error', error.message);
-        this.#crashed = true;
-        this.#suppressCrashCallback = true;
-        void this.#killAndWait(child).finally(() => {
-          if (!this.#crashNotified) {
-            this.#crashNotified = true;
-            this.#onCrash?.({ code: null, reason: 'timeout', message: error.message });
-          }
-          reject(error);
-        });
+        this.#softCancelCall(id, child, error);
+        reject(error);
       }, ms);
+      externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
       this.#pending.set(id, {
         resolve: (value) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          externalSignal?.removeEventListener('abort', onExternalAbort);
+          this.#callControllers.delete(id);
           resolve(value);
+          // cancelledIds 达到 1024 且当前无在途请求时，必须平滑回收重启 worker（严禁原地 clear）
+          if (this.#cancelledIds.size >= MAX_CANCELLED_IDS && this.#pending.size === 0 && !this.#disposing) {
+            this.#requestRecycle();
+          }
         },
         reject: (error) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          externalSignal?.removeEventListener('abort', onExternalAbort);
+          this.#callControllers.delete(id);
           reject(error);
         },
       });
@@ -644,17 +817,24 @@ export abstract class BaseWorkerRuntime implements PluginRuntimeAdapter {
       const environmentId = typeof ctx.environmentId === 'string' ? ctx.environmentId : undefined;
       const leaseId = typeof ctx.leaseId === 'string' ? ctx.leaseId : undefined;
       const caller: PluginRpcCaller = ctx.caller === 'ui' ? 'ui' : 'agent';
-      this.#invocations.set(id, { pluginId: this.#pluginId, environmentId, leaseId, caller });
+      this.#invocations.set(id, {
+        pluginId: this.#pluginId,
+        environmentId,
+        leaseId,
+        caller,
+        signal: ac.signal,
+        deadlineAt,
+      });
       child.postMessage({ ...payload, id, ctx: this.#context(ctx) });
     });
   }
 
   command(name: string, ctx: unknown, options?: PluginCallOptions): Promise<unknown> {
-    return this.#invoke({ t: 'invoke', kind: 'command', name, ctx }, options?.timeoutMs);
+    return this.#invoke({ t: 'invoke', kind: 'command', name, ctx }, options?.timeoutMs, options?.signal);
   }
 
   rpc(method: string, input: unknown, ctx: unknown, options?: PluginCallOptions): Promise<unknown> {
-    return this.#invoke({ t: 'invoke', kind: 'rpc', name: method, input, ctx }, options?.timeoutMs);
+    return this.#invoke({ t: 'invoke', kind: 'rpc', name: method, input, ctx }, options?.timeoutMs, options?.signal);
   }
 
   notifyEvent(subscriptionId: string, event: unknown): void {

@@ -8,6 +8,7 @@ import { environmentActions } from '@/state/environment-store';
 import { redactUrl } from '@shared/redact';
 import type { Environment, PageKey, SpaceId } from '@shared/types';
 import { getAgentExpectedKey, StageEmptyPlaceholder } from './stage-overlays';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 interface Props {
   current: Environment;
@@ -69,7 +70,7 @@ export function SplitStagePane({
       onRelease(current.id);
       return;
     }
-    void window.envApi.release(current.id, 'agent').catch((err) => {
+    void hostEnvApi.release(current.id, 'agent').catch((err) => {
       console.warn('[warren] release agent space failed:', err instanceof Error ? err.message : String(err));
     });
   };
@@ -79,7 +80,7 @@ export function SplitStagePane({
       onFinishSession(current.id);
       return;
     }
-    void window.envApi.finishAgentSession(current.id).catch((err) => {
+    void hostEnvApi.finishAgentSession(current.id).catch((err) => {
       console.warn('[warren] finish agent session failed:', err instanceof Error ? err.message : String(err));
     });
   };
@@ -92,7 +93,7 @@ export function SplitStagePane({
       onTakeover(current.id, options);
       return;
     }
-    void window.envApi.takeover(current.id, 'agent', options).catch((err) => {
+    void hostEnvApi.takeover(current.id, 'agent', options).catch((err) => {
       console.warn('[warren] takeover agent space failed:', err instanceof Error ? err.message : String(err));
     });
   };

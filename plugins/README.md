@@ -148,7 +148,7 @@ if (values) await doCreate(String(values.name));
 - **环境管理**：`host.environment.{list, get, update, start, stop}`（`update` 支持 `proxy` / `trustedCa` 传 `null` 清除）。
 - **表单探测与零手写填充**：`host.browser.detectLoginFields(envId, { space? })`（在隔离世界识别 `username` / `password` / `totp` / `submit` / 多步登录与验证码状态）、`host.browser.fillSecret(envId, target, value, { space?, allowedDomains?, requireDomains? }) => Promise<{ filled, space }>`（值只在主进程内部进页面；调用方可按需传 `requireDomains`，不再按 caller 强制，Agent-first）。
 - **完整页面控制与等待**：`browser.{url, title, info, snapshot, events, highlight, screenshot, navigate, reload, goBack, goForward, click, dblclick, hover, drag, fill, selectOption, focus, press, setInputFiles, openTab, acceptDialog, dismissDialog, console, network, waitFor, waitForSelector, waitForURL, waitForFunction, waitForLoadState, waitForTimeout, waitForEvent}`。
-- **Vault 与打码**：`host.vault.{listRefs, fill, maskHint}`（无明文 reveal）。
+- **秘密填充与打码**：`vault.fill` 权限门控 `host.browser.fillSecret`（受控秘密填入页面，仅主进程内注入），`host.vault.maskHint` 为纯函数用户名打码辅助（独立 Vault 面板与 `vault.list` 已在 commit `7947ff3` 移除）。
 - **受控 Cookie 搬运（`storage.cookie.port`）**：`host.cookie.{names, copy, import, clear}`（`names` 只返回名称、域与标志，**绝不返回 Cookie 值**；`copy` 在主进程内迁移；`storage.cookie.read` / `write` 永久 `denied`）。
 - **事件总线与消息**：`host.events.{emit, subscribe, unsubscribe}`（只读脱敏事件流：`nav.committed`、`lease.changed`、`tab.created`、`tab.activated`、`space.switched`、`env.status`、`net.hit`）、`host.signal.publish`、`host.ui.notify`、`host.log.{debug, info, warn, error}`。
 - **存储与设置**：`host.storage.kv.{get, set, delete, list}`、`host.storage.sql.{exec, run, query, migrate}`、`host.settings.get()`。
@@ -163,11 +163,11 @@ if (values) await doCreate(String(values.name));
 - `data.db` 是插件自己的 SQLite，迁移统一通过 `host.storage.sql.migrate([...])` 追加执行。
 - **默认卸载（`purgeData: false`）**：停用插件、删除代码目录，并在删除前把旧版代码目录内残留的未迁移 `data.db*` 安全迁移到 `plugin-data/<id>`；**保留** `plugin-data/<id>`、非 secret 的 `plugin_values`（KV/设置）与 `plugin_logs`，但**总是撤销已授予权限（`granted`）并清除 `scope='secret'` 密钥**。
 - **彻底卸载（`--purge-data` / `{ purgeData: true }`）**：在默认卸载基础上，一并删除 `plugin-data/<id>`、`plugin_values` 与 `plugin_logs`。
-- `secret` 设置存储在 Vault/secret 作用域，前端只看到 `configured: boolean`。
+- `secret` 设置经 `SecretCipher`（主进程 `safeStorage`）以 `enc:v1:` 密文存于 `warren.db` 的 `plugin_values (scope='secret')` 表，前端仅见 `configured: boolean` 并经独立 `OverlayHost` 录入。
 
 ### 账号管理插件产品例外
 
-`plugins/account-manager/` 是唯一明确的产品例外：账号、密码、TOTP 密钥与扩展字段**明文存储**在插件自身 `data.db`，不接 Vault，界面固定展示明文警示。**Agent 通道绝不回传明文**：`list`/`match`/`get` 只返回 `hasPassword` / `hasTotp` / `usernameHint`，`reveal` 与 `totpCode` 仅限 `'ui'`，自动填充走隔离世界 `detectFields` + `host.browser.fillSecret`。
+`plugins/account-manager/` 是唯一明确的产品例外：账号、密码、TOTP 密钥与扩展字段**明文存储**在插件自身 `data.db`，界面固定展示明文警示。**Agent 通道绝不回传明文**：`list`/`match`/`get` 只返回 `hasPassword` / `hasTotp` / `usernameHint`，`reveal` 与 `totpCode` 仅限 `'ui'`，自动填充走隔离世界 `detectFields` + `host.browser.fillSecret`。
 
 ## 验收示例（零手写选择器）
 

@@ -1,0 +1,513 @@
+/**
+ * 插件高危动作审批门（零运行时 `import 'electron'`）。
+ *
+ * 设计红线（对照 v2.3 B1 / B2 / H1 / H2 / M10）：
+ * - 按「是否引入或变更可执行代码 / 同 Realm 前端」强制必审，无视 `pluginPolicy === 'auto'`；
+ * - 审批卡顶部携带不可折叠红色风险揭示文案；更新卡展示 `旧摘要 → 新摘要`、真实来源与一致性；
+ * - 仅接受独立 `OverlayHost` `webContents` 携带一次性 `approvalNonce` 的专属确认通道；
+ * - 非抢占 FIFO 队列 + 含 `preparedDigest` 单飞合并 + 绑定 RPC 连接断开撤卡；
+ * - 隐藏态 / 后台态分级（`WARREN_BACKGROUND=1` 或无窗立即拒；隐藏/最小化不抢焦点发通知，15s 超时）。
+ */
+import type {
+  PluginAdminCaller,
+  PluginApprovalActionKind,
+  PluginApprovalOverlayRequest,
+  PluginPolicy,
+  PluginRuntime,
+} from '../../shared/types.ts';
+
+export interface ApprovalFingerprint {
+  existed: boolean;
+  installedDigest: string;
+  runtime?: PluginRuntime;
+  hasApp?: boolean;
+  granted: string[];
+  revoked: string[];
+  enabled: boolean;
+  policy: PluginPolicy;
+  preparedDigest?: string;
+}
+
+export interface ApprovalEvalInput {
+  adminCaller: PluginAdminCaller;
+  actionKind: PluginApprovalActionKind;
+  policy: PluginPolicy;
+  pluginId: string;
+  pluginName?: string;
+  runtime?: PluginRuntime;
+  hasApp?: boolean;
+  previousRuntime?: PluginRuntime;
+  previousHasApp?: boolean;
+  installedDigest?: string;
+  preparedDigest?: string;
+  source?: string;
+  previousSource?: string;
+  purgeData?: boolean;
+  permissions?: string[];
+  settingKey?: string;
+  settingLabel?: string;
+  settingValuePreview?: string;
+  devLinkPath?: string;
+  canonicalArgs?: unknown;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+}
+
+export type ApprovalErrorCode =
+  | 'PLUGIN_APPROVAL_DENIED'
+  | 'PLUGIN_APPROVAL_TIMEOUT'
+  | 'PLUGIN_APPROVAL_REQUIRED_HEADLESS'
+  | 'PLUGIN_APPROVAL_WINDOW_HIDDEN';
+
+export interface ApprovalGateDeps {
+  isHeadless?: () => boolean;
+  isWindowVisible?: () => boolean;
+  waitWindowVisible?: (timeoutMs: number, signal?: AbortSignal) => Promise<boolean>;
+  notifyHiddenWindow?: (title: string, body: string) => void;
+  isOverlayOpen?: () => boolean;
+  openApprovalOverlay?: (request: PluginApprovalOverlayRequest) => Promise<boolean | null>;
+  cancelApprovalOverlay?: (nonce: string) => void;
+  now?: () => number;
+  defaultTimeoutMs?: number;
+  hiddenWindowTimeoutMs?: number;
+  notifyDebounceMs?: number;
+}
+
+const CODE_EXEC_WARNING = '此插件的代码将以你的系统账户身份运行（sandbox 仅防误用，不防恶意代码）';
+const APP_REALM_WARNING = '其界面代码运行在 Warren 主界面上下文中，可调用界面能力';
+const DEV_LINK_WARNING = '批准后该目录未来的任何文件修改都将以你的系统账户身份自动热加载执行';
+
+const DEFAULT_TIMEOUT_MS = 45_000;
+const DEFAULT_HIDDEN_TIMEOUT_MS = 15_000;
+const DEFAULT_NOTIFY_DEBOUNCE_MS = 5_000;
+
+function canonicalize(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalize).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalize(v)}`).join(',')}}`;
+}
+
+export function approvalError(code: ApprovalErrorCode, message: string): Error & { code: ApprovalErrorCode } {
+  return Object.assign(new Error(message), { code });
+}
+
+export function isSameFingerprint(a: ApprovalFingerprint, b: ApprovalFingerprint): boolean {
+  if (a.existed !== b.existed) return false;
+  if (a.installedDigest !== b.installedDigest) return false;
+  if (a.runtime !== b.runtime) return false;
+  if (Boolean(a.hasApp) !== Boolean(b.hasApp)) return false;
+  if (a.enabled !== b.enabled) return false;
+  if (a.policy !== b.policy) return false;
+  if ((a.preparedDigest ?? '') !== (b.preparedDigest ?? '')) return false;
+  const sortStr = (list: string[]) => [...new Set(list)].sort().join('\0');
+  return sortStr(a.granted) === sortStr(b.granted) && sortStr(a.revoked) === sortStr(b.revoked);
+}
+
+/** 判定本次操作是否需要人工审批（`agent-rpc` 可执行代码路径无条件必审，无视 `auto`）。 */
+export function requiresPluginApproval(input: ApprovalEvalInput): { required: boolean; mandatory: boolean } {
+  if (input.adminCaller === 'trusted-ui') {
+    return { required: input.actionKind === 'ui-governance', mandatory: input.actionKind === 'ui-governance' };
+  }
+
+  const isExecCode = input.runtime === 'host' || input.runtime === 'sandbox' || Boolean(input.hasApp);
+  const digestChanged =
+    input.preparedDigest !== undefined &&
+    input.installedDigest !== undefined &&
+    input.preparedDigest !== input.installedDigest;
+  const runtimeEscalated = input.previousRuntime === 'sandbox' && input.runtime === 'host';
+  const appAdded = !input.previousHasApp && Boolean(input.hasApp);
+
+  // 无条件必审（无视 pluginPolicy === 'auto'）
+  if (input.actionKind === 'install' && isExecCode) return { required: true, mandatory: true };
+  if (input.actionKind === 'enable' && isExecCode) return { required: true, mandatory: true };
+  if (input.actionKind === 'update' && (digestChanged || runtimeEscalated || appAdded || isExecCode)) {
+    return { required: true, mandatory: true };
+  }
+  if (input.actionKind === 'config.set' && input.runtime === 'host') return { required: true, mandatory: true };
+  if (input.actionKind === 'uninstall' && input.purgeData === true) return { required: true, mandatory: true };
+  if (input.actionKind === 'devLink') return { required: true, mandatory: true };
+  if (input.actionKind === 'ui-governance') return { required: true, mandatory: true };
+
+  // `pluginPolicy === 'auto'` 唯一允许豁免范围：已在册未变代码的 confirm 权限变更、Skill 暴露开关、sandbox 非代码设置及常规停用/非 purge 卸载
+  if (input.policy === 'auto') return { required: false, mandatory: false };
+
+  return {
+    required:
+      input.actionKind === 'grant' ||
+      input.actionKind === 'revoke' ||
+      input.actionKind === 'setSkillExposed' ||
+      input.actionKind === 'config.set' ||
+      input.actionKind === 'uninstall' ||
+      input.actionKind === 'disable',
+    mandatory: false,
+  };
+}
+
+export function buildApprovalRequest(
+  input: ApprovalEvalInput,
+  nonce: string,
+  mandatory: boolean,
+): PluginApprovalOverlayRequest {
+  const pluginLabel = input.pluginName ? `${input.pluginName} (${input.pluginId})` : input.pluginId;
+  const riskWarnings: string[] = [];
+  const isExecCode = input.runtime === 'host' || input.runtime === 'sandbox';
+  if (
+    isExecCode &&
+    (input.actionKind === 'install' ||
+      input.actionKind === 'enable' ||
+      input.actionKind === 'update' ||
+      input.actionKind === 'devLink' ||
+      input.actionKind === 'config.set')
+  ) {
+    riskWarnings.push(CODE_EXEC_WARNING);
+  }
+  if (
+    input.hasApp &&
+    (input.actionKind === 'install' ||
+      input.actionKind === 'enable' ||
+      input.actionKind === 'update' ||
+      input.actionKind === 'devLink')
+  ) {
+    riskWarnings.push(APP_REALM_WARNING);
+  }
+  if (input.actionKind === 'devLink') {
+    riskWarnings.push(DEV_LINK_WARNING);
+  }
+  if (input.actionKind === 'uninstall' && input.purgeData) {
+    riskWarnings.push('此操作将永久销毁该插件的独立数据目录、KV 设置与日志，不可恢复');
+  }
+  if (input.actionKind === 'config.set' && input.runtime === 'host') {
+    riskWarnings.push('修改全权 Node 插件配置可能改变其可执行路径或行为，请仔细核对参数值');
+  }
+
+  const details: Array<{ label: string; value: string }> = [];
+  if (input.source) details.push({ label: '来源', value: input.source });
+  const sourceChanged = Boolean(input.source && input.previousSource && input.source !== input.previousSource);
+  if (input.actionKind === 'update') {
+    details.push({
+      label: '摘要变更',
+      value: `${(input.installedDigest || '(空)').slice(0, 12)} → ${(input.preparedDigest || '(空)').slice(0, 12)}`,
+    });
+    if (input.previousSource) {
+      details.push({
+        label: '来源一致性',
+        value: sourceChanged ? `已变更（原：${input.previousSource}）` : '与原安装源一致',
+      });
+    }
+  } else if (input.preparedDigest) {
+    details.push({ label: '产物摘要', value: input.preparedDigest.slice(0, 16) });
+  }
+  if (input.permissions?.length) {
+    details.push({ label: '权限', value: input.permissions.join(', ') });
+  }
+  if (input.settingKey) {
+    details.push({ label: '配置项', value: `${input.settingLabel ?? input.settingKey} (${input.settingKey})` });
+    if (input.settingValuePreview !== undefined) {
+      details.push({ label: '新值', value: input.settingValuePreview });
+    }
+  }
+  if (input.devLinkPath) {
+    details.push({ label: '开发目录', value: input.devLinkPath });
+  }
+
+  const titleByAction: Record<PluginApprovalActionKind, string> = {
+    install: `批准安装插件「${pluginLabel}」`,
+    enable: `批准启用插件「${pluginLabel}」`,
+    disable: `批准停用插件「${pluginLabel}」`,
+    update: `批准更新插件「${pluginLabel}」`,
+    'config.set': `批准修改插件配置「${pluginLabel}」`,
+    uninstall: input.purgeData ? `批准彻底卸载并删除「${pluginLabel}」数据` : `批准卸载插件「${pluginLabel}」`,
+    grant: `批准授予插件权限「${pluginLabel}」`,
+    revoke: `批准撤销插件权限「${pluginLabel}」`,
+    setSkillExposed: `批准变更插件 Skill 暴露「${pluginLabel}」`,
+    devLink: `批准挂载开发目录「${pluginLabel}」`,
+    'ui-governance': `二次确认敏感治理操作`,
+  };
+
+  return {
+    kind: 'pluginApproval',
+    approvalNonce: nonce,
+    actionKind: input.actionKind,
+    pluginId: input.pluginId,
+    pluginName: input.pluginName ?? input.pluginId,
+    title: titleByAction[input.actionKind],
+    summary:
+      input.actionKind === 'ui-governance'
+        ? `当前主窗口已挂载非官方前端插件，来自主窗的敏感治理请求需要你在独立确认层核准。`
+        : `外部 Agent 请求对 ${pluginLabel} 执行 ${input.actionKind}${mandatory ? '（高敏动作，无视 auto 策略）' : ''}。`,
+    riskWarnings,
+    ...(input.source ? { source: input.source } : {}),
+    ...(input.actionKind === 'update' ? { sourceChanged } : {}),
+    ...(input.installedDigest ? { oldDigest: input.installedDigest } : {}),
+    ...(input.preparedDigest ? { newDigest: input.preparedDigest } : {}),
+    ...(input.permissions?.length ? { permissions: [...input.permissions] } : {}),
+    ...(input.actionKind === 'devLink' ? { isDevLink: true } : {}),
+    details,
+  };
+}
+
+interface Waiter {
+  resolve: (value: void) => void;
+  reject: (error: Error) => void;
+  cleanup: () => void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface QueuedFlight {
+  key: string;
+  input: ApprovalEvalInput;
+  mandatory: boolean;
+  waiters: Set<Waiter>;
+  nonce?: string;
+  cancelled: boolean;
+  started: boolean;
+  settled: boolean;
+  overlayOpened: boolean;
+  waitVisibleAbort?: AbortController;
+}
+
+export class PluginApprovalGate {
+  #deps: ApprovalGateDeps;
+  #flights = new Map<string, QueuedFlight>();
+  #queue: QueuedFlight[] = [];
+  #activeFlight?: QueuedFlight;
+  #pumping = false;
+  #lastNotifyAt = 0;
+
+  constructor(deps: ApprovalGateDeps = {}) {
+    this.#deps = deps;
+  }
+
+  #now(): number {
+    return this.#deps.now ? this.#deps.now() : Date.now();
+  }
+
+  /** 主进程专属：当 `OverlayHost` 关闭（或被用户关闭其他草稿表单）时调用，继续泵出非抢占队列。 */
+  notifyOverlayClosed(): void {
+    void this.#pump();
+  }
+
+  /** 校验当前挂起的审批 nonce（供 `OverlayHost.resolveApproval` 二次守卫）。 */
+  isActiveNonce(nonce: string): boolean {
+    return Boolean(this.#activeFlight && this.#activeFlight.nonce === nonce && !this.#activeFlight.cancelled);
+  }
+
+  /** 请求审批；若不需要审批则 0ms 直接返回。调用方严禁在 `withPluginLock` 持锁态调用本方法。 */
+  async request(input: ApprovalEvalInput): Promise<void> {
+    const decision = requiresPluginApproval(input);
+    if (!decision.required) return;
+
+    const isHeadless = this.#deps.isHeadless ? this.#deps.isHeadless() : process.env.WARREN_BACKGROUND === '1';
+    if (isHeadless) {
+      throw approvalError(
+        'PLUGIN_APPROVAL_REQUIRED_HEADLESS',
+        `后台/无窗会话无法弹出人工审批卡，已拒绝高敏操作 ${input.actionKind}（${input.pluginId}）`,
+      );
+    }
+
+    const defaultTimeoutMs = this.#deps.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const effectiveTimeoutMs =
+      input.deadlineAt !== undefined
+        ? Math.min(defaultTimeoutMs, input.deadlineAt - this.#now() - 2_000)
+        : defaultTimeoutMs;
+    if (effectiveTimeoutMs <= 0) {
+      throw approvalError('PLUGIN_APPROVAL_TIMEOUT', `审批预算已耗尽（${input.actionKind} / ${input.pluginId}）`);
+    }
+
+    if (input.signal?.aborted) {
+      throw approvalError('PLUGIN_APPROVAL_DENIED', `请求方连接已断开，已取消审批 ${input.actionKind}`);
+    }
+
+    const key = JSON.stringify([
+      input.actionKind,
+      input.pluginId,
+      canonicalize(input.canonicalArgs ?? {}),
+      input.preparedDigest ?? '',
+    ]);
+
+    let flight = this.#flights.get(key);
+    if (!flight || flight.settled || flight.cancelled) {
+      flight = {
+        key,
+        input,
+        mandatory: decision.mandatory,
+        waiters: new Set(),
+        cancelled: false,
+        started: false,
+        settled: false,
+        overlayOpened: false,
+      };
+      this.#flights.set(key, flight);
+      this.#queue.push(flight);
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const targetFlight = flight!;
+      const onAbort = () => {
+        this.#removeWaiter(
+          targetFlight,
+          waiter,
+          approvalError('PLUGIN_APPROVAL_DENIED', `请求方连接已断开，已撤回审批卡（${input.actionKind}）`),
+        );
+      };
+      const waiter: Waiter = {
+        resolve,
+        reject,
+        cleanup: () => {
+          if (waiter.timer) {
+            clearTimeout(waiter.timer);
+            waiter.timer = undefined;
+          }
+          input.signal?.removeEventListener('abort', onAbort);
+        },
+      };
+      waiter.timer = setTimeout(() => {
+        this.#removeWaiter(
+          targetFlight,
+          waiter,
+          approvalError('PLUGIN_APPROVAL_TIMEOUT', `等待人工审批超时（${effectiveTimeoutMs}ms）`),
+        );
+      }, effectiveTimeoutMs);
+      waiter.timer.unref?.();
+
+      input.signal?.addEventListener('abort', onAbort, { once: true });
+      targetFlight.waiters.add(waiter);
+      void this.#pump();
+    });
+  }
+
+  #removeWaiter(flight: QueuedFlight, waiter: Waiter, error: Error): void {
+    if (!flight.waiters.delete(waiter)) return;
+    waiter.cleanup();
+    waiter.reject(error);
+    if (flight.waiters.size === 0 && !flight.settled) {
+      flight.cancelled = true;
+      flight.settled = true;
+      this.#flights.delete(flight.key);
+      const qIdx = this.#queue.indexOf(flight);
+      if (qIdx >= 0) this.#queue.splice(qIdx, 1);
+      if (flight.overlayOpened && flight.nonce) {
+        this.#deps.cancelApprovalOverlay?.(flight.nonce);
+      }
+      if (flight.waitVisibleAbort) {
+        flight.waitVisibleAbort.abort();
+        flight.waitVisibleAbort = undefined;
+      }
+      if (this.#activeFlight === flight) {
+        this.#activeFlight = undefined;
+        void this.#pump();
+      }
+    }
+  }
+
+  #settleFlight(flight: QueuedFlight, approved: boolean, error?: Error): void {
+    if (flight.settled) return;
+    flight.settled = true;
+    this.#flights.delete(flight.key);
+    if (this.#activeFlight === flight) this.#activeFlight = undefined;
+    const waiters = [...flight.waiters];
+    flight.waiters.clear();
+    for (const waiter of waiters) {
+      waiter.cleanup();
+      if (approved) waiter.resolve();
+      else {
+        waiter.reject(
+          error ?? approvalError('PLUGIN_APPROVAL_DENIED', `用户拒绝或关闭了审批卡（${flight.input.actionKind}）`),
+        );
+      }
+    }
+  }
+
+  async #pump(): Promise<void> {
+    if (this.#pumping || this.#activeFlight) return;
+    if (this.#deps.isOverlayOpen?.()) return;
+
+    while (this.#queue.length > 0 && !this.#activeFlight) {
+      if (this.#deps.isOverlayOpen?.()) return;
+      const flight = this.#queue.shift()!;
+      if (flight.cancelled || flight.settled || flight.waiters.size === 0) continue;
+
+      this.#activeFlight = flight;
+      flight.started = true;
+      this.#pumping = true;
+      try {
+        // 检查主窗可见性（隐藏/最小化时绝不抢前台焦点）
+        const visible = this.#deps.isWindowVisible ? this.#deps.isWindowVisible() : true;
+        if (!visible) {
+          const now = this.#now();
+          const debounceMs = this.#deps.notifyDebounceMs ?? DEFAULT_NOTIFY_DEBOUNCE_MS;
+          if (now - this.#lastNotifyAt >= debounceMs) {
+            this.#lastNotifyAt = now;
+            this.#deps.notifyHiddenWindow?.(
+              'Warren 需要你的确认',
+              `Agent 请求对 ${flight.input.pluginName ?? flight.input.pluginId} 执行 ${flight.input.actionKind}`,
+            );
+          }
+          const hiddenTimeoutMs = this.#deps.hiddenWindowTimeoutMs ?? DEFAULT_HIDDEN_TIMEOUT_MS;
+          const ac = new AbortController();
+          flight.waitVisibleAbort = ac;
+          let becameVisible = false;
+          try {
+            becameVisible = this.#deps.waitWindowVisible
+              ? await this.#deps.waitWindowVisible(hiddenTimeoutMs, ac.signal)
+              : false;
+          } finally {
+            if (flight.waitVisibleAbort === ac) flight.waitVisibleAbort = undefined;
+          }
+          if (flight.cancelled || flight.waiters.size === 0) continue;
+          if (!becameVisible) {
+            this.#settleFlight(
+              flight,
+              false,
+              approvalError(
+                'PLUGIN_APPROVAL_WINDOW_HIDDEN',
+                `主窗口处于隐藏/最小化状态，${hiddenTimeoutMs}ms 内未唤起确认，已拒绝操作`,
+              ),
+            );
+            continue;
+          }
+        }
+
+        // 若等待窗口可见期间用户打开了其他浮层草稿，重新放回队头非抢占等待
+        if (this.#deps.isOverlayOpen?.()) {
+          flight.started = false;
+          this.#activeFlight = undefined;
+          this.#queue.unshift(flight);
+          return;
+        }
+
+        const nonce = crypto.randomUUID();
+        flight.nonce = nonce;
+        const request = buildApprovalRequest(flight.input, nonce, flight.mandatory);
+        flight.overlayOpened = true;
+        const openFn = this.#deps.openApprovalOverlay;
+        if (!openFn) {
+          this.#settleFlight(
+            flight,
+            false,
+            approvalError('PLUGIN_APPROVAL_REQUIRED_HEADLESS', '审批浮层不可用，已拒绝高敏操作'),
+          );
+          continue;
+        }
+        const decision = await openFn(request);
+        flight.overlayOpened = false;
+        if (flight.cancelled || flight.waiters.size === 0) continue;
+        this.#settleFlight(flight, decision === true);
+      } catch (error) {
+        flight.overlayOpened = false;
+        if (!flight.cancelled) {
+          const err =
+            error instanceof Error ? error : approvalError('PLUGIN_APPROVAL_DENIED', `审批流程异常: ${String(error)}`);
+          this.#settleFlight(flight, false, err);
+        }
+      } finally {
+        this.#pumping = false;
+        if (this.#activeFlight === flight) this.#activeFlight = undefined;
+      }
+    }
+  }
+}

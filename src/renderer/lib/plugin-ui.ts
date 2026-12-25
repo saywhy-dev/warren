@@ -112,11 +112,24 @@ export type PluginReact = typeof React;
  *
  * 这是 renderer 与插件之间的边界，所以留在渲染层而非 `shared/`——它不过 RPC。
  */
-export const PLUGIN_UI = {
+// PA2：构造独立冻结包装器作为 PLUGIN_UI.toast，绝不直接冻结 sonner 全局单例（防影响宿主/测试 spyOn）
+const pluginToastFn = ((...args: Parameters<typeof toast>) => toast(...args)) as typeof toast;
+for (const key of Object.keys(toast) as Array<keyof typeof toast>) {
+  const member = toast[key];
+  Object.defineProperty(pluginToastFn, key, {
+    value: typeof member === 'function' ? member.bind(toast) : member,
+    enumerable: true,
+    configurable: false,
+    writable: false,
+  });
+}
+const frozenToast = Object.freeze(pluginToastFn);
+
+export const PLUGIN_UI = Object.freeze({
   // 工具
   cn,
   isImeEvent,
-  toast,
+  toast: frozenToast,
   cardSurfaceClass,
   controlFieldClass,
   elevatedMenuSurfaceClass,
@@ -227,6 +240,6 @@ export const PLUGIN_UI = {
   ListRowMeta,
   ListRowActions,
   ListRowActionButton,
-} as const;
+} as const);
 
 export type PluginUi = typeof PLUGIN_UI;

@@ -21,7 +21,7 @@ export interface HostApiDeps {
   storage: PluginStorage;
   settings: PluginSettings;
   descriptors: PluginSettingDescriptor[];
-  record: (type: string, message: string) => void;
+  record: (type: string, message: string, actor?: 'system' | 'agent' | 'human') => void;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   signal: (channel: string, payload: unknown) => void;
   /** 写操作惰性取 lease：读操作不再把控制权从人手里抢走 */

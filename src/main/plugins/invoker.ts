@@ -64,7 +64,13 @@ export class PluginInvoker {
   async run(
     id: string,
     command: string,
-    options: { environmentId?: string; input?: unknown; leaseId?: string; caller?: PluginRpcCaller },
+    options: {
+      environmentId?: string;
+      input?: unknown;
+      leaseId?: string;
+      caller?: PluginRpcCaller;
+      signal?: AbortSignal;
+    },
   ): Promise<RunResult> {
     if (!this.#deps.getState().enabled.includes(id)) pluginError('PLUGIN_DISABLED', `插件 ${id} 未启用`);
     const pkg = await this.#deps.readPackage(id); // 顺带校验清单还在、没被改坏
@@ -89,12 +95,13 @@ export class PluginInvoker {
       caller,
     };
     try {
-      const result = await runWithPluginContext({ pluginId: id, environmentId, leaseId: options.leaseId, caller }, () =>
-        active.adapter.command(
-          command,
-          ctx,
-          commandDecl.timeoutMs !== undefined ? { timeoutMs: commandDecl.timeoutMs } : undefined,
-        ),
+      const callOpts = {
+        ...(commandDecl.timeoutMs !== undefined ? { timeoutMs: commandDecl.timeoutMs } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      };
+      const result = await runWithPluginContext(
+        { pluginId: id, environmentId, leaseId: options.leaseId, caller, signal: options.signal },
+        () => active.adapter.command(command, ctx, Object.keys(callOpts).length ? callOpts : undefined),
       );
       this.#deps.store.record({
         id: crypto.randomUUID(),
@@ -125,7 +132,7 @@ export class PluginInvoker {
     id: string,
     method: string,
     input: unknown,
-    options: { leaseId?: string; environmentId?: string; caller?: PluginRpcCaller } = {},
+    options: { leaseId?: string; environmentId?: string; caller?: PluginRpcCaller; signal?: AbortSignal } = {},
   ): Promise<PluginRpcResponse> {
     const caller: PluginRpcCaller = options.caller === 'ui' ? 'ui' : 'agent';
     const leaseId = options.leaseId;
@@ -157,8 +164,12 @@ export class PluginInvoker {
         ? (input as { environmentId: string }).environmentId
         : undefined);
     const commandDecl = pkg.contributes.commands.find((item) => item.name === method);
-    return runWithPluginContext({ pluginId: id, environmentId, leaseId, caller }, async () => {
+    return runWithPluginContext({ pluginId: id, environmentId, leaseId, caller, signal: options.signal }, async () => {
       try {
+        const callOpts = {
+          ...(commandDecl?.timeoutMs !== undefined ? { timeoutMs: commandDecl.timeoutMs } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        };
         const result = await active.adapter.rpc(
           method,
           input ?? null,
@@ -169,7 +180,7 @@ export class PluginInvoker {
             leaseId,
             caller,
           },
-          commandDecl?.timeoutMs !== undefined ? { timeoutMs: commandDecl.timeoutMs } : undefined,
+          Object.keys(callOpts).length ? callOpts : undefined,
         );
         return { ok: true, result: toJson(result) };
       } catch (error) {

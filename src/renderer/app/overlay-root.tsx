@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CommandBarCard } from '@/app/overlay-command-bar';
 import { FormCard } from '@/app/overlay-form';
-import { ConfirmCard, CreateEnvCard, EditEnvCard } from '@/app/overlay-dialogs';
+import { ApprovalCard, ConfirmCard, CreateEnvCard, EditEnvCard, SecretInputCard } from '@/app/overlay-dialogs';
 import { Button } from '@/components/ui/button';
+import { hostEnvApi } from '@/lib/host-bridge';
 import { useStandaloneThemeSync } from '@/lib/theme';
 import { cn, isImeEvent } from '@/lib/utils';
 import { elevatedMenuSurfaceClass } from '@/theme/surface';
@@ -25,6 +26,8 @@ function requestIdentity(request: OverlayRequest | null): string {
   if (request.kind === 'edit-env') return `edit-env:${request.environment.id}`;
   if (request.kind === 'form') return `form:${request.title}:${request.fields.map((f) => f.key).join(',')}`;
   if (request.kind === 'confirm') return `confirm:${request.title}`;
+  if (request.kind === 'pluginApproval') return `pluginApproval:${request.approvalNonce}`;
+  if (request.kind === 'secret-input') return `secret-input:${request.target.pluginId}:${request.target.key}`;
   return request.kind;
 }
 
@@ -47,13 +50,26 @@ export function OverlayRoot() {
   }
 
   useEffect(() => {
-    void window.envApi
+    let alive = true;
+    let pushed = false;
+    const unsub = hostEnvApi.onOverlayState((next) => {
+      if (!alive) return;
+      pushed = true;
+      setRequest(next);
+    });
+    void hostEnvApi
       .getOverlayState()
-      .then(setRequest)
+      .then((initial) => {
+        if (!alive || pushed) return;
+        setRequest(initial);
+      })
       .catch((err) => {
         console.warn('[overlay-root] getOverlayState failed:', err instanceof Error ? err.message : String(err));
       });
-    return window.envApi.onOverlayState(setRequest);
+    return () => {
+      alive = false;
+      unsub();
+    };
   }, []);
 
   const showDiscardPrompt = Boolean(dirty && confirmDiscard);
@@ -61,8 +77,12 @@ export function OverlayRoot() {
   const forceClose = useCallback(() => {
     setDirty(false);
     setConfirmDiscard(false);
-    void window.envApi.resolveOverlay(null);
-  }, []);
+    if (request?.kind === 'pluginApproval') {
+      void hostEnvApi.resolvePluginApproval(request.approvalNonce, false);
+      return;
+    }
+    void hostEnvApi.resolveOverlay(null);
+  }, [request]);
 
   const requestClose = useCallback(() => {
     if (!dirty || confirmDiscard) {
@@ -188,6 +208,8 @@ export function OverlayRoot() {
           destructive={request.destructive}
         />
       )}
+      {request.kind === 'pluginApproval' && <ApprovalCard key={cardKey} request={request} />}
+      {request.kind === 'secret-input' && <SecretInputCard key={cardKey} request={request} />}
       {request.kind === 'command-bar' && <CommandBarCard key={cardKey} initialQuery={request.initialQuery} />}
     </div>
   );

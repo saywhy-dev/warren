@@ -29,6 +29,10 @@ export interface PluginSettingValue {
   options?: string[];
   value?: string | number | boolean;
   configured: boolean;
+  /** 仅当主进程解密失败时置 true（热路径 list() 永不主动触发解密）。 */
+  decryptionFailed?: boolean;
+  /** 安全存储不可用且库中存在未迁移存量明文 secret 时置 true，供 UI 告警。 */
+  plaintextReadOnly?: boolean;
 }
 
 /** 插件声明要挂到界面的位置。界面由 warren 自己的组件渲染，插件只声明。 */
@@ -141,6 +145,8 @@ export interface InstalledPlugin {
   resolved: string;
   /** 安装源上比已装版本更新的版本。没有就是还没查到，或来源不是可比较的版本。 */
   updateAvailable?: { version: string; resolved: string };
+  /** 主进程按 `(webContentsId, pluginId, rev)` 签发的能力令牌（防混淆代理；RPC/CLI 列表不含此字段）。 */
+  capabilityToken?: string;
 }
 
 export interface PluginLogEntry {
@@ -173,6 +179,22 @@ export interface PluginRpcResponse {
  * 这不是安全边界（同用户的进程本来就能调 IPC），它防的是「agent 顺手把明文写进上下文」。
  */
 export type PluginRpcCaller = 'ui' | 'agent';
+
+/** 插件管理动作来源（区分桌面可信 UI 与 Agent RPC）。 */
+export type PluginAdminCaller = 'trusted-ui' | 'agent-rpc';
+
+export type PluginApprovalActionKind =
+  | 'install'
+  | 'enable'
+  | 'disable'
+  | 'update'
+  | 'config.set'
+  | 'uninstall'
+  | 'grant'
+  | 'revoke'
+  | 'setSkillExposed'
+  | 'devLink'
+  | 'ui-governance';
 
 export type PluginBusEventType =
   'nav.committed' | 'lease.changed' | 'tab.created' | 'tab.activated' | 'space.switched' | 'env.status' | 'net.hit';

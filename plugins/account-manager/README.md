@@ -2,7 +2,7 @@
 
 Warren 官方插件包，提供站点账号库、智能匹配、零手写选择器自动登录填充与 RFC 6238 动态 TOTP 验证码。
 
-> **明文存储产品例外（仅限测试或可丢弃账号）**：本插件按产品设计将账号、密码、TOTP 密钥及备注**明文存储**在独立于插件代码目录的 `WARREN_HOME/core/plugin-data/com.warren.accounts/data.db`（防 `warren-plugin://` 静态协议暴露），不经过核心 Vault。高敏或生产凭据请改用由系统 `safeStorage`（macOS Keychain）加密、仅提供 `vault.list` / `vault.fill` 且永远没有 `reveal` 或明文导出通道的 Vault。界面持续保留明显明文警告并附「前往加密 Vault」入口。
+> **明文存储产品例外（仅限测试或可丢弃账号）**：本插件按产品设计将账号、密码、TOTP 密钥及备注**明文存储**在独立于插件代码目录的 `WARREN_HOME/core/plugin-data/com.warren.accounts/data.db`（防 `warren-plugin://` 静态协议暴露）。高敏或生产凭据请勿存入本插件。通用插件的 `type: "secret"` 设置项由系统 `safeStorage` 加密落盘；`vault.fill` 权限仅门控受控秘密填入页面（`host.browser.fillSecret`），历史独立 Vault 子系统已在 commit `7947ff3` 移除。
 >
 > **卸载与数据留存**：默认卸载（`purgeData: false`）会停用插件、撤销已授权限并清除 `scope='secret'` 密钥，但**保留** `data.db` 以便重装恢复；如需彻底销毁明文账号库，卸载时必须勾选「同时清除插件数据」（或执行 `warren plugin uninstall com.warren.accounts --purge-data`）。
 
@@ -23,7 +23,7 @@ Warren 官方插件包，提供站点账号库、智能匹配、零手写选择�
 
 ## 安全边界与五维信任契约
 
-1. **核心 Vault 严格隔离**：核心 Vault 由系统 `safeStorage` 加密且永无 `reveal`/明文导出；本插件明文例外严格锁死在 `WARREN_HOME/core/plugin-data/com.warren.accounts/data.db`，绝不扩散。
+1. **明文例外严格隔离**：本插件明文例外严格锁死在 `WARREN_HOME/core/plugin-data/com.warren.accounts/data.db`，绝不扩散到 `warren.db`、代理凭据或其他插件；通用插件的 `type: "secret"` 设置项由系统 `safeStorage` 加密保存。
 2. **`caller !== 'ui'` 零明文铁律**：所有入口只认主进程注入的 `ctx.caller`，忽略任何 `input.caller` 伪造。`list` / `match` / `get`（以及 `autoFill` 返回的 `matchedAccount`）对 `caller !== 'ui'` 仅返回 `usernameHint`、`hasPassword`、`hasTotp`、`extraFieldKeys`、`domainRestriction`、`allowedDomains`（零明文 `username`、`password`、`totpSecret`、`extraFields`）；Agent 搜索不查询明文 `username`。
 3. **`reveal` / `totpCode` / `export` 仅限 UI**：Agent 调用直接拒绝（`ACCOUNT_REVEAL_UI_ONLY` / `ACCOUNT_TOTP_UI_ONLY` / `ACCOUNT_EXPORT_UI_ONLY`）。UI 调 `export` 还必须显式传入 `{"confirm":"plaintext"}`，仅供人工备份。
 4. **域名绑定三态与防退化校验**：

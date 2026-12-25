@@ -88,7 +88,11 @@ function cdpRead(
   return {
     permission,
     validate,
-    handler: ({ deps, env }, ...args) => run(deps.manager.controllerFor(env()), args),
+    handler: (ctx, ...args) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(args[args.length - 1]));
+      return run(ctx.deps.manager.controllerFor(id, undefined, space), args);
+    },
   };
 }
 
@@ -98,8 +102,16 @@ function cdpWrite(
 ): CapabilitySpec {
   return {
     permission,
-    needsLease: true,
-    handler: ({ deps, env }, ...args) => run(deps.manager.controllerFor(env()), args),
+    needsLease: (ctx, args) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(args[args.length - 1]));
+      return ctx.caller() === 'ui' && space === 'person' ? false : id;
+    },
+    handler: (ctx, ...args) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(args[args.length - 1]));
+      return run(ctx.deps.manager.controllerFor(id, undefined, space), args);
+    },
   };
 }
 
@@ -163,9 +175,16 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
   'browser.waitForFunction': {
     // 任意 JS 求值归入 denied 层的 browser.evaluate，防止借默认读权限绕过求值限制
     permission: 'browser.evaluate',
-    needsLease: true,
-    handler: ({ deps, env, text }, fn, arg, o) =>
-      deps.manager.controllerFor(env()).waitForFunction(text(fn), arg, asWaitOptions(o)),
+    needsLease: (ctx, [_fn, _arg, o]) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(o));
+      return ctx.caller() === 'ui' && space === 'person' ? false : id;
+    },
+    handler: (ctx, fn, arg, o) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(o));
+      return ctx.deps.manager.controllerFor(id, undefined, space).waitForFunction(ctx.text(fn), arg, asWaitOptions(o));
+    },
   },
   'browser.waitForLoadState': cdpRead('browser.dom.read', (c, [state, o]) =>
     c.waitForLoadState(asLoadState(state), asWaitOptions(o)),
@@ -187,8 +206,16 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
   // ── 写：导航 ────────────────────────────────────────────────────
   'browser.navigate': {
     permission: 'browser.navigate',
-    needsLease: true,
-    handler: ({ deps, env, text }, url) => deps.manager.controllerFor(env()).navigate(text(url)),
+    needsLease: (ctx, [_url, options]) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(options));
+      return ctx.caller() === 'ui' && space === 'person' ? false : id;
+    },
+    handler: (ctx, url, options) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(options));
+      return ctx.deps.manager.controllerFor(id, undefined, space).navigate(ctx.text(url));
+    },
   },
   'browser.reload': cdpWrite('browser.navigate', (c, [o]) => c.reload(asNavigateOptions(o))),
   'browser.goBack': cdpWrite('browser.navigate', (c) => {
@@ -225,9 +252,16 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
   ),
   'browser.fill': {
     permission: 'browser.input',
-    needsLease: true,
-    handler: ({ deps, env, text }, t, v, o) =>
-      deps.manager.controllerFor(env()).fill(asTargetInput(t), text(v), asFillOptions(o)),
+    needsLease: (ctx, [_t, _v, o]) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(o));
+      return ctx.caller() === 'ui' && space === 'person' ? false : id;
+    },
+    handler: (ctx, t, v, o) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(o));
+      return ctx.deps.manager.controllerFor(id, undefined, space).fill(asTargetInput(t), ctx.text(v), asFillOptions(o));
+    },
   },
   'browser.selectOption': cdpWrite('browser.input', (c, [t, v, o]) =>
     c.selectOption(asTargetInput(t), asSelectValue(v), o && typeof o === 'object' ? (o as { timeoutMs?: number }) : {}),
@@ -235,8 +269,16 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
   'browser.focus': cdpWrite('browser.input', (c, [t, o]) => c.focus(asTargetInput(t), asFocusOptions(o))),
   'browser.press': {
     permission: 'browser.input',
-    needsLease: true,
-    handler: ({ deps, env, text }, k) => deps.manager.controllerFor(env()).press(text(k)),
+    needsLease: (ctx, [_k, options]) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(options));
+      return ctx.caller() === 'ui' && space === 'person' ? false : id;
+    },
+    handler: (ctx, k, options) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(options));
+      return ctx.deps.manager.controllerFor(id, undefined, space).press(ctx.text(k));
+    },
   },
   'browser.setInputFiles': cdpWrite('browser.input', (c, [t, paths]) =>
     c.setInputFiles(asTargetInput(t), asStringOrList(paths)),
@@ -245,9 +287,18 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
   // ── 写：弹框 ────────────────────────────────────────────────────
   'browser.acceptDialog': {
     permission: 'browser.input',
-    needsLease: true,
-    handler: ({ deps, env, text }, prompt) =>
-      deps.manager.controllerFor(env()).acceptDialog(prompt === undefined ? undefined : text(prompt)),
+    needsLease: (ctx, [_prompt, options]) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(options));
+      return ctx.caller() === 'ui' && space === 'person' ? false : id;
+    },
+    handler: (ctx, prompt, options) => {
+      const id = ctx.env();
+      const space = resolvePluginSpace(ctx, id, optionSpaceOf(options));
+      return ctx.deps.manager
+        .controllerFor(id, undefined, space)
+        .acceptDialog(prompt === undefined ? undefined : ctx.text(prompt));
+    },
   },
   'browser.dismissDialog': cdpWrite('browser.input', (c) => c.dismissDialog()),
 

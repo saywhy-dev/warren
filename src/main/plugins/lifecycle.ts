@@ -31,6 +31,7 @@ export interface ActivePlugin {
   handlers: Record<string, HostHandler>;
   permissions: ReadonlySet<Permission>;
   startedAt: number;
+  disposing?: boolean;
   disposed: boolean;
 }
 
@@ -73,6 +74,12 @@ export interface LifecycleDeps {
   log: (id: string, level: LogLevel, message: string) => Promise<void>;
   onSignal: (pluginId: string, channel: string, payload: unknown) => void;
   onChange: () => void;
+  /** 门面互斥锁包装器（仅供 `#autoReconnect` 等内部异步定时器入口加锁，B3）。 */
+  runLocked?: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
+  /** 脱离创建子进程时的 ALS 持锁快照（防重连定时器误触 `PLUGIN_LOCK_REENTRANT`）。 */
+  runDetached?: <T>(fn: () => T) => T;
+  /** 在 worker 确认退出后回退该插件托管的环境代理/CA（PB5 PW1）。 */
+  restoreProxiesForPlugin?: (id: string) => Promise<string[]>;
   reconnectBaseMs?: number;
   maxReconnectAttempts?: number;
 }
@@ -269,7 +276,7 @@ export class PluginLifecycle {
     return this.#crashed.get(id);
   }
 
-  async enable(id: string): Promise<InstalledPlugin> {
+  async enable(id: string, actor: 'human' | 'agent' = 'human'): Promise<InstalledPlugin> {
     const epoch = this.#bumpEpoch(id);
     this.#removeFromQueue(id);
     this.#clearReconnectTimer(id);
@@ -288,14 +295,18 @@ export class PluginLifecycle {
     this.#deps.store.record({
       id: crypto.randomUUID(),
       type: 'plugin.enabled',
-      actor: 'human',
+      actor,
       message: `plugin ${id} enabled (${pkg.permissions.length} permissions, runtime ${pkg.runtime})`,
       createdAt: new Date().toISOString(),
     });
     return this.#deps.decorate(pkg, this.#deps.dirFor(id));
   }
 
-  async disable(id: string, reason: PluginDisposeReason = 'disable'): Promise<void> {
+  async disable(
+    id: string,
+    reason: PluginDisposeReason = 'disable',
+    options: { skipProxyRestore?: boolean } = {},
+  ): Promise<void> {
     this.#bumpEpoch(id);
     this.#removeFromQueue(id);
     this.#clearReconnectTimer(id);
@@ -308,6 +319,12 @@ export class PluginLifecycle {
     const inflight = this.#activating.get(id);
     if (inflight) await inflight.catch(() => undefined);
     await this.deactivate(id, reason);
+    // PB5 (PW1)：仅在确认 worker 退出（deactivate 完成）后，对主动停用执行托管代理/CA 快照回退
+    if (reason === 'disable' && !options.skipProxyRestore && this.#deps.restoreProxiesForPlugin) {
+      await this.#deps.restoreProxiesForPlugin(id).catch((error) => {
+        console.warn(`[plugins:disable] 回退插件 ${id} 托管配置失败:`, error instanceof Error ? error.message : error);
+      });
+    }
     if (this.#status.has(id)) this.#status.set(id, { status: 'disabled' });
     this.#deps.onChange();
   }
@@ -477,6 +494,8 @@ export class PluginLifecycle {
       await storage.load();
       this.#declaredPermissions.set(id, new Set(pkg.permissions));
       const settings = await this.#deps.settingsFor(id, pkg);
+      // 仅在激活阶段预热解密 secret（list/decorate 热路径永不解密，H4）
+      settings.warmSecrets(pkg.contributes.settings);
       assertAlive();
 
       const handlers = createHandlers({
@@ -488,11 +507,11 @@ export class PluginLifecycle {
         storage,
         settings,
         descriptors: pkg.contributes.settings,
-        record: (type, message) => {
+        record: (type, message, actor) => {
           this.#deps.store.record({
             id: crypto.randomUUID(),
             type,
-            actor: 'agent',
+            actor: actor ?? (currentCaller() === 'ui' ? 'human' : 'agent'),
             message: `[${id}] ${message}`,
             createdAt: new Date().toISOString(),
           });
@@ -511,6 +530,58 @@ export class PluginLifecycle {
       const onCrash = (info: PluginCrashInfo) => {
         if (activeRef) this.#handleCrash(id, activeRef, info);
       };
+      const onRecycle = () => {
+        if (activeRef) this.#handleRecycle(id, activeRef);
+      };
+
+      const guardedHostCall = (
+        callPath: string,
+        args: unknown[],
+        context: {
+          environmentId?: string;
+          leaseId?: string;
+          caller?: 'ui' | 'agent';
+          signal?: AbortSignal;
+          deadlineAt?: number;
+        },
+      ) => {
+        const assertInstanceAlive = (): void => {
+          if (this.#disposed || !activeRef || activeRef.disposed) {
+            throw Object.assign(new Error(`PLUGIN_INSTANCE_DISPOSED: 插件 ${id} 实例已停用或被替换`), {
+              code: 'PLUGIN_INSTANCE_DISPOSED',
+            });
+          }
+          // 销毁阶段仅允许 storage.*/log.* 收尾持久化，硬阻断对外副作用（environment/browser/events/signal）
+          if (activeRef.disposing) {
+            if (!callPath.startsWith('storage.') && !callPath.startsWith('log.')) {
+              throw Object.assign(new Error(`PLUGIN_INSTANCE_DISPOSED: 插件 ${id} 正在销毁，拒绝执行 ${callPath}`), {
+                code: 'PLUGIN_INSTANCE_DISPOSED',
+              });
+            }
+            return;
+          }
+          if (this.#currentEpoch(id) !== expectedEpoch) {
+            throw Object.assign(new Error(`PLUGIN_INSTANCE_DISPOSED: 插件 ${id} 实例已停用或被替换`), {
+              code: 'PLUGIN_INSTANCE_DISPOSED',
+            });
+          }
+        };
+        assertInstanceAlive();
+        return runWithPluginContext(
+          {
+            pluginId: id,
+            environmentId: context.environmentId,
+            leaseId: context.leaseId,
+            caller: context.caller,
+            signal: context.signal,
+            deadlineAt: context.deadlineAt,
+          },
+          () => {
+            assertInstanceAlive();
+            return dispatchHostCall(handlers, callPath, args);
+          },
+        );
+      };
 
       let adapter: PluginRuntimeAdapter;
       if (pkg.runtime === 'host') {
@@ -522,11 +593,8 @@ export class PluginLifecycle {
           bootstrapPath: this.#hostBootstrapPath,
           log,
           onCrash,
-          onHostCall: (callPath, args, context) =>
-            runWithPluginContext(
-              { pluginId: id, environmentId: context.environmentId, leaseId: context.leaseId, caller: context.caller },
-              () => dispatchHostCall(handlers, callPath, args),
-            ),
+          onRecycle,
+          onHostCall: guardedHostCall,
         });
       } else {
         if (!pkg.server) pluginError('PLUGIN_PACKAGE_INVALID', 'runtime=sandbox 的插件必须声明 server 入口');
@@ -540,11 +608,8 @@ export class PluginLifecycle {
           bootstrapPath: this.#sandboxBootstrapPath,
           log,
           onCrash,
-          onHostCall: (callPath, args, context) =>
-            runWithPluginContext(
-              { pluginId: id, environmentId: context.environmentId, leaseId: context.leaseId, caller: context.caller },
-              () => dispatchHostCall(handlers, callPath, args),
-            ),
+          onRecycle,
+          onHostCall: guardedHostCall,
         });
       }
 
@@ -556,6 +621,7 @@ export class PluginLifecycle {
         handlers,
         permissions: new Set(pkg.permissions),
         startedAt: Date.now(),
+        disposing: false,
         disposed: false,
       };
 
@@ -618,6 +684,19 @@ export class PluginLifecycle {
     this.#deps.onChange();
   }
 
+  #handleRecycle(id: string, instance: ActivePlugin): void {
+    if (this.#disposed || instance.disposed || instance.disposing || this.#active.get(id) !== instance) return;
+    if (!this.#deps.getState().enabled.includes(id)) return;
+    const startRecycle = () => {
+      const run = () => this.reload(id);
+      return this.#deps.runLocked ? this.#deps.runLocked(id, run) : run();
+    };
+    const task = this.#deps.runDetached ? this.#deps.runDetached(startRecycle) : startRecycle();
+    void task.catch((error) => {
+      console.warn(`[plugins:recycle] 插件 ${id} 平滑回收重启失败:`, error instanceof Error ? error.message : error);
+    });
+  }
+
   #handleCrash(id: string, instance: ActivePlugin, info: PluginCrashInfo): void {
     if (this.#disposed || this.#active.get(id) !== instance) return;
     instance.disposed = true;
@@ -651,7 +730,14 @@ export class PluginLifecycle {
       const timer = setTimeout(() => {
         this.#reconnectTimers.delete(id);
         if (this.#disposed || !this.#deps.getState().enabled.includes(id)) return;
-        void this.#autoReconnect(id).catch(() => undefined);
+        const startReconnect = () => {
+          const run = () => this.#autoReconnect(id);
+          return this.#deps.runLocked ? this.#deps.runLocked(id, run) : run();
+        };
+        const task = this.#deps.runDetached ? this.#deps.runDetached(startReconnect) : startReconnect();
+        void task.catch((error) => {
+          console.warn(`[plugins:reconnect] 插件 ${id} 自动重连失败:`, error instanceof Error ? error.message : error);
+        });
       }, delayMs);
       timer.unref();
       this.#reconnectTimers.set(id, timer);
@@ -676,13 +762,15 @@ export class PluginLifecycle {
   }
 
   async #disposeActive(id: string, active: ActivePlugin, reason: PluginDisposeReason): Promise<void> {
-    active.disposed = true;
+    active.disposing = true;
     try {
       await active.adapter.dispose(reason);
     } catch (error) {
       await this.#deps.log(id, 'warn', `dispose 失败: ${(error as Error).message}`);
+    } finally {
+      active.disposed = true;
+      active.storage.close();
     }
-    active.storage.close();
   }
 
   /**

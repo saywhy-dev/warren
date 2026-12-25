@@ -11,6 +11,7 @@ import { environmentActions } from '@/state/environment-store';
 import { cardSurfaceClass } from '@/theme/surface';
 import { getSettingMeta, settingTargetClass } from './settings-registry';
 import type { EnvMemoryProtectionReason, MemoryEnvAttribution, MemorySnapshot, ProcessCategory } from '@shared/types';
+import { hostEnvApi } from '@/lib/host-bridge';
 
 const ATTRIBUTION_META = getSettingMeta('memory.attribution');
 
@@ -278,7 +279,7 @@ export function MemoryAttributionTabs({ snapshot, pinnedSet, busyAction, onToggl
                         disabled={busyAction !== null}
                         onClick={() =>
                           void onRunAction(`reload-plugin:${plugin.id}`, async () => {
-                            await window.envApi.pluginReload(plugin.id);
+                            await hostEnvApi.pluginReload(plugin.id);
                             toast.success(`已重载插件「${plugin.name}」`);
                           })
                         }
@@ -291,7 +292,7 @@ export function MemoryAttributionTabs({ snapshot, pinnedSet, busyAction, onToggl
                         disabled={busyAction !== null}
                         onClick={() =>
                           void onRunAction(`disable-plugin:${plugin.id}`, async () => {
-                            await window.envApi.pluginDisable(plugin.id);
+                            await hostEnvApi.pluginDisable(plugin.id);
                             toast.success(`已停用插件「${plugin.name}」`);
                           })
                         }
