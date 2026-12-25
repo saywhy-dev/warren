@@ -20,8 +20,12 @@ export function findOnPath(name) {
   return null;
 }
 
-/** 打包后的应用从 Finder 启动，PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，所以要兜底几个常见位置。 */
-export async function resolveW2(host) {
+/**
+ * 定位 Whistle 可执行入口。
+ * 默认仅接受内置受管依赖或用户显式配置的 w2Path；严禁静默回退到宿主机 PATH / 全局 w2。
+ * 仅当 settings.allowSystemW2 === true 时，才允许按 PATH 与常见全局位置兜底。
+ */
+export async function resolveW2(host, options = {}) {
   const asCommand = (file, label, source) => {
     const isScript = /\.(?:c?js|mjs)$/i.test(file) || file.includes('node_modules');
     return {
@@ -35,11 +39,10 @@ export async function resolveW2(host) {
       source,
     };
   };
-  const settings = await host.settings.get();
+  const settings = (await host.settings.get()) || {};
   const configured = String(settings.w2Path || '').trim();
-  // 内置 whistle 永远优先：外部 w2Path 只是内置缺失时的兜底。
-  // 否则一个已经失效的 /tmp 脚本或机器上残留的旧版 whistle 就能让插件整体起不来。
-  const bundled = path.join(
+  const allowSystemW2 = settings.allowSystemW2 === true;
+  const defaultBundled = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     '..',
     'node_modules',
@@ -47,7 +50,15 @@ export async function resolveW2(host) {
     'bin',
     'whistle.js',
   );
-  if (existsSync(bundled)) {
+  // 内置 whistle 永远优先：外部 w2Path 只是内置缺失时的显式兜底。
+  // options.bundledPath 供单测覆盖模拟缺失，避免改动真实 node_modules。
+  const bundled =
+    options && 'bundledPath' in options && options.bundledPath !== undefined
+      ? options.bundledPath == null
+        ? ''
+        : String(options.bundledPath).trim()
+      : defaultBundled;
+  if (bundled && existsSync(bundled)) {
     if (configured) {
       await host.log.warn(`设置里的 w2Path（${configured}）已忽略：插件优先使用内置 Whistle`);
     }
@@ -57,17 +68,22 @@ export async function resolveW2(host) {
     if (!existsSync(configured)) fail('WHISTLE_W2_NOT_FOUND', `设置里的 w2Path 不存在: ${configured}`);
     return asCommand(configured, configured, 'configured');
   }
-  const found = findOnPath('w2');
-  if (found) return asCommand(found, found, 'path');
-  for (const candidate of [
-    path.join(os.homedir(), '.local/bin/w2'),
-    '/usr/local/bin/w2',
-    '/opt/homebrew/bin/w2',
-    path.join(os.homedir(), '.n/bin/w2'),
-  ]) {
-    if (existsSync(candidate)) return asCommand(candidate, candidate, 'path');
+  if (allowSystemW2) {
+    const found = findOnPath('w2');
+    if (found) return asCommand(found, found, 'path');
+    for (const candidate of [
+      path.join(os.homedir(), '.local/bin/w2'),
+      '/usr/local/bin/w2',
+      '/opt/homebrew/bin/w2',
+      path.join(os.homedir(), '.n/bin/w2'),
+    ]) {
+      if (existsSync(candidate)) return asCommand(candidate, candidate, 'path');
+    }
   }
-  fail('WHISTLE_W2_NOT_FOUND', '找不到内置 Whistle；重新安装插件，或在设置里填外部 w2Path。');
+  fail(
+    'WHISTLE_W2_NOT_FOUND',
+    '缺少内置 Whistle 运行时依赖（plugins/whistle/node_modules/whistle）；请运行 npm run bootstrap:all 安装受管插件依赖，或在插件设置中显式指定 w2Path。',
+  );
 }
 
 /** 读文件头（判断 shebang）。只读前 200 字节，避免把大二进制整个读进来。 */

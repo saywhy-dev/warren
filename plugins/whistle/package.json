@@ -272,6 +272,13 @@
           "type": "string",
           "label": "WHISTLE_PATH",
           "description": "留空 = 用 WARREN_HOME/whistle，所有实例共用一张根证书"
+        },
+        {
+          "key": "allowSystemW2",
+          "type": "boolean",
+          "label": "允许回退系统 w2",
+          "default": false,
+          "description": "默认关闭；仅排障时允许在内置 Whistle 缺失且未填 w2Path 时回退系统 PATH 上的 w2"
         }
       ],
       "surfaces": [

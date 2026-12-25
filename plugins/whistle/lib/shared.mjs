@@ -25,6 +25,7 @@ export const INSPECT_TIMEOUT_MS = 20000;
 export const COMPOSE_TIMEOUT_MS = 30000;
 export const STORAGE_RE = /^[a-z0-9][a-z0-9-]*$/;
 
+/** @returns {never} */
 export function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }

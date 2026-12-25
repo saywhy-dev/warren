@@ -27,9 +27,8 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci
-      - run: npm ci --omit=dev --ignore-scripts
-        working-directory: plugins/whistle
+      - run: node ./scripts/bootstrap-all.mjs
+      - run: npm run check:docs
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck
@@ -51,9 +50,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci
-      - run: npm ci --omit=dev --ignore-scripts
-        working-directory: plugins/whistle
+      - run: node ./scripts/bootstrap-all.mjs
 
       - name: Build macOS packages (.dmg & .zip)
         run: npm run make

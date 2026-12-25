@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { checkRootCa, checkW2, combine, interpreterOf, isVolatilePath } from '../plugins/whistle/preflight.mjs';
+import { resolveW2 } from '../plugins/whistle/lib/w2-client.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
 
 const nodeW2 = {
   file: '/opt/homebrew/bin/w2',
@@ -114,4 +121,121 @@ test('combine 汇总错误与警告', () => {
     ['WHISTLE_NODE_NOT_FOUND'],
   );
   assert.equal(merged.warnings.length, 1);
+});
+
+test('resolveW2 默认拒绝回退系统 PATH 上的假 w2，仅 allowSystemW2=true 才命中', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'warren-w2-isolation-'));
+  const fakeW2 = path.join(dir, 'w2');
+  const missingBundled = path.join(dir, 'missing-whistle.js');
+  const prevPath = process.env.PATH;
+
+  await writeFile(fakeW2, '#!/bin/sh\necho fake-w2\n');
+  await chmod(fakeW2, 0o755);
+  process.env.PATH = dir;
+
+  const makeHost = (settings: Record<string, unknown>) => {
+    const warnings: string[] = [];
+    return {
+      warnings,
+      host: {
+        settings: { get: async () => settings },
+        log: {
+          warn: async (msg: string) => {
+            warnings.push(msg);
+          },
+        },
+      },
+    };
+  };
+
+  try {
+    const defaultCase = makeHost({});
+    await assert.rejects(
+      () => resolveW2(defaultCase.host, { bundledPath: missingBundled }),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, 'WHISTLE_W2_NOT_FOUND');
+        assert.match(error.message, /bootstrap:all/);
+        return true;
+      },
+    );
+
+    const optInCase = makeHost({ allowSystemW2: true });
+    const resolved = await resolveW2(optInCase.host, { bundledPath: missingBundled });
+    assert.ok(resolved);
+    assert.equal(resolved.source, 'path');
+    assert.equal(resolved.scriptFile, fakeW2);
+  } finally {
+    if (prevPath === undefined) {
+      delete process.env.PATH;
+    } else {
+      process.env.PATH = prevPath;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveW2 将 options.bundledPath: null 视为空路径，不误当作字符串 "null"', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'warren-w2-null-bundled-'));
+  const literalNullFile = path.join(dir, 'null');
+  const prevCwd = process.cwd();
+  const prevPath = process.env.PATH;
+
+  await writeFile(literalNullFile, '#!/bin/sh\necho fake-null\n');
+  await chmod(literalNullFile, 0o755);
+  process.env.PATH = dir;
+
+  const host = {
+    settings: { get: async () => ({}) },
+    log: { warn: async () => {} },
+  };
+
+  try {
+    process.chdir(dir);
+    await assert.rejects(
+      () => resolveW2(host, { bundledPath: null }),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, 'WHISTLE_W2_NOT_FOUND');
+        return true;
+      },
+    );
+  } finally {
+    process.chdir(prevCwd);
+    if (prevPath === undefined) {
+      delete process.env.PATH;
+    } else {
+      process.env.PATH = prevPath;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('check-plugin-deps.mjs --root=<空目录> 必以退出码 1 失败并提示 bootstrap:all', async () => {
+  const emptyDir = await mkdtemp(path.join(os.tmpdir(), 'warren-empty-deps-'));
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'scripts', 'check-plugin-deps.mjs'), `--root=${emptyDir}`],
+      {
+        encoding: 'utf8',
+        timeout: 15_000,
+      },
+    );
+    assert.equal(result.status, 1);
+    const combined = `${result.stdout}${result.stderr}`;
+    assert.match(combined, /bootstrap:all/);
+    assert.match(combined, /whistle\.js/);
+  } finally {
+    await rm(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test('check-plugin-deps.mjs 与 bootstrap-all.mjs 拒绝未知 CLI 参数并返回退出码 1', () => {
+  for (const scriptName of ['check-plugin-deps.mjs', 'bootstrap-all.mjs']) {
+    const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts', scriptName), '--unknown-flag'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(result.status, 1, `${scriptName} 遇到 --unknown-flag 应退出 1，实际 ${String(result.status)}`);
+    assert.match(`${result.stdout}${result.stderr}`, /未知参数|--unknown-flag/);
+  }
 });
