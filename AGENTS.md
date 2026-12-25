@@ -24,6 +24,7 @@
 | `npm run check:health` | AST 代码健康棘轮、反作弊与 type-aware 债务上限校验 |
 | `npm run check:docs` | 文档、分层规范、CLI/RPC 契约与隐私硬门校验 |
 | `npm run check` | 跨多域变更：全量无头静态门禁 + 单测/UI + 渲染层构建 |
+| `npm run test:e2e` | 本机真机运行 5 条常驻 Electron 复杂持续 E2E（`tests/e2e/run-e2e.mjs`） |
 | `node --test tests/<file>.test.ts` | 精确单文件无头验证 |
 
 ## 4. 质量硬顶

@@ -1048,6 +1048,28 @@ test('F24.1：forge.config.cjs 签名硬门与 ci.yml 关键校验条款', () =>
   assert.equal(preview.hasSign, false);
   assert.equal(preview.hasNotarize, false);
 
+  const credsWithoutFlagRaw = execFileSync(
+    process.execPath,
+    [
+      '-e',
+      "const c = require('./forge.config.cjs'); console.log(JSON.stringify({ hasSign: Boolean(c.packagerConfig.osxSign), hasNotarize: Boolean(c.packagerConfig.osxNotarize) }));",
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: {
+        ...cleanEnv,
+        GITHUB_REF: 'refs/heads/main',
+        APPLE_ID: '[REDACTED]',
+        APPLE_APP_SPECIFIC_PASSWORD: '[REDACTED]',
+        APPLE_TEAM_ID: 'TEAM000001',
+      },
+      encoding: 'utf8',
+    },
+  );
+  const credsWithoutFlag = JSON.parse(credsWithoutFlagRaw) as { hasSign: boolean; hasNotarize: boolean };
+  assert.equal(credsWithoutFlag.hasSign, false);
+  assert.equal(credsWithoutFlag.hasNotarize, false);
+
   const signedRaw = execFileSync(
     process.execPath,
     [
@@ -1059,6 +1081,7 @@ test('F24.1：forge.config.cjs 签名硬门与 ci.yml 关键校验条款', () =>
       env: {
         ...cleanEnv,
         WARREN_REQUIRE_SIGNING: '1',
+        WARREN_ENABLE_SIGNING: '1',
         APPLE_ID: '[REDACTED]',
         APPLE_APP_SPECIFIC_PASSWORD: '[REDACTED]',
         APPLE_TEAM_ID: 'TEAM000001',

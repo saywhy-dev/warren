@@ -7,7 +7,7 @@
 #     打包后硬验 codesign / Hardened Runtime / TeamIdentifier / stapler / spctl，并在 `always()` 中销毁临时钥匙串。
 # - release：仅推送 `refs/tags/v*` 时校验 `SHA256SUMS.txt` 且无 `-preview` 产物后创建/更新 GitHub Release。
 #
-# 全量真机回归脚本已退场（日常 UI 与交互回归已在 static-gates 的无头 Vitest 中稳定覆盖；真机冒烟用 npm run test:smoke-electron）。
+# 日常 UI 与交互回归在 static-gates 的无头 Vitest 中覆盖；真机冒烟用 npm run test:smoke-electron，5 条常驻 Electron 持续 E2E 在 e2e-electron job 中运行（npm run test:e2e）。
 name: CI
 
 on:
@@ -74,6 +74,7 @@ jobs:
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
       WARREN_RELEASE_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'preview' }}
       WARREN_REQUIRE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+      WARREN_ENABLE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -189,6 +190,24 @@ jobs:
             security delete-keychain "${SIGNING_KEYCHAIN}" || true
           fi
           rm -f "${RUNNER_TEMP}/warren-dev-id.p12" || true
+
+  e2e-electron:
+    needs: static-gates
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e'))
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: node ./scripts/bootstrap-all.mjs
+      - run: npm run check:account-manager
+      - run: node ./scripts/pack-official-plugins.mjs
+      - run: node ./scripts/pack-official-plugins.mjs --check
+      - run: node ./scripts/verify/run-electron-smoke.mjs --self-check
+      - run: npm run test:e2e
 
   release:
     needs: package-macos

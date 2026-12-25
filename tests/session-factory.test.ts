@@ -536,3 +536,37 @@ void test('executeNetRequestStreamWith: 流式响应 abort 在 50ms 内收敛并
   assert.equal(aborted, true);
   assert.ok(elapsedMs < 50, `abort 收敛耗时 ${elapsedMs}ms 超过 50ms 阈值`);
 });
+
+void test('EnvSessionFactory: syncSessionNetwork 剥离 proxyRules 内嵌凭据且同主机轮换凭据仍关闭旧连接', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'warren-sf-cred-'));
+  const store = new Store(tmpDir);
+  await store.load();
+  try {
+    store.create({
+      id: 'cred-env',
+      name: 'Cred Env',
+      proxy: 'http://proxy-user:[REDACTED]@127.0.0.1:8080',
+    });
+    const fakeSes = createFakeSession({});
+    const factory = new EnvSessionFactory({
+      store,
+      onChange: () => undefined,
+      sessionFromPath: () => fakeSes.session,
+    });
+    const ses = factory.sessionOf('cred-env');
+
+    await factory.syncSessionNetwork('cred-env', undefined, ses);
+    assert.deepEqual(fakeSes.proxyCalls.at(-1), { proxyRules: 'http://127.0.0.1:8080' });
+    assert.equal(fakeSes.closeAllConnectionsCalls, 0);
+
+    // 同主机轮换账密：proxyRules 仍剥离凭据，但 #lastEffectiveProxy 对比完整 validatedProxy 必须触发 closeAllConnections
+    store.update('cred-env', { proxy: 'http://proxy-user:next-[REDACTED]@127.0.0.1:8080' });
+    await factory.syncSessionNetwork('cred-env', undefined, ses);
+    assert.deepEqual(fakeSes.proxyCalls.at(-1), { proxyRules: 'http://127.0.0.1:8080' });
+    assert.equal(fakeSes.closeAllConnectionsCalls, 1);
+
+    factory.dispose();
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});

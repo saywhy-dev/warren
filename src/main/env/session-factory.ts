@@ -20,7 +20,7 @@ import { EnvironmentNetOps, type NetInterceptable } from '../net/ops.ts';
 import { executeNetRequestStream, fetchRequestInSession, parseProxyCredentials } from './session-net-fetch.ts';
 import { demoPage } from '../demo-page.ts';
 import { newTabPage } from '../newtab.ts';
-import { redactUrl } from '../../shared/redact.ts';
+import { redactUrl, stripProxyCredentials } from '../../shared/redact.ts';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { Store } from '../store.ts';
 import { Telemetry, type ConsoleEntry, type NetworkEntry } from '../telemetry.ts';
@@ -416,7 +416,11 @@ export class EnvSessionFactory {
           const validatedProxy = latest.proxy === undefined ? null : validateProxyUrl(latest.proxy);
           const hadPrev = this.#lastEffectiveProxy.has(id);
           const prevProxy = this.#lastEffectiveProxy.get(id) ?? null;
-          await ses.setProxy(validatedProxy ? { proxyRules: validatedProxy } : { mode: 'direct' });
+          // Chromium ProxyRules::ParseFromString 拒绝内嵌 user:pass@（报 ERR_NO_SUPPORTED_PROXIES），
+          // 传入 setProxy 前剥离凭据；#lastEffectiveProxy 与 proxyChanged 仍对比完整 validatedProxy，
+          // 确保同主机凭据轮换仍触发 closeAllConnections() 且 store 原配置保留凭据供 login 挑战读取。
+          const proxyRules = validatedProxy ? stripProxyCredentials(validatedProxy) || validatedProxy : null;
+          await ses.setProxy(proxyRules ? { proxyRules } : { mode: 'direct' });
           this.#lastEffectiveProxy.set(id, validatedProxy);
           this.#failedNetworkSync.delete(id);
 

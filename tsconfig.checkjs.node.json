@@ -23,7 +23,8 @@
     "plugins/whistle/*.mjs",
     "plugins/whistle/lib/*.mjs",
     "plugins/example-*/*.js",
-    "plugins/example-*/*.mjs"
+    "plugins/example-*/*.mjs",
+    "tests/e2e/*.mjs"
   ],
   "exclude": ["plugins/**/node_modules/**"]
 }

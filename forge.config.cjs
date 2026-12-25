@@ -16,10 +16,10 @@ const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 const hasAppleCreds = Boolean(
   process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID,
 );
-const isStableChannel =
-  process.env.WARREN_RELEASE_CHANNEL === 'stable' ||
-  (typeof process.env.GITHUB_REF === 'string' && process.env.GITHUB_REF.startsWith('refs/tags/v'));
+const isTagRelease = typeof process.env.GITHUB_REF === 'string' && process.env.GITHUB_REF.startsWith('refs/tags/v');
+const isStableChannel = process.env.WARREN_RELEASE_CHANNEL === 'stable' || isTagRelease;
 const requireSigning = process.env.WARREN_REQUIRE_SIGNING === '1' || isStableChannel;
+const enableSigning = requireSigning || process.env.WARREN_ENABLE_SIGNING === '1';
 
 if (requireSigning && !hasAppleCreds) {
   const missing = ['APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID'].filter((key) => !process.env[key]);
@@ -29,7 +29,7 @@ if (requireSigning && !hasAppleCreds) {
   );
 }
 
-const shouldSign = hasAppleCreds;
+const shouldSign = enableSigning && hasAppleCreds;
 
 module.exports = {
   packagerConfig: {

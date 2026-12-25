@@ -15,8 +15,9 @@
 - 网络、代理与 TLS 测试必须起 `127.0.0.1:0` 本地回环桩，证书取自 `tests/fixtures/`。
 - 快照与页面动作测试必须驱动真实 DOM/AX 输入与输出。
 
-## 3. Electron 冒烟与探针铁律
+## 3. Electron 冒烟、持续 E2E 与探针铁律
 
-- 隔离底座见 `tests/smoke-electron/harness.mjs`：启动前必调 `assertIsolatedWarrenHome` 指向独立临时目录，严禁触碰 `~/.warren` 或硬编码 `:8899`。
+- 隔离底座见 `tests/smoke-electron/harness.mjs` 与 `tests/e2e/e2e-harness.mjs`：启动前必调 `assertIsolatedWarrenHome` 指向独立临时目录，并将 `WARREN_HOME` / `HOME` / `XDG_CONFIG_HOME` / `TMPDIR` 全部隔离；macOS 下优先短临时目录避开 Unix socket `sun_path` 104B 上限，严禁触碰 `~/.warren` 或硬编码 `:8899`。
+- 常驻 Electron E2E（`npm run test:e2e`）：经 `tests/e2e/run-e2e.mjs` 运行 `tests/e2e/` 下 5 条 suites（支持传名过滤）；启动前自动检查 `.vite/` 构建物与官方离线插件新鲜度并按需重编；隔离启动 Electron 必传 `--use-mock-keychain` 防空 `HOME` 触发 Keychain 弹窗挂死；在 Electron 主进程脚本内调 `node` CLI 必传 `ELECTRON_RUN_AS_NODE=1`。
 - Electron 探测脚本首行必置自杀定时器 `setTimeout(() => { try { app.exit(1); } catch {} process.exit(1); }, timeoutMs).unref()`。
-- Chromium 会吞 `SIGALRM`：外层必须配进程组 `SIGTERM → 2s → SIGKILL`，`finally` 中必验零残留 PID 与端口释放。
+- Chromium 会吞 `SIGALRM`：外层必须配进程组 `SIGTERM → 2s → SIGKILL`，`finally` 中必验零残留 PID（`ESRCH`）与临时端口释放。
