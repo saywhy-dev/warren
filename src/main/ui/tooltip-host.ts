@@ -1,4 +1,4 @@
-import { BrowserWindow, type WebContents } from 'electron';
+import electron, { type BrowserWindow, type WebContents } from 'electron';
 import path from 'node:path';
 import type {
   OverlayTooltipRequest,
@@ -7,10 +7,19 @@ import type {
   ViewportRect,
 } from '../../shared/types.ts';
 
+function requireElectron(): typeof import('electron') {
+  const raw: unknown = electron;
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('electron runtime unavailable in current environment');
+  }
+  return raw as typeof import('electron');
+}
+
 export interface TooltipHostOptions {
   mainWindow: BrowserWindow;
   preloadPath: string;
   loadUrl: (surface: 'tooltip') => { devUrl?: string; filePath?: string };
+  windowCtor?: new (options: Electron.BrowserWindowConstructorOptions) => BrowserWindow;
 }
 
 /**
@@ -28,6 +37,7 @@ export class TooltipHost {
   #mainWindow: BrowserWindow;
   #preloadPath: string;
   #loadUrl: TooltipHostOptions['loadUrl'];
+  #windowCtor?: TooltipHostOptions['windowCtor'];
   #win?: BrowserWindow;
   #ready?: Promise<void>;
   #visible = false;
@@ -44,6 +54,7 @@ export class TooltipHost {
     this.#mainWindow = options.mainWindow;
     this.#preloadPath = options.preloadPath;
     this.#loadUrl = options.loadUrl;
+    this.#windowCtor = options.windowCtor;
     // 锚点与视口均为当前主窗坐标：窗口一动/失焦/隐藏就撤掉，避免浮层钉在旧位置。
     this.#mainWindow.on('move', this.#onMainChanged);
     this.#mainWindow.on('resize', this.#onMainChanged);
@@ -176,7 +187,8 @@ export class TooltipHost {
 
   #ensureWindow(): BrowserWindow {
     if (this.#win && !this.#win.isDestroyed()) return this.#win;
-    const win = new BrowserWindow({
+    const WinCtor = this.#windowCtor ?? requireElectron().BrowserWindow;
+    const win = new WinCtor({
       parent: this.#mainWindow,
       show: false,
       frame: false,

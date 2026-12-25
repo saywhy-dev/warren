@@ -17,5 +17,16 @@ export default defineConfig({
     include: ['tests/ui/**/*.test.tsx'],
     setupFiles: ['tests/ui/setup.ts'],
     restoreMocks: true,
+    coverage: {
+      provider: 'v8',
+      reporter: ['lcov', 'text-summary'],
+      reportsDirectory: 'coverage/ui',
+      include: ['src/renderer/**/*.{ts,tsx}', 'src/shared/**/*.ts'],
+      exclude: [
+        'src/renderer/components/ui-reference/**',
+        'src/renderer/components/plugin-fluent-icons.ts',
+        '**/*.d.ts',
+      ],
+    },
   },
 });

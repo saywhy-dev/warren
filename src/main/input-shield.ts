@@ -1,4 +1,4 @@
-import { WebContentsView } from 'electron';
+import electron, { type WebContentsView } from 'electron';
 import {
   buildShieldHtml,
   normalizeDockAnchor,
@@ -42,6 +42,14 @@ function stepsEqual(a: readonly ShieldStepItem[], b: readonly ShieldStepItem[]):
   return true;
 }
 
+function requireElectron(): typeof import('electron') {
+  const raw: unknown = electron;
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('electron runtime unavailable in current environment');
+  }
+  return raw as typeof import('electron');
+}
+
 /**
  * Agent 空间 Ardia `PowerUp + Halo` 物理光场透明输入护盾与液态玻璃灵动岛（渲染于 `'shield'` 原生槽位，零注入目标网页 DOM）：
  *
@@ -79,6 +87,7 @@ export class InputShield {
     onTakeover?: () => void;
     onFinish?: () => void;
     onOpenInspector?: () => void;
+    viewFactory?: () => WebContentsView;
   }) {
     this.#layers = options.layers;
     this.#showControlPill = options.showControlPill ?? true;
@@ -87,14 +96,16 @@ export class InputShield {
     this.#onTakeover = options.onTakeover;
     this.#onFinish = options.onFinish;
     this.#onOpenInspector = options.onOpenInspector;
-    this.#view = new WebContentsView({
-      webPreferences: {
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        backgroundThrottling: false,
-      },
-    });
+    this.#view =
+      options.viewFactory?.() ??
+      new (requireElectron().WebContentsView)({
+        webPreferences: {
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          backgroundThrottling: false,
+        },
+      });
     this.#view.setBackgroundColor('#00000000');
     this.#view.webContents.on('will-navigate', (event, url) => {
       if (url.startsWith('warren-action://takeover')) {

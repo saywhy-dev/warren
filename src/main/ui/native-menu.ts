@@ -1,4 +1,4 @@
-import { Menu, type BrowserWindow, type MenuItemConstructorOptions } from 'electron';
+import electron, { type BrowserWindow, type MenuItemConstructorOptions } from 'electron';
 import type { NativeMenuItem } from '../../shared/types.ts';
 
 /**
@@ -35,7 +35,10 @@ export function popupNativeMenu(
       };
     };
 
-    const menu = Menu.buildFromTemplate(items.map(convert));
+    const raw: unknown = electron;
+    const el = typeof raw === 'object' && raw !== null ? (raw as typeof import('electron')) : undefined;
+    if (!el) throw new Error('electron.Menu unavailable outside Electron runtime');
+    const menu = el.Menu.buildFromTemplate(items.map(convert));
     menu.popup({
       window,
       x: position ? Math.round(position.x) : undefined,

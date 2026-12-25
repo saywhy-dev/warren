@@ -1,7 +1,15 @@
-import { WebContentsView, type BrowserWindow } from 'electron';
+import electron, { type BrowserWindow, type WebContentsView } from 'electron';
 import path from 'node:path';
 import type { WindowLayerManager } from './layer-manager.ts';
 import type { OverlayRequest } from '../../shared/types.ts';
+
+function requireElectron(): typeof import('electron') {
+  const raw: unknown = electron;
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('electron runtime unavailable in current environment');
+  }
+  return raw as typeof import('electron');
+}
 
 export interface OverlayHostOptions {
   window: BrowserWindow;
@@ -85,7 +93,7 @@ export class OverlayHost {
     if (this.#view && !this.#view.webContents.isDestroyed()) return this.#view;
     const view =
       this.#viewFactory?.() ??
-      new WebContentsView({
+      new (requireElectron().WebContentsView)({
         webPreferences: {
           preload: this.#preloadPath,
           contextIsolation: true,

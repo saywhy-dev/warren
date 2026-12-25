@@ -18,7 +18,11 @@ registerHooks({
   },
   load(url, context, nextLoad) {
     if (url === 'warren-test-stub:electron') {
-      return { format: 'module', source: 'export class WebContentsView {}', shortCircuit: true };
+      return {
+        format: 'module',
+        source: 'export class WebContentsView {}\nexport default { WebContentsView };',
+        shortCircuit: true,
+      };
     }
     return nextLoad(url, context);
   },

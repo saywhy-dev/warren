@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import electron from 'electron';
 import { createServer, type Server } from 'node:net';
 import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -16,20 +16,35 @@ export const RUNTIME_DIR = warrenPaths().runtime;
 export const SOCKET_PATH = path.join(RUNTIME_DIR, 'envd.sock');
 export const RUNTIME_FILE = path.join(RUNTIME_DIR, 'runtime.json');
 
+function getElectronApp(): (typeof import('electron'))['app'] | undefined {
+  const raw: unknown = electron;
+  return typeof raw === 'object' && raw !== null ? (raw as typeof import('electron')).app : undefined;
+}
+
 export interface RpcDeps {
   plugins: PluginHost;
   memoryMonitor?: Pick<MemoryMonitor, 'snapshot' | 'reclaimShellSurfaces'>;
   skillSourceDir?: string;
   homeDir?: string;
   appVersion?: string;
+  isPackaged?: boolean;
+  quit?: () => void;
+  runtimeDir?: string;
+  socketPath?: string;
+  runtimeFile?: string;
+  token?: string;
 }
 
 export class RpcServer {
   #dispatchDeps: DispatchDeps & { appVersion?: string };
   #token: string;
+  #runtimeDir: string;
+  #socketPath: string;
+  #runtimeFile: string;
   #server?: Server;
 
   constructor(manager: EnvironmentManager, store: Store, deps: RpcDeps) {
+    const elApp = getElectronApp();
     this.#dispatchDeps = {
       manager,
       store,
@@ -37,17 +52,32 @@ export class RpcServer {
       memoryMonitor: deps.memoryMonitor,
       skillSourceDir: deps.skillSourceDir,
       homeDir: deps.homeDir,
-      appVersion: deps.appVersion ?? app.getVersion(),
-      isPackaged: app.isPackaged,
+      appVersion: deps.appVersion ?? elApp?.getVersion() ?? '0.0.0',
+      isPackaged: deps.isPackaged ?? elApp?.isPackaged ?? false,
       allowWindowCommands: process.env.WARREN_ALLOW_WINDOW_COMMANDS === '1',
-      quit: () => app.quit(),
+      quit: deps.quit ?? (() => elApp?.quit()),
     };
-    this.#token = crypto.randomUUID();
+    this.#token = deps.token ?? crypto.randomUUID();
+    this.#runtimeDir = deps.runtimeDir ?? RUNTIME_DIR;
+    this.#socketPath = deps.socketPath ?? path.join(this.#runtimeDir, 'envd.sock');
+    this.#runtimeFile = deps.runtimeFile ?? path.join(this.#runtimeDir, 'runtime.json');
+  }
+
+  get socketPath(): string {
+    return this.#socketPath;
+  }
+
+  get runtimeFile(): string {
+    return this.#runtimeFile;
+  }
+
+  get token(): string {
+    return this.#token;
   }
 
   async listen(): Promise<void> {
-    await mkdir(RUNTIME_DIR, { recursive: true });
-    await unlink(SOCKET_PATH).catch((err: unknown) => {
+    await mkdir(this.#runtimeDir, { recursive: true });
+    await unlink(this.#socketPath).catch((err: unknown) => {
       ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:unlinkSocketBeforeListen' });
     });
 
@@ -88,14 +118,14 @@ export class RpcServer {
 
     await new Promise<void>((resolve, reject) => {
       this.#server!.once('error', reject);
-      this.#server!.listen(SOCKET_PATH, () => resolve());
+      this.#server!.listen(this.#socketPath, () => resolve());
     });
-    await chmod(SOCKET_PATH, 0o600);
+    await chmod(this.#socketPath, 0o600);
     await writeFile(
-      RUNTIME_FILE,
+      this.#runtimeFile,
       JSON.stringify(
         {
-          socketPath: SOCKET_PATH,
+          socketPath: this.#socketPath,
           token: this.#token,
           pid: process.pid,
           rpcProtocolVersion: RPC_PROTOCOL_VERSION,
@@ -115,10 +145,10 @@ export class RpcServer {
       if (!this.#server) return resolve();
       this.#server.close(() => resolve());
     });
-    await unlink(SOCKET_PATH).catch((err: unknown) => {
+    await unlink(this.#socketPath).catch((err: unknown) => {
       ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:unlinkSocketOnClose' });
     });
-    await unlink(RUNTIME_FILE).catch((err: unknown) => {
+    await unlink(this.#runtimeFile).catch((err: unknown) => {
       ignoreExpectedCleanupError(err, 'enoent', { context: 'rpc:unlinkRuntimeOnClose' });
     });
   }

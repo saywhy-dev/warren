@@ -28,8 +28,11 @@ const VALID_1PX_PNG = Buffer.from(
   'hex',
 );
 
+let nextFakeWcId = 1000;
+
 export function createFakePageContext(
   options: {
+    wcId?: number;
     url?: string;
     destroyed?: boolean;
     capturedPng?: Buffer;
@@ -114,7 +117,7 @@ export function createFakePageContext(
   };
 
   const wc = {
-    id: 101,
+    id: options.wcId ?? nextFakeWcId++,
     getURL: () => url,
     isDestroyed: () => Boolean(options.destroyed),
     capturePage: async () => ({

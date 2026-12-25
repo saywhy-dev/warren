@@ -39,7 +39,7 @@ jobs:
       - run: npm run check:deps
       - run: npm run check:knip
       - run: npm run check:health
-      - name: Verify code-health & knip ratchet integrity
+      - name: Verify code-health, knip & coverage ratchet integrity
         shell: bash
         run: |
           set -euo pipefail
@@ -48,15 +48,17 @@ jobs:
             if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${before}^{commit}" 2>/dev/null; then
               node ./scripts/check-code-health.mjs --verify-ratchet --base="$before"
               node ./scripts/check-knip.mjs --verify-ratchet --base="$before"
+              node ./scripts/check-coverage-ratchet.mjs --verify-ratchet --base="$before"
               exit 0
             fi
           fi
           node ./scripts/check-code-health.mjs --verify-ratchet
           node ./scripts/check-knip.mjs --verify-ratchet
+          node ./scripts/check-coverage-ratchet.mjs --verify-ratchet
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck
-      - run: npm test
+      - run: npm run check:coverage
       - run: npx vite build --config vite.renderer.config.mjs
 
   package-macos:

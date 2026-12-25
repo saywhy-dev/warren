@@ -1,5 +1,5 @@
 import type { X509Certificate } from 'node:crypto';
-import { BrowserWindow, session, type Session, type WebContents } from 'electron';
+import electron, { type BrowserWindow, type Session, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import type { EphemeralReaderHandle } from '../browser/ops/batch-reader.ts';
@@ -34,12 +34,24 @@ import type {
 } from '../../shared/types.ts';
 import { validateProxyUrl } from '../../shared/validation.ts';
 
+function requireElectron(): typeof import('electron') {
+  const raw: unknown = electron;
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('electron runtime unavailable in current environment');
+  }
+  return raw as typeof import('electron');
+}
+
 export interface SessionFactoryDeps {
   store: Store;
   onChange: () => void;
   hasActiveDownload?: (id: string) => boolean;
   emitBusEvent?: (type: PluginBusEventType, environmentId: string, payload: Record<string, unknown>) => void;
   createInterceptor?: (id: string, record: (type: string, message: string) => void) => NetInterceptable;
+  sessionFromPath?: (storagePath: string) => Session;
+  createOffscreenWindow?: (options: Electron.BrowserWindowConstructorOptions) => BrowserWindow;
+  executeNetRequest?: typeof executeNetRequestStream;
+  fetchRequest?: typeof fetchRequestInSession;
 }
 
 const ALLOWED_ENV_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write']);
@@ -53,6 +65,10 @@ export class EnvSessionFactory {
   #store: Store;
   #onChange: () => void;
   #hasActiveDownload?: (id: string) => boolean;
+  #sessionFromPath?: (storagePath: string) => Session;
+  #createOffscreenWindow?: (options: Electron.BrowserWindowConstructorOptions) => BrowserWindow;
+  #executeNetRequest: typeof executeNetRequestStream;
+  #fetchRequest: typeof fetchRequestInSession;
   #sessions = new Map<string, Session>();
   #trustedCas = new Map<string, X509Certificate | undefined>();
   #networkQueues = new Map<string, Promise<unknown>>();
@@ -65,6 +81,10 @@ export class EnvSessionFactory {
     this.#store = deps.store;
     this.#onChange = deps.onChange;
     this.#hasActiveDownload = deps.hasActiveDownload;
+    this.#sessionFromPath = deps.sessionFromPath;
+    this.#createOffscreenWindow = deps.createOffscreenWindow;
+    this.#executeNetRequest = deps.executeNetRequest ?? executeNetRequestStream;
+    this.#fetchRequest = deps.fetchRequest ?? fetchRequestInSession;
     this.#netOps = new EnvironmentNetOps({
       record: (type, message, actor, envId) => this.#store.record(makeEvent(type, message, actor, envId)),
       onChange: () => this.#onChange(),
@@ -82,7 +102,7 @@ export class EnvSessionFactory {
                 status: hit.status,
               }),
             (ses, request) =>
-              fetchRequestInSession(ses, request, () =>
+              this.#fetchRequest(ses, request, () =>
                 parseProxyCredentials(this.#lastEffectiveProxy.get(id) ?? this.#store.configFor(id)?.proxy),
               ),
           )),
@@ -106,7 +126,8 @@ export class EnvSessionFactory {
   sessionFor(id: string, storagePath: string): Session {
     const existing = this.#sessions.get(id);
     if (existing) return existing;
-    const created = session.fromPath(storagePath);
+    const createSession = this.#sessionFromPath ?? ((dir: string) => requireElectron().session.fromPath(dir));
+    const created = createSession(storagePath);
     created.setUserAgent(chromeUserAgent(created.getUserAgent()));
     created.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(ALLOWED_ENV_PERMISSIONS.has(permission));
@@ -162,7 +183,7 @@ export class EnvSessionFactory {
   async openOffscreenReaderPage(id: string): Promise<EphemeralReaderHandle> {
     const ses = this.sessionOf(id);
     await this.ensureNetworkSynced(id, ses);
-    const win = new BrowserWindow({
+    const winOpts: Electron.BrowserWindowConstructorOptions = {
       show: false,
       width: 1280,
       height: 800,
@@ -176,7 +197,10 @@ export class EnvSessionFactory {
         nodeIntegration: false,
         backgroundThrottling: false,
       },
-    });
+    };
+    const win = this.#createOffscreenWindow
+      ? this.#createOffscreenWindow(winOpts)
+      : new (requireElectron().BrowserWindow)(winOpts);
     try {
       win.webContents.stopPainting?.();
     } catch (err) {
@@ -328,7 +352,7 @@ export class EnvSessionFactory {
     }
 
     const proxyCreds = parseProxyCredentials(effectiveProxy);
-    const result = await executeNetRequestStream({
+    const result = await this.#executeNetRequest({
       session: ses,
       url: request.url,
       method: request.method,

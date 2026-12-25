@@ -1,0 +1,290 @@
+{
+  "schemaVersion": 1,
+  "excludedPatterns": ["\\.d\\.(?:ts|mts|cts)$", "^src/renderer/components/ui-reference(/|$)"],
+  "excludedFiles": ["src/renderer/components/plugin-fluent-icons.ts"],
+  "overall": {
+    "minLinePct": 83.26,
+    "covered": 62792,
+    "total": 74966
+  },
+  "typeOnlySkippedCount": 10,
+  "buckets": {
+    "src/shared": {
+      "minLinePct": 95.19,
+      "files": 18,
+      "missingFiles": 1,
+      "covered": 2598,
+      "total": 2715
+    },
+    "src/main/domain": {
+      "minLinePct": 98.97,
+      "files": 10,
+      "missingFiles": 0,
+      "covered": 1893,
+      "total": 1903
+    },
+    "src/main/browser": {
+      "minLinePct": 71.77,
+      "files": 37,
+      "missingFiles": 0,
+      "covered": 7355,
+      "total": 10177
+    },
+    "src/main/browser/ops": {
+      "minLinePct": 88.14,
+      "files": 16,
+      "missingFiles": 0,
+      "covered": 4331,
+      "total": 4886
+    },
+    "src/main/env": {
+      "minLinePct": 87.51,
+      "files": 28,
+      "missingFiles": 0,
+      "covered": 9744,
+      "total": 11071
+    },
+    "src/main/net": {
+      "minLinePct": 94.13,
+      "files": 4,
+      "missingFiles": 0,
+      "covered": 1024,
+      "total": 1082
+    },
+    "src/main/plugins": {
+      "minLinePct": 88.5,
+      "files": 35,
+      "missingFiles": 0,
+      "covered": 10601,
+      "total": 11911
+    },
+    "src/main/plugins/api": {
+      "minLinePct": 89.95,
+      "files": 7,
+      "missingFiles": 0,
+      "covered": 1090,
+      "total": 1205
+    },
+    "src/main/rpc": {
+      "minLinePct": 80.65,
+      "files": 11,
+      "missingFiles": 0,
+      "covered": 2468,
+      "total": 3041
+    },
+    "src/main/store": {
+      "minLinePct": 88.88,
+      "files": 3,
+      "missingFiles": 0,
+      "covered": 952,
+      "total": 1065
+    },
+    "src/main/ui": {
+      "minLinePct": 90.96,
+      "files": 14,
+      "missingFiles": 0,
+      "covered": 3849,
+      "total": 4208
+    },
+    "src/main/updates": {
+      "minLinePct": 86.73,
+      "files": 6,
+      "missingFiles": 0,
+      "covered": 1667,
+      "total": 1911
+    },
+    "src/main (root)": {
+      "minLinePct": 75.75,
+      "files": 37,
+      "missingFiles": 1,
+      "covered": 8113,
+      "total": 10639
+    },
+    "src/renderer/state+lib": {
+      "minLinePct": 77.37,
+      "files": 19,
+      "missingFiles": 0,
+      "covered": 1619,
+      "total": 2079
+    },
+    "src/renderer/app+features+components": {
+      "minLinePct": 77.09,
+      "files": 107,
+      "missingFiles": 0,
+      "covered": 5488,
+      "total": 7073
+    }
+  },
+  "mandatoryCoreFiles": {
+    "src/main/env/session-factory.ts": {
+      "minLinePct": 81.84,
+      "covered": 644,
+      "total": 782
+    },
+    "src/main/browser/snapshot.ts": {
+      "minLinePct": 91.95,
+      "covered": 282,
+      "total": 305
+    },
+    "src/main/plugins/api/browser.ts": {
+      "minLinePct": 92.3,
+      "covered": 542,
+      "total": 584
+    },
+    "src/main/net/interceptor.ts": {
+      "minLinePct": 90.54,
+      "covered": 437,
+      "total": 480
+    },
+    "src/main/ui/popover-host.ts": {
+      "minLinePct": 68.7,
+      "covered": 299,
+      "total": 432
+    },
+    "src/main/browser/parse-params.ts": {
+      "minLinePct": 64.67,
+      "covered": 262,
+      "total": 402
+    },
+    "src/main/store/memory.ts": {
+      "minLinePct": 87.06,
+      "covered": 338,
+      "total": 386
+    },
+    "src/main/browser/dom-scripts.ts": {
+      "minLinePct": 99.5,
+      "covered": 356,
+      "total": 356
+    },
+    "src/main/browser/session.ts": {
+      "minLinePct": 85.04,
+      "covered": 284,
+      "total": 332
+    },
+    "src/main/rpc/plugin.ts": {
+      "minLinePct": 67.45,
+      "covered": 210,
+      "total": 309
+    },
+    "src/main/browser/ops/diagnostics.ts": {
+      "minLinePct": 91.72,
+      "covered": 261,
+      "total": 283
+    },
+    "src/main/input-shield.ts": {
+      "minLinePct": 71.81,
+      "covered": 209,
+      "total": 289
+    },
+    "src/main/browser/keymouse.ts": {
+      "minLinePct": 96.43,
+      "covered": 253,
+      "total": 261
+    },
+    "src/main/rpc/net.ts": {
+      "minLinePct": 58.39,
+      "covered": 149,
+      "total": 253
+    },
+    "src/main/browser/actions.ts": {
+      "minLinePct": 89.76,
+      "covered": 204,
+      "total": 226
+    },
+    "src/main/ui/tooltip-host.ts": {
+      "minLinePct": 91.12,
+      "covered": 208,
+      "total": 227
+    },
+    "src/main/plugins/api/net.ts": {
+      "minLinePct": 80.63,
+      "covered": 172,
+      "total": 212
+    },
+    "src/main/plugins/official-catalog.ts": {
+      "minLinePct": 78.91,
+      "covered": 162,
+      "total": 204
+    },
+    "src/main/browser/ops/emulation.ts": {
+      "minLinePct": 98.51,
+      "covered": 202,
+      "total": 204
+    },
+    "src/main/store/common.ts": {
+      "minLinePct": 93.94,
+      "covered": 119,
+      "total": 126
+    },
+    "src/main/ui/devtools-splitter.ts": {
+      "minLinePct": 99.5,
+      "covered": 177,
+      "total": 177
+    },
+    "src/main/browser/ops/webmcp.ts": {
+      "minLinePct": 95.2,
+      "covered": 156,
+      "total": 163
+    },
+    "src/main/browser/downloads.ts": {
+      "minLinePct": 77.34,
+      "covered": 116,
+      "total": 149
+    },
+    "src/main/plugins/api/storage.ts": {
+      "minLinePct": 83.66,
+      "covered": 101,
+      "total": 120
+    },
+    "src/main/rpc.ts": {
+      "minLinePct": 96.27,
+      "covered": 150,
+      "total": 155
+    },
+    "src/main/doctor.ts": {
+      "minLinePct": 81.7,
+      "covered": 97,
+      "total": 118
+    },
+    "src/main/evidence.ts": {
+      "minLinePct": 97.79,
+      "covered": 115,
+      "total": 117
+    },
+    "src/main/artifacts.ts": {
+      "minLinePct": 78.84,
+      "covered": 73,
+      "total": 92
+    },
+    "src/main/plugins/api/events.ts": {
+      "minLinePct": 90.26,
+      "covered": 59,
+      "total": 65
+    },
+    "src/main/plugins/api/process.ts": {
+      "minLinePct": 89.97,
+      "covered": 19,
+      "total": 21
+    },
+    "src/main/rpc/storage.ts": {
+      "minLinePct": 91.68,
+      "covered": 59,
+      "total": 64
+    },
+    "src/main/ui/overlay-host.ts": {
+      "minLinePct": 81.03,
+      "covered": 362,
+      "total": 444
+    },
+    "src/main/ipc-routes.ts": {
+      "minLinePct": 49.39,
+      "covered": 493,
+      "total": 988
+    },
+    "src/main/ipc-update-routes.ts": {
+      "minLinePct": 79.03,
+      "covered": 276,
+      "total": 347
+    }
+  }
+}

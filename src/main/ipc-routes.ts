@@ -1,7 +1,7 @@
 /**
  * Electron 主进程 IPC 路由表与发送方鉴权。
  */
-import { app, dialog, ipcMain, nativeTheme, shell, type BrowserWindow, type WebContents } from 'electron';
+import electron, { type BrowserWindow, type WebContents } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeFormRequest } from '../shared/form-schema.ts';
@@ -64,6 +64,22 @@ import type { OverlayHost } from './ui/overlay-host.ts';
 import type { PopoverHost } from './ui/popover-host.ts';
 import type { TooltipHost } from './ui/tooltip-host.ts';
 
+function requireElectron(): typeof import('electron') {
+  const raw: unknown = electron;
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('electron runtime unavailable in current environment');
+  }
+  return raw as typeof import('electron');
+}
+
+interface IpcRuntimeOverrides {
+  app?: Pick<Electron.App, 'isPackaged' | 'getVersion'>;
+  dialog?: Pick<Electron.Dialog, 'showOpenDialog'>;
+  ipcMain?: Pick<Electron.IpcMain, 'handle' | 'on'>;
+  nativeTheme?: Pick<Electron.NativeTheme, 'themeSource' | 'shouldUseDarkColors'>;
+  shell?: Pick<Electron.Shell, 'openPath' | 'showItemInFolder'>;
+}
+
 export interface IpcRoutesDeps {
   getWindow: () => BrowserWindow | undefined;
   getOverlayHost: () => OverlayHost | undefined;
@@ -87,6 +103,7 @@ export interface IpcRoutesDeps {
   getSafeModeStatus?: () => SafeModeStatus;
   relaunchSafeMode?: () => Promise<{ ok: boolean }>;
   exitSafeModeAndRelaunch?: () => Promise<{ ok: boolean }>;
+  runtime?: IpcRuntimeOverrides;
 }
 
 export function isAuthorizedShellSender(
@@ -104,6 +121,32 @@ export function isAuthorizedShellSender(
 }
 
 export function registerIpcRoutes(deps: IpcRoutesDeps): void {
+  const getRuntime = () => {
+    if (
+      deps.runtime?.app &&
+      deps.runtime?.dialog &&
+      deps.runtime?.ipcMain &&
+      deps.runtime?.nativeTheme &&
+      deps.runtime?.shell
+    ) {
+      return {
+        app: deps.runtime.app,
+        dialog: deps.runtime.dialog,
+        ipcMain: deps.runtime.ipcMain,
+        nativeTheme: deps.runtime.nativeTheme,
+        shell: deps.runtime.shell,
+      };
+    }
+    const el = requireElectron();
+    return {
+      app: deps.runtime?.app ?? el.app,
+      dialog: deps.runtime?.dialog ?? el.dialog,
+      ipcMain: deps.runtime?.ipcMain ?? el.ipcMain,
+      nativeTheme: deps.runtime?.nativeTheme ?? el.nativeTheme,
+      shell: deps.runtime?.shell ?? el.shell,
+    };
+  };
+  const { app, dialog, ipcMain, nativeTheme, shell } = getRuntime();
   const handle = <A extends unknown[]>(channel: string, fn: (...args: A) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {
       if (event.sender !== deps.getWindow()?.webContents) throw new Error('unauthorized sender');

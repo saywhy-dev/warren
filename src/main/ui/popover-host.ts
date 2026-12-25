@@ -1,4 +1,4 @@
-import { BrowserWindow, screen, type WebContents } from 'electron';
+import electron, { type BrowserWindow, type WebContents } from 'electron';
 import path from 'node:path';
 import {
   computePopoverBounds,
@@ -14,6 +14,14 @@ import type {
   PopoverUpdateOptions,
 } from '../../shared/types.ts';
 
+function requireElectron(): typeof import('electron') {
+  const raw: unknown = electron;
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('electron runtime unavailable in current environment');
+  }
+  return raw as typeof import('electron');
+}
+
 export interface PopoverHostOptions {
   mainWindow: BrowserWindow;
   preloadPath: string;
@@ -21,6 +29,8 @@ export interface PopoverHostOptions {
   onAction: (event: PopoverActionEvent) => void;
   onDismissed: (payload: { id: PopoverId; reason: string }) => void;
   onBeforeReload?: (webContentsId: number) => void;
+  windowCtor?: new (options: Electron.BrowserWindowConstructorOptions) => BrowserWindow;
+  screen?: Pick<Electron.Screen, 'getCursorScreenPoint' | 'getDisplayMatching'>;
 }
 
 interface Slot {
@@ -45,6 +55,8 @@ export class PopoverHost {
   #onAction: PopoverHostOptions['onAction'];
   #onDismissed: PopoverHostOptions['onDismissed'];
   #onBeforeReload?: PopoverHostOptions['onBeforeReload'];
+  #windowCtor?: PopoverHostOptions['windowCtor'];
+  #screen?: PopoverHostOptions['screen'];
   #nonFocusable?: Slot;
   #focusable?: Slot;
   #activeId: PopoverId | null = null;
@@ -67,6 +79,8 @@ export class PopoverHost {
     this.#onAction = options.onAction;
     this.#onDismissed = options.onDismissed;
     this.#onBeforeReload = options.onBeforeReload;
+    this.#windowCtor = options.windowCtor;
+    this.#screen = options.screen;
 
     this.#mainWindow.on('move', this.#onMove);
     this.#mainWindow.on('resize', this.#onResize);
@@ -318,7 +332,8 @@ export class PopoverHost {
         this.#stopHoverBridge();
         return;
       }
-      const local = toLocalPopoverPoint(screen.getCursorScreenPoint(), slot.win.getBounds());
+      const scr = this.#screen ?? requireElectron().screen;
+      const local = toLocalPopoverPoint(scr.getCursorScreenPoint(), slot.win.getBounds());
       if (local) {
         const key = `${local.x},${local.y}`;
         if (key !== lastKey) {
@@ -348,7 +363,8 @@ export class PopoverHost {
     // 关闭 vibrancy 与原生 hasShadow / roundedCorners：
     // 1. OpenBot 扁平精密体系要求纯实色浮层（--blur-menu: 0px），避免 macOS vibrancy 强绘暗色窗框黑边；
     // 2. 阴影与 1px 发丝描边全部交给渲染层在透明缓冲区（POPOVER_WINDOW_PAD）内按当前明暗主题与皮肤精确绘制。
-    const win = new BrowserWindow({
+    const WinCtor = this.#windowCtor ?? requireElectron().BrowserWindow;
+    const win = new WinCtor({
       parent: this.#mainWindow,
       show: false,
       frame: false,
@@ -401,7 +417,8 @@ export class PopoverHost {
 
   #calcBounds(options: PopoverOpenOptions) {
     const contentBounds = this.#mainWindow.getContentBounds();
-    const display = screen.getDisplayMatching(contentBounds);
+    const scr = this.#screen ?? requireElectron().screen;
+    const display = scr.getDisplayMatching(contentBounds);
     const cardBounds = computePopoverBounds({
       anchorRect: options.anchorRect,
       windowBounds: contentBounds,

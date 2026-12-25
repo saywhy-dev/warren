@@ -63,6 +63,10 @@ const PATH_RULES = [
     ui: ['tests/ui/shell-and-regressions.test.tsx'],
   },
   {
+    match: /^src\/main\/input-shield\.ts$/,
+    unit: ['tests/input-shield.test.ts', 'tests/ui-hosts-and-shield.test.ts'],
+  },
+  {
     match: /^src\/main\/browser\//,
     unit: allUnitTests.filter((t) =>
       /browser|input|snapshot|refs|target|login|batch|ops|remedy|page-contract|exec|paths|pending|wave0/.test(t),
@@ -130,6 +134,10 @@ const PATH_RULES = [
     ui: allUiTests.filter((t) => /eco-w2|w5-plugins-and-release-ui/.test(t)),
   },
   {
+    match: /^src\/main\/ipc-update-routes\.ts$/,
+    unit: ['tests/rpc-server-and-domains.test.ts'],
+  },
+  {
     match: /^package\.json$|(^|\/)AGENTS\.md$|^scripts\/|^knip\.json$/,
     unit: allUnitTests.filter((t) =>
       /doc-contracts|code-health|knip-gate|expected-error|architecture-boundaries|wave0/.test(t),
@@ -138,6 +146,10 @@ const PATH_RULES = [
   {
     match: /^scripts\/(check-code-health\.mjs|lib\/code-health-ratchet\.mjs|code-health-baseline\.json)$/,
     unit: ['tests/code-health.test.ts'],
+  },
+  {
+    match: /^scripts\/(check-coverage-ratchet\.mjs|coverage-baseline\.json)$/,
+    unit: ['tests/coverage-ratchet.test.ts'],
   },
   {
     match: /^(bin\/expected-error\.mjs|plugins\/whistle\/lib\/expected-error\.mjs)$/,

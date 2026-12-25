@@ -5,6 +5,7 @@
 ## 1. 分层运行与文件落点
 
 - 单测（`npm run test:unit`）：运行 `node --test "tests/*.test.ts"`，**单测文件必须放在单层 `tests/*.test.ts`**，且严守 `.ts` 后缀、禁 TS 构造函数参数属性、禁顶层运行时 `import electron`。
+- 覆盖率棘轮（`npm run check:coverage`）：运行 `test:unit:coverage` + `test:ui:coverage` + `scripts/check-coverage-ratchet.mjs`（15 目录桶 + 34 核心命脉文件磁盘全文件分母合并 LCOV，`coverage/` 已 gitignore）；修改基线需过 `--verify-ratchet`。
 - 新增或重命名测试文件须同步更新 `scripts/test-changed.mjs`。
 - 渲染层无头测试（`npm run test:ui`）：Vitest + happy-dom 运行 `tests/ui/**/*.test.tsx`，统一初始化桩位于 `tests/ui/setup.ts`。
 
