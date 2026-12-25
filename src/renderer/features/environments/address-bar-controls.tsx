@@ -23,6 +23,8 @@ interface Props {
   layoutMode?: SpaceLayoutMode;
   running: boolean;
   editable: boolean;
+  /** 窄舞台 (<520px) 时自动收折插件快捷按钮与状态徽章至「页面工具」菜单，保底地址框可读宽度。 */
+  compact?: boolean;
   zoomPercent: number;
   presetLabel: string | null;
   hasActiveDownload: boolean;
@@ -67,6 +69,7 @@ export function AddressBarRightControls({
   layoutMode,
   running,
   editable,
+  compact = false,
   zoomPercent,
   presetLabel,
   hasActiveDownload,
@@ -146,101 +149,103 @@ export function AddressBarRightControls({
         </IconButton>
       </ActionTooltip>
 
-      {pinnedPopovers.map((pop) => {
-        const key = `${pop.pluginId}:${pop.id}`;
-        const badge = statusBadgeByPlugin.get(pop.pluginId);
-        const isActive = activePluginPopoverKey === key;
-        return (
-          <ActionTooltip key={key} label={pop.title} shortcut={pop.shortcut} side="top">
-            <button
-              ref={(el) => registerPluginAnchor?.(key, el)}
-              type="button"
-              data-slot="plugin-quick-button"
-              data-plugin-id={pop.pluginId}
-              data-surface-id={pop.id}
-              aria-expanded={isActive}
-              aria-label={pop.title}
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                onOpenPluginPopover?.(pop.pluginId, pop.id, {
-                  x: Math.round(rect.left),
-                  y: Math.round(rect.top),
-                  width: Math.round(rect.width),
-                  height: Math.round(rect.height),
-                });
-              }}
-              onContextMenu={(event) => onOpenQuickSlotContextMenu(event, pop.pluginId)}
-              className={cn(
-                'inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] border border-border bg-control/80 px-2 text-xs text-foreground outline-none transition-none hover:border-border-strong hover:bg-control-hover focus-visible:border-focus focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] active:scale-[0.97]',
-                isActive && 'border-accent-strong bg-accent-soft text-foreground',
-              )}
-            >
-              {badge?.component ? (
-                <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
-                  <span data-plugin-scope={badge.pluginId} className="contents">
-                    <badge.component
-                      pluginId={badge.pluginId}
-                      environmentId={envId}
-                      space={spaceId}
-                      url={url}
-                      tabId={tabId}
-                      documentVersion={documentVersion}
-                      pageKey={pageKey}
-                      layoutMode={layoutMode}
-                    />
-                  </span>
-                </PluginBoundary>
-              ) : (
-                <PluginBrandGlyph pluginId={pop.pluginId} icon={pop.icon} />
-              )}
-            </button>
-          </ActionTooltip>
-        );
-      })}
+      {!compact &&
+        pinnedPopovers.map((pop) => {
+          const key = `${pop.pluginId}:${pop.id}`;
+          const badge = statusBadgeByPlugin.get(pop.pluginId);
+          const isActive = activePluginPopoverKey === key;
+          return (
+            <ActionTooltip key={key} label={pop.title} shortcut={pop.shortcut} side="top">
+              <button
+                ref={(el) => registerPluginAnchor?.(key, el)}
+                type="button"
+                data-slot="plugin-quick-button"
+                data-plugin-id={pop.pluginId}
+                data-surface-id={pop.id}
+                aria-expanded={isActive}
+                aria-label={pop.title}
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onOpenPluginPopover?.(pop.pluginId, pop.id, {
+                    x: Math.round(rect.left),
+                    y: Math.round(rect.top),
+                    width: Math.round(rect.width),
+                    height: Math.round(rect.height),
+                  });
+                }}
+                onContextMenu={(event) => onOpenQuickSlotContextMenu(event, pop.pluginId)}
+                className={cn(
+                  'inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] border border-border bg-control/80 px-2 text-xs text-foreground outline-none transition-none hover:border-border-strong hover:bg-control-hover focus-visible:border-focus focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] active:scale-[0.97]',
+                  isActive && 'border-accent-strong bg-accent-soft text-foreground',
+                )}
+              >
+                {badge?.component ? (
+                  <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
+                    <span data-plugin-scope={badge.pluginId} className="contents">
+                      <badge.component
+                        pluginId={badge.pluginId}
+                        environmentId={envId}
+                        space={spaceId}
+                        url={url}
+                        tabId={tabId}
+                        documentVersion={documentVersion}
+                        pageKey={pageKey}
+                        layoutMode={layoutMode}
+                      />
+                    </span>
+                  </PluginBoundary>
+                ) : (
+                  <PluginBrandGlyph pluginId={pop.pluginId} icon={pop.icon} />
+                )}
+              </button>
+            </ActionTooltip>
+          );
+        })}
 
-      {standaloneBadges.map((badge) => {
-        const key = `badge:${badge.pluginId}:${badge.id}`;
-        const firstTab = pluginInspectorTabs.find((tab) => tab.pluginId === badge.pluginId);
-        const firstPage = pluginRailPages.find((page) => page.pluginId === badge.pluginId);
-        return (
-          <ActionTooltip key={key} label={badge.title} side="top">
-            <button
-              type="button"
-              data-slot="plugin-status-badge"
-              data-plugin-id={badge.pluginId}
-              data-surface-id={badge.id}
-              aria-label={badge.title}
-              onClick={() => {
-                if (firstTab) onOpenPluginSurface?.('inspectorTab', badge.pluginId, firstTab.id);
-                else if (firstPage) onOpenPluginPage?.(badge.pluginId, firstPage.id);
-              }}
-              onContextMenu={(event) => onOpenQuickSlotContextMenu(event, badge.pluginId)}
-              className="inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1 rounded-[var(--control-radius)] px-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border focus-visible:border-focus"
-            >
-              {badge.component ? (
-                <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
-                  <span data-plugin-scope={badge.pluginId} className="contents">
-                    <badge.component
-                      pluginId={badge.pluginId}
-                      environmentId={envId}
-                      space={spaceId}
-                      url={url}
-                      tabId={tabId}
-                      documentVersion={documentVersion}
-                      pageKey={pageKey}
-                      layoutMode={layoutMode}
-                    />
-                  </span>
-                </PluginBoundary>
-              ) : (
-                <PluginBrandGlyph pluginId={badge.pluginId} icon={badge.icon} />
-              )}
-            </button>
-          </ActionTooltip>
-        );
-      })}
+      {!compact &&
+        standaloneBadges.map((badge) => {
+          const key = `badge:${badge.pluginId}:${badge.id}`;
+          const firstTab = pluginInspectorTabs.find((tab) => tab.pluginId === badge.pluginId);
+          const firstPage = pluginRailPages.find((page) => page.pluginId === badge.pluginId);
+          return (
+            <ActionTooltip key={key} label={badge.title} side="top">
+              <button
+                type="button"
+                data-slot="plugin-status-badge"
+                data-plugin-id={badge.pluginId}
+                data-surface-id={badge.id}
+                aria-label={badge.title}
+                onClick={() => {
+                  if (firstTab) onOpenPluginSurface?.('inspectorTab', badge.pluginId, firstTab.id);
+                  else if (firstPage) onOpenPluginPage?.(badge.pluginId, firstPage.id);
+                }}
+                onContextMenu={(event) => onOpenQuickSlotContextMenu(event, badge.pluginId)}
+                className="inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1 rounded-[var(--control-radius)] px-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border focus-visible:border-focus"
+              >
+                {badge.component ? (
+                  <PluginBoundary pluginId={badge.pluginId} title={badge.title}>
+                    <span data-plugin-scope={badge.pluginId} className="contents">
+                      <badge.component
+                        pluginId={badge.pluginId}
+                        environmentId={envId}
+                        space={spaceId}
+                        url={url}
+                        tabId={tabId}
+                        documentVersion={documentVersion}
+                        pageKey={pageKey}
+                        layoutMode={layoutMode}
+                      />
+                    </span>
+                  </PluginBoundary>
+                ) : (
+                  <PluginBrandGlyph pluginId={badge.pluginId} icon={badge.icon} />
+                )}
+              </button>
+            </ActionTooltip>
+          );
+        })}
 
-      {(pinnedPopovers.length > 0 || standaloneBadges.length > 0) && (
+      {!compact && (pinnedPopovers.length > 0 || standaloneBadges.length > 0) && (
         <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden />
       )}
 

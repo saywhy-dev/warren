@@ -91,6 +91,15 @@ export function createProxyPageViews(ctx, tabs) {
       });
     };
 
+    const switchToCreatedInstance = (created) => {
+      if (!created?.storage) return;
+      dirtyGuard.run(() => {
+        dirtyTabsRef.current = { rules: false, values: false, presets: false };
+        dirtyGuard.setDirty(false);
+        setSelectedStorage(created.storage);
+      }, '当前实例存在未保存的规则或数据草稿，切换到新建实例将丢弃草稿，确定继续吗？');
+    };
+
     const current = instances.find((item) => item.storage === selectedStorage) ?? instances[0] ?? null;
     const { httpsEnabled, rulesEnabled, toggling, toggleHttps, toggleAllRules, refreshStatus } = useAgentControls(
       current?.storage,
@@ -134,7 +143,7 @@ export function createProxyPageViews(ctx, tabs) {
           await run(() => rpc.call('bind', { storage: created.storage, environmentId: bindTo }), '绑定环境失败');
         }
         notifySuccess(`实例 ${created.storage} 已创建`, `端口 :${created.port}`);
-        if (created?.storage) setSelectedStorage(created.storage);
+        switchToCreatedInstance(created);
       } catch (err) {
         notifyError('新建实例失败', err);
       } finally {
@@ -321,7 +330,15 @@ export function createProxyPageViews(ctx, tabs) {
                   h(DropdownMenuSeparator),
                   h(
                     DropdownMenuItem,
-                    { variant: 'destructive', disabled: busy, onClick: () => setDeleteTarget(current.storage) },
+                    {
+                      variant: 'destructive',
+                      disabled: busy,
+                      onClick: () =>
+                        dirtyGuard.run(
+                          () => setDeleteTarget(current.storage),
+                          '当前实例存在未保存的规则或数据草稿，移除实例将丢弃草稿，确定继续吗？',
+                        ),
+                    },
                     h(Icon, { name: 'Trash', className: 'size-3.5' }),
                     `移除实例 ${current.storage}`,
                   ),
@@ -348,7 +365,7 @@ export function createProxyPageViews(ctx, tabs) {
             compact: true,
             variant: 'ghost',
             triggerLabel: '新建',
-            onCreated: (created) => created?.storage && setSelectedStorage(created.storage),
+            onCreated: switchToCreatedInstance,
           }),
 
           // HTTPS 根证书 / 拦截状态徽标（点击切换）
@@ -554,7 +571,7 @@ export function createProxyPageViews(ctx, tabs) {
                     run,
                     variant: 'default',
                     triggerLabel: '新建代理实例',
-                    onCreated: (created) => created?.storage && setSelectedStorage(created.storage),
+                    onCreated: switchToCreatedInstance,
                   }),
                 ),
               ),
@@ -662,7 +679,14 @@ export function createProxyPageViews(ctx, tabs) {
               h(
                 TabsContent,
                 { value: 'traffic', className: 'min-h-0 flex-1 overflow-hidden' },
-                h(TrafficTab, { key: current.storage, instance: current, busy, run, signalTick: combinedTick }),
+                h(TrafficTab, {
+                  key: current.storage,
+                  instance: current,
+                  environmentId: openEnvId,
+                  busy,
+                  run,
+                  signalTick: combinedTick,
+                }),
               ),
               h(
                 TabsContent,
@@ -820,7 +844,13 @@ export function createProxyPageViews(ctx, tabs) {
         busy,
         onConfirm: async () => {
           if (!deleteTarget) return;
-          await run(() => rpc.call('remove', { storage: deleteTarget }), '删除实例失败', `已移除实例 ${deleteTarget}`);
+          const target = deleteTarget;
+          await run(() => rpc.call('remove', { storage: target }), '删除实例失败', `已移除实例 ${target}`);
+          if (target === current?.storage) {
+            dirtyTabsRef.current = { rules: false, values: false, presets: false };
+            dirtyGuard.setDirty(false);
+            setSelectedStorage('');
+          }
           setDeleteTarget(null);
         },
       }),

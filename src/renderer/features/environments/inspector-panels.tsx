@@ -12,7 +12,6 @@ import { cardSurfaceClass } from '@/theme/surface';
 import type {
   AxNode,
   ConsoleEntry,
-  CookieSummary,
   EventRecord,
   NetAction,
   NetHit,
@@ -517,6 +516,14 @@ export function ConsoleInspectorPanel({ entries, wide = false }: { entries: Cons
   const [query, setQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState<ConsoleLevelFilter>('all');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const consoleTruncated = entries.length > 120;
+  const copyConsoleRow = (entry: ConsoleEntry) => {
+    const src = entry.source ? (entry.line > 0 ? ` (${entry.source}:${entry.line})` : ` (${entry.source})`) : '';
+    void copyText(`[${entry.level}] ${entry.message}${src}`).then((ok) => {
+      if (ok) toast.success('已复制日志内容');
+      else toast.error('复制日志内容失败');
+    });
+  };
 
   const recentItems = useMemo(
     () =>
@@ -602,6 +609,14 @@ export function ConsoleInspectorPanel({ entries, wide = false }: { entries: Cons
               </button>
             );
           })}
+          {consoleTruncated && (
+            <span
+              data-slot="console-truncated-hint"
+              className="ml-1 text-[length:var(--font-size-micro)] text-warning-text tabular-nums"
+            >
+              显示最近 120 / 共 {entries.length} 条
+            </span>
+          )}
           {hasActiveFilter && (
             <Button
               size="xs"
@@ -664,41 +679,52 @@ export function ConsoleInspectorPanel({ entries, wide = false }: { entries: Cons
             const expanded = expandedKey === key;
             const sourceText = entry.source ? (entry.line > 0 ? `${entry.source}:${entry.line}` : entry.source) : '';
             return (
-              <button
-                key={key}
-                type="button"
-                data-slot="console-row"
-                data-level={entry.level}
-                data-expanded={expanded ? 'true' : 'false'}
-                aria-expanded={expanded}
-                title={expanded ? '点击收起' : `${entry.message}（点击展开全文）`}
-                onClick={() => setExpandedKey((prev) => (prev === key ? null : key))}
-                className={cn(
-                  'flex w-full items-start gap-2 rounded-[var(--radius-sm)] border border-transparent px-1.5 py-0.5 text-left transition-none outline-none hover:bg-surface-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
-                  expanded && 'border-surface-selected-border bg-surface-selected hover:bg-surface-selected',
-                )}
-              >
-                <span data-slot="console-row-time" className="shrink-0 text-muted-foreground tabular-nums">
-                  {formatEntryClock(entry.at)}
-                </span>
-                <span className={cn('w-10 shrink-0', consoleLevelClass[entry.level] ?? 'text-muted-foreground')}>
-                  {entry.level}
-                </span>
-                <span
-                  data-slot="console-row-message"
+              <div key={key} className="group/console-row flex w-full items-start gap-1">
+                <button
+                  type="button"
+                  data-slot="console-row"
+                  data-level={entry.level}
+                  data-expanded={expanded ? 'true' : 'false'}
+                  aria-expanded={expanded}
+                  title={expanded ? '点击收起' : `${entry.message}（点击展开全文）`}
+                  onClick={() => setExpandedKey((prev) => (prev === key ? null : key))}
                   className={cn(
-                    'min-w-0 flex-1 text-foreground',
-                    expanded ? 'break-all whitespace-pre-wrap' : 'truncate',
+                    'flex min-w-0 flex-1 items-start gap-2 rounded-[var(--radius-sm)] border border-transparent px-1.5 py-0.5 text-left transition-none outline-none hover:bg-surface-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                    expanded && 'border-surface-selected-border bg-surface-selected hover:bg-surface-selected',
                   )}
                 >
-                  {entry.message}
-                </span>
-                {sourceText && (
-                  <span className="max-w-[160px] shrink-0 truncate text-[11px] text-muted-foreground">
-                    {sourceText}
+                  <span data-slot="console-row-time" className="shrink-0 text-muted-foreground tabular-nums">
+                    {formatEntryClock(entry.at)}
                   </span>
-                )}
-              </button>
+                  <span className={cn('w-10 shrink-0', consoleLevelClass[entry.level] ?? 'text-muted-foreground')}>
+                    {entry.level}
+                  </span>
+                  <span
+                    data-slot="console-row-message"
+                    className={cn(
+                      'min-w-0 flex-1 text-foreground',
+                      expanded ? 'break-all whitespace-pre-wrap' : 'truncate',
+                    )}
+                  >
+                    {entry.message}
+                  </span>
+                  {sourceText && (
+                    <span className="max-w-[160px] shrink-0 truncate text-[11px] text-muted-foreground">
+                      {sourceText}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-slot="console-copy-row"
+                  aria-label="复制此条日志"
+                  title="复制此条日志"
+                  onClick={() => copyConsoleRow(entry)}
+                  className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-subtle-foreground opacity-60 outline-none hover:bg-surface-hover hover:text-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]"
+                >
+                  <Icon name="Copy" className="size-3" />
+                </button>
+              </div>
             );
           })}
         </div>
@@ -863,10 +889,19 @@ export function NetworkInspectorPanel({
               </button>
             );
           })}
-          {wide && (
-            <span className="ml-1 hidden text-[length:var(--font-size-micro)] text-subtle-foreground tabular-nums xl:inline">
-              显示 {filteredItems.length} / {counts.all} 条
+          {entries.length > 120 ? (
+            <span
+              data-slot="network-truncated-hint"
+              className="ml-1 text-[length:var(--font-size-micro)] text-warning-text tabular-nums"
+            >
+              显示最近 120 / 共 {entries.length} 条
             </span>
+          ) : (
+            wide && (
+              <span className="ml-1 hidden text-[length:var(--font-size-micro)] text-subtle-foreground tabular-nums xl:inline">
+                显示 {filteredItems.length} / {counts.all} 条
+              </span>
+            )
           )}
         </div>
       </div>
@@ -1174,49 +1209,5 @@ export function NetRulesPanel({
         ))}
       </div>
     </div>
-  );
-}
-
-export function StorageInspectorPanel({ cookies, onRefresh }: { cookies?: CookieSummary[]; onRefresh?: () => void }) {
-  return (
-    <ScrollArea className="h-full">
-      <div className="flex flex-col gap-0.5 px-3 py-2 font-mono text-xs">
-        {onRefresh && (
-          <div className="mb-1.5 flex items-center justify-between border-b border-border/60 pb-1.5 font-sans">
-            <span className="text-[11px] text-muted-foreground">
-              {cookies ? `共 ${cookies.length} 条 Cookie 元数据` : '正在读取…'}
-            </span>
-            <Button size="xs" variant="ghost" onClick={onRefresh}>
-              <Icon name="RotateClockwise" className="size-3" />
-              刷新
-            </Button>
-          </div>
-        )}
-        {!cookies && <p className="font-sans text-muted-foreground">正在读取…</p>}
-        {cookies?.length === 0 && <p className="font-sans text-muted-foreground">这个环境还没有 cookie。</p>}
-        {cookies?.map((cookie) => (
-          <div key={`${cookie.domain}${cookie.path}${cookie.name}`} className="flex items-baseline gap-2">
-            <span className="truncate">{cookie.name}</span>
-            <span className="shrink-0 text-muted-foreground">
-              {cookie.secure ? 'S' : '-'}
-              {cookie.httpOnly ? 'H' : '-'}
-            </span>
-            <span className="truncate text-muted-foreground">{cookie.domain}</span>
-            <span className="ml-auto shrink-0 text-muted-foreground">
-              {cookie.session
-                ? '会话'
-                : cookie.expirationDate
-                  ? new Date(cookie.expirationDate * 1000).toLocaleDateString()
-                  : '—'}
-            </span>
-          </div>
-        ))}
-        {cookies && cookies.length > 0 && (
-          <p className="mt-2 font-sans text-[length:var(--font-size-micro)] leading-relaxed text-muted-foreground">
-            出于安全策略，此处仅展示 Cookie 名称、作用域与安全标志，不回传明文值（S = Secure，H = HttpOnly）。
-          </p>
-        )}
-      </div>
-    </ScrollArea>
   );
 }

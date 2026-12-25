@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -6,12 +6,14 @@ import { EnvironmentSidebar } from '@/features/environments/environment-sidebar'
 import { PluginCard } from '@/features/plugins/plugin-card';
 import type { InstalledPlugin } from '@shared/types';
 
-function makeSidebarProps(overrides: { ready?: boolean } = {}) {
+function makeSidebarProps(overrides: { ready?: boolean; loadError?: string; onRetryLoad?: () => void } = {}) {
   return {
     environments: [],
     groups: [],
     selected: undefined,
     ready: overrides.ready,
+    loadError: overrides.loadError,
+    onRetryLoad: overrides.onRetryLoad,
     compact: false,
     pluginActions: [],
     onSelect: vi.fn(),
@@ -53,6 +55,25 @@ describe('启动优化首屏与插件渐进状态', () => {
     expect(document.querySelector('[data-slot="sidebar-loading"]')).toBeNull();
     expect(screen.getByText(/还没有环境/)).toBeTruthy();
     expect(screen.getByText('0 运行 / 0 环境')).toBeTruthy();
+  });
+
+  it('EnvironmentSidebar 在 ready=true 且 loadError 非空时渲染错误态与重试按钮而非「还没有环境」(A-05)', () => {
+    const onRetryLoad = vi.fn();
+    render(
+      <TooltipProvider>
+        <SidebarProvider>
+          <EnvironmentSidebar {...makeSidebarProps({ ready: true, loadError: 'IPC_LIST_FAILED', onRetryLoad })} />
+        </SidebarProvider>
+      </TooltipProvider>,
+    );
+
+    expect(screen.queryByText(/还没有环境/)).toBeNull();
+    const errBox = document.querySelector('[data-slot="sidebar-load-error"]');
+    expect(errBox).not.toBeNull();
+    expect(errBox?.textContent).toContain('加载环境列表失败');
+    expect(errBox?.textContent).toContain('IPC_LIST_FAILED');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(onRetryLoad).toHaveBeenCalledTimes(1);
   });
 
   it('PluginCard 正确展示后台启动中的 starting 状态徽标', () => {

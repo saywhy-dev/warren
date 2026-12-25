@@ -200,7 +200,7 @@
     "tsIgnore": 0,
     "tsExpectError": 0,
     "asNever": 12,
-    "lintDisable": 13
+    "lintDisable": 12
   },
   "tsExpectErrorAllowlist": [],
   "typeAwareRatchet": {

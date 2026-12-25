@@ -54,6 +54,19 @@ export function createInspectorViews(ctx) {
 
   const WIDE_BREAKPOINT_PX = 680;
 
+  function renderRulesErrorBanner(alive, message) {
+    if (!alive || !message) return null;
+    return h(
+      'div',
+      {
+        role: 'alert',
+        className:
+          'rounded-[var(--radius-sm)] border border-danger-border/40 bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger-text',
+      },
+      `规则读取失败：${message}`,
+    );
+  }
+
   // ── 3. 随页抓包与规则检查器 inspectorTab ──────────────────────────────────
   function WhistleInspectorTab({ environmentId, url, openPluginPage }) {
     const rootRef = useRef(null);
@@ -73,6 +86,7 @@ export function createInspectorViews(ctx) {
     const signalTick = useSignalTick();
     const { instances, environments, busy, reload, run } = useInstances(signalTick);
     const [rulesView, setRulesView] = useState(null);
+    const [rulesError, setRulesError] = useState('');
     const [debugOpen, setDebugOpen] = useState(false);
     const [debugTab, setDebugTab] = useState('mock');
     const [subUrl, setSubUrl] = useState('');
@@ -108,10 +122,16 @@ export function createInspectorViews(ctx) {
       rpc
         .call('rules', { storage: bound.storage })
         .then((res) => {
-          if (!cancelled) setRulesView(res);
+          if (!cancelled) {
+            setRulesView(res);
+            setRulesError('');
+          }
         })
-        .catch(() => {
-          if (!cancelled) setRulesView(null);
+        .catch((err) => {
+          if (!cancelled) {
+            setRulesView(null);
+            setRulesError(errorMessage(err));
+          }
         });
       return () => {
         cancelled = true;
@@ -421,6 +441,7 @@ export function createInspectorViews(ctx) {
               '启动实例',
             ),
       ),
+      renderRulesErrorBanner(bound.alive, rulesError),
       activeIntents.length > 0
         ? h(
             'div',

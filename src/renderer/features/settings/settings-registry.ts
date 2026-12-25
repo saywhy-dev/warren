@@ -177,7 +177,7 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
     id: 'browser.url-history',
     section: 'browser',
     title: '地址栏输入历史',
-    description: `跨环境地址联想最多保留最近 ${URL_HISTORY_LIMIT} 条非隐私记录，支持确认后清理。`,
+    description: `跨环境本地保存最近 ${URL_HISTORY_LIMIT} 条访问地址（供地址栏联想，可随时清理）。`,
     aliases: ['历史', '地址历史', '地址栏', '输入历史', '联想', '清理', '清空', 'history', 'url'],
   },
 

@@ -4,7 +4,7 @@ import { IconButton } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { SurfaceTab, SurfaceTabStrip } from '@/components/ui/surface-tab';
 import { TabShape } from '@/components/ui/tab-shape';
-import { capturePointerDrag, cn, copyText } from '@/lib/utils';
+import { capturePointerDrag, cn, copyText, isImeEvent } from '@/lib/utils';
 import { controlRingFocusClass } from '@/theme/surface';
 import type { NativeMenuItem, TabRef, TabState } from '@shared/types';
 import { hostEnvApi } from '@/lib/host-bridge';
@@ -284,6 +284,7 @@ export function EnvironmentTabstrip({
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeEvent(event)) return;
       if (event.key === 'Escape' && hold?.moving) {
         event.preventDefault();
         finishDrag(false);

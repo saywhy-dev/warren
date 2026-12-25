@@ -231,19 +231,25 @@ describe('内存管理面板与快捷入口', () => {
       expect(tabSleep).toHaveBeenCalledWith('bg-shop', 'person', 't-2');
     });
 
-    // 触发顶部一键动作（先等待上一步 tabSleep 的 busyAction 清零，消除并行高负载 flake）
+    // 触发顶部一键动作（每步先等待上一步 busyAction 清零、按钮恢复可用，彻底消除异步竞态）
     const hibernateBtn = screen.getByRole('button', { name: /休眠全部后台环境/ }) as HTMLButtonElement;
     await waitFor(() => expect(hibernateBtn.disabled).toBe(false));
     fireEvent.click(hibernateBtn);
     await waitFor(() => expect(hibernateBackground).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(screen.getByRole('button', { name: '释放非激活标签' }));
+    const sleepTabsBtn = screen.getByRole('button', { name: '释放非激活标签' }) as HTMLButtonElement;
+    await waitFor(() => expect(sleepTabsBtn.disabled).toBe(false));
+    fireEvent.click(sleepTabsBtn);
     await waitFor(() => expect(sleepIdleTabs).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(screen.getByRole('button', { name: /清理 HTTP 缓存/ }));
+    const clearCacheBtn = screen.getByRole('button', { name: /清理 HTTP 缓存/ }) as HTMLButtonElement;
+    await waitFor(() => expect(clearCacheBtn.disabled).toBe(false));
+    fireEvent.click(clearCacheBtn);
     await waitFor(() => expect(clearAllCaches).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(screen.getByRole('button', { name: '回收空闲浮层' }));
+    const reclaimBtn = screen.getByRole('button', { name: '回收空闲浮层' }) as HTMLButtonElement;
+    await waitFor(() => expect(reclaimBtn.disabled).toBe(false));
+    fireEvent.click(reclaimBtn);
     await waitFor(() => expect(reclaimShellSurfaces).toHaveBeenCalledTimes(1));
 
     // 压力徽章使用语义高对比文本类（拒绝裸 text-[var(--warning)]）

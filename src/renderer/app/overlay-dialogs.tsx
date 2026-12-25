@@ -1,6 +1,7 @@
 import { hostEnvApi } from '@/lib/host-bridge';
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -18,7 +19,7 @@ import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
 import { getEnvironmentSnapshot } from '@/state/environment-store';
 import { elevatedDialogSurfaceClass } from '@/theme/surface';
-import { stripProxyCredentials } from '@shared/redact';
+import { hasProxyCredentials, stripProxyCredentials } from '@shared/redact';
 import {
   nextAvailableEnvironmentId,
   suggestEnvironmentId,
@@ -76,6 +77,8 @@ export function OverlayCard({
   className?: string;
   children?: ReactNode;
 }) {
+  const titleId = useId();
+  const descriptionId = useId();
   const body =
     children !== undefined && children !== null ? (
       <div data-slot="overlay-card-body" className="min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-4">
@@ -95,6 +98,8 @@ export function OverlayCard({
     <dialog
       open
       aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={description ? descriptionId : undefined}
       className={cn(
         elevatedDialogSurfaceClass,
         'warren-dialog-enter relative z-10 m-0 flex max-h-[calc(100vh-32px)] w-full max-w-[440px] flex-col overflow-hidden border-0 p-0 text-[13px] outline-none',
@@ -102,8 +107,14 @@ export function OverlayCard({
       )}
     >
       <div className="flex shrink-0 flex-col gap-1 px-5 pt-5 pb-3.5 pr-12">
-        <h2 className="text-[15px] leading-snug font-semibold text-foreground">{title}</h2>
-        {description ? <p className="text-xs leading-relaxed text-muted-foreground">{description}</p> : null}
+        <h2 id={titleId} className="text-[15px] leading-snug font-semibold text-foreground">
+          {title}
+        </h2>
+        {description ? (
+          <p id={descriptionId} className="text-xs leading-relaxed text-muted-foreground">
+            {description}
+          </p>
+        ) : null}
       </div>
       <IconButton
         type="button"
@@ -559,7 +570,9 @@ export function EditEnvCard({
   const prevProxy = (environment.proxy ?? '').trim();
   const sameNormalizedProxy = (() => {
     if (trimmedProxy === prevProxy) return true;
-    if (!environment.hasProxyCredentials || !trimmedProxy || !prevProxy) return false;
+    if (!environment.hasProxyCredentials || !trimmedProxy || !prevProxy || hasProxyCredentials(trimmedProxy)) {
+      return false;
+    }
     return stripProxyCredentials(trimmedProxy) === stripProxyCredentials(prevProxy);
   })();
   const proxyChanged = !sameNormalizedProxy;
@@ -666,6 +679,7 @@ export function EditEnvCard({
           error={proxyError}
           hasCreds={proxyHasCreds}
           credsPreserved={!proxyChanged && Boolean(environment.hasProxyCredentials)}
+          replacingCreds={Boolean(environment.hasProxyCredentials) && proxyHasCreds}
           willClear={willClearProxy}
           onClearProxy={() => setProxy('')}
           onKeyDown={blockImeEnter}

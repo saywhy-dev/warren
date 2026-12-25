@@ -33,6 +33,7 @@ import type { Environment, Group, MemorySnapshot, OverlayFormValues } from '@sha
 import { GROUP_NAME_MAX } from '@shared/validation';
 import { SidebarEnvRow } from './sidebar-env-row';
 import { SidebarGroupHeader } from './sidebar-group-header';
+import { SidebarLoadError } from './sidebar-load-error';
 import { openEnvironmentContextMenu, openGroupContextMenu } from './sidebar-menus';
 import { hostEnvApi } from '@/lib/host-bridge';
 
@@ -68,6 +69,10 @@ interface Props {
   selected?: string;
   /** 首屏数据是否已从主进程拉回；false 时展示轻量占位而非误报「还没有环境」。 */
   ready?: boolean;
+  /** 环境列表加载失败时的错误说明；列表为空时优先展示错误态而非「还没有环境」。 */
+  loadError?: string;
+  /** 加载失败时点击「重试」回调。 */
+  onRetryLoad?: () => void;
   /** 当前右侧舞台路由，用于高亮底部全局导航 Dock。 */
   activeRoute?: StageRoute;
   railPages?: PluginRailPage[];
@@ -305,6 +310,8 @@ export function EnvironmentSidebar({
   groups,
   selected,
   ready = true,
+  loadError,
+  onRetryLoad,
   activeRoute = 'environments',
   railPages = [],
   activePluginPage,
@@ -956,9 +963,14 @@ export function EnvironmentSidebar({
           </div>
         )}
 
-        {ready && environments.length === 0 && !compact && (
-          <p className="px-3 py-6 text-center text-xs text-muted-foreground">还没有环境。点上方「+」新建开始。</p>
-        )}
+        {ready &&
+          environments.length === 0 &&
+          !compact &&
+          (loadError ? (
+            <SidebarLoadError loadError={loadError} onRetryLoad={onRetryLoad} />
+          ) : (
+            <p className="px-3 py-6 text-center text-xs text-muted-foreground">还没有环境。点上方「+」新建开始。</p>
+          ))}
 
         {environments.length > 0 && matchedCount === 0 && !compact && (
           <p className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配「{query}」的环境。</p>

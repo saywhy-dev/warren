@@ -52,11 +52,13 @@ let started = false;
 let themeCleanup: () => void = () => {};
 let refreshSeq = 0;
 let settingsSeq = 0;
+let pinQueue: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
 
 export function resetPluginStoreForTests(): void {
   refreshSeq += 1;
   settingsSeq += 1;
+  pinQueue = Promise.resolve();
   started = false;
   themeCleanup();
   themeCleanup = () => {};
@@ -166,18 +168,31 @@ async function commitSettings(patch: Partial<AppSettings>, themeOptions?: ApplyT
   return next;
 }
 
-async function setEnvPinned(envId: string, pinned: boolean, envName?: string): Promise<boolean> {
+function setEnvPinned(envId: string, pinned: boolean, envName?: string): Promise<boolean> {
   const label = envName || envId;
-  try {
-    await hostEnvApi.setEnvPinned(envId, pinned);
-    toast.success(pinned ? `已固定「${label}」（免自动休眠与 LRU 回收）` : `已取消固定「${label}」`);
-    return true;
-  } catch (error) {
-    toast.error(pinned ? '固定环境失败' : '取消固定环境失败', {
-      description: formatUiError(error),
-    });
-    return false;
-  }
+  const run = async (): Promise<boolean> => {
+    try {
+      await hostEnvApi.setEnvPinned(envId, pinned);
+      const currentPinned = state.settings.pinnedEnvIds ?? [];
+      const nextPinned = pinned
+        ? currentPinned.includes(envId)
+          ? currentPinned
+          : [...currentPinned, envId]
+        : currentPinned.filter((id) => id !== envId);
+      state = { ...state, settings: { ...state.settings, pinnedEnvIds: nextPinned } };
+      emit();
+      toast.success(pinned ? `已固定「${label}」（免自动休眠与 LRU 回收）` : `已取消固定「${label}」`);
+      return true;
+    } catch (error) {
+      toast.error(pinned ? '固定环境失败' : '取消固定环境失败', {
+        description: formatUiError(error),
+      });
+      return false;
+    }
+  };
+  const next = pinQueue.then(run, run);
+  pinQueue = next;
+  return next;
 }
 
 export const pluginActions = {

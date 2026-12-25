@@ -154,6 +154,69 @@ describe('OpenBot 设计体系迁移与可配置配色皮肤回归测试', () =>
     expect(onChange).toHaveBeenCalled();
   });
 
+  it('PanelResizer 通过 setPointerCapture 捕获指针，并在 lostpointercapture 时清理拖拽态 (A-06)', () => {
+    const onResize = vi.fn();
+    const onResizeEnd = vi.fn();
+    render(
+      <PanelResizer
+        label="捕获测试"
+        controls="sidebar"
+        direction="left"
+        value={200}
+        defaultValue={248}
+        min={176}
+        max={400}
+        onResize={onResize}
+        onResizeEnd={onResizeEnd}
+      />,
+    );
+
+    const handle = screen.getByRole('separator', { name: '捕获测试' });
+    const setCap = vi.fn();
+    const releaseCap = vi.fn();
+    Object.defineProperty(handle, 'setPointerCapture', { value: setCap, configurable: true });
+    Object.defineProperty(handle, 'releasePointerCapture', { value: releaseCap, configurable: true });
+    Object.defineProperty(handle, 'hasPointerCapture', { value: () => true, configurable: true });
+
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 7, clientX: 100 });
+    expect(setCap).toHaveBeenCalledWith(7);
+    expect(handle.dataset.dragging).toBe('true');
+
+    fireEvent.pointerMove(window, { pointerId: 7, clientX: 140 });
+    expect(onResize).toHaveBeenCalledWith(240);
+
+    handle.dispatchEvent(new Event('lostpointercapture'));
+    expect(handle.dataset.dragging).toBeUndefined();
+    expect(onResizeEnd).toHaveBeenCalledWith(240);
+    expect(releaseCap).toHaveBeenCalledWith(7);
+  });
+
+  it('Switch 拖拽过半直接提交且不误触发后续 click，lostpointercapture 时回滚 (A-06/B-20)', () => {
+    const onChange = vi.fn();
+    render(<Switch aria-label="拖拽开关" defaultChecked={false} onCheckedChange={onChange} />);
+
+    const sw = screen.getByRole('switch', { name: '拖拽开关' });
+    const setCap = vi.fn();
+    Object.defineProperty(sw, 'setPointerCapture', { value: setCap, configurable: true });
+
+    // 先测 lostpointercapture 取消：不改变状态
+    fireEvent.pointerDown(sw, { button: 0, pointerId: 3, clientX: 0 });
+    expect(setCap).toHaveBeenCalledWith(3);
+    fireEvent.pointerMove(window, { pointerId: 3, clientX: 12 });
+    sw.dispatchEvent(new Event('lostpointercapture'));
+    expect(onChange).not.toHaveBeenCalled();
+
+    // 正常拖拽过半并松手：仅提交一次，且紧随的合成 click 被吞掉
+    fireEvent.pointerDown(sw, { button: 0, pointerId: 4, clientX: 0 });
+    fireEvent.pointerMove(window, { pointerId: 4, clientX: 14 });
+    fireEvent.pointerUp(window, { pointerId: 4, clientX: 14 });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(sw);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
   it('EnvironmentTabstrip 挂载凹角 TabShape 与 variant=chrome 标签', () => {
     render(
       <TooltipProvider>

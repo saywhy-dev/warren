@@ -84,19 +84,34 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [executingId, setExecutingId] = useState<string | null>(null);
+  const executingIdRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
-    void Promise.all([hostEnvApi.list(), hostEnvApi.groups(), hostEnvApi.selected(), hostEnvApi.plugins()]).then(
-      ([list, groupList, cur, pluginList]) => {
+    void Promise.all([hostEnvApi.list(), hostEnvApi.groups(), hostEnvApi.selected(), hostEnvApi.plugins()])
+      .then(([list, groupList, cur, pluginList]) => {
+        if (cancelled) return;
         setEnvs(list);
         setGroups(groupList);
         setSelectedId(cur);
         setPlugins(pluginList);
-      },
-    );
-    return () => cancelAnimationFrame(frame);
+        setLoadError(null);
+        setLoading(false);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setLoadError(formatUiError(error, '加载命令列表失败'));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
   }, []);
 
   const current = envs.find((env) => env.id === selectedId);
@@ -444,12 +459,17 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
   }, [clampedIndex]);
 
   const executeItem = async (item: CommandItem | undefined) => {
-    if (!item) return;
+    if (!item || executingIdRef.current) return;
+    executingIdRef.current = item.id;
+    setExecutingId(item.id);
     setRunError(null);
     try {
       await item.run();
     } catch (error) {
       setRunError(formatUiError(error, '命令执行失败'));
+    } finally {
+      executingIdRef.current = null;
+      setExecutingId(null);
     }
   };
 
@@ -491,8 +511,19 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
         />
       </div>
       <div className="max-h-[304px] overflow-y-auto px-2 py-1.5">
+        {loadError && (
+          <div
+            role="alert"
+            data-slot="command-bar-load-error"
+            className="mx-1 mb-1.5 rounded-[var(--radius-sm)] border border-danger-border/40 bg-danger-soft px-3 py-2 text-xs text-danger-text"
+          >
+            加载环境与插件列表失败：{loadError}
+          </div>
+        )}
         {filtered.length === 0 ? (
-          <p className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配的命令</p>
+          <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+            {loading ? '正在加载命令…' : '没有匹配的命令'}
+          </p>
         ) : (
           filtered.map((item, idx) => {
             const showGroup = idx === 0 || filtered[idx - 1]?.group !== item.group;
@@ -513,11 +544,12 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
                     itemRefs.current[idx] = el;
                   }}
                   type="button"
+                  disabled={executingId !== null}
                   onMouseEnter={() => setHighlighted(idx)}
                   onClick={() => void executeItem(item)}
                   className={cn(
                     menuItemInteractiveClass,
-                    'flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left',
+                    'flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left disabled:opacity-60',
                     idx === clampedIndex
                       ? 'bg-surface-highlight opacity-100 hover:bg-surface-highlight'
                       : 'hover:bg-transparent',

@@ -40,9 +40,9 @@ import {
   NetRulesPanel,
   NetworkInspectorPanel,
   SnapshotInspectorPanel,
-  StorageInspectorPanel,
   type NetworkEntryDetail,
 } from './inspector-panels';
+import { StorageInspectorPanel } from './storage-inspector-panel';
 
 interface Props {
   current?: Environment;
@@ -56,6 +56,8 @@ interface Props {
   netHits: NetHit[];
   /** 存储页：cookie 元数据（没有值）；undefined = 还没读过 */
   cookies?: CookieSummary[];
+  cookiesLoading?: boolean;
+  cookiesError?: string;
   onNetRuleToggle: (ruleId: string, enabled: boolean) => void;
   activeTab: string;
   onTabChange: (tab: string) => void;
@@ -225,6 +227,8 @@ export function EnvironmentInspector({
   netRules,
   netHits,
   cookies,
+  cookiesLoading,
+  cookiesError,
   onNetRuleToggle,
   activeTab,
   onTabChange,
@@ -787,7 +791,12 @@ export function EnvironmentInspector({
       </TabsContent>
 
       <TabsContent value="storage" className="min-h-0">
-        <StorageInspectorPanel cookies={cookies} onRefresh={onRefreshCookies} />
+        <StorageInspectorPanel
+          cookies={cookies}
+          cookiesLoading={cookiesLoading}
+          cookiesError={cookiesError}
+          onRefresh={onRefreshCookies}
+        />
       </TabsContent>
     </Tabs>
   );

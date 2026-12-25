@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { formatMemoryKb } from '@/lib/format';
@@ -27,11 +27,15 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
   const [envOverrides, setEnvOverrides] = useState<SettingsEnvOverride[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const snapshotSeqRef = useRef(0);
 
   const pullSnapshot = useCallback(async (silent = false) => {
+    const seq = ++snapshotSeqRef.current;
     try {
       const next = await hostEnvApi.memorySnapshot();
-      setSnapshot(next);
+      if (seq === snapshotSeqRef.current) {
+        setSnapshot(next);
+      }
     } catch (error) {
       if (!silent) {
         toast.error('采集内存快照失败', {
@@ -41,7 +45,9 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
         console.warn('[memory-panel] 后台采集内存快照失败:', formatUiError(error));
       }
     } finally {
-      setLoading(false);
+      if (seq === snapshotSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -50,16 +56,17 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
     let mounted = true;
     const load = () => {
       if (document.hidden) return;
+      const seq = ++snapshotSeqRef.current;
       void hostEnvApi
         .memorySnapshot()
         .then((next) => {
-          if (!mounted) return;
+          if (!mounted || seq !== snapshotSeqRef.current) return;
           setSnapshot(next);
           setLoading(false);
         })
         .catch((error) => {
           console.warn('[memory-panel] 采集内存快照失败:', formatUiError(error));
-          if (mounted) setLoading(false);
+          if (mounted && seq === snapshotSeqRef.current) setLoading(false);
         });
     };
     load();
@@ -130,15 +137,9 @@ export function MemoryPanel({ active = true, expandAdvancedNonce = null }: Memor
   };
 
   const togglePinEnv = async (env: MemoryEnvAttribution) => {
-    const nextPinned = !env.pinned;
-    try {
-      await hostEnvApi.setEnvPinned(env.id, nextPinned);
-      toast.success(nextPinned ? `已固定「${env.name}」，免受自动休眠与 LRU 回收` : `已取消固定「${env.name}」`);
+    const ok = await pluginActions.setEnvPinned(env.id, !env.pinned, env.name);
+    if (ok) {
       await pullSnapshot(false);
-    } catch (error) {
-      toast.error(nextPinned ? '固定环境失败' : '取消固定环境失败', {
-        description: formatUiError(error),
-      });
     }
   };
 

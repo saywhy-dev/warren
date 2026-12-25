@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { toast } from 'sonner';
 import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
@@ -75,6 +75,8 @@ interface Props {
   /** 环境停机但在「我的」空间时，允许输入网址回车自动先启动环境再跳转。 */
   canStartOnSubmit?: boolean;
   running: boolean;
+  /** 右侧舞台被设置/插件全屏页/巡检墙替换时短路全局 Cmd/Ctrl+L。 */
+  stageReplaced?: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
   inspectorOpen: boolean;
@@ -108,6 +110,32 @@ interface Props {
   registerPluginAnchor?: (key: string, el: HTMLElement | null) => void;
 }
 
+function derivePluginSlots(popovers: PluginPopoverSurface[], badges: PluginStatusBadge[]) {
+  const statusBadgeByPlugin = new Map<string, PluginStatusBadge>();
+  for (const badge of badges) {
+    if (!statusBadgeByPlugin.has(badge.pluginId)) statusBadgeByPlugin.set(badge.pluginId, badge);
+  }
+  const pinnedPopovers = popovers.slice(0, 3);
+  const popoverPlugins = new Set(pinnedPopovers.map((pop) => pop.pluginId));
+  const standaloneBadges = badges.filter((badge) => !popoverPlugins.has(badge.pluginId)).slice(0, 2);
+  return { statusBadgeByPlugin, pinnedPopovers, standaloneBadges };
+}
+
+function useAddressBarCompact(ref: RefObject<HTMLDivElement | null>): boolean {
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const nextWidth = entries[0]?.contentRect?.width ?? 0;
+      if (nextWidth > 0) setCompact(nextWidth < 520);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref]);
+  return compact;
+}
+
 /**
  * 地址栏行：前进/后退/刷新 + PopoverHost 无焦点地址联想 + 缩放/视口/查找/下载/DevTools/检查器控制组。
  */
@@ -124,6 +152,7 @@ export function EnvironmentAddressBar({
   editable,
   canStartOnSubmit = false,
   running,
+  stageReplaced = false,
   canGoBack,
   canGoForward,
   inspectorOpen,
@@ -161,6 +190,8 @@ export function EnvironmentAddressBar({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
+  const compactBar = useAddressBarCompact(barRef);
   const inputRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const pageToolsBtnRef = useRef<HTMLButtonElement>(null);
@@ -190,14 +221,14 @@ export function EnvironmentAddressBar({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'l') return;
-      if (!inputEditable) return;
+      if (stageReplaced || !inputEditable || isImeEvent(event)) return;
       event.preventDefault();
       inputRef.current?.focus();
       inputRef.current?.select();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inputEditable]);
+  }, [stageReplaced, inputEditable]);
 
   useEffect(() => {
     if (!focusToken || !inputEditable) return;
@@ -481,13 +512,10 @@ export function EnvironmentAddressBar({
     }
   };
 
-  const statusBadgeByPlugin = new Map<string, PluginStatusBadge>();
-  for (const badge of pluginStatusBadges) {
-    if (!statusBadgeByPlugin.has(badge.pluginId)) statusBadgeByPlugin.set(badge.pluginId, badge);
-  }
-  const pinnedPopovers = pluginPopovers.slice(0, 3);
-  const popoverPlugins = new Set(pinnedPopovers.map((pop) => pop.pluginId));
-  const standaloneBadges = pluginStatusBadges.filter((badge) => !popoverPlugins.has(badge.pluginId)).slice(0, 2);
+  const { statusBadgeByPlugin, pinnedPopovers, standaloneBadges } = derivePluginSlots(
+    pluginPopovers,
+    pluginStatusBadges,
+  );
   const zoomPercent = Math.round(zoomFactor * 100);
   const presetLabel = PRESET_BADGE[viewportPreset];
   const urlParts = !editing ? splitUrlDisplay(url) : null;
@@ -495,7 +523,9 @@ export function EnvironmentAddressBar({
 
   return (
     <div
+      ref={barRef}
       data-slot="address-bar"
+      data-compact={compactBar ? 'true' : undefined}
       className="flex h-[var(--shell-address-row-height)] min-w-0 shrink-0 items-center gap-1 overflow-hidden bg-canvas px-2"
     >
       <div className="flex shrink-0 items-center gap-0.5">
@@ -583,7 +613,7 @@ export function EnvironmentAddressBar({
                 aria-label="地址栏"
                 role="combobox"
                 aria-autocomplete="list"
-                aria-controls="address-history"
+                aria-controls={suggestionsVisible ? 'address-history' : undefined}
                 aria-expanded={suggestionsVisible}
                 aria-activedescendant={
                   suggestionsVisible && highlighted >= 0 ? `address-history-${highlighted}` : undefined
@@ -686,6 +716,7 @@ export function EnvironmentAddressBar({
           layoutMode={layoutMode}
           running={running}
           editable={editable}
+          compact={compactBar}
           zoomPercent={zoomPercent}
           presetLabel={presetLabel}
           hasActiveDownload={hasActiveDownload}

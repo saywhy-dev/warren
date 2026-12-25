@@ -71,7 +71,7 @@ export function createTrafficDoctorTabs(ctx) {
     return 'destructive';
   }
 
-  function TrafficTab({ instance, busy, run, signalTick }) {
+  function TrafficTab({ instance, environmentId, busy, run, signalTick }) {
     const [subUrl, setSubUrl] = useState('');
     const [typeFilter, setTypeFilter] = useState('ALL');
     const [methodFilter, setMethodFilter] = useState('ALL');
@@ -227,11 +227,12 @@ export function createTrafficDoctorTabs(ctx) {
     };
 
     const doCaptureLink = async () => {
+      const targetEnvId = environmentId || instance.environmentId;
       const res = await run(
         () =>
           rpc.call('captureLink', {
             storage: instance.storage,
-            ...(instance.environmentId ? { environmentId: instance.environmentId, open: true } : {}),
+            ...(targetEnvId ? { environmentId: targetEnvId, open: true } : {}),
             ...(subUrl.trim() ? { subUrl: subUrl.trim() } : {}),
             ...(typeFilter !== 'ALL' ? { type: typeFilter } : {}),
             ...(methodFilter !== 'ALL' ? { method: methodFilter } : {}),
@@ -823,6 +824,7 @@ export function createTrafficDoctorTabs(ctx) {
     const [doctorRes, setDoctorRes] = useState(null);
     const [doctorError, setDoctorError] = useState('');
     const [agentRes, setAgentRes] = useState(null);
+    const [agentError, setAgentError] = useState('');
     const [nonce, setNonce] = useState(0);
     const [removeValuesOnClear, setRemoveValuesOnClear] = useState(false);
     const [confirmClearIntents, setConfirmClearIntents] = useState(false);
@@ -847,11 +849,16 @@ export function createTrafficDoctorTabs(ctx) {
         rpc
           .call('agentStatus', { storage: instance.storage })
           .then((res) => {
-            if (!cancelled) setAgentRes(res);
+            if (!cancelled) {
+              setAgentRes(res);
+              setAgentError('');
+            }
           })
           .catch((err) => {
-            console.warn('[whistle] doctor agentStatus failed', err);
-            if (!cancelled) setAgentRes(null);
+            if (!cancelled) {
+              setAgentRes(null);
+              setAgentError(errorMessage(err));
+            }
           });
       }
       return () => {
@@ -1036,53 +1043,50 @@ export function createTrafficDoctorTabs(ctx) {
             ),
           ),
         ),
-        doctorError
-          ? h(
+        ...[
+          instance.alive && agentError ? ['agent', '代理状态读取失败', agentError, () => setAgentError('')] : null,
+          doctorError ? ['doctor', '体检失败', doctorError, () => setDoctorError('')] : null,
+        ]
+          .filter(Boolean)
+          .map(([key, label, msg, clear]) =>
+            h(
               'div',
               {
+                key,
+                role: 'alert',
                 className:
-                  'flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-danger-border/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger-text',
+                  'flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-danger-border/40 bg-danger-soft px-3.5 py-2 text-xs text-danger-text',
               },
-              h('span', { className: 'min-w-0 flex-1' }, `体检失败：${doctorError}`),
-              h(
-                Button,
-                {
-                  size: 'xs',
-                  variant: 'outline',
-                  onClick: () => {
-                    setDoctorError('');
-                    setNonce((n) => n + 1);
+              h('span', { className: 'min-w-0 flex-1' }, `${label}：${msg}`),
+              h(Button, { size: 'xs', variant: 'outline', onClick: () => (clear(), setNonce((n) => n + 1)) }, '重试'),
+            ),
+          ),
+        doctorRes
+          ? h(
+              'div',
+              { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4' },
+              ...(doctorRes.checks || []).map((chk) =>
+                h(
+                  'div',
+                  {
+                    key: chk.name,
+                    className: cn(
+                      cardSurfaceClass,
+                      'flex items-center justify-between gap-2 px-3.5 py-2.5',
+                      !chk.ok && 'border-[var(--danger-border)]/45',
+                    ),
                   },
-                },
-                '重试',
-              ),
-            )
-          : doctorRes
-            ? h(
-                'div',
-                { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4' },
-                ...(doctorRes.checks || []).map((chk) =>
                   h(
                     'div',
-                    {
-                      key: chk.name,
-                      className: cn(
-                        cardSurfaceClass,
-                        'flex items-center justify-between gap-2 px-3.5 py-2.5',
-                        !chk.ok && 'border-[var(--danger-border)]/45',
-                      ),
-                    },
-                    h(
-                      'div',
-                      { className: 'flex min-w-0 items-center gap-2' },
-                      h(StatusDot, { tone: chk.ok ? 'success' : 'error' }),
-                      h('span', { className: 'truncate font-mono text-xs font-medium text-foreground' }, chk.name),
-                    ),
-                    h(Badge, { variant: chk.ok ? 'success' : 'destructive' }, chk.ok ? '正常' : '异常'),
+                    { className: 'flex min-w-0 items-center gap-2' },
+                    h(StatusDot, { tone: chk.ok ? 'success' : 'error' }),
+                    h('span', { className: 'truncate font-mono text-xs font-medium text-foreground' }, chk.name),
                   ),
+                  h(Badge, { variant: chk.ok ? 'success' : 'destructive' }, chk.ok ? '正常' : '异常'),
                 ),
-              )
-            : h('p', { className: 'text-muted-foreground' }, '正在体检…'),
+              ),
+            )
+          : h('p', { className: 'text-muted-foreground' }, '正在体检…'),
         liveAgentRes
           ? h(
               'div',

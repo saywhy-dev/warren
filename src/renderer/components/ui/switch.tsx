@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Switch as SwitchPrimitive } from "@base-ui/react/switch";
-import { cn } from "@/lib/utils";
+import { capturePointerDrag, cn } from "@/lib/utils";
 import { controlFocusClass } from "@/theme/surface";
 
 type SwitchProps = SwitchPrimitive.Root.Props & {
@@ -32,6 +32,8 @@ function Switch({
   disabled,
   onPointerDown,
   onClick,
+  onKeyDown,
+  inputRef: externalInputRef,
   ...props
 }: SwitchProps) {
   const rootRef = useRef<HTMLSpanElement | null>(null);
@@ -42,63 +44,78 @@ function Switch({
   const rafRef = useRef<number>(0);
   const draggingRef = useRef<boolean>(false);
   const suppressClickRef = useRef<boolean>(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const travelPx = size === "sm" ? 10 : 16;
+  const travelPxRef = useRef<number>(travelPx);
+  useEffect(() => {
+    travelPxRef.current = travelPx;
+  }, [travelPx]);
 
-  const paintThumb = (pos: number, velocity: number) => {
+  const paintThumb = useCallback((pos: number, velocity: number) => {
     const thumb = thumbRef.current;
     if (!thumb) return;
     const clamped = Math.max(-0.08, Math.min(1.08, pos));
     const stretch = Math.min(MAX_STRETCH, Math.abs(velocity) * 0.032);
     const scaleX = 1 + stretch;
     const scaleY = 1 - stretch * 0.55;
-    const translateX = clamped * travelPx;
+    const translateX = clamped * travelPxRef.current;
     thumb.style.transform = `translate3d(${translateX.toFixed(2)}px, 0, 0) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`;
-  };
+  }, []);
 
-  const stopSpring = () => {
+  const stopSpring = useCallback(() => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     }
-  };
+  }, []);
 
-  const runSpringTo = (target: number) => {
-    targetRef.current = target;
-    if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
-      stopSpring();
-      posRef.current = target;
-      velocityRef.current = 0;
-      paintThumb(target, 0);
-      return;
-    }
-
-    stopSpring();
-    let lastTime = performance.now();
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.032, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
-
-      const displacement = targetRef.current - posRef.current;
-      velocityRef.current += displacement * SPRING_STIFFNESS * dt;
-      velocityRef.current *= Math.exp(-SPRING_DAMPING * dt);
-      posRef.current += velocityRef.current * dt;
-
-      if (Math.abs(targetRef.current - posRef.current) < 0.002 && Math.abs(velocityRef.current) < 0.01) {
-        posRef.current = targetRef.current;
+  const runSpringTo = useCallback(
+    (target: number) => {
+      targetRef.current = target;
+      if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+        stopSpring();
+        posRef.current = target;
         velocityRef.current = 0;
-        paintThumb(posRef.current, 0);
-        rafRef.current = 0;
+        paintThumb(target, 0);
         return;
       }
 
-      paintThumb(posRef.current, velocityRef.current);
-      rafRef.current = requestAnimationFrame(tick);
-    };
+      stopSpring();
+      let lastTime = performance.now();
 
-    rafRef.current = requestAnimationFrame(tick);
-  };
+      const tick = (now: number) => {
+        const dt = Math.min(0.032, Math.max(0.001, (now - lastTime) / 1000));
+        lastTime = now;
+
+        const displacement = targetRef.current - posRef.current;
+        velocityRef.current += displacement * SPRING_STIFFNESS * dt;
+        velocityRef.current *= Math.exp(-SPRING_DAMPING * dt);
+        posRef.current += velocityRef.current * dt;
+
+        if (Math.abs(targetRef.current - posRef.current) < 0.002 && Math.abs(velocityRef.current) < 0.01) {
+          posRef.current = targetRef.current;
+          velocityRef.current = 0;
+          paintThumb(posRef.current, 0);
+          rafRef.current = 0;
+          return;
+        }
+
+        paintThumb(posRef.current, velocityRef.current);
+        rafRef.current = requestAnimationFrame(tick);
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [paintThumb, stopSpring],
+  );
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      stopSpring();
+    };
+  }, [stopSpring]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -115,16 +132,17 @@ function Switch({
     return () => {
       stopSpring();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [checked, size]);
+  }, [checked, defaultChecked, size, paintThumb, runSpringTo, stopSpring]);
 
   const handlePointerDown: NonNullable<SwitchProps["onPointerDown"]> = (event) => {
+    suppressClickRef.current = false;
     onPointerDown?.(event);
     if (disabled || event.button !== 0) return;
 
     const root = rootRef.current;
     if (!root) return;
 
+    dragCleanupRef.current?.();
     const startX = event.clientX;
     const isCurrentlyChecked = root.getAttribute("aria-checked") === "true";
     const startPos = isCurrentlyChecked ? 1 : 0;
@@ -132,63 +150,69 @@ function Switch({
     let latestPos = startPos;
     let lastClientX = startX;
 
-    const onMove = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - startX;
-      if (!moved && Math.abs(dx) < DRAG_THRESHOLD_PX) return;
-      if (!moved) {
-        moved = true;
-        draggingRef.current = true;
-        stopSpring();
-      }
-      const nextPos = Math.max(0, Math.min(1, startPos + dx / travelPx));
-      const instantVelocity = (moveEvent.clientX - lastClientX) * 0.45;
-      lastClientX = moveEvent.clientX;
-      latestPos = nextPos;
-      posRef.current = nextPos;
-      paintThumb(nextPos, instantVelocity);
-    };
+    const stopCapture = capturePointerDrag(event, {
+      captureTarget: root,
+      onMove: (moveEvent) => {
+        const dx = moveEvent.clientX - startX;
+        if (!moved && Math.abs(dx) < DRAG_THRESHOLD_PX) return;
+        if (!moved) {
+          moved = true;
+          draggingRef.current = true;
+          stopSpring();
+        }
+        const nextPos = Math.max(0, Math.min(1, startPos + dx / travelPxRef.current));
+        const instantVelocity = (moveEvent.clientX - lastClientX) * 0.45;
+        lastClientX = moveEvent.clientX;
+        latestPos = nextPos;
+        posRef.current = nextPos;
+        paintThumb(nextPos, instantVelocity);
+      },
+      onEnd: (_endEvent, cancelled) => {
+        dragCleanupRef.current = null;
+        if (!moved) return;
+        draggingRef.current = false;
+        if (cancelled) {
+          runSpringTo(startPos);
+          return;
+        }
+        suppressClickRef.current = true;
+        const nextChecked = latestPos >= 0.5;
+        if (nextChecked !== isCurrentlyChecked) {
+          let inputEl = root.querySelector<HTMLInputElement>('input[type="checkbox"]');
+          if (!inputEl) {
+            let sibling: Element | null = root.nextElementSibling;
+            while (sibling) {
+              if (sibling instanceof HTMLInputElement && sibling.type === 'checkbox') {
+                inputEl = sibling;
+                break;
+              }
+              sibling = sibling.nextElementSibling;
+            }
+          }
+          inputEl?.click();
+        }
+        runSpringTo(nextChecked ? 1 : 0);
+      },
+    });
 
-    const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
-    };
-
-    const onUp = () => {
-      cleanup();
-      if (!moved) return;
+    dragCleanupRef.current = () => {
+      stopCapture();
       draggingRef.current = false;
-      suppressClickRef.current = true;
-      setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 0);
-
-      const nextChecked = latestPos >= 0.5;
-      if (nextChecked !== isCurrentlyChecked) {
-        root.click();
-      }
-      runSpringTo(nextChecked ? 1 : 0);
+      dragCleanupRef.current = null;
     };
-
-    const onCancel = () => {
-      cleanup();
-      if (!moved) return;
-      draggingRef.current = false;
-      runSpringTo(startPos);
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
   };
 
-  const handleClick: NonNullable<SwitchProps["onClick"]> = (event) => {
+  const handleClickCapture: NonNullable<SwitchProps["onClickCapture"]> = (event) => {
     if (suppressClickRef.current) {
+      suppressClickRef.current = false;
       event.preventDefault();
       event.stopPropagation();
-      return;
     }
-    onClick?.(event);
+  };
+
+  const handleKeyDown: NonNullable<SwitchProps["onKeyDown"]> = (event) => {
+    suppressClickRef.current = false;
+    onKeyDown?.(event);
   };
 
   const handleCheckedChange: SwitchPrimitive.Root.Props["onCheckedChange"] = (nextChecked, eventDetails) => {
@@ -201,6 +225,7 @@ function Switch({
   return (
     <SwitchPrimitive.Root
       ref={rootRef}
+      inputRef={externalInputRef}
       data-slot="switch"
       data-size={size}
       checked={checked}
@@ -208,7 +233,9 @@ function Switch({
       disabled={disabled}
       onCheckedChange={handleCheckedChange}
       onPointerDown={handlePointerDown}
-      onClick={handleClick}
+      onClick={onClick}
+      onClickCapture={handleClickCapture}
+      onKeyDown={handleKeyDown}
       className={cn(
         controlFocusClass,
         "peer group/switch relative inline-flex shrink-0 cursor-pointer items-center rounded-full border-0 shadow-none transition-none outline-none select-none",

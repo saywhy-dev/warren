@@ -33,6 +33,8 @@ export interface TelemetrySnapshot {
   snapshotLoading: boolean;
   snapshotError?: string;
   cookies?: CookieSummary[];
+  cookiesLoading: boolean;
+  cookiesError?: string;
   consoleHistoryTruncated: boolean;
   networkHistoryTruncated: boolean;
   telemetryStats?: TelemetryEnvStats;
@@ -73,6 +75,8 @@ let state: TelemetrySnapshot = {
   snapshotLoading: false,
   snapshotError: undefined,
   cookies: undefined,
+  cookiesLoading: false,
+  cookiesError: undefined,
   consoleHistoryTruncated: false,
   networkHistoryTruncated: false,
   telemetryStats: undefined,
@@ -84,6 +88,7 @@ let started = false;
 let unsubscribeWorkspaceDelta: (() => void) | null = null;
 let pullSeq = 0;
 let snapshotRequestSeq = 0;
+let cookiesRequestSeq = 0;
 const listeners = new Set<() => void>();
 
 export function resetTelemetryStoreForTests(): void {
@@ -96,6 +101,7 @@ export function resetTelemetryStoreForTests(): void {
   started = false;
   pullSeq += 1;
   snapshotRequestSeq += 1;
+  cookiesRequestSeq += 1;
   target = {
     envId: undefined,
     running: false,
@@ -119,6 +125,8 @@ export function resetTelemetryStoreForTests(): void {
     snapshotLoading: false,
     snapshotError: undefined,
     cookies: undefined,
+    cookiesLoading: false,
+    cookiesError: undefined,
     consoleHistoryTruncated: false,
     networkHistoryTruncated: false,
     telemetryStats: undefined,
@@ -319,6 +327,7 @@ export function configureTelemetryTarget(next: TargetConfig): void {
   target = resolvedNext;
   if (envChanged) {
     snapshotRequestSeq += 1;
+    cookiesRequestSeq += 1;
     state = {
       envId: resolvedNext.envId,
       space: resolvedNext.space,
@@ -333,6 +342,8 @@ export function configureTelemetryTarget(next: TargetConfig): void {
       snapshotLoading: false,
       snapshotError: undefined,
       cookies: undefined,
+      cookiesLoading: false,
+      cookiesError: undefined,
       consoleHistoryTruncated: false,
       networkHistoryTruncated: false,
       telemetryStats: undefined,
@@ -453,16 +464,22 @@ export const telemetryActions = {
     }
   },
   readCookies: async (id: string): Promise<void> => {
+    const seq = ++cookiesRequestSeq;
+    state = { ...state, cookiesLoading: true, cookiesError: undefined };
+    emit();
     try {
       const list = await hostEnvApi.cookies(id);
-      if (target.envId === id) {
-        state = { ...state, cookies: list };
+      if (seq === cookiesRequestSeq && target.envId === id) {
+        state = { ...state, cookies: list, cookiesLoading: false, cookiesError: undefined };
         emit();
       }
     } catch (error) {
-      toast.error('读取存储失败', {
-        description: error instanceof Error ? error.message : String(error),
-      });
+      const msg = formatUiError(error, '读取存储失败');
+      if (seq === cookiesRequestSeq && target.envId === id) {
+        state = { ...state, cookiesLoading: false, cookiesError: msg };
+        emit();
+      }
+      toast.error('读取存储失败', { description: msg });
     }
   },
   toggleNetRule: async (id: string, ruleId: string, enabled: boolean): Promise<void> => {

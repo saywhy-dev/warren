@@ -46,3 +46,22 @@ test('computeSimulatedPageBounds：auto 完整铺满容器，非 auto 在画布�
   assert.equal(unscaled.bounds.x, Math.round((1800 - 390) / 2));
   assert.equal(unscaled.bounds.y, Math.round((1200 - 844) / 2));
 });
+
+void test('computeSimulatedPageBounds：小高度舞台 (140..399px) 顶部留白至少 40px 防遮挡视口胶囊 (A-07)', () => {
+  for (const height of [140, 160, 240, 300, 399]) {
+    const container = { x: 100, y: 50, width: 900, height };
+    for (const preset of ['desktop-1440', 'laptop-1280', 'mobile-390'] as const) {
+      const layout = computeSimulatedPageBounds(container, preset);
+      assert.ok(
+        layout.bounds.y - container.y >= 40,
+        `height=${height} preset=${preset} padTop=${layout.bounds.y - container.y} < 40`,
+      );
+    }
+  }
+
+  // 极矮容器 (<140px) 按比例回退，保持视图可见且不越界
+  const tiny = { x: 0, y: 0, width: 600, height: 120 };
+  const tinyLayout = computeSimulatedPageBounds(tiny, 'desktop-1440');
+  assert.equal(tinyLayout.bounds.y, Math.floor(120 * 0.16));
+  assert.ok(tinyLayout.bounds.height >= 40);
+});

@@ -92,6 +92,7 @@ export function capturePointerDrag(event: PointerDragEventLike, handlers: Pointe
     window.removeEventListener('pointercancel', onCancel);
     if (handlers.cancelOnBlur !== false) window.removeEventListener('blur', onBlur);
     if (handlers.onKeyDown) window.removeEventListener('keydown', onKeyDown);
+    captureEl?.removeEventListener?.('lostpointercapture', onLostCapture);
     if (captureEl && hasPointerId) {
       try {
         const shouldRelease =
@@ -122,6 +123,20 @@ export function capturePointerDrag(event: PointerDragEventLike, handlers: Pointe
     handlers.onEnd?.(cancelEvent, true);
   };
 
+  const onLostCapture = (lostEvent: Event) => {
+    if (!active) return;
+    if (
+      hasPointerId &&
+      'pointerId' in lostEvent &&
+      typeof (lostEvent as PointerEvent).pointerId === 'number' &&
+      (lostEvent as PointerEvent).pointerId !== pointerId
+    ) {
+      return;
+    }
+    cleanup();
+    handlers.onEnd?.(null, true);
+  };
+
   const onBlur = () => {
     if (!active) return;
     cleanup();
@@ -138,6 +153,7 @@ export function capturePointerDrag(event: PointerDragEventLike, handlers: Pointe
   window.addEventListener('pointercancel', onCancel);
   if (handlers.cancelOnBlur !== false) window.addEventListener('blur', onBlur);
   if (handlers.onKeyDown) window.addEventListener('keydown', onKeyDown);
+  captureEl?.addEventListener?.('lostpointercapture', onLostCapture);
 
   return cleanup;
 }

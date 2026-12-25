@@ -26,6 +26,7 @@ export function ProxyField({
   error,
   hasCreds,
   credsPreserved,
+  replacingCreds,
   willClear,
   onClearProxy,
   onKeyDown,
@@ -38,6 +39,7 @@ export function ProxyField({
   error: string | null;
   hasCreds: boolean;
   credsPreserved?: boolean;
+  replacingCreds?: boolean;
   willClear?: boolean;
   onClearProxy?: () => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
@@ -80,10 +82,12 @@ export function ProxyField({
       )}
       {!willClear && hasCreds && (
         <FieldDescription data-slot="env-proxy-creds-hint">
-          内嵌代理账密仅写入本地配置，保存后界面与 CLI 输出均会脱敏、不再回显。
+          {replacingCreds
+            ? '保存后将覆盖原凭据；内嵌代理账密仅写入本地配置，保存后界面与 CLI 输出均会脱敏、不再回显。'
+            : '内嵌代理账密仅写入本地配置，保存后界面与 CLI 输出均会脱敏、不再回显。'}
         </FieldDescription>
       )}
-      {!willClear && credsPreserved && (
+      {!willClear && credsPreserved && !hasCreds && (
         <FieldDescription data-slot="env-proxy-creds-preserved">
           当前代理已配置认证凭据（已脱敏不回显）；不修改此输入框将保留原凭据。
         </FieldDescription>

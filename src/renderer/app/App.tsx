@@ -699,6 +699,8 @@ export function App() {
   const nav = liveTelemetry?.space === activeSpaceId ? liveTelemetry?.nav : undefined;
   const snapshot = telemetry.envId === selected ? telemetry.snapshot : undefined;
   const cookies = telemetry.envId === selected ? telemetry.cookies : undefined;
+  const cookiesLoading = telemetry.envId === selected ? telemetry.cookiesLoading : false;
+  const cookiesError = telemetry.envId === selected ? telemetry.cookiesError : undefined;
 
   const navigate = (action: NavigationAction) => {
     if (!current) return;
@@ -768,6 +770,8 @@ export function App() {
               groups={groups}
               selected={selected}
               ready={environmentsReady}
+              loadError={environmentsError}
+              onRetryLoad={() => void environmentActions.retryLoad()}
               activeRoute={effectiveRoute}
               railPages={registry.railPages}
               activePluginPage={activePluginPage}
@@ -930,6 +934,8 @@ export function App() {
                     })
                   }
                   cookies={cookies}
+                  cookiesLoading={cookiesLoading}
+                  cookiesError={cookiesError}
                   onReadCookies={(id) => void telemetryActions.readCookies(id)}
                   consoleEntries={consoleEntries}
                   networkEntries={networkEntries}

@@ -83,6 +83,8 @@ interface Props {
   snapshotLoading: boolean;
   onRefreshSnapshot: (id: string) => void;
   cookies?: CookieSummary[];
+  cookiesLoading?: boolean;
+  cookiesError?: string;
   onReadCookies: (id: string) => void;
   consoleEntries: ConsoleEntry[];
   networkEntries: NetworkEntry[];
@@ -186,6 +188,8 @@ export function EnvironmentStage({
   snapshotLoading,
   onRefreshSnapshot,
   cookies,
+  cookiesLoading,
+  cookiesError,
   onReadCookies,
   consoleEntries,
   networkEntries,
@@ -1257,6 +1261,7 @@ export function EnvironmentStage({
           editable={Boolean(canNavigate)}
           canStartOnSubmit={canStartOnSubmit}
           running={Boolean(running)}
+          stageReplaced={stageReplaced}
           canGoBack={nav?.canGoBack ?? false}
           canGoForward={nav?.canGoForward ?? false}
           inspectorOpen={inspectorOpen}
@@ -1701,6 +1706,8 @@ export function EnvironmentStage({
                 onRefreshSnapshot={() => current && onRefreshSnapshot(current.id)}
                 onRefreshCookies={() => current && onReadCookies(current.id)}
                 cookies={cookies}
+                cookiesLoading={cookiesLoading}
+                cookiesError={cookiesError}
                 pluginTabs={pluginTabs}
                 environmentId={current?.id}
                 space={activeSpaceId}

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandBarCard } from '@/app/overlay-command-bar';
-import { CreateEnvCard, EditEnvCard } from '@/app/overlay-dialogs';
+import { CreateEnvCard, EditEnvCard, OverlayCard } from '@/app/overlay-dialogs';
 import { FormCard } from '@/app/overlay-form';
 import { OverlayRoot } from '@/app/overlay-root';
 import { hostEnvApi } from '@/lib/host-bridge';
@@ -294,5 +294,62 @@ describe('环境创建/编辑弹窗、OverlayRoot 键盘/脏守卫与命令栏�
     // IME 组合态回车不触发执行
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
     expect(select).not.toHaveBeenCalled();
+  });
+
+  it('OverlayCard 自动通过 useId 绑定 aria-labelledby 与 aria-describedby (B-06)', () => {
+    render(
+      <OverlayCard title="无障碍标题" description="无障碍说明文字" onClose={vi.fn()}>
+        <p>正文</p>
+      </OverlayCard>,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    const labelledBy = dialog.getAttribute('aria-labelledby');
+    const describedBy = dialog.getAttribute('aria-describedby');
+    expect(labelledBy).toBeTruthy();
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(labelledBy!)?.textContent).toBe('无障碍标题');
+    expect(document.getElementById(describedBy!)?.textContent).toBe('无障碍说明文字');
+  });
+
+  it('CommandBarCard 加载期不闪「没有匹配的命令」，加载失败显错误条且执行期防重入 (B-10)', async () => {
+    let resolveList!: (value: Environment[]) => void;
+    const listPromise = new Promise<Environment[]>((resolve) => {
+      resolveList = resolve;
+    });
+    let resolveSelect!: () => void;
+    const select = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSelect = resolve;
+        }),
+    );
+    installMockEnvApi({
+      list: vi.fn(() => listPromise),
+      select,
+    });
+
+    render(<CommandBarCard initialQuery="alpha-env" />);
+    expect(screen.queryByText('没有匹配的命令')).toBeNull();
+    expect(screen.getByText('正在加载命令…')).toBeTruthy();
+
+    resolveList([makeEnv({ id: 'alpha-env', name: 'Alpha 环境', status: 'running' })]);
+    const itemBtn = (await screen.findByText('Alpha 环境')).closest('button')!;
+
+    // 连续点击两次只触发一次 select
+    fireEvent.click(itemBtn);
+    fireEvent.click(itemBtn);
+    expect(select).toHaveBeenCalledTimes(1);
+    resolveSelect();
+
+    // 加载失败场景
+    installMockEnvApi({
+      list: vi.fn(async () => {
+        throw new Error('LIST_BOOM');
+      }),
+    });
+    render(<CommandBarCard initialQuery="nonexistent-xyz" />);
+    const errEl = await screen.findByText(/LIST_BOOM/);
+    expect(errEl.closest('[data-slot="command-bar-load-error"]')).not.toBeNull();
   });
 });

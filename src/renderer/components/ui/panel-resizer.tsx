@@ -1,6 +1,6 @@
 import type { KeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useRef } from "react";
-import { cn } from "@/lib/utils";
+import { capturePointerDrag, cn } from "@/lib/utils";
 
 export interface PanelResizerSnapConfig {
   /** 紧凑图标轨道的目标宽度（px，例如 72）。 */
@@ -138,35 +138,33 @@ export function PanelResizer({
       }
     };
 
-    const onMove = (moveEvent: PointerEvent) => {
-      applyDelta(moveEvent.clientX, false);
-    };
-
-    const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
+    const resetDragVisuals = () => {
       if (rootEl) delete rootEl.dataset.dragging;
       document.documentElement.classList.remove("panel-resizing");
       dragCleanupRef.current = null;
     };
 
-    const onUp = (upEvent: PointerEvent) => {
-      applyDelta(upEvent.clientX, true);
-      cleanup();
-    };
+    const stopCapture = capturePointerDrag(event, {
+      captureTarget: rootEl,
+      onMove: (moveEvent) => {
+        applyDelta(moveEvent.clientX, false);
+      },
+      onEnd: (endEvent, cancelled) => {
+        if (cancelled || !endEvent) {
+          if (!activeCompact) {
+            propsRef.current.onResizeEnd?.(lastWidth);
+          }
+        } else {
+          applyDelta(endEvent.clientX, true);
+        }
+        resetDragVisuals();
+      },
+    });
 
-    const onCancel = () => {
-      if (!activeCompact) {
-        propsRef.current.onResizeEnd?.(lastWidth);
-      }
-      cleanup();
+    dragCleanupRef.current = () => {
+      stopCapture();
+      resetDragVisuals();
     };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

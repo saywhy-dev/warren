@@ -149,4 +149,24 @@ describe('Wave Δ-0 OverlayCard 滚动与代理内联校验', () => {
       expect(mockApi.update).toHaveBeenCalledWith('env-1', { name: '旧代理改名', startUrl: '', headed: true }),
     );
   });
+
+  it('EditEnvCard 同主机轮换输入新凭据 http://u:newpass@127.0.0.1:8080 保存时，必须提交含新凭据的 patch.proxy 且提示互斥', async () => {
+    const rotated = 'http://u:newpass@127.0.0.1:8080';
+    mockApi.update.mockResolvedValue(makeEnv({ proxy: 'http://127.0.0.1:8080', hasProxyCredentials: true }));
+    render(React.createElement(EditEnvCard, { environment: makeEnv() }));
+    expect(screen.getByText(/不修改此输入框将保留原凭据/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('代理'), { target: { value: rotated } });
+    expect(screen.getByText(/保存后将覆盖原凭据/)).toBeTruthy();
+    expect(screen.queryByText(/不修改此输入框将保留原凭据/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(mockApi.update).toHaveBeenCalledTimes(1));
+    expect(mockApi.update).toHaveBeenCalledWith('env-1', {
+      name: '测试环境',
+      proxy: rotated,
+      startUrl: '',
+      headed: true,
+    });
+  });
 });
