@@ -37,17 +37,10 @@ const GENERATED_FILES = {
 const MAX_FILE_LINES = 1000;
 const MAX_COMPLEXITY = 35;
 
-const V21_OVERLAP_FILES = new Set([
-  'src/renderer/features/environments/environment-stage.tsx',
-  'src/renderer/features/environments/environment-sidebar.tsx',
-  'src/renderer/features/environments/inspector-panels.tsx',
-  'src/renderer/app/App.tsx',
-  'plugins/whistle/ui/traffic-doctor.js',
-  'plugins/whistle/ui/shared.js',
-  'plugins/account-manager/ui/dialogs-page.js',
-]);
-const V21_LINE_BUFFER = 25;
-const V21_CC_BUFFER = 2;
+/** @type {Set<string>} */
+const V21_OVERLAP_FILES = new Set([]);
+const V21_LINE_BUFFER = 0;
+const V21_CC_BUFFER = 0;
 const ERROR_IGNORE_BUDGET_BUFFER = 15;
 
 const EXPECTED_CLEANUP_REASONS = new Set([

@@ -10,10 +10,12 @@ import {
   NetRulesPanel,
   NetworkInspectorPanel,
   REDACTED_VALUE,
+  SnapshotInspectorPanel,
   isSensitiveHeaderName,
   redactHeaders,
   type NetworkEntryDetail,
 } from '@/features/environments/inspector-panels';
+import { StorageInspectorPanel } from '@/features/environments/storage-inspector-panel';
 import { formatLocalTime } from '@/lib/format';
 import { setInspectorDock, setInspectorOpen, setInspectorTab } from '@/state/navigation-store';
 import type { Environment, EventRecord } from '@shared/types';
@@ -717,5 +719,70 @@ describe('Wave 2A：底部结构化检查器、停靠持久化与 DevTools 共�
     storageGetSpy.mockRestore();
     rectSpy.mockRestore();
     warnSpy.mockRestore();
+  });
+
+  it('G1-W1 契约锁死：Console/Network 超 120 条截断提示、控制台单行复制与 Snapshot/Storage 渲染', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const baseAt = '2026-12-25T05:00:00.000Z';
+    const manyConsole = Array.from({ length: 125 }, (_, i) => ({
+      id: i + 1,
+      level: i === 124 ? 'error' : 'log',
+      message: `msg-${i + 1}`,
+      line: i + 1,
+      source: 'bundle.js',
+      at: baseAt,
+    }));
+    const manyNetwork: NetworkEntryDetail[] = Array.from({ length: 123 }, (_, i) => ({
+      id: i + 1,
+      method: 'GET',
+      url: `https://api.example.com/item/${i + 1}`,
+      status: i === 122 ? 500 : 200,
+      resourceType: 'fetch',
+      at: baseAt,
+    }));
+    const onRefreshSnapshot = vi.fn();
+    const onRefreshCookies = vi.fn();
+
+    render(
+      <div>
+        <ConsoleInspectorPanel entries={manyConsole} />
+        <NetworkInspectorPanel entries={manyNetwork} />
+        <SnapshotInspectorPanel
+          loading={false}
+          running
+          snapshot={{
+            url: 'https://example.com',
+            title: 'Demo Page',
+            nodes: [{ role: 'button', name: '提交', backendNodeId: 101 }],
+          }}
+          onRefresh={onRefreshSnapshot}
+        />
+        <StorageInspectorPanel
+          cookies={[{ name: 'sid', domain: 'example.com', path: '/', secure: true, httpOnly: true, session: false }]}
+          onRefresh={onRefreshCookies}
+        />
+      </div>,
+    );
+
+    expect(document.querySelector('[data-slot="console-truncated-hint"]')?.textContent).toContain('120 / 共 125 条');
+    expect(document.querySelectorAll('[data-slot="console-row"]')).toHaveLength(120);
+    expect(document.querySelector('[data-slot="network-truncated-hint"]')?.textContent).toContain('120 / 共 123 条');
+    expect(document.querySelectorAll('[data-slot="network-row"]')).toHaveLength(120);
+
+    // 最新一条（倒序第一行）复制按钮写入带级别与来源的完整文本
+    fireEvent.click(document.querySelectorAll('[data-slot="console-copy-row"]')[0]!);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('[error] msg-125 (bundle.js:125)');
+    });
+
+    // Snapshot & Storage 基础渲染
+    expect(screen.getByText(/Demo Page · 1 个节点/)).toBeTruthy();
+    expect(screen.getByText('提交')).toBeTruthy();
+    expect(screen.getByText('sid')).toBeTruthy();
+    expect(screen.getByText('共 1 条 Cookie 元数据')).toBeTruthy();
   });
 });

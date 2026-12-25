@@ -4,7 +4,13 @@ import http from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AGENT_ENDPOINTS, agentApiFor, isAgentApiVersion, resolveAgentMethod } from '../plugins/whistle/agent-api.mjs';
+import {
+  AGENT_ENDPOINTS,
+  agentApiFor,
+  callAgentApi,
+  isAgentApiVersion,
+  resolveAgentMethod,
+} from '../plugins/whistle/agent-api.mjs';
 import hostPlugin from '../plugins/whistle/host.mjs';
 import { agent, agentStatus, requireLiveAgentInstance } from '../plugins/whistle/lib/traffic.mjs';
 
@@ -299,4 +305,151 @@ test('Agent API 只接受同 storage 存活实例与有效 pid', () => {
     () => requireLiveAgentInstance(instance, { storage: 'live-instance' }, null),
     (error: Error & { code?: string }) => error.code === 'WHISTLE_API_INSTANCE_UNKNOWN',
   );
+});
+
+void test('callAgentApi 表驱动路由覆盖全动作（rules/values/plugins/https/files/network/createUrl）与未知动作报错', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'warren-whistle-api-routes-'));
+  const recorded: Array<{ url: string; method: string; body: string }> = [];
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      const body = Buffer.concat(chunks).toString('utf8');
+      recorded.push({ url: req.url || '/', method: req.method || 'GET', body });
+      if (req.url === '/cgi-bin/status') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ version: '2.10.15', storage: 'route-all' }));
+        return;
+      }
+      if (req.url === '/cgi-bin/rootca') {
+        res.setHeader('content-type', 'text/plain');
+        res.end('-----BEGIN CERTIFICATE-----\nSTUB\n-----END CERTIFICATE-----\n');
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/temp/create')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, filepath: '/temp/abc123.json' }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/temp/get')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, value: 'hello-file' }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/rules/value')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, value: 'rule-body' }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/rules/is-multi-select')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, multiSelect: true }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/values/list')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, list: [{ name: 'k1', data: 'v1' }] }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/values/value')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, value: 'v1' }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/plugins/disable-plugin')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, exists: true }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/plugins/plugin')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ec: 0, plugin: { name: 'demo' } }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/saved/sessions')) {
+        const { gzipSync } = await import('node:zlib');
+        res.setHeader('content-type', 'application/octet-stream');
+        res.end(gzipSync(JSON.stringify([{ id: 'saved-1' }])));
+        return;
+      }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ec: 0, enabled: true }));
+    })();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const stubApiFile = path.join(dir, 'api-all-stub.cjs');
+  const stubW2Script = path.join(dir, 'stub-w2-all.cjs');
+  await writeFile(
+    stubApiFile,
+    `module.exports = {
+      network: { getStatus(){}, getSessions(){}, getFrames(){}, request(){}, saveSessions(){}, getSavedSessions(){}, abort(){} },
+      rules: { getStatus(){}, getList(){}, get(){}, add(){}, select(){}, unselect(){}, moveToTop(){}, isMultiSelect(){}, setMultiSelect(){}, setLaterFirst(){}, turnOn(){}, turnOff(){} },
+      values: { getList(){}, get(){}, add(){} },
+      plugins: { getStatus(){}, getList(){}, get(){}, select(){}, unselect(){}, turnOn(){}, turnOff(){} },
+      isEnabledHTTPS(){}, setEnableHTTPS(){}, getRootCA(){}, createFile(){}, getFile(){}, createUrl(){}
+    };`,
+  );
+  await writeFile(stubW2Script, `process.stdout.write(process.env.STUB_API_FILE);`);
+  const isolatedHomeDir = path.join(os.tmpdir(), 'warren-whistle-api-route-all-888888');
+  const inst = { storage: 'route-all', port, pid: 888_888 };
+  const w2 = {
+    file: process.execPath,
+    prefixArgs: [stubW2Script],
+    env: { STUB_API_FILE: stubApiFile },
+    display: 'stub-w2-all',
+    source: 'test',
+  };
+
+  try {
+    await assert.rejects(
+      () => callAgentApi(inst, w2, 'unknown.action'),
+      (err: Error & { code?: string }) => err.code === 'WHISTLE_API_METHOD_UNKNOWN',
+    );
+    assert.equal(await callAgentApi(inst, w2, 'rules.get', 'warren'), 'rule-body');
+    assert.equal(await callAgentApi(inst, w2, 'rules.isMultiSelect'), true);
+    assert.equal(await callAgentApi(inst, w2, 'rules.select', 'g1'), true);
+    assert.equal(await callAgentApi(inst, w2, 'rules.unselect'), true);
+    assert.equal(await callAgentApi(inst, w2, 'rules.moveToTop', 'g1'), true);
+    assert.equal(await callAgentApi(inst, w2, 'rules.setMultiSelect', true), true);
+    assert.equal(await callAgentApi(inst, w2, 'rules.setLaterFirst', true), true);
+    assert.equal(await callAgentApi(inst, w2, 'rules.turnOn'), true);
+    assert.equal(await callAgentApi(inst, w2, 'rules.turnOff'), true);
+    assert.deepEqual(await callAgentApi(inst, w2, 'values.getList'), [{ name: 'k1', value: 'v1' }]);
+    assert.equal(await callAgentApi(inst, w2, 'values.get', 'k1'), 'v1');
+    assert.equal(await callAgentApi(inst, w2, 'values.add', 'k1', 'v2'), true);
+    assert.equal(await callAgentApi(inst, w2, 'values.remove', ['k1']), true);
+    assert.equal(await callAgentApi(inst, w2, 'values.rename', 'k1', 'k2'), true);
+    assert.deepEqual(await callAgentApi(inst, w2, 'plugins.get', 'demo'), { name: 'demo' });
+    assert.equal(await callAgentApi(inst, w2, 'plugins.select', 'demo'), true);
+    assert.equal(await callAgentApi(inst, w2, 'plugins.unselect', 'demo'), true);
+    assert.equal(await callAgentApi(inst, w2, 'plugins.turnOn'), true);
+    assert.equal(await callAgentApi(inst, w2, 'plugins.turnOff'), true);
+    assert.equal(await callAgentApi(inst, w2, 'setEnableHTTPS', true), true);
+    assert.match(String(await callAgentApi(inst, w2, 'getRootCA')), /BEGIN CERTIFICATE/);
+    assert.equal(await callAgentApi(inst, w2, 'createFile', 'payload'), '/temp/abc123.json');
+    assert.equal(await callAgentApi(inst, w2, 'getFile', 'abc123.json'), 'hello-file');
+    assert.deepEqual(await callAgentApi(inst, w2, 'network.getSavedSessions', { filename: 'snap', count: 5 }), [
+      { id: 'saved-1' },
+    ]);
+    assert.equal(await callAgentApi(inst, w2, 'createUrl', []), `http://127.0.0.1:${port}/`);
+    assert.equal(
+      await callAgentApi(inst, w2, 'createUrl', [{ id: 's1' }]),
+      `http://127.0.0.1:${port}/#network?dataUrl=abc123.json`,
+    );
+    const hash64 = 'a'.repeat(64);
+    assert.equal(
+      await callAgentApi(inst, w2, 'createUrl', `/temp/${hash64}.json`),
+      `http://127.0.0.1:${port}/#network?dataUrl=${hash64}`,
+    );
+    assert.ok(recorded.some((r) => r.url.startsWith('/cgi-bin/rules/value?name=warren')));
+    assert.ok(recorded.some((r) => r.url.startsWith('/cgi-bin/values/remove') && r.body.includes('"list":["k1"]')));
+    assert.ok(
+      recorded.some((r) => r.url.startsWith('/cgi-bin/plugins/disable-plugin') && r.body.includes('"disabled":1')),
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(isolatedHomeDir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
+  }
 });

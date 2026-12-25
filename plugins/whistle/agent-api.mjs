@@ -233,6 +233,21 @@ const METHOD_ALIASES = {
 
 const CGI_ONLY_METHODS = new Set(['values.remove', 'values.rename']);
 
+const GROUP_OVERRIDE = {
+  createFile: 'files',
+  getFile: 'files',
+  createUrl: 'network',
+};
+
+const ACTION_OVERRIDE = {
+  isEnabledHTTPS: 'isEnabled',
+  setEnableHTTPS: 'setEnabled',
+  getRootCA: 'getRootCA',
+  createFile: 'create',
+  getFile: 'get',
+  createUrl: 'createUrl',
+};
+
 /**
  * 统一解析官方 Agent API 方法名：
  * 支持无点平铺写法（isEnabledHTTPS / createUrl 等）及友好命名空间别名（https.* / files.* / network.createUrl / values.*）。
@@ -244,38 +259,130 @@ export function resolveAgentMethod(method) {
   const endpoint = AGENT_ENDPOINTS[canonical];
   if (!endpoint) return null;
   const parts = canonical.split('.');
-  const group =
-    parts.length === 2
-      ? parts[0]
-      : canonical === 'createFile' || canonical === 'getFile'
-        ? 'files'
-        : canonical === 'createUrl'
-          ? 'network'
-          : 'https';
-  const action =
-    parts.length === 2
-      ? parts[1]
-      : canonical === 'isEnabledHTTPS'
-        ? 'isEnabled'
-        : canonical === 'setEnableHTTPS'
-          ? 'setEnabled'
-          : canonical === 'getRootCA'
-            ? 'getRootCA'
-            : canonical === 'createFile'
-              ? 'create'
-              : canonical === 'getFile'
-                ? 'get'
-                : 'createUrl';
-  const apiParts = canonical.split('.');
+  const group = parts.length === 2 ? parts[0] : GROUP_OVERRIDE[canonical] || 'https';
+  const action = parts.length === 2 ? parts[1] : ACTION_OVERRIDE[canonical] || canonical;
   return {
     raw,
     canonical,
     group,
     action,
-    apiPath: CGI_ONLY_METHODS.has(canonical) ? null : apiParts,
+    apiPath: CGI_ONLY_METHODS.has(canonical) ? null : parts,
     endpoint,
     cgiOnly: CGI_ONLY_METHODS.has(canonical),
   };
+}
+
+const okEc = (result) => result.ec === 0;
+const mapRuleList = (result) =>
+  (result.list || []).map((item) => ({ name: item.name, value: item.data || '', selected: Boolean(item.selected) }));
+const mapValueList = (result) => (result.list || []).map((item) => ({ name: item.name, value: item.data || '' }));
+const decodeGzipJson = (result) => {
+  const text = Buffer.isBuffer(result) ? gunzipSync(result).toString('utf8') : String(result);
+  return JSON.parse(text);
+};
+const encodeFilePayload = (arg) =>
+  Buffer.isBuffer(arg)
+    ? { base64: arg.toString('base64') }
+    : typeof arg === 'string'
+      ? { value: arg }
+      : { value: JSON.stringify(arg ?? '') };
+
+/**
+ * 表驱动官方 API 请求/响应映射表：每个动作独立声明 query/data/raw/transform，避免巨型分支。
+ * @type {Record<string, { buildQuery?: (args: any[]) => string, buildData?: (args: any[]) => any, raw?: boolean, transform?: (res: any) => any }>}
+ */
+const AGENT_METHOD_HANDLERS = {
+  'network.getSessions': { buildData: (args) => args[0] || {} },
+  'network.getFrames': { buildData: (args) => args[0] || {} },
+  'network.request': { buildData: (args) => args[0] },
+  'network.saveSessions': { buildData: (args) => ({ sessions: args[0] || [], filename: args[1] || '' }) },
+  'network.getSavedSessions': {
+    buildQuery: (args) => {
+      const saved = args[0] || {};
+      const filename = typeof saved === 'string' ? saved : saved.filename || '';
+      return `filename=${encodeURIComponent(filename)}&count=${Number(saved.count || 0)}&time=${Number(saved.time || 0)}`;
+    },
+    raw: true,
+    transform: decodeGzipJson,
+  },
+  'network.abort': { buildData: (args) => ({ list: Array.isArray(args[0]) ? args[0].join() : args[0] }) },
+  'rules.getList': { transform: mapRuleList },
+  'rules.get': {
+    buildQuery: (args) => `name=${encodeURIComponent(String(args[0] || ''))}`,
+    transform: (result) => result.value,
+  },
+  'rules.add': { transform: okEc },
+  'rules.select': { buildData: (args) => ({ name: args[0] }), transform: okEc },
+  'rules.unselect': { buildData: (args) => ({ name: args[0] === undefined ? false : args[0] }), transform: okEc },
+  'rules.moveToTop': { buildData: (args) => ({ name: args[0] }), transform: okEc },
+  'rules.isMultiSelect': { transform: (result) => Boolean(result.multiSelect) },
+  'rules.setMultiSelect': { buildData: (args) => ({ allowMultipleChoice: args[0] ? 1 : 0 }), transform: okEc },
+  'rules.setLaterFirst': { buildData: (args) => ({ backRulesFirst: args[0] ? 1 : 0 }), transform: okEc },
+  'rules.turnOn': { buildData: () => ({ disabledAllRules: 0 }), transform: okEc },
+  'rules.turnOff': { buildData: () => ({ disabledAllRules: 1 }), transform: okEc },
+  'values.getList': { transform: mapValueList },
+  'values.get': {
+    buildQuery: (args) => `key=${encodeURIComponent(String(args[0] || ''))}`,
+    transform: (result) => result.value,
+  },
+  'values.add': { buildData: (args) => ({ name: args[0], value: args[1] }), transform: okEc },
+  'values.remove': {
+    buildData: (args) => (Array.isArray(args[0]) ? { list: args[0] } : { name: args[0] }),
+    transform: okEc,
+  },
+  'values.rename': { buildData: (args) => ({ name: args[0], newName: args[1] }), transform: okEc },
+  'plugins.get': {
+    buildQuery: (args) => `name=${encodeURIComponent(String(args[0] || ''))}`,
+    transform: (result) => result.plugin,
+  },
+  'plugins.select': {
+    buildData: (args) => ({ name: args[0], disabled: 0 }),
+    transform: (result) => Boolean(result.exists),
+  },
+  'plugins.unselect': {
+    buildData: (args) => ({ name: args[0], disabled: 1 }),
+    transform: (result) => Boolean(result.exists),
+  },
+  'plugins.turnOn': { buildData: () => ({ disabledAllPlugins: 0 }), transform: okEc },
+  'plugins.turnOff': { buildData: () => ({ disabledAllPlugins: 1 }), transform: okEc },
+  isEnabledHTTPS: { transform: (result) => Boolean(result.enabled) },
+  setEnableHTTPS: { buildData: (args) => ({ interceptHttpsConnects: args[0] ? 1 : 0 }), transform: okEc },
+  getRootCA: { raw: true, transform: (result) => (Buffer.isBuffer(result) ? result.toString('utf8') : String(result)) },
+  createFile: { buildData: (args) => encodeFilePayload(args[0]), transform: (result) => result.filepath },
+  getFile: {
+    buildQuery: (args) => `filename=${encodeURIComponent(String(args[0] || ''))}`,
+    transform: (result) => result.value,
+  },
+};
+
+async function handleCreateUrl(instance, sessions) {
+  const baseUrl = `http://127.0.0.1:${Number(instance.port)}/`;
+  if (!sessions || (Array.isArray(sessions) && sessions.length === 0)) {
+    return baseUrl;
+  }
+  const matched = typeof sessions === 'string' ? TEMP_FILE_RE.exec(sessions.trim()) : null;
+  let tempFile = matched ? matched[1] : '';
+  if (!tempFile) {
+    const payload = typeof sessions === 'string' ? sessions : JSON.stringify(sessions);
+    const created = await requestPort(instance, 'temp/create', { value: payload });
+    if (created?.ec !== 0 || !created?.filepath) {
+      fail('WHISTLE_API_TEMP_CREATE_FAILED', `createUrl 生成临时文件失败: ${JSON.stringify(created)}`);
+    }
+    tempFile = String(created.filepath).replace(/^\/?temp\//, '');
+  }
+  return `${baseUrl}#network?dataUrl=${encodeURIComponent(tempFile)}`;
+}
+
+function assertApiMethodReady(instance, w2, resolved) {
+  const modulePath = apiModulePath(instance, w2);
+  const api = require(modulePath);
+  if (resolved.apiPath) {
+    const [g, a] = resolved.apiPath;
+    const fn = a ? api[g]?.[a] : api[g];
+    if (typeof fn !== 'function') {
+      fail('WHISTLE_API_METHOD_UNKNOWN', `官方 Agent API 没有方法 ${resolved.canonical}`);
+    }
+  }
 }
 
 export async function callAgentApi(instance, w2, method, ...args) {
@@ -285,139 +392,20 @@ export async function callAgentApi(instance, w2, method, ...args) {
   if (!resolved) {
     fail('WHISTLE_API_METHOD_UNKNOWN', `官方 Agent API 没有方法 ${method}`);
   }
-  const canonical = resolved.canonical;
-  const modulePath = apiModulePath(instance, w2);
-  const api = require(modulePath);
-  if (resolved.apiPath) {
-    const [g, a] = resolved.apiPath;
-    const fn = a ? api[g]?.[a] : api[g];
-    if (typeof fn !== 'function') {
-      fail('WHISTLE_API_METHOD_UNKNOWN', `官方 Agent API 没有方法 ${canonical}`);
-    }
-  }
+  assertApiMethodReady(instance, w2, resolved);
   const status = await requestPort(instance, 'status');
   if (!isAgentApiVersion(status.version)) {
     fail('WHISTLE_API_VERSION', `Whistle ${status.version} < 2.10.7`);
   }
-  const endpoint = resolved.endpoint;
-  if (!endpoint) fail('WHISTLE_API_METHOD_UNKNOWN', `未映射官方 endpoint: ${canonical}`);
+  const canonical = resolved.canonical;
+  if (canonical === 'createUrl') return handleCreateUrl(instance, args[0]);
 
-  if (canonical === 'createUrl') {
-    const port = Number(instance.port);
-    const baseUrl = `http://127.0.0.1:${port}/`;
-    const sessions = args[0];
-    if (!sessions || (Array.isArray(sessions) && sessions.length === 0)) {
-      return baseUrl;
-    }
-    let tempFile = '';
-    if (typeof sessions === 'string') {
-      const m = TEMP_FILE_RE.exec(sessions.trim());
-      if (m) tempFile = m[1];
-    }
-    if (!tempFile) {
-      const payload = typeof sessions === 'string' ? sessions : JSON.stringify(sessions);
-      const created = await requestPort(instance, 'temp/create', { value: payload });
-      if (created?.ec !== 0 || !created?.filepath) {
-        fail('WHISTLE_API_TEMP_CREATE_FAILED', `createUrl 生成临时文件失败: ${JSON.stringify(created)}`);
-      }
-      tempFile = String(created.filepath).replace(/^\/?temp\//, '');
-    }
-    return `${baseUrl}#network?dataUrl=${encodeURIComponent(tempFile)}`;
-  }
-
-  const [pathname, prefix] = endpoint;
-  let query = prefix || '';
-  let data = args[0];
-  if (canonical === 'rules.get') query = `name=${encodeURIComponent(String(args[0] || ''))}`;
-  if (canonical === 'values.get') query = `key=${encodeURIComponent(String(args[0] || ''))}`;
-  if (canonical === 'plugins.get') query = `name=${encodeURIComponent(String(args[0] || ''))}`;
-  if (canonical === 'rules.select') data = { name: args[0] };
-  if (canonical === 'rules.unselect') data = { name: args[0] === undefined ? false : args[0] };
-  if (canonical === 'rules.moveToTop') data = { name: args[0] };
-  if (canonical === 'values.add') data = { name: args[0], value: args[1] };
-  if (canonical === 'values.remove') {
-    data = Array.isArray(args[0]) ? { list: args[0] } : { name: args[0] };
-  }
-  if (canonical === 'values.rename') data = { name: args[0], newName: args[1] };
-  if (canonical === 'plugins.select' || canonical === 'plugins.unselect') {
-    data = { name: args[0], disabled: canonical === 'plugins.unselect' ? 1 : 0 };
-  }
-  if (canonical === 'rules.setMultiSelect') data = { allowMultipleChoice: args[0] ? 1 : 0 };
-  if (canonical === 'rules.setLaterFirst') data = { backRulesFirst: args[0] ? 1 : 0 };
-  if (canonical === 'rules.turnOn') data = { disabledAllRules: 0 };
-  if (canonical === 'rules.turnOff') data = { disabledAllRules: 1 };
-  if (canonical === 'plugins.turnOn') data = { disabledAllPlugins: 0 };
-  if (canonical === 'plugins.turnOff') data = { disabledAllPlugins: 1 };
-  if (canonical === 'setEnableHTTPS') data = { interceptHttpsConnects: args[0] ? 1 : 0 };
-  if (canonical === 'network.abort') data = { list: Array.isArray(args[0]) ? args[0].join() : args[0] };
-  if (canonical === 'network.request') data = args[0];
-  if (canonical === 'network.getSessions' || canonical === 'network.getFrames') data = args[0] || {};
-  if (canonical === 'network.saveSessions') data = { sessions: args[0] || [], filename: args[1] || '' };
-  if (canonical === 'network.getSavedSessions') {
-    const saved = args[0] || {};
-    const filename = typeof saved === 'string' ? saved : saved.filename || '';
-    query = `filename=${encodeURIComponent(filename)}&count=${Number(saved.count || 0)}&time=${Number(saved.time || 0)}`;
-  }
-  if (canonical === 'createFile') {
-    const value = Buffer.isBuffer(args[0])
-      ? { base64: args[0].toString('base64') }
-      : typeof args[0] === 'string'
-        ? { value: args[0] }
-        : { value: JSON.stringify(args[0] ?? '') };
-    data = value;
-  }
-  if (canonical === 'getFile') query = `filename=${encodeURIComponent(String(args[0] || ''))}`;
-  const result = await requestPort(
-    instance,
-    pathname + (query ? `?${query}` : ''),
-    data,
-    canonical === 'getRootCA' || canonical === 'network.getSavedSessions' ? 'raw' : undefined,
-  );
-  if (canonical === 'getRootCA') return Buffer.isBuffer(result) ? result.toString('utf8') : String(result);
-  if (canonical === 'createFile') return result.filepath;
-  if (canonical === 'getFile') return result.value;
-  if (canonical === 'network.getSavedSessions') {
-    const text = Buffer.isBuffer(result) ? gunzipSync(result).toString('utf8') : String(result);
-    return JSON.parse(text);
-  }
-  if (canonical === 'rules.getList') {
-    return (result.list || []).map((item) => ({
-      name: item.name,
-      value: item.data || '',
-      selected: Boolean(item.selected),
-    }));
-  }
-  if (canonical === 'rules.get' || canonical === 'values.get') return result.value;
-  if (canonical === 'values.getList') {
-    return (result.list || []).map((item) => ({ name: item.name, value: item.data || '' }));
-  }
-  if (canonical === 'plugins.get') return result.plugin;
-  if (
-    canonical === 'rules.add' ||
-    canonical === 'values.add' ||
-    canonical === 'values.remove' ||
-    canonical === 'values.rename'
-  ) {
-    return result.ec === 0;
-  }
-  if (canonical === 'rules.isMultiSelect') return Boolean(result.multiSelect);
-  if (canonical === 'isEnabledHTTPS') return Boolean(result.enabled);
-  if (canonical === 'rules.select' || canonical === 'rules.unselect' || canonical === 'rules.moveToTop') {
-    return result.ec === 0;
-  }
-  if (canonical === 'plugins.select' || canonical === 'plugins.unselect') return Boolean(result.exists);
-  if (
-    canonical === 'rules.setMultiSelect' ||
-    canonical === 'rules.setLaterFirst' ||
-    canonical === 'rules.turnOn' ||
-    canonical === 'rules.turnOff' ||
-    canonical === 'plugins.turnOn' ||
-    canonical === 'plugins.turnOff' ||
-    canonical === 'setEnableHTTPS'
-  ) {
-    return result.ec === 0;
-  }
-  return result;
+  const [pathname, prefix] = resolved.endpoint;
+  const spec = AGENT_METHOD_HANDLERS[canonical] || {};
+  const query = spec.buildQuery ? spec.buildQuery(args) : prefix || '';
+  const data = spec.buildData ? spec.buildData(args) : args[0];
+  const result = await requestPort(instance, pathname + (query ? `?${query}` : ''), data, spec.raw ? 'raw' : undefined);
+  return spec.transform ? spec.transform(result) : result;
 }
 
 export function agentApiFor(instance, w2) {

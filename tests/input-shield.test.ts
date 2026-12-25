@@ -156,3 +156,76 @@ test('buildShieldHtml 内联 sanitizeText 与主进程脱敏对齐（含单用�
   assert.equal(sanitizeText('Authorization: Bearer eyJabc.secret'), 'Authorization: [REDACTED]');
   assert.equal(sanitizeText('click("提交订单")'), 'click("提交订单")');
 });
+
+void test('buildShieldHtml：锁定主题 CSS 变量注入、接管/结束/轨迹交互脚本完整性与非法数据防御', () => {
+  const html = buildShieldHtml();
+  // CSS 变量完整覆盖深/浅/stale 状态
+  for (const cssVar of [
+    '--hud-bg:',
+    '--hud-panel-bg:',
+    '--hud-border:',
+    '--hud-fg:',
+    '--hud-accent:',
+    '--hud-muted:',
+    '--hud-dim:',
+    '--hud-shadow:',
+    '--orb-grad:',
+    '--orb-core:',
+    '--btn-takeover-bg:',
+    '--btn-finish-bg:',
+    '--btn-trace-bg:',
+  ]) {
+    assert.ok(html.includes(cssVar), `缺少主题 CSS 变量 ${cssVar}`);
+  }
+  assert.ok(html.includes('body[data-stale="true"]'));
+
+  // 内联脚本提取与语法合法性校验（确保拆分后零模板注入 / 零语法破坏）
+  const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scriptMatches.length, 1, '应有且仅有 1 个内联脚本块');
+  const scriptSource = scriptMatches[0]![1]!;
+  assert.doesNotThrow(() => new vm.Script(scriptSource), '内联脚本必须可被 V8 无误解析');
+
+  // 接管/结束/折叠/避让/ESC 交互钩子完整性
+  for (const token of [
+    "chipToggle.addEventListener('click'",
+    "drawerCollapseBtn.addEventListener('click'",
+    "catchEl.addEventListener('pointerdown'",
+    'window.__warrenShieldState =',
+    'window.__warrenShieldAction =',
+    'window.__warrenShieldStats =',
+    "nudgeTakeover.classList.remove('hidden')",
+    "nudgeFinish.classList.remove('hidden')",
+    "event.key === 'Escape'",
+    'const MAX_STEPS = 5;',
+  ]) {
+    assert.ok(scriptSource.includes(token), `交互脚本缺少关键契约: ${token}`);
+  }
+  // 杜绝未插值模板变量泄露
+  assert.ok(!html.includes('${'), 'HTML 输出不应包含未求值的模板插值占位符');
+  assert.ok(!html.includes('document.write'), '禁止使用 document.write');
+});
+
+void test('redactShieldText 与 normalizeShieldSteps：非字符串、控制字符、非法时间戳与极端截断边界', () => {
+  assert.equal(redactShieldText(undefined), '');
+  assert.equal(redactShieldText(''), '');
+  assert.equal(redactShieldText('   \x00\x07\x1f\x7f   '), '');
+  assert.equal(redactShieldText('a\x00b\x7fc'), 'a b c');
+  assert.equal(redactShieldText('abcdef', 0), '');
+  assert.equal(redactShieldText('abcdef', 1), 'a');
+  assert.equal(redactShieldText('Set-Cookie: sid=abc123'), 'Set-Cookie: [REDACTED]');
+  assert.equal(redactShieldText('Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig'), 'Bearer [REDACTED]');
+
+  assert.deepEqual(normalizeShieldSteps(undefined), []);
+  assert.deepEqual(normalizeShieldSteps([{ label: 'ok', at: 1 }], 0), []);
+  const sanitized = normalizeShieldSteps([
+    null as unknown as { label: string; at: number },
+    { label: 'bad-time', at: Number.NaN, tone: 'invalid' as 'info' },
+    { label: 'neg-time', at: -5, detail: '   ' },
+    { label: 'float-time', at: 123.9, detail: 'ok-detail', tone: 'danger' },
+  ]);
+  assert.deepEqual(sanitized, [
+    { label: 'bad-time', at: 0 },
+    { label: 'neg-time', at: 0 },
+    { label: 'float-time', at: 123, detail: 'ok-detail', tone: 'danger' },
+  ]);
+});

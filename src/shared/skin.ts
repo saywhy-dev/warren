@@ -470,14 +470,7 @@ function deriveChart4Color(palette: SkinColorPalette, scheme: SkinScheme): strin
   return hslToHex(bestHue, saturation, lightness);
 }
 
-/**
- * 将 12 色皮肤色板派生为完整的 CSS 颜色变量集合。
- *
- * 严格约束：返回值只允许包含颜色类 CSS Custom Property，
- * 绝不输出圆角、字体、字号、高度、间距、动画时长或 z-index。
- */
-export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme): Record<string, string> {
-  const isLight = scheme === 'light';
+function deriveNeutralTokens(palette: SkinColorPalette, isLight: boolean) {
   const surface = palette.surface;
   const surfaceRaised = isLight ? mix(palette.canvas, '#ffffff', 75) : mix(surface, palette.text, 3);
   const controlHover = isLight ? mix(palette.canvas, palette.text, 3) : mix(surface, palette.text, 4);
@@ -485,6 +478,9 @@ export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme)
   const tabsBarBg = isLight ? mix(palette.canvas, palette.frame, 55) : surface;
   const tabsPillBg = isLight ? surface : mix(surface, palette.text, 8);
   const sheetBg = isLight ? surface : mix(palette.frame, palette.canvas, 50);
+  const sheetInset = isLight ? mix(palette.canvas, palette.frame, 45) : mix(palette.frame, '#000000', 15);
+  const recessed = isLight ? mix(palette.canvas, palette.frame, 50) : palette.frame;
+  const overlay = isLight ? 'rgba(20, 20, 20, 0.14)' : 'rgba(0, 0, 0, 0.36)';
 
   const primaryBg = isLight ? mix(palette.text, '#ffffff', 4) : mix(palette.text, palette.canvas, 6);
   const primaryFg = isLight ? '#ffffff' : sheetBg;
@@ -492,7 +488,27 @@ export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme)
   const textSecondary = mix(palette.text, palette.textMuted, isLight ? 30 : 25);
   const textDim = mix(palette.textMuted, palette.canvas, isLight ? 8 : 10);
 
+  return {
+    surface,
+    surfaceRaised,
+    controlHover,
+    controlActive,
+    tabsBarBg,
+    tabsPillBg,
+    sheetBg,
+    sheetInset,
+    recessed,
+    overlay,
+    primaryBg,
+    primaryFg,
+    textSecondary,
+    textDim,
+  };
+}
+
+function deriveBorderAndWashTokens(palette: SkinColorPalette, isLight: boolean, controlActive: string) {
   const borderSubtle = clear(palette.border, isLight ? 42 : 24);
+  const borderLight = clear(palette.border, isLight ? 28 : 24);
   const borderStrong = clear(palette.border, isLight ? 60 : 38);
   const borderHeavy = clear(palette.border, isLight ? 80 : 62);
   const dialogRing = clear(palette.border, isLight ? 70 : 65);
@@ -501,24 +517,64 @@ export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme)
 
   const hoverWash = clear(palette.text, isLight ? 5 : 6);
   // OpenBot 光学对齐：暗色选中行直接复用 surface（无多余外框）；浅色在浅灰画布上抬升为纯白 + 极轻发丝边（零阴影）
-  const selectedBg = surface;
+  const selectedBg = palette.surface;
   const selectedBorder = isLight ? borderSubtle : 'transparent';
   // 检视器 / 面板胶囊标签选中态：暗色对齐 OpenBot side-panel-tab（controlActive），浅色保持纯白不发灰
-  const tabSelectedBg = isLight ? surface : controlActive;
+  const tabSelectedBg = isLight ? palette.surface : controlActive;
   // 菜单 / Popover 内部悬停高亮（OpenBot --ui-menu-item-hover: text 6%），浅色纯白底上不会撞色
   const highlightBg = clear(palette.text, 6);
   const activeWash = clear(palette.text, isLight ? 8.5 : 12);
   const fogWash = clear(palette.text, isLight ? 3.5 : 4.5);
 
-  const accentHover = isLight ? mix(palette.accent, '#000000', 14) : mix(palette.accent, '#ffffff', 14);
-  const accentText = isLight ? mix(palette.accent, '#000000', 24) : mix(palette.accent, '#ffffff', 36);
-  const dangerHover = mix(palette.danger, palette.text, 15);
-  const dangerText = isLight ? mix(palette.danger, '#000000', 22) : mix(palette.danger, '#ffffff', 28);
-  const successText = isLight ? mix(palette.success, '#000000', 36) : palette.success;
-  const warningText = isLight ? mix(palette.warning, '#000000', 44) : palette.warning;
+  return {
+    borderSubtle,
+    borderLight,
+    borderStrong,
+    borderHeavy,
+    dialogRing,
+    menuEdge,
+    menuHighlight,
+    hoverWash,
+    selectedBg,
+    selectedBorder,
+    tabSelectedBg,
+    highlightBg,
+    activeWash,
+    fogWash,
+  };
+}
 
+function deriveAccentAndStatusTokens(palette: SkinColorPalette, isLight: boolean) {
+  return {
+    accentHover: isLight ? mix(palette.accent, '#000000', 14) : mix(palette.accent, '#ffffff', 14),
+    accentText: isLight ? mix(palette.accent, '#000000', 24) : mix(palette.accent, '#ffffff', 36),
+    accentSoft: clear(palette.accent, isLight ? 12 : 16),
+    accentStrong: clear(palette.accent, isLight ? 26 : 34),
+    dangerHover: mix(palette.danger, palette.text, 15),
+    dangerText: isLight ? mix(palette.danger, '#000000', 22) : mix(palette.danger, '#ffffff', 28),
+    dangerSoft: clear(palette.danger, isLight ? 12 : 16),
+    dangerSoftHover: clear(palette.danger, isLight ? 20 : 26),
+    dangerFocus: clear(palette.danger, isLight ? 36 : 40),
+    successText: isLight ? mix(palette.success, '#000000', 36) : palette.success,
+    successSoft: clear(palette.success, isLight ? 12 : 14),
+    warningText: isLight ? mix(palette.warning, '#000000', 44) : palette.warning,
+    warningSoft: clear(palette.warning, isLight ? 14 : 14),
+  };
+}
+
+/**
+ * 将 12 色皮肤色板派生为完整的 CSS 颜色变量集合。
+ *
+ * 严格约束：返回值只允许包含颜色类 CSS Custom Property，
+ * 绝不输出圆角、字体、字号、高度、间距、动画时长或 z-index。
+ */
+export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme): Record<string, string> {
+  const isLight = scheme === 'light';
+  const neutral = deriveNeutralTokens(palette, isLight);
+  const bw = deriveBorderAndWashTokens(palette, isLight, neutral.controlActive);
+  const as = deriveAccentAndStatusTokens(palette, isLight);
   // OpenBot Tooltip 与 ActionMenu 共享实色 bg-sheet 表面与正文对比色
-  const tooltipBg = sheetBg;
+  const tooltipBg = neutral.sheetBg;
   const tooltipFg = palette.text;
 
   return {
@@ -533,113 +589,113 @@ export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme)
     '--bg-canvas': palette.canvas,
     '--bg-canvas-clear': clear(palette.canvas, 0),
     '--bg-sidebar': palette.sidebar,
-    '--bg-sheet': sheetBg,
-    '--bg-sheet-inset': isLight ? mix(palette.canvas, palette.frame, 45) : mix(palette.frame, '#000000', 15),
-    '--bg-grouped': surface,
-    '--bg-surface': surface,
-    '--bg-surface-raised': surfaceRaised,
-    '--bg-control': surface,
-    '--bg-control-hover': controlHover,
-    '--bg-control-active': controlActive,
-    '--tabs-bar-bg': tabsBarBg,
-    '--tabs-pill-bg': tabsPillBg,
+    '--bg-sheet': neutral.sheetBg,
+    '--bg-sheet-inset': neutral.sheetInset,
+    '--bg-grouped': neutral.surface,
+    '--bg-surface': neutral.surface,
+    '--bg-surface-raised': neutral.surfaceRaised,
+    '--bg-control': neutral.surface,
+    '--bg-control-hover': neutral.controlHover,
+    '--bg-control-active': neutral.controlActive,
+    '--tabs-bar-bg': neutral.tabsBarBg,
+    '--tabs-pill-bg': neutral.tabsPillBg,
     '--bg-overlay': clear(palette.canvas, 92),
-    '--dialog-overlay': isLight ? 'rgba(20, 20, 20, 0.14)' : 'rgba(0, 0, 0, 0.36)',
-    '--dialog-ring': dialogRing,
-    '--hover': hoverWash,
+    '--dialog-overlay': neutral.overlay,
+    '--dialog-ring': bw.dialogRing,
+    '--hover': bw.hoverWash,
 
     // ── 边框与焦点（1px 中性细线） ──
-    '--border': borderSubtle,
-    '--border-light': clear(palette.border, isLight ? 28 : 24),
-    '--border-strong': borderStrong,
-    '--border-heavy': borderHeavy,
+    '--border': bw.borderSubtle,
+    '--border-light': bw.borderLight,
+    '--border-strong': bw.borderStrong,
+    '--border-heavy': bw.borderHeavy,
     '--border-grouped': palette.border,
     '--border-focus': palette.textMuted,
-    '--menu-border': menuEdge,
-    '--menu-edge': menuEdge,
-    '--menu-highlight': menuHighlight,
-    '--divider': borderSubtle,
+    '--menu-border': bw.menuEdge,
+    '--menu-edge': bw.menuEdge,
+    '--menu-highlight': bw.menuHighlight,
+    '--divider': bw.borderSubtle,
     '--focus': palette.textMuted,
     '--ring': palette.textMuted,
 
     // ── 文字阶梯 ──
     '--ink': palette.text,
     '--foreground': palette.text,
-    '--text-secondary': textSecondary,
+    '--text-secondary': neutral.textSecondary,
     '--muted-foreground': palette.textMuted,
-    '--subtle-foreground': textDim,
-    '--status-idle': textDim,
+    '--subtle-foreground': neutral.textDim,
+    '--status-idle': neutral.textDim,
 
     // ── 动作与强调色 ──
-    '--primary': primaryBg,
-    '--primary-foreground': primaryFg,
-    '--secondary': hoverWash,
+    '--primary': neutral.primaryBg,
+    '--primary-foreground': neutral.primaryFg,
+    '--secondary': bw.hoverWash,
     '--secondary-foreground': palette.text,
-    '--muted': fogWash,
-    '--accent': hoverWash,
+    '--muted': bw.fogWash,
+    '--accent': bw.hoverWash,
     '--accent-foreground': palette.text,
     '--accent-seed': palette.accent,
-    '--accent-hover': accentHover,
-    '--accent-text': accentText,
-    '--accent-soft': clear(palette.accent, isLight ? 12 : 16),
-    '--accent-strong': clear(palette.accent, isLight ? 26 : 34),
+    '--accent-hover': as.accentHover,
+    '--accent-text': as.accentText,
+    '--accent-soft': as.accentSoft,
+    '--accent-strong': as.accentStrong,
     '--text-on-accent': palette.accentForeground,
 
     // ── 状态语义色 ──
     '--success': palette.success,
-    '--success-text': successText,
-    '--success-soft': clear(palette.success, isLight ? 12 : 14),
+    '--success-text': as.successText,
+    '--success-soft': as.successSoft,
     '--warning': palette.warning,
-    '--warning-text': warningText,
-    '--warning-soft': clear(palette.warning, isLight ? 14 : 14),
+    '--warning-text': as.warningText,
+    '--warning-soft': as.warningSoft,
     '--danger': palette.danger,
-    '--danger-hover': dangerHover,
-    '--danger-text': dangerText,
-    '--danger-soft': clear(palette.danger, isLight ? 12 : 16),
-    '--danger-soft-hover': clear(palette.danger, isLight ? 20 : 26),
-    '--danger-focus': clear(palette.danger, isLight ? 36 : 40),
+    '--danger-hover': as.dangerHover,
+    '--danger-text': as.dangerText,
+    '--danger-soft': as.dangerSoft,
+    '--danger-soft-hover': as.dangerSoftHover,
+    '--danger-focus': as.dangerFocus,
     '--danger-border': clear(palette.danger, 45),
-    '--destructive': dangerText,
-    '--info': accentText,
-    '--diff-addition': successText,
-    '--diff-deletion': dangerText,
+    '--destructive': as.dangerText,
+    '--info': as.accentText,
+    '--diff-addition': as.successText,
+    '--diff-deletion': as.dangerText,
 
     // ── Warren / 插件语义表面兼容映射 ──
     '--background': palette.canvas,
     '--surface': palette.canvas,
     '--surface-under': palette.frame,
-    '--surface-elevated': surface,
+    '--surface-elevated': neutral.surface,
     '--surface-drawer': palette.sidebar,
-    '--surface-recessed': isLight ? mix(palette.canvas, palette.frame, 50) : palette.frame,
-    '--card': surface,
+    '--surface-recessed': neutral.recessed,
+    '--card': neutral.surface,
     '--card-foreground': palette.text,
-    '--popover': sheetBg,
+    '--popover': neutral.sheetBg,
     '--popover-foreground': palette.text,
-    '--menu': sheetBg,
+    '--menu': neutral.sheetBg,
     '--menu-foreground': palette.text,
     '--tooltip': tooltipBg,
     '--tooltip-foreground': tooltipFg,
-    '--input': borderStrong,
-    '--input-fill': surface,
-    '--chrome-field-fill': surface,
-    '--surface-hover': hoverWash,
-    '--surface-active': activeWash,
-    '--surface-selected': selectedBg,
-    '--surface-selected-border': selectedBorder,
-    '--surface-selected-solid': selectedBg,
-    '--surface-tab-selected': tabSelectedBg,
-    '--surface-highlight': highlightBg,
-    '--surface-fog': fogWash,
-    '--overlay': isLight ? 'rgba(20, 20, 20, 0.14)' : 'rgba(0, 0, 0, 0.36)',
+    '--input': bw.borderStrong,
+    '--input-fill': neutral.surface,
+    '--chrome-field-fill': neutral.surface,
+    '--surface-hover': bw.hoverWash,
+    '--surface-active': bw.activeWash,
+    '--surface-selected': bw.selectedBg,
+    '--surface-selected-border': bw.selectedBorder,
+    '--surface-selected-solid': bw.selectedBg,
+    '--surface-tab-selected': bw.tabSelectedBg,
+    '--surface-highlight': bw.highlightBg,
+    '--surface-fog': bw.fogWash,
+    '--overlay': neutral.overlay,
 
     // ── Sidebar 兼容映射 ──
     '--sidebar': palette.sidebar,
     '--sidebar-foreground': palette.text,
-    '--sidebar-primary': primaryBg,
-    '--sidebar-primary-foreground': primaryFg,
-    '--sidebar-accent': hoverWash,
+    '--sidebar-primary': neutral.primaryBg,
+    '--sidebar-primary-foreground': neutral.primaryFg,
+    '--sidebar-accent': bw.hoverWash,
     '--sidebar-accent-foreground': palette.text,
-    '--sidebar-border': borderSubtle,
+    '--sidebar-border': bw.borderSubtle,
     '--sidebar-ring': palette.textMuted,
 
     // ── Chart 颜色映射 ──

@@ -10,6 +10,7 @@ import {
   exportData,
   harEntry,
   normalizeTrafficEntry,
+  replay,
   restoreRedactedJsonFields,
   traffic,
 } from '../plugins/whistle/lib/traffic.mjs';
@@ -192,5 +193,159 @@ void test('exportData：type=fiddler 正确导出为 .saz 后缀并校验导出�
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+void test('exportData：guardExportDirectory 拒绝相对路径、受保护目录与文件名目录逃逸', async () => {
+  await assert.rejects(
+    () =>
+      exportData(makeMockHost([{ storage: 'guard-test', port: 19999 }]), {
+        storage: 'guard-test',
+        type: 'rules',
+        directory: 'relative/path',
+      }),
+    (err: Error & { code?: string }) => err.code === 'WHISTLE_INSTANCE_DOWN' || err.code === 'PATH_DENIED',
+  );
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.url === '/cgi-bin/status') {
+      res.end(JSON.stringify({ name: 'whistle', version: '2.10.15', storage: 'guard-test' }));
+      return;
+    }
+    if (req.url === '/cgi-bin/rules/list') {
+      res.end(JSON.stringify({ ec: 0, list: [{ name: 'warren', data: 'a.test 127.0.0.1:1', selected: true }] }));
+      return;
+    }
+    res.end(JSON.stringify({ ec: 0 }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'warren-whistle-guard-'));
+  try {
+    const host = makeMockHost([{ storage: 'guard-test', port: addr.port }]);
+    await assert.rejects(
+      () => exportData(host, { storage: 'guard-test', type: 'rules', directory: 'relative/dir' }),
+      (err: Error & { code?: string }) => err.code === 'PATH_DENIED',
+    );
+    await assert.rejects(
+      () => exportData(host, { storage: 'guard-test', type: 'rules', directory: path.join(os.homedir(), '.ssh') }),
+      (err: Error & { code?: string }) => err.code === 'PATH_DENIED',
+    );
+    await assert.rejects(
+      () => exportData(host, { storage: 'guard-test', type: 'rules', directory: dir, filename: '../escape.txt' }),
+      (err: Error & { code?: string }) => err.code === 'PATH_DENIED',
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+void test('restoreRedactedJsonFields 还原数组/嵌套敏感字段且保留用户改动，replay 支持响应 diff 与敏感头防覆盖', async () => {
+  const restored = restoreRedactedJsonFields(
+    {
+      password: '[REDACTED]',
+      items: [{ token: '[REDACTED]', name: 'edited-item' }],
+      extra: 'new-field',
+    },
+    {
+      password: 'orig-password',
+      items: [{ token: 'orig-tok', name: 'orig-item' }],
+    },
+  ) as { password: string; items: Array<{ token: string; name: string }>; extra: string };
+  assert.equal(restored.password, 'orig-password');
+  assert.equal(restored.items[0]?.token, 'orig-tok');
+  assert.equal(restored.items[0]?.name, 'edited-item');
+  assert.equal(restored.extra, 'new-field');
+
+  let composedPayload: { headers?: Record<string, string>; body?: string } | null = null;
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/cgi-bin/status') {
+        res.end(JSON.stringify({ name: 'whistle', version: '2.10.15', storage: 'replay-test' }));
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/get-data?ids=r1')) {
+        res.end(
+          JSON.stringify({
+            ec: 0,
+            data: {
+              data: {
+                r1: {
+                  url: 'https://api.example.test/v1/echo',
+                  req: {
+                    method: 'POST',
+                    headers: {
+                      authorization: 'Bearer real-secret-token',
+                      'content-type': 'application/json',
+                      'content-length': '999',
+                      ':method': 'POST',
+                    },
+                    body: JSON.stringify({ password: 'orig-password', count: 1 }),
+                  },
+                  res: {
+                    statusCode: 200,
+                    headers: { 'content-type': 'application/json', 'set-cookie': 'sid=orig-cookie' },
+                    body: JSON.stringify({ ok: true, count: 1, token: 'orig-res-token' }),
+                  },
+                },
+              },
+            },
+          }),
+        );
+        return;
+      }
+      if (req.url?.startsWith('/cgi-bin/composer')) {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        composedPayload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        res.end(
+          JSON.stringify({
+            ec: 0,
+            res: {
+              statusCode: 201,
+              headers: { 'content-type': 'application/json', 'set-cookie': 'sid=new-cookie' },
+              body: JSON.stringify({ ok: true, count: 2, token: 'new-res-token' }),
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    })();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  try {
+    const out = await replay(makeMockHost([{ storage: 'replay-test', port: addr.port }]), {
+      storage: 'replay-test',
+      reqId: 'r1',
+      headers: { authorization: '[REDACTED]', 'x-custom': 'yes' },
+      body: { password: '[REDACTED]', count: 2 },
+      diff: true,
+    });
+    assert.ok(composedPayload);
+    const payload = composedPayload as { headers?: Record<string, string>; body?: string };
+    // 敏感占位符不得覆盖原始 authorization 头；伪头与 content-length 应被剔除
+    assert.equal(payload.headers?.authorization, 'Bearer real-secret-token');
+    assert.equal(payload.headers?.['x-custom'], 'yes');
+    assert.equal(payload.headers?.['content-length'], undefined);
+    assert.equal(payload.headers?.[':method'], undefined);
+    // 请求体中的敏感占位符应还原为原始值发送
+    assert.deepEqual(JSON.parse(payload.body ?? '{}'), { password: 'orig-password', count: 2 });
+    // 输出默认脱敏，且 diff 捕捉到状态码与响应变化
+    assert.equal((out.request.headers as Record<string, string>).authorization, '[REDACTED]');
+    assert.equal(out.original.headers['set-cookie'], '[REDACTED]');
+    assert.equal(out.replayed.headers['set-cookie'], '[REDACTED]');
+    assert.equal(out.ok, true);
+    assert.ok(out.diff);
+    assert.equal((out.diff as { statusChanged?: boolean }).statusChanged, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
