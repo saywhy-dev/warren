@@ -244,8 +244,15 @@ describe('内存管理面板与快捷入口', () => {
     fireEvent.click(screen.getByRole('button', { name: '回收空闲浮层' }));
     await waitFor(() => expect(reclaimShellSurfaces).toHaveBeenCalledTimes(1));
 
-    // 点击「省内存」预设下发正确策略
-    fireEvent.click(document.querySelector('[data-slot="memory-preset"][data-preset="eco"]')!);
+    // 压力徽章使用语义高对比文本类（拒绝裸 text-[var(--warning)]）
+    const pressureBadge = screen.getByText('水位正常');
+    expect(pressureBadge.className).toContain('text-success-text');
+    expect(pressureBadge.className).toContain('bg-success-soft');
+
+    // 点击「省内存」预设下发正确策略（真实 RadioGroup 语义）
+    const ecoPreset = document.querySelector<HTMLElement>('[data-slot="memory-preset"][data-preset="eco"]')!;
+    expect(ecoPreset.querySelector('[role="radio"]')).not.toBeNull();
+    fireEvent.click(ecoPreset);
     await waitFor(() => {
       expect(setSettings).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -269,7 +276,7 @@ describe('内存管理面板与快捷入口', () => {
     expect(document.querySelector('[data-slot="memory-soft-limit"]')).not.toBeNull();
   });
 
-  it('PluginCard 保存非 secret 设置项后保留输入框内容，卸载前走确认浮层并调用 pluginUninstall', async () => {
+  it('PluginCard 保存非 secret 设置项后保留输入框内容，卸载前走含 purgeData 勾选框的表单浮层并调用 pluginUninstall', async () => {
     const demoPlugin = {
       id: 'com.demo.p',
       name: '示例插件',
@@ -295,7 +302,7 @@ describe('内存管理面板与快捷入口', () => {
     };
     const pluginConfigSet = vi.fn(async () => demoPlugin);
     const pluginUninstall = vi.fn(async () => {});
-    const openOverlay = vi.fn(async () => true);
+    const openOverlay = vi.fn(async () => ({ purgeData: true }));
     installMockEnvApi({
       pluginConfigSet,
       pluginUninstall,
@@ -319,8 +326,21 @@ describe('内存管理面板与快捷入口', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '卸载插件 示例插件' }));
     await waitFor(() => {
-      expect(openOverlay).toHaveBeenCalledWith(expect.objectContaining({ kind: 'confirm', destructive: true }));
-      expect(pluginUninstall).toHaveBeenCalledWith('com.demo.p');
+      expect(openOverlay).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'form',
+          destructive: true,
+          submitLabel: '卸载',
+          fields: [
+            expect.objectContaining({
+              type: 'checkbox',
+              key: 'purgeData',
+              initial: false,
+            }),
+          ],
+        }),
+      );
+      expect(pluginUninstall).toHaveBeenCalledWith('com.demo.p', { purgeData: true });
     });
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PluginSurfaceHost } from '@/app/plugin-surfaces';
 import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Icon, type IconName } from '@/components/icons';
@@ -13,6 +13,7 @@ import { DiagnosticsPanel } from '@/features/settings/diagnostics-panel';
 import { GeneralPanel } from '@/features/settings/general-panel';
 import { MemoryPanel } from '@/features/settings/memory-panel';
 import type { PluginSettingsSection } from '@/lib/plugin-sdk-types';
+import { isImeEvent } from '@/lib/utils';
 import { setSettingsQuery, useNavigationState, type SettingsSection } from '@/state/navigation-store';
 import type { Environment, InstalledPlugin } from '@shared/types';
 
@@ -22,6 +23,7 @@ const SECTION_TRIGGER_CLASS =
   'min-h-8 h-auto! flex-none justify-start gap-2 px-3 py-1.5 text-left text-[13px] data-active:bg-surface-selected! data-active:hover:bg-surface-selected! dark:data-active:bg-control-hover! dark:data-active:hover:bg-control-hover! [&>svg]:text-muted-foreground hover:[&>svg]:text-foreground data-active:[&>svg]:text-foreground';
 
 interface SectionRenderContext {
+  active: boolean;
   onChanged: () => void;
   plugins: InstalledPlugin[];
   pluginErrors: Array<{ pluginId: string; message: string }>;
@@ -57,7 +59,7 @@ const BUILTIN_SECTIONS: SectionDescriptor[] = [
     subtitle: '设置开发者工具默认停靠方式、默认视口以及按域偏好与地址历史。',
     icon: 'Code',
     keywords: '浏览器 devtools 开发者工具 停靠 右侧 底部 独立 视口 缩放 按域 历史 dock viewport',
-    render: () => <BrowserPanel />,
+    render: ({ active }) => <BrowserPanel active={active} />,
   },
   {
     id: 'memory',
@@ -66,7 +68,7 @@ const BUILTIN_SECTIONS: SectionDescriptor[] = [
     subtitle: '实时监控进程内存归因、按环境或标签精准休眠、配置水位守卫与后台降频策略。',
     icon: 'Zap',
     keywords: '性能 内存 进程 监控 休眠 缓存 水位 降频 惰性 memory ram cpu pid hibernate sleep cache throttle',
-    render: () => <MemoryPanel />,
+    render: ({ active }) => <MemoryPanel active={active} />,
   },
   {
     id: 'agent',
@@ -100,7 +102,7 @@ const BUILTIN_SECTIONS: SectionDescriptor[] = [
     subtitle: '执行全局健康自检（Doctor）、导出脱敏报告、查看运行时与数据目录。',
     icon: 'Activity',
     keywords: '诊断 自检 doctor 关于 版本 sqlite wal rpc socket 清理 报告',
-    render: () => <DiagnosticsPanel />,
+    render: ({ active }) => <DiagnosticsPanel active={active} />,
   },
 ];
 
@@ -132,7 +134,7 @@ export function SettingsPage({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (isImeEvent(event) || event.key !== 'Escape' || event.defaultPrevented) return;
       // 子对话框、下拉选择或弹出菜单打开时，把 Esc 留给子浮层消费，避免整页设置被误关
       if (
         document.querySelector(
@@ -191,8 +193,17 @@ export function SettingsPage({
     ? section
     : (filteredSections[0]?.id ?? section);
 
+  const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
+    () => new Set([effectiveSection]),
+  );
+  if (!visitedSections.has(effectiveSection)) {
+    const next = new Set(visitedSections);
+    next.add(effectiveSection);
+    setVisitedSections(next);
+  }
+
   const activeDescriptor = allSections.find((item) => item.id === effectiveSection);
-  const renderCtx: SectionRenderContext = { onChanged, plugins, pluginErrors, environments };
+  const baseRenderCtx = { onChanged, plugins, pluginErrors, environments };
 
   return (
     <div data-slot="settings-page" className="flex h-full min-h-0 flex-col bg-canvas">
@@ -203,7 +214,19 @@ export function SettingsPage({
         className="min-h-0 flex-1 gap-0"
       >
         <div className="flex w-[220px] shrink-0 flex-col border-r border-border bg-sidebar">
-          <div className="px-3 pt-3 pb-2">
+          <div className="flex flex-col gap-2 px-3 pt-3 pb-2">
+            {onClose && (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-slot="settings-back"
+                onClick={onClose}
+                className="w-full justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <Icon name="ChevronLeft" className="size-3.5" />
+                <span>返回工作区</span>
+              </Button>
+            )}
             <div className="relative">
               <Icon
                 name="Search"
@@ -214,6 +237,14 @@ export function SettingsPage({
                 size="md"
                 value={settingsQuery}
                 onChange={(event) => setSettingsQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (isImeEvent(event)) return;
+                  if (event.key === 'Escape' && settingsQuery) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSettingsQuery('');
+                  }
+                }}
                 placeholder="搜索设置…"
                 aria-label="搜索设置"
                 className="rounded-full border-0 bg-control pr-7 pl-8 text-xs hover:bg-control-active focus-visible:bg-control-active focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-grouped)]"
@@ -234,7 +265,7 @@ export function SettingsPage({
               )}
             </div>
             {settingsQuery.trim() && (
-              <p className="mt-1.5 px-1 text-[11px] text-muted-foreground">匹配 {filteredSections.length} 项</p>
+              <p className="mt-0.5 px-1 text-[11px] text-muted-foreground">匹配 {filteredSections.length} 项</p>
             )}
           </div>
           <TabsList
@@ -300,11 +331,17 @@ export function SettingsPage({
                 </div>
               )}
 
-              {allSections.map((item) => (
-                <TabsContent key={item.id} value={item.id}>
-                  {item.render(renderCtx)}
-                </TabsContent>
-              ))}
+              {allSections.map((item) => {
+                const isActive = item.id === effectiveSection;
+                // 仅对已访问过的内置分节懒挂载保活；严禁对插件 PluginSurfaceHost 无条件 keepMounted
+                const keepMounted = !item.pluginSection && visitedSections.has(item.id);
+                const shouldRenderBody = isActive || keepMounted;
+                return (
+                  <TabsContent key={item.id} value={item.id} keepMounted={keepMounted}>
+                    {shouldRenderBody ? item.render({ ...baseRenderCtx, active: isActive }) : null}
+                  </TabsContent>
+                );
+              })}
             </div>
           )}
         </div>

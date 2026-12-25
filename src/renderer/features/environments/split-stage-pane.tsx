@@ -75,7 +75,11 @@ export function SplitStagePane({
             <Icon name="User" className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">我的空间 · 人工自由操作</span>
           </span>
-          <span className="max-w-[48%] shrink truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground">
+          <span
+            data-slot="split-pane-person-url"
+            title={safePersonUrl || undefined}
+            className="max-w-[48%] min-w-0 shrink truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
+          >
             {safePersonUrl}
           </span>
         </div>

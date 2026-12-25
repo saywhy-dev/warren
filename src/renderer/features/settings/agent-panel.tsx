@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { formatUiError } from '@/lib/labels';
+import { cn, copyText } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
-import { cn } from '@/lib/utils';
 import type { AgentSkillStatus } from '@shared/types';
 
 const QUICK_CLI_SNIPPETS = [
@@ -19,15 +21,26 @@ const QUICK_CLI_SNIPPETS = [
  */
 export function AgentPanel() {
   const [skills, setSkills] = useState<AgentSkillStatus[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<string>();
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    void window.envApi.agentSkills().then((list) => {
-      if (!cancelled) setSkills(list);
-    });
+    void window.envApi
+      .agentSkills()
+      .then((list) => {
+        if (!cancelled) {
+          setSkills(list);
+          setLoadError(null);
+        }
+      })
+      .catch((error) => {
+        const msg = formatUiError(error, '读取 Agent Skill 状态失败');
+        console.warn('[agent-panel] 读取 Agent Skill 状态失败:', msg);
+        if (!cancelled) setLoadError(msg);
+      });
     return () => {
       cancelled = true;
     };
@@ -41,7 +54,7 @@ export function AgentPanel() {
       setTick((value) => value + 1);
     } catch (error) {
       toast.error('安装 Skill 失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
     } finally {
       setInstalling(undefined);
@@ -56,7 +69,7 @@ export function AgentPanel() {
       setTick((value) => value + 1);
     } catch (error) {
       toast.error('批量刷新 Skill 失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
     } finally {
       setRefreshingAll(false);
@@ -66,9 +79,10 @@ export function AgentPanel() {
   const enabledPluginSkills = skills[0]?.enabledPlugins ?? [];
   const hasOutdated = skills.some((item) => item.installed && item.upToDate === false);
 
-  const copyCmd = (cmd: string) => {
-    void navigator.clipboard.writeText(cmd);
-    toast.success(`已复制：${cmd}`);
+  const copyCmd = async (cmd: string) => {
+    const copied = await copyText(cmd);
+    if (copied) toast.success(`已复制命令：${cmd}`);
+    else toast.error('复制失败，请检查剪贴板权限');
   };
 
   return (
@@ -76,9 +90,9 @@ export function AgentPanel() {
       <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')}>
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">Built-in Skill 与插件 Skill 自动注入</span>
+            <span className="text-sm font-medium">内置 Skill 与插件 Skill 自动注入</span>
             <span className="text-xs text-muted-foreground">
-              把 Warren 核心 Skill 与当前已启用插件的 Skill 同步到外部编码 Agent
+              将 Warren 核心 Skill 与当前已启用插件的 Skill 同步到外部编码 Agent
               目录；插件启停或更新后会自动刷新已安装目录。
             </span>
           </div>
@@ -88,6 +102,13 @@ export function AgentPanel() {
             </Button>
           )}
         </div>
+
+        {loadError && (
+          <Alert variant="destructive">
+            <AlertTitle>加载 Skill 状态失败</AlertTitle>
+            <AlertDescription>{loadError}</AlertDescription>
+          </Alert>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
           <span>当前自动注入插件 Skill（{enabledPluginSkills.length}）：</span>
@@ -149,7 +170,7 @@ export function AgentPanel() {
               <span className="text-muted-foreground">{item.label}</span>
               <div className="flex items-center gap-2">
                 <code className="font-mono text-foreground">{item.cmd}</code>
-                <Button size="sm" variant="ghost" onClick={() => copyCmd(item.cmd)}>
+                <Button size="sm" variant="ghost" onClick={() => void copyCmd(item.cmd)}>
                   <Icon name="Copy" /> 复制
                 </Button>
               </div>

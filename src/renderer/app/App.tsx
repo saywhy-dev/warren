@@ -10,7 +10,7 @@ import { EnvironmentFleetWall } from '@/features/environments/environment-fleet-
 import { EnvironmentSidebar } from '@/features/environments/environment-sidebar';
 import { EnvironmentStage } from '@/features/environments/environment-stage';
 import { usePluginBadges } from '@/lib/plugin-badges';
-import { cn } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
 import { environmentActions, useEnvironmentState } from '@/state/environment-store';
 import {
   openEnvironments,
@@ -28,6 +28,7 @@ import {
 } from '@/state/navigation-store';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import { configureTelemetryTarget, telemetryActions, useTelemetryState } from '@/state/telemetry-store';
+import { computeThreeColumnHorizontalBudget, MAIN_STAGE_MIN_WIDTH } from '@/state/workbench-layout';
 import type { NavigationAction, SpaceId, SpaceLayoutMode, TabRef } from '@shared/types';
 
 const SettingsPage = lazy(() => import('@/features/settings/settings-page').then((m) => ({ default: m.SettingsPage })));
@@ -50,6 +51,8 @@ const SIDEBAR_WIDTH = {
 const SIDEBAR_WIDTH_KEY = 'warren.sidebar.width';
 const SIDEBAR_COMPACT_KEY = 'warren.sidebar.compact';
 const SPLIT_MIN_WIDTH = 960;
+const RIGHT_INSPECTOR_MIN_WIDTH = 280;
+const RIGHT_INSPECTOR_DEFAULT_WIDTH = 360;
 
 type SidebarMode = 'expanded' | 'compact';
 
@@ -59,8 +62,8 @@ function readInitialSidebarWidth(): number {
     if (Number.isFinite(saved) && saved >= SIDEBAR_WIDTH.min && saved <= SIDEBAR_WIDTH.max) {
       return Math.round(saved);
     }
-  } catch {
-    // 忽略存储读取异常
+  } catch (err) {
+    console.warn('[warren] read sidebar width failed:', err instanceof Error ? err.message : String(err));
   }
   return SIDEBAR_WIDTH.default;
 }
@@ -68,24 +71,36 @@ function readInitialSidebarWidth(): number {
 function readInitialSidebarCompact(): boolean {
   try {
     return localStorage.getItem(SIDEBAR_COMPACT_KEY) === '1';
-  } catch {
+  } catch (err) {
+    console.warn('[warren] read sidebar compact failed:', err instanceof Error ? err.message : String(err));
     return false;
   }
 }
 
 export function App() {
-  const { environments, groups, events, selected, ready: environmentsReady } = useEnvironmentState();
+  const {
+    environments,
+    groups,
+    events,
+    selected,
+    ready: environmentsReady,
+    error: environmentsError,
+  } = useEnvironmentState();
   const { plugins, settings, registry } = usePluginState();
-  const { route, settingsSection, requestedPage, inspectorOpen, inspectorTab } = useNavigationState();
+  const { route, settingsSection, requestedPage, inspectorOpen, inspectorTab, inspectorDock } = useNavigationState();
   const telemetry = useTelemetryState();
   const pluginBadges = usePluginBadges();
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
   const [sidebarCompactPref, setSidebarCompactPref] = useState<boolean>(readInitialSidebarCompact);
+  const [windowWidth, setWindowWidth] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0,
+  );
   const [autoCompact, setAutoCompact] = useState<boolean>(
     () =>
       typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < SIDEBAR_WIDTH.autoCompactViewport,
   );
+  const [rightInspectorWidth, setRightInspectorWidth] = useState<number>(0);
   const [sidebarSearchFocusToken, setSidebarSearchFocusToken] = useState(0);
   const [inspectorMaximized, setInspectorMaximized] = useState(false);
   const [spaceLayoutMode, setSpaceLayoutMode] = useState<SpaceLayoutMode>('single');
@@ -108,10 +123,11 @@ export function App() {
     openInspectorHandlerRef.current = handler;
   }, []);
 
-  // 窄窗口自动降为 62px 紧凑图标轨道
+  // 窄窗口自动降为 62px 紧凑图标轨道，并同步窗口宽度以保障三栏水平预算
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth <= 0) return;
+      setWindowWidth(window.innerWidth);
       setAutoCompact(window.innerWidth < SIDEBAR_WIDTH.autoCompactViewport);
     };
     window.addEventListener('resize', onResize);
@@ -121,8 +137,8 @@ export function App() {
   const persistSidebarWidth = useCallback((nextWidth: number) => {
     try {
       localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(nextWidth)));
-    } catch {
-      // 忽略存储写入异常
+    } catch (err) {
+      console.warn('[warren] persist sidebar width failed:', err instanceof Error ? err.message : String(err));
     }
   }, []);
 
@@ -130,13 +146,10 @@ export function App() {
     setSidebarCompactPref(nextCompact);
     try {
       localStorage.setItem(SIDEBAR_COMPACT_KEY, nextCompact ? '1' : '0');
-    } catch {
-      // 忽略存储写入异常
+    } catch (err) {
+      console.warn('[warren] persist sidebar compact failed:', err instanceof Error ? err.message : String(err));
     }
   }, []);
-
-  const sidebarMode: SidebarMode = sidebarCompactPref || autoCompact ? 'compact' : 'expanded';
-  const leftPanelPx = sidebarMode === 'compact' ? SIDEBAR_WIDTH.compact : sidebarWidth;
 
   // 插件面被停用 / 卸载后就不该再算「当前视图」——派生出来，不用 effect 去清 state
   const activePluginPage =
@@ -156,6 +169,41 @@ export function App() {
         ? 'pluginPage'
         : 'environments';
   const stageReplaced = effectiveRoute !== 'environments';
+
+  const rightInspectorActive = !stageReplaced && inspectorOpen && inspectorDock === 'right' && !inspectorMaximized;
+  const requestedRightPanelWidth = rightInspectorActive
+    ? rightInspectorWidth > 0
+      ? rightInspectorWidth
+      : RIGHT_INSPECTOR_DEFAULT_WIDTH
+    : 0;
+  const effectiveMaxSidebarWidth =
+    windowWidth > 0
+      ? Math.max(
+          SIDEBAR_WIDTH.min,
+          Math.min(
+            SIDEBAR_WIDTH.max,
+            windowWidth - MAIN_STAGE_MIN_WIDTH - (rightInspectorActive ? RIGHT_INSPECTOR_MIN_WIDTH : 0),
+          ),
+        )
+      : SIDEBAR_WIDTH.max;
+
+  const sidebarMode: SidebarMode = sidebarCompactPref || autoCompact ? 'compact' : 'expanded';
+  const clampedSidebarWidth = Math.min(sidebarWidth, effectiveMaxSidebarWidth);
+  const leftPanelPx = sidebarMode === 'compact' ? SIDEBAR_WIDTH.compact : clampedSidebarWidth;
+
+  const horizontalBudget =
+    windowWidth > 0
+      ? computeThreeColumnHorizontalBudget({
+          windowWidth,
+          sidebarWidth: leftPanelPx,
+          rightPanelWidth: requestedRightPanelWidth,
+          minRightPanelWidth: rightInspectorActive ? RIGHT_INSPECTOR_MIN_WIDTH : 0,
+          minStageWidth: MAIN_STAGE_MIN_WIDTH,
+        })
+      : null;
+
+  const maxRightInspectorWidth =
+    windowWidth > 0 ? Math.max(0, windowWidth - leftPanelPx - MAIN_STAGE_MIN_WIDTH) : undefined;
 
   const current = environments.find((env) => env.id === selected);
   const running = current?.status === 'running';
@@ -320,6 +368,7 @@ export function App() {
   // ⌘B / Ctrl+B 切换 expanded ↔ compact；⌘\ / Ctrl+\ 双面同屏兜底；⌘E / Ctrl+E 巡检墙兜底；插件全屏页/巡检墙按 Esc 返回环境工作台
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeEvent(event)) return;
       const target = event.target;
       const inEditable = Boolean(
         target instanceof Element &&
@@ -613,10 +662,7 @@ export function App() {
       : {}),
   } as CSSProperties;
 
-  const replacedTopPaddingClass =
-    sidebarMode === 'compact' && window.envApi.platform === 'darwin'
-      ? 'pt-[var(--shell-top-row-height)]'
-      : 'pt-[var(--shell-frame-lip)]';
+  const showReplacedCompactDragBar = stageReplaced && sidebarMode === 'compact' && window.envApi.platform === 'darwin';
 
   return (
     <TooltipProvider>
@@ -626,6 +672,7 @@ export function App() {
           data-slot="app-frame"
           data-sidebar-mode={sidebarMode}
           data-compact-topbar={settings.compactTopbar ? 'true' : 'false'}
+          data-horizontal-budget-fits={horizontalBudget ? String(horizontalBudget.fitsWithoutOverflow) : undefined}
           className={cn(
             'grid h-full w-full min-w-0 overflow-clip bg-frame pr-[var(--shell-frame-lip)] pb-[var(--shell-frame-lip)] text-foreground select-none',
             'transition-[grid-template-columns] duration-[var(--panel-resize-duration)] ease-[var(--ease-panel)]',
@@ -692,10 +739,10 @@ export function App() {
             label="调整环境侧栏宽度"
             controls="warren-sidebar-pane"
             direction="left"
-            value={sidebarWidth}
+            value={clampedSidebarWidth}
             defaultValue={SIDEBAR_WIDTH.default}
             min={SIDEBAR_WIDTH.min}
-            max={SIDEBAR_WIDTH.max}
+            max={effectiveMaxSidebarWidth}
             onResize={setSidebarWidth}
             onResizeEnd={persistSidebarWidth}
             onReset={() => {
@@ -721,9 +768,18 @@ export function App() {
             data-slot="stage-column"
             className={cn(
               'flex h-full min-h-0 min-w-0 flex-col overflow-hidden',
-              stageReplaced && replacedTopPaddingClass,
+              stageReplaced && !showReplacedCompactDragBar && 'pt-[var(--shell-frame-lip)]',
             )}
           >
+            {showReplacedCompactDragBar && (
+              <div className="flex h-[var(--shell-top-row-height)] w-full shrink-0 pl-[18px]">
+                <div
+                  aria-hidden="true"
+                  data-slot="replaced-stage-dragbar"
+                  className="h-full min-w-0 flex-1 select-none [app-region:drag] [-webkit-app-region:drag]"
+                />
+              </div>
+            )}
             {!stageReplaced && (
               <AppTitlebar
                 environment={current}
@@ -803,6 +859,10 @@ export function App() {
                   agentStageRef={agentStageRef}
                   spaceLayoutMode={effectiveLayoutMode}
                   stageReplaced={stageReplaced}
+                  loadError={environmentsError}
+                  onRetryLoad={() => void environmentActions.retryLoad()}
+                  maxRightInspectorWidth={maxRightInspectorWidth}
+                  onRightInspectorWidthChange={setRightInspectorWidth}
                   onInspectorMaximizedChange={setInspectorMaximized}
                   onDevToolsDockedChange={handleDevToolsDockedChange}
                   onExitSplit={() => setSpaceLayoutMode('single')}

@@ -14,17 +14,17 @@ const PRESSURE_META: Record<MemoryPressureLevel, { label: string; tone: StatusDo
   normal: {
     label: '水位正常',
     tone: 'success',
-    badgeClass: 'bg-[var(--success)]/15 text-[var(--success)]',
+    badgeClass: 'bg-success-soft text-success-text',
   },
   elevated: {
     label: '内存偏高',
     tone: 'warning',
-    badgeClass: 'bg-[var(--warning)]/15 text-[var(--warning)]',
+    badgeClass: 'bg-warning-soft text-warning-text',
   },
   high: {
     label: '高压警戒',
     tone: 'error',
-    badgeClass: 'bg-[var(--destructive)]/15 text-[var(--destructive)]',
+    badgeClass: 'bg-danger-soft text-danger-text',
   },
 };
 

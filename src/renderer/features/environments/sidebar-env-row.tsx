@@ -14,15 +14,11 @@ import { Spinner } from '@/components/ui/spinner';
 import { ownerLabel, statusLabel } from '@/lib/labels';
 import type { PluginBadgeSnapshot, PluginEnvBadge } from '@/lib/plugin-badges';
 import { cn } from '@/lib/utils';
+import { redactProxyUrl } from '@shared/redact';
 import type { Environment } from '@shared/types';
 
 export function egressLabel(proxy?: string): string {
-  if (!proxy) return '直连';
-  try {
-    return new URL(proxy).host;
-  } catch {
-    return proxy;
-  }
+  return redactProxyUrl(proxy) || '直连';
 }
 
 function rowTitle(env: Environment): string {

@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import { Icon } from '@/components/icons';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { formatLimitMb } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
-import type { AppSettings, LruEvictAction } from '@shared/types';
+import type { AppSettings, LruEvictAction, SettingsEnvOverride } from '@shared/types';
 
 const SOFT_LIMIT_OPTIONS = ['3072', '4096', '6144', '8192', '12288', '0'];
 const MAX_RUNNING_OPTIONS = ['4', '6', '8', '12', '16', '0'];
@@ -28,6 +31,21 @@ interface PolicyPreset {
   >;
 }
 
+const BALANCED_PRESET: PolicyPreset = {
+  id: 'balanced',
+  label: '均衡（推荐）',
+  description: '软顶 6 GB · 并发 8 环境 · 闲置 10m 休眠 · 标签 20m 休眠',
+  patch: {
+    memorySoftLimitMb: 6144,
+    maxRunning: 8,
+    idleHibernateMinutes: 10,
+    tabSleepMinutes: 20,
+    lazyRestoreTabs: true,
+    throttleBackgroundTabs: true,
+    lruEvictAction: 'hibernate',
+  },
+};
+
 const POLICY_PRESETS: PolicyPreset[] = [
   {
     id: 'eco',
@@ -43,20 +61,7 @@ const POLICY_PRESETS: PolicyPreset[] = [
       lruEvictAction: 'hibernate',
     },
   },
-  {
-    id: 'balanced',
-    label: '均衡（推荐）',
-    description: '软顶 6 GB · 并发 8 环境 · 闲置 10m 休眠 · 标签 20m 休眠',
-    patch: {
-      memorySoftLimitMb: 6144,
-      maxRunning: 8,
-      idleHibernateMinutes: 10,
-      tabSleepMinutes: 20,
-      lazyRestoreTabs: true,
-      throttleBackgroundTabs: true,
-      lruEvictAction: 'hibernate',
-    },
-  },
+  BALANCED_PRESET,
   {
     id: 'performance',
     label: '高性能',
@@ -88,61 +93,84 @@ function matchesPreset(settings: AppSettings, preset: PolicyPreset): boolean {
 
 interface Props {
   settings: AppSettings;
+  envOverrides?: SettingsEnvOverride[];
   onSave: (patch: Partial<AppSettings>, notice?: string) => Promise<void>;
 }
 
 /** 内存策略预设与可折叠高级阈值：默认展示三档推荐预设，高级参数一键展开微调。 */
-export function MemoryPolicyForm({ settings, onSave }: Props) {
+export function MemoryPolicyForm({ settings, envOverrides = [], onSave }: Props) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const maxRunningOverride = envOverrides.find((ov) => ov.setting === 'maxRunning');
+  const idleHibernateOverride = envOverrides.find((ov) => ov.setting === 'idleHibernateMinutes');
+
+  const activePreset = POLICY_PRESETS.find((preset) => matchesPreset(settings, preset));
+  const isDefaultBalanced = matchesPreset(settings, BALANCED_PRESET);
+
+  const saveSafe = (patch: Partial<AppSettings>, notice?: string) => {
+    const cleanPatch: Partial<AppSettings> = { ...patch };
+    if (maxRunningOverride) delete cleanPatch.maxRunning;
+    if (idleHibernateOverride) delete cleanPatch.idleHibernateMinutes;
+    if (Object.keys(cleanPatch).length === 0) return;
+    void onSave(cleanPatch, notice);
+  };
 
   return (
     <div className={cn(cardSurfaceClass, 'flex flex-col gap-4')}>
-      <div className="flex flex-col gap-0.5">
-        <span className="text-sm font-medium">自动内存治理策略</span>
-        <span className="text-xs text-muted-foreground">
-          默认选择一档预设即可稳定运行；所有自动回收绝不中断当前查看、Agent 持权或已固定环境。
-        </span>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-col gap-0.5">
+          <span className="text-sm font-medium">自动内存治理策略</span>
+          <span className="text-xs text-muted-foreground">
+            默认选择一档预设即可稳定运行；所有自动回收绝不中断当前查看、Agent 持权或已固定环境。
+          </span>
+        </div>
+        <Button
+          size="xs"
+          variant="ghost"
+          data-slot="memory-reset-default"
+          disabled={isDefaultBalanced}
+          onClick={() => saveSafe(BALANCED_PRESET.patch, '已恢复默认「均衡」内存策略')}
+        >
+          恢复默认策略
+        </Button>
       </div>
 
-      <div role="radiogroup" aria-label="自动内存治理策略" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <RadioGroup
+        aria-label="自动内存治理策略"
+        value={activePreset?.id ?? ''}
+        onValueChange={(value) => {
+          const preset = POLICY_PRESETS.find((item) => item.id === value);
+          if (preset) saveSafe(preset.patch, `已切换到「${preset.label}」策略`);
+        }}
+        className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+      >
         {POLICY_PRESETS.map((preset) => {
-          const active = matchesPreset(settings, preset);
+          const active = activePreset?.id === preset.id;
           return (
-            <button
+            <label
               key={preset.id}
-              type="button"
-              aria-pressed={active}
               data-slot="memory-preset"
               data-preset={preset.id}
               data-active={active ? 'true' : 'false'}
-              onClick={() => void onSave(preset.patch, `已切换到「${preset.label}」策略`)}
               className={cn(
                 'group/choice flex cursor-pointer flex-col gap-1.5 rounded-[var(--radius-md)] border border-transparent bg-canvas px-3 py-2.5 text-left transition-none outline-none active:scale-[0.99]',
-                'hover:bg-surface-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                'hover:bg-surface-hover',
                 active && '[box-shadow:inset_0_0_0_1px_var(--border-focus)]',
               )}
             >
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="text-xs font-medium text-foreground">{preset.label}</span>
-                {active ? (
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-accent-seed text-on-accent"
-                  >
-                    <Icon name="Check" className="size-2.5 stroke-[2.75]" />
-                  </span>
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex size-4 shrink-0 rounded-full border-[1.5px] border-muted-foreground/45 transition-colors group-hover/choice:border-foreground/55"
-                  />
-                )}
+                <RadioGroupItem
+                  value={preset.id}
+                  aria-label={preset.label}
+                  className="size-4 data-checked:border-accent-seed data-checked:bg-accent-seed data-checked:text-on-accent"
+                />
               </div>
               <span className="text-[11px] leading-snug text-muted-foreground">{preset.description}</span>
-            </button>
+            </label>
           );
         })}
-      </div>
+      </RadioGroup>
 
       <div className="border-t border-border pt-2.5">
         <button
@@ -157,8 +185,9 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
             高级阈值与开关
           </span>
           <span className="font-mono text-[11px] text-subtle-foreground">
-            软顶 {formatLimitMb(settings.memorySoftLimitMb ?? 6144)} · 并发 {settings.maxRunning ?? 8} · 闲置{' '}
-            {settings.idleHibernateMinutes ?? 10}m
+            软顶 {formatLimitMb(settings.memorySoftLimitMb ?? 6144)} · 并发{' '}
+            {maxRunningOverride ? maxRunningOverride.effectiveValue : (settings.maxRunning ?? 8)} · 闲置{' '}
+            {idleHibernateOverride ? idleHibernateOverride.effectiveValue : (settings.idleHibernateMinutes ?? 10)}m
           </span>
         </button>
 
@@ -169,7 +198,7 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
                 <span className="text-xs font-medium">内存软水位上限（自动压力守卫）</span>
                 <Select
                   value={String(settings.memorySoftLimitMb ?? 6144)}
-                  onValueChange={(value) => void onSave({ memorySoftLimitMb: Number(value) })}
+                  onValueChange={(value) => saveSafe({ memorySoftLimitMb: Number(value) })}
                 >
                   <SelectTrigger data-slot="memory-soft-limit">
                     <SelectValue>{(value) => formatLimitMb(Number(value))}</SelectValue>
@@ -188,10 +217,18 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium">并发运行环境上限</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-medium">并发运行环境上限</span>
+                  {maxRunningOverride && (
+                    <Badge variant="warning" className="font-mono text-[10px]">
+                      由 {maxRunningOverride.envVar} 接管（只读）
+                    </Badge>
+                  )}
+                </div>
                 <Select
-                  value={String(settings.maxRunning ?? 8)}
-                  onValueChange={(value) => void onSave({ maxRunning: Number(value) })}
+                  disabled={Boolean(maxRunningOverride)}
+                  value={String(maxRunningOverride ? maxRunningOverride.effectiveValue : (settings.maxRunning ?? 8))}
+                  onValueChange={(value) => saveSafe({ maxRunning: Number(value) })}
                 >
                   <SelectTrigger>
                     <SelectValue>
@@ -207,15 +244,29 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
                   </SelectContent>
                 </Select>
                 <span className="text-[11px] text-muted-foreground">
-                  同时运行的环境超过上限时按最久未使用顺序回收。
+                  {maxRunningOverride
+                    ? `当前由环境变量 ${maxRunningOverride.envVar}=${maxRunningOverride.rawValue} 接管，界面修改不会覆盖该项。`
+                    : '同时运行的环境超过上限时按最久未使用顺序回收。'}
                 </span>
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium">后台环境闲置休眠</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-medium">后台环境闲置休眠</span>
+                  {idleHibernateOverride && (
+                    <Badge variant="warning" className="font-mono text-[10px]">
+                      由 {idleHibernateOverride.envVar} 接管（只读）
+                    </Badge>
+                  )}
+                </div>
                 <Select
-                  value={String(settings.idleHibernateMinutes ?? 10)}
-                  onValueChange={(value) => void onSave({ idleHibernateMinutes: Number(value) })}
+                  disabled={Boolean(idleHibernateOverride)}
+                  value={String(
+                    idleHibernateOverride
+                      ? idleHibernateOverride.effectiveValue
+                      : (settings.idleHibernateMinutes ?? 10),
+                  )}
+                  onValueChange={(value) => saveSafe({ idleHibernateMinutes: Number(value) })}
                 >
                   <SelectTrigger>
                     <SelectValue>
@@ -231,7 +282,9 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
                   </SelectContent>
                 </Select>
                 <span className="text-[11px] text-muted-foreground">
-                  休眠释放渲染进程并保留 Cookie、代理与标签，再次点击或 CLI 调用时秒级透明唤醒。
+                  {idleHibernateOverride
+                    ? `当前由环境变量 ${idleHibernateOverride.envVar}=${idleHibernateOverride.rawValue} 接管，界面修改不会覆盖该项。`
+                    : '休眠释放渲染进程并保留 Cookie、代理与标签，再次点击或 CLI 调用时秒级透明唤醒。'}
                 </span>
               </div>
 
@@ -239,7 +292,7 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
                 <span className="text-xs font-medium">后台非激活标签自动休眠</span>
                 <Select
                   value={String(settings.tabSleepMinutes ?? 20)}
-                  onValueChange={(value) => void onSave({ tabSleepMinutes: Number(value) })}
+                  onValueChange={(value) => saveSafe({ tabSleepMinutes: Number(value) })}
                 >
                   <SelectTrigger>
                     <SelectValue>
@@ -263,7 +316,7 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
                 <span className="text-xs font-medium">达到并发上限时的 LRU 回收方式</span>
                 <Select
                   value={settings.lruEvictAction ?? 'hibernate'}
-                  onValueChange={(value) => void onSave({ lruEvictAction: value as LruEvictAction })}
+                  onValueChange={(value) => saveSafe({ lruEvictAction: value as LruEvictAction })}
                 >
                   <SelectTrigger>
                     <SelectValue>
@@ -291,7 +344,7 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
                 <Switch
                   aria-label="惰性恢复非激活标签与非活跃空间"
                   checked={settings.lazyRestoreTabs ?? true}
-                  onCheckedChange={(checked) => void onSave({ lazyRestoreTabs: checked })}
+                  onCheckedChange={(checked) => saveSafe({ lazyRestoreTabs: checked })}
                 />
               </div>
 
@@ -305,7 +358,7 @@ export function MemoryPolicyForm({ settings, onSave }: Props) {
                 <Switch
                   aria-label="后台标签自动降频"
                   checked={settings.throttleBackgroundTabs ?? true}
-                  onCheckedChange={(checked) => void onSave({ throttleBackgroundTabs: checked })}
+                  onCheckedChange={(checked) => saveSafe({ throttleBackgroundTabs: checked })}
                 />
               </div>
             </div>

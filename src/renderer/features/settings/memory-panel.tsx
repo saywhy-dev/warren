@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { formatMemoryKb } from '@/lib/format';
+import { formatUiError } from '@/lib/labels';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
-import type { AppSettings, MemoryEnvAttribution, MemorySnapshot } from '@shared/types';
+import type { AppSettings, MemoryEnvAttribution, MemorySnapshot, SettingsEnvOverride } from '@shared/types';
 import { MemoryAttributionTabs } from './memory-attribution-tabs';
 import { MemoryOverviewCard } from './memory-overview-card';
 import { MemoryPolicyForm } from './memory-policy-form';
@@ -12,9 +13,15 @@ export { formatMemoryKb };
 
 const POLL_INTERVAL_MS = 3000;
 
-export function MemoryPanel() {
+interface MemoryPanelProps {
+  /** 是否处于当前可见设置分节；false 时暂停 3s 定时轮询，切回 true 时按需刷新。 */
+  active?: boolean;
+}
+
+export function MemoryPanel({ active = true }: MemoryPanelProps = {}) {
   const { settings } = usePluginState();
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
+  const [envOverrides, setEnvOverrides] = useState<SettingsEnvOverride[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -25,8 +32,10 @@ export function MemoryPanel() {
     } catch (error) {
       if (!silent) {
         toast.error('采集内存快照失败', {
-          description: error instanceof Error ? error.message : String(error),
+          description: formatUiError(error),
         });
+      } else {
+        console.warn('[memory-panel] 后台采集内存快照失败:', formatUiError(error));
       }
     } finally {
       setLoading(false);
@@ -34,41 +43,63 @@ export function MemoryPanel() {
   }, []);
 
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let mounted = true;
     const load = () => {
       if (document.hidden) return;
       void window.envApi
         .memorySnapshot()
         .then((next) => {
-          if (!active) return;
+          if (!mounted) return;
           setSnapshot(next);
           setLoading(false);
         })
-        .catch(() => {
-          if (active) setLoading(false);
+        .catch((error) => {
+          console.warn('[memory-panel] 采集内存快照失败:', formatUiError(error));
+          if (mounted) setLoading(false);
         });
     };
     load();
+
+    const readEnvOverrides = window.envApi.settingsEnvOverrides;
+    if (typeof readEnvOverrides === 'function') {
+      void readEnvOverrides()
+        .then((list) => {
+          if (mounted && Array.isArray(list)) setEnvOverrides(list);
+        })
+        .catch((error) => {
+          console.warn('[memory-panel] 读取环境变量接管项失败:', formatUiError(error));
+        });
+    }
+
     const timer = window.setInterval(load, POLL_INTERVAL_MS);
     const onVisibility = () => {
       if (!document.hidden) load();
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      active = false;
+      mounted = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [active]);
+
+  const overriddenKeys = useMemo(() => new Set(envOverrides.map((ov) => ov.setting)), [envOverrides]);
 
   const saveSettings = async (patch: Partial<AppSettings>, notice?: string) => {
+    const filteredPatch: Partial<AppSettings> = { ...patch };
+    if (overriddenKeys.has('maxRunning')) delete filteredPatch.maxRunning;
+    if (overriddenKeys.has('idleHibernateMinutes')) delete filteredPatch.idleHibernateMinutes;
+    if (overriddenKeys.has('leaseTtlMs')) delete filteredPatch.leaseTtlMs;
+    if (Object.keys(filteredPatch).length === 0) return;
+
     try {
-      await pluginActions.updateSettings(patch);
+      await pluginActions.setSettings(filteredPatch);
       if (notice) toast.success(notice);
       void pullSnapshot(true);
     } catch (error) {
       toast.error('保存内存策略失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
     }
   };
@@ -78,6 +109,10 @@ export function MemoryPanel() {
     try {
       await fn();
       await pullSnapshot(true);
+    } catch (error) {
+      toast.error('执行内存操作失败', {
+        description: formatUiError(error),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -113,7 +148,7 @@ export function MemoryPanel() {
         onRunAction={runPanelAction}
       />
 
-      <MemoryPolicyForm settings={settings} onSave={saveSettings} />
+      <MemoryPolicyForm settings={settings} envOverrides={envOverrides} onSave={saveSettings} />
 
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Icon name="Info" className="size-3.5 shrink-0" />

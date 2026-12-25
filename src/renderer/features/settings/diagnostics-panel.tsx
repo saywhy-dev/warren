@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
+import { formatUiError } from '@/lib/labels';
+import { cn, copyText } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import type { SystemDiagnosticCheck, SystemDiagnosticsReport } from '@shared/types';
 
@@ -17,19 +19,29 @@ function checkBadge(status: SystemDiagnosticCheck['status']) {
   return <Badge variant="destructive">异常</Badge>;
 }
 
+interface DiagnosticsPanelProps {
+  /** 是否处于当前可见设置分节；false 时不主动执行自检，切回 true 时按需刷新。 */
+  active?: boolean;
+}
+
 /** 设置里的「诊断与关于」页：全局自检、导出脱敏报告与运行时版本信息。 */
-export function DiagnosticsPanel() {
+export function DiagnosticsPanel({ active = true }: DiagnosticsPanelProps = {}) {
   const [report, setReport] = useState<SystemDiagnosticsReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
 
   const runCheck = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const next = await window.envApi.systemDoctor();
       setReport(next);
     } catch (error) {
+      const msg = formatUiError(error, '系统自检未能完成，请稍后重试');
+      setLoadError(msg);
       toast.error('运行系统自检失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: msg,
       });
     } finally {
       setLoading(false);
@@ -37,22 +49,60 @@ export function DiagnosticsPanel() {
   };
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     void window.envApi
       .systemDoctor()
       .then((next) => {
-        if (!cancelled) setReport(next);
+        if (!cancelled) {
+          setReport(next);
+          setLoadError(null);
+        }
       })
-      .catch(() => {});
+      .catch((error) => {
+        const msg = formatUiError(error, '系统自检未能完成，请稍后重试');
+        console.warn('[diagnostics-panel] 自动系统自检失败:', msg);
+        if (!cancelled) setLoadError(msg);
+      });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [active]);
 
-  const copyReport = () => {
+  const copyReport = async () => {
     if (!report) return;
-    void navigator.clipboard.writeText(JSON.stringify(report, null, 2));
-    toast.success('已复制脱敏诊断报告 JSON');
+    const copied = await copyText(JSON.stringify(report, null, 2));
+    if (copied) toast.success('已复制脱敏诊断报告 JSON');
+    else toast.error('复制失败，请检查剪贴板权限');
+  };
+
+  const openDataDir = async () => {
+    try {
+      await window.envApi.openDataDir();
+    } catch (error) {
+      toast.error('打开数据目录失败', { description: formatUiError(error) });
+    }
+  };
+
+  const clearHistory = async () => {
+    const confirmed = await window.envApi.openOverlay<boolean>({
+      kind: 'confirm',
+      title: '清理全部地址输入历史？',
+      description: '将清空跨环境的地址栏输入联想记录，此操作不可撤销。',
+      confirmLabel: '清理',
+      destructive: true,
+    });
+    if (!confirmed) return;
+
+    setClearingHistory(true);
+    try {
+      const { cleared } = await window.envApi.clearUrlHistory();
+      toast.success(`已清理 ${cleared} 条地址历史`);
+    } catch (error) {
+      toast.error('清理地址历史失败', { description: formatUiError(error) });
+    } finally {
+      setClearingHistory(false);
+    }
   };
 
   return (
@@ -66,7 +116,7 @@ export function DiagnosticsPanel() {
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button size="sm" variant="ghost" disabled={!report} onClick={copyReport}>
+            <Button size="sm" variant="ghost" disabled={!report} onClick={() => void copyReport()}>
               <Icon name="Copy" /> 复制脱敏报告
             </Button>
             <Button size="sm" variant="outline" disabled={loading} onClick={() => void runCheck()}>
@@ -74,6 +124,13 @@ export function DiagnosticsPanel() {
             </Button>
           </div>
         </div>
+
+        {loadError && (
+          <Alert variant="destructive">
+            <AlertTitle>自检失败</AlertTitle>
+            <AlertDescription>{loadError}</AlertDescription>
+          </Alert>
+        )}
 
         <div className="flex flex-col gap-2">
           {(report?.checks ?? []).map((check) => (
@@ -110,17 +167,11 @@ export function DiagnosticsPanel() {
           </span>
         </div>
         <div className="flex items-center gap-2 border-t border-border pt-3">
-          <Button size="sm" variant="outline" onClick={() => void window.envApi.openDataDir()}>
+          <Button size="sm" variant="outline" onClick={() => void openDataDir()}>
             <Icon name="FolderOpen" /> 打开数据目录
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              void window.envApi.clearUrlHistory().then(({ cleared }) => toast.success(`已清理 ${cleared} 条地址历史`))
-            }
-          >
-            <Icon name="Trash" /> 清理地址历史
+          <Button size="sm" variant="ghost" disabled={clearingHistory} onClick={() => void clearHistory()}>
+            <Icon name="Trash" /> {clearingHistory ? '清理中…' : '清理地址历史'}
           </Button>
         </div>
       </div>

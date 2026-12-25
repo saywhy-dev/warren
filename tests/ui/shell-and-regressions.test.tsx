@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { App } from '@/app/App';
 import { AppTitlebar } from '@/app/app-titlebar';
 import { AddressSuggestView } from '@/app/popover-root';
 import { Button } from '@/components/ui/button';
@@ -12,11 +13,14 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { EnvironmentAddressBar } from '@/features/environments/environment-address-bar';
 import { DevToolsResizeHandle } from '@/features/environments/devtools-resize-handle';
+import { EnvironmentFleetWall } from '@/features/environments/environment-fleet-wall';
 import { SimulatedViewportBackdrop } from '@/features/environments/stage-overlays';
 import { computeSimulatedPageBounds } from '@shared/viewport-presets';
 import { EnvironmentSidebar } from '@/features/environments/environment-sidebar';
 import { EnvironmentSpaceSwitcher } from '@/features/environments/environment-space-switcher';
 import { SidebarEnvRow } from '@/features/environments/sidebar-env-row';
+import { refreshEnvironments } from '@/state/environment-store';
+import { openEnvironments, setInspectorDock, setInspectorOpen } from '@/state/navigation-store';
 import type { Environment, TabState, UrlHistoryEntry } from '@shared/types';
 import { installMockEnvApi } from './setup';
 
@@ -708,5 +712,109 @@ describe('地址栏下载按钮直接露出与模拟视口居中画布', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '还原自适应视口' }));
     expect(onReset).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Wave 3：全屏页拖窗热区、全局 IME 守护与 1024px 三栏水平预算', () => {
+  it('macOS 紧凑左轨态下全屏页渲染顶部可拖拽条且避让红绿灯，IME 组合键不误关全屏页', async () => {
+    localStorage.setItem('warren.sidebar.compact', '1');
+    Object.defineProperty(window, 'innerWidth', { value: 1280, writable: true, configurable: true });
+    installMockEnvApi({
+      platform: 'darwin',
+      list: vi.fn(async () => [makeEnv()]),
+      selected: vi.fn(async () => 'cap'),
+    });
+
+    openEnvironments();
+    await refreshEnvironments();
+    render(<App />);
+
+    // 进入实时巡检墙（stageReplaced=true）
+    fireEvent.click(document.querySelector('[data-slot="fleet-wall-trigger"]')!);
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="fleet-wall"]')).not.toBeNull();
+    });
+
+    const dragbar = document.querySelector<HTMLElement>('[data-slot="replaced-stage-dragbar"]');
+    expect(dragbar).not.toBeNull();
+    expect(dragbar?.className).toContain('[app-region:drag]');
+    expect(dragbar?.className).toContain('[-webkit-app-region:drag]');
+    expect(dragbar?.parentElement?.className).toContain('pl-[18px]');
+
+    // IME 组合输入期间按 Escape 不得误退出巡检墙
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true, keyCode: 229 });
+    expect(document.querySelector('[data-slot="fleet-wall"]')).not.toBeNull();
+
+    // 非 IME 态按 Escape 正常返回环境工作台
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="fleet-wall"]')).toBeNull();
+    });
+
+    localStorage.removeItem('warren.sidebar.compact');
+    openEnvironments();
+  });
+
+  it('1024px 窗口下侧栏 + 右侧检查器受 computeThreeColumnHorizontalBudget 夹紧，保障主舞台 >= 420px', async () => {
+    localStorage.setItem('warren.sidebar.compact', '0');
+    localStorage.setItem('warren.sidebar.width', '360');
+    localStorage.setItem('warren.inspector.width', '520');
+    Object.defineProperty(window, 'innerWidth', { value: 1024, writable: true, configurable: true });
+
+    installMockEnvApi({
+      list: vi.fn(async () => [makeEnv()]),
+      selected: vi.fn(async () => 'cap'),
+    });
+
+    openEnvironments();
+    setInspectorDock('right');
+    setInspectorOpen(true);
+    await refreshEnvironments();
+    render(<App />);
+
+    await waitFor(() => {
+      const pane = document.querySelector<HTMLElement>('[data-slot="inspector-pane"]');
+      expect(pane).not.toBeNull();
+      const sidebarWrapper = document.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]');
+      const leftWidth = Number.parseInt(sidebarWrapper?.style.getPropertyValue('--left-panel-width') || '0', 10);
+      const rightWidth = Number.parseInt(pane?.style.width || '0', 10);
+      expect(leftWidth).toBeLessThanOrEqual(324);
+      expect(rightWidth).toBeLessThanOrEqual(280);
+      expect(1024 - leftWidth - rightWidth).toBeGreaterThanOrEqual(420);
+    });
+
+    const appFrame = document.querySelector<HTMLElement>('[data-slot="app-frame"]');
+    expect(appFrame?.dataset.horizontalBudgetFits).toBe('true');
+
+    setInspectorOpen(false);
+    setInspectorDock('bottom');
+    localStorage.removeItem('warren.sidebar.compact');
+    localStorage.removeItem('warren.sidebar.width');
+    localStorage.removeItem('warren.inspector.width');
+  });
+
+  it('EnvironmentFleetWall 搜索框接入 isImeEvent，0 环境空态支持点击返回工作区', () => {
+    const onClose = vi.fn();
+    render(
+      <EnvironmentFleetWall
+        environments={[]}
+        onOpenEnvironment={vi.fn()}
+        onStart={vi.fn()}
+        onHibernate={vi.fn()}
+        onTakeover={vi.fn()}
+        onRelease={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByRole('textbox', { name: '筛选巡检环境' }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: '中文搜索' } });
+    fireEvent.keyDown(search, { key: 'Escape', isComposing: true, keyCode: 229 });
+    expect(search.value).toBe('中文搜索');
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(search.value).toBe('');
+
+    fireEvent.click(document.querySelector('[data-slot="fleet-empty-return"]')!);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

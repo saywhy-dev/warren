@@ -79,9 +79,9 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#111113',
       surface: '#222225',
       text: '#f3f3f5',
-      textMuted: '#96969c',
+      textMuted: '#a1a1a8',
       border: '#36363a',
-      accent: '#007cf7',
+      accent: '#006ce0',
       accentForeground: '#ffffff',
       success: '#31cf76',
       warning: '#ff9412',
@@ -93,13 +93,13 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#eae9e5',
       surface: '#ffffff',
       text: '#1c1b19',
-      textMuted: '#68655e',
+      textMuted: '#57544d',
       border: '#ccc8bf',
-      accent: '#007cf7',
+      accent: '#006ce0',
       accentForeground: '#ffffff',
-      success: '#1fa85a',
-      warning: '#f08a00',
-      danger: '#e8222d',
+      success: '#1a8f4c',
+      warning: '#d67a00',
+      danger: '#d91f2a',
     },
   },
   {
@@ -112,9 +112,9 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#15181f',
       surface: '#1d212b',
       text: '#f5f7fb',
-      textMuted: '#8f99ad',
+      textMuted: '#9aa4b8',
       border: '#343b4a',
-      accent: '#3b82f6',
+      accent: '#2563eb',
       accentForeground: '#ffffff',
       success: '#34d399',
       warning: '#f59e0b',
@@ -126,7 +126,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#f2f4f8',
       surface: '#ffffff',
       text: '#111621',
-      textMuted: '#5b6578',
+      textMuted: '#515b6e',
       border: '#c2cada',
       accent: '#2563eb',
       accentForeground: '#ffffff',
@@ -145,7 +145,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#1c1a17',
       surface: '#26231f',
       text: '#f7f3ec',
-      textMuted: '#a0988b',
+      textMuted: '#aca496',
       border: '#3f3a32',
       accent: '#e08b2c',
       accentForeground: '#14120f',
@@ -159,9 +159,9 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#f6f3ed',
       surface: '#fffdfa',
       text: '#1d1a15',
-      textMuted: '#6f675b',
+      textMuted: '#5e564b',
       border: '#cec6b9',
-      accent: '#c26d15',
+      accent: '#a85a0a',
       accentForeground: '#ffffff',
       success: '#1d8f52',
       warning: '#c77708',
@@ -178,9 +178,9 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#101010',
       surface: '#191919',
       text: '#ffffff',
-      textMuted: '#8e8e93',
+      textMuted: '#9b9ba1',
       border: '#323236',
-      accent: '#0a84ff',
+      accent: '#006ce6',
       accentForeground: '#ffffff',
       success: '#30d158',
       warning: '#ff9f0a',
@@ -192,18 +192,19 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       sidebar: '#fafafa',
       surface: '#ffffff',
       text: '#09090b',
-      textMuted: '#63636c',
+      textMuted: '#575760',
       border: '#c4c4cc',
       accent: '#0066e6',
       accentForeground: '#ffffff',
       success: '#16a34a',
-      warning: '#ea8c00',
+      warning: '#d97706',
       danger: '#dc2626',
     },
   },
 ] as const;
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const SHORT_HEX_COLOR_RE = /^#[0-9a-fA-F]{3}$/;
 const SKIN_COLOR_KEY_SET = new Set<string>(SKIN_COLOR_KEYS);
 const BUILTIN_SKIN_MAP = new Map<string, SkinDefinition>(BUILTIN_SKINS.map((skin) => [skin.id, skin]));
 
@@ -239,7 +240,8 @@ export function sanitizeSkinColorPatch(input: unknown): Partial<SkinColorPalette
 
 /**
  * 校验外部导入的配色 JSON（用于配置导入或设置面板）：
- * 返回有效颜色与被拦截的非配色/非法字段清单。
+ * - 拒绝空串、空对象、全非配色键与 3 位简写 Hex（绝不返回空 overrides 静默清空已有色板）；
+ * - 仅在至少存在一个合法 6 位 Hex 配色键且无非法颜色格式时返回 `ok: true`，同时列出被忽略的非配色字段。
  */
 export function validateSkinOverridesInput(input: unknown):
   | {
@@ -247,11 +249,13 @@ export function validateSkinOverridesInput(input: unknown):
       overrides: SkinColorOverrides;
       ignoredKeys: string[];
     }
-  | { ok: false; error: string } {
+  | { ok: false; error: string; rejectedKeys?: string[] } {
   let parsed: unknown = input;
   if (typeof input === 'string') {
     const trimmed = input.trim();
-    if (!trimmed) return { ok: true, overrides: {}, ignoredKeys: [] };
+    if (!trimmed) {
+      return { ok: false, error: '皮肤配置不能为空，请提供至少一个 6 位 Hex 配色键（如 #22c55e）', rejectedKeys: [] };
+    }
     try {
       parsed = JSON.parse(trimmed);
     } catch {
@@ -264,7 +268,29 @@ export function validateSkinOverridesInput(input: unknown):
 
   const record = parsed as Record<string, unknown>;
   const ignoredKeys: string[] = [];
+  const invalidColorKeys: string[] = [];
+  let hasShortHex = false;
   const overrides: SkinColorOverrides = {};
+
+  const checkColorEntry = (
+    fullKey: string,
+    key: string,
+    rawValue: unknown,
+    target: Partial<SkinColorPalette>,
+  ): void => {
+    if (!SKIN_COLOR_KEY_SET.has(key)) {
+      ignoredKeys.push(fullKey);
+      return;
+    }
+    if (isHexColor(rawValue)) {
+      target[key as SkinColorKey] = rawValue.trim().toLowerCase();
+      return;
+    }
+    if (typeof rawValue === 'string' && SHORT_HEX_COLOR_RE.test(rawValue.trim())) {
+      hasShortHex = true;
+    }
+    invalidColorKeys.push(fullKey);
+  };
 
   const hasSchemeBuckets = 'dark' in record || 'light' in record;
   if (hasSchemeBuckets) {
@@ -279,39 +305,78 @@ export function validateSkinOverridesInput(input: unknown):
       }
       const clean: Partial<SkinColorPalette> = {};
       for (const [k, v] of Object.entries(bucketValue as Record<string, unknown>)) {
-        if (!SKIN_COLOR_KEY_SET.has(k) || !isHexColor(v)) {
-          ignoredKeys.push(`${bucketKey}.${k}`);
-          continue;
-        }
-        clean[k as SkinColorKey] = v.trim().toLowerCase();
+        checkColorEntry(`${bucketKey}.${k}`, k, v, clean);
       }
       if (Object.keys(clean).length > 0) {
         overrides[bucketKey] = clean;
       }
     }
-    return { ok: true, overrides, ignoredKeys };
+  } else {
+    // 允许单层简写 `{ "accent": "#ff5500" }` —— 自动忽略非配色键，严格拦截非法 Hex 颜色值
+    const flatClean: Partial<SkinColorPalette> = {};
+    for (const [k, v] of Object.entries(record)) {
+      checkColorEntry(k, k, v, flatClean);
+    }
+    if (Object.keys(flatClean).length > 0) {
+      overrides.dark = { ...flatClean };
+      overrides.light = { ...flatClean };
+    }
   }
 
-  // 允许单层简写 `{ "accent": "#ff5500" }` —— 自动忽略所有非配色键
-  const flatClean: Partial<SkinColorPalette> = {};
-  for (const [k, v] of Object.entries(record)) {
-    if (!SKIN_COLOR_KEY_SET.has(k) || !isHexColor(v)) {
-      ignoredKeys.push(k);
-      continue;
+  const allRejected = [...invalidColorKeys, ...ignoredKeys];
+
+  if (invalidColorKeys.length > 0) {
+    const shortHexHint = hasShortHex ? '（不支持 3 位简写 Hex，请补全为 6 位 #rrggbb）' : '（需为 6 位 #rrggbb）';
+    return {
+      ok: false,
+      error: `存在无效的配色值${shortHexHint}，已拒绝字段：${allRejected.join(', ')}`,
+      rejectedKeys: allRejected,
+    };
+  }
+
+  if (!hasSkinOverrides(overrides)) {
+    if (ignoredKeys.length > 0) {
+      return {
+        ok: false,
+        error: `未找到有效配色键（皮肤仅允许 12 个配色键），已拒绝字段：${ignoredKeys.join(', ')}`,
+        rejectedKeys: ignoredKeys,
+      };
     }
-    flatClean[k as SkinColorKey] = v.trim().toLowerCase();
+    return {
+      ok: false,
+      error: '皮肤配置为空对象，未包含任何配色键（例如 {"dark":{"accent":"#22c55e"}}）',
+      rejectedKeys: [],
+    };
   }
-  if (Object.keys(flatClean).length > 0) {
-    overrides.dark = { ...flatClean };
-    overrides.light = { ...flatClean };
-  }
+
   return { ok: true, overrides, ignoredKeys };
 }
 
 /** 从存储字符串或对象安全解析 `AppSettings.skinOverrides`，保证永不抛出且零越界键。 */
 export function sanitizeSkinOverrides(input: unknown): SkinColorOverrides {
-  const checked = validateSkinOverridesInput(input);
-  return checked.ok ? checked.overrides : {};
+  let parsed: unknown = input;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return {};
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const record = parsed as Record<string, unknown>;
+  if ('dark' in record || 'light' in record) {
+    const out: SkinColorOverrides = {};
+    const dark = sanitizeSkinColorPatch(record.dark);
+    const light = sanitizeSkinColorPatch(record.light);
+    if (Object.keys(dark).length > 0) out.dark = dark;
+    if (Object.keys(light).length > 0) out.light = light;
+    return out;
+  }
+  const flat = sanitizeSkinColorPatch(record);
+  if (Object.keys(flat).length === 0) return {};
+  return { dark: { ...flat }, light: { ...flat } };
 }
 
 export function hasSkinOverrides(overrides?: SkinColorOverrides): boolean {
@@ -361,7 +426,7 @@ export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme)
   const primaryFg = isLight ? '#ffffff' : sheetBg;
 
   const textSecondary = mix(palette.text, palette.textMuted, isLight ? 30 : 25);
-  const textDim = mix(palette.textMuted, palette.canvas, isLight ? 24 : 32);
+  const textDim = mix(palette.textMuted, palette.canvas, isLight ? 8 : 10);
 
   const borderSubtle = clear(palette.border, isLight ? 42 : 24);
   const borderStrong = clear(palette.border, isLight ? 60 : 38);
@@ -382,11 +447,11 @@ export function deriveSkinCssVars(palette: SkinColorPalette, scheme: SkinScheme)
   const fogWash = clear(palette.text, isLight ? 3.5 : 4.5);
 
   const accentHover = isLight ? mix(palette.accent, '#000000', 14) : mix(palette.accent, '#ffffff', 14);
-  const accentText = isLight ? mix(palette.accent, '#000000', 16) : mix(palette.accent, '#ffffff', 24);
+  const accentText = isLight ? mix(palette.accent, '#000000', 24) : mix(palette.accent, '#ffffff', 36);
   const dangerHover = mix(palette.danger, palette.text, 15);
-  const dangerText = isLight ? mix(palette.danger, '#000000', 16) : mix(palette.danger, '#ffffff', 22);
-  const successText = isLight ? mix(palette.success, '#000000', 22) : palette.success;
-  const warningText = isLight ? mix(palette.warning, '#000000', 30) : palette.warning;
+  const dangerText = isLight ? mix(palette.danger, '#000000', 22) : mix(palette.danger, '#ffffff', 28);
+  const successText = isLight ? mix(palette.success, '#000000', 36) : palette.success;
+  const warningText = isLight ? mix(palette.warning, '#000000', 44) : palette.warning;
 
   // OpenBot Tooltip 与 ActionMenu 共享实色 bg-sheet 表面与正文对比色
   const tooltipBg = sheetBg;

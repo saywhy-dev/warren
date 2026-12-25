@@ -2,7 +2,9 @@ import type { MouseEvent } from 'react';
 import { toast } from 'sonner';
 import { statusLabel } from '@/lib/labels';
 import type { PluginEnvAction } from '@/lib/plugin-sdk-types';
+import { copyText } from '@/lib/utils';
 import type { Environment, Group, NativeMenuItem, OverlayFormValues } from '@shared/types';
+import { GROUP_NAME_MAX } from '@shared/validation';
 
 export interface EnvMenuActions {
   onStart: (id: string) => void;
@@ -24,9 +26,11 @@ export interface GroupMenuActions {
   onToggleGroup: (id: string, collapsed: boolean) => void;
 }
 
-function copyText(text: string, notice: string): void {
-  void navigator.clipboard.writeText(text);
-  toast.success(notice, { duration: 1800 });
+function copyWithToast(text: string, notice: string): void {
+  void copyText(text).then((copied) => {
+    if (copied) toast.success(notice, { duration: 1800 });
+    else toast.error('复制失败，请检查剪贴板权限');
+  });
 }
 
 /** 弹出环境行右键原生菜单并分派用户所选操作。 */
@@ -97,8 +101,8 @@ export async function openEnvironmentContextMenu(
   else if (picked === 'clear-cache') actions.onClearCache?.(env.id);
   else if (picked === 'takeover') actions.onTakeover(env.id);
   else if (picked === 'release') actions.onRelease(env.id);
-  else if (picked === 'copy:cli') copyText(`warren exec ${env.id}`, '已复制 CLI 寻址');
-  else if (picked === 'copy:url' && env.currentUrl) copyText(env.currentUrl, '已复制当前 URL');
+  else if (picked === 'copy:cli') copyWithToast(`warren exec ${env.id}`, '已复制 CLI 寻址');
+  else if (picked === 'copy:url' && env.currentUrl) copyWithToast(env.currentUrl, '已复制当前 URL');
   else if (picked === 'open:external' && env.currentUrl) window.open(env.currentUrl, '_blank');
   else if (picked === 'edit') {
     void window.envApi.openOverlay({ kind: 'edit-env', environment: env });
@@ -161,7 +165,9 @@ export async function openGroupContextMenu(
       kind: 'form',
       title: '重命名分组',
       submitLabel: '保存',
-      fields: [{ type: 'text', key: 'name', label: '分组名', initial: group.name, required: true, maxLength: 80 }],
+      fields: [
+        { type: 'text', key: 'name', label: '分组名', initial: group.name, required: true, maxLength: GROUP_NAME_MAX },
+      ],
     });
     const name = typeof next?.name === 'string' ? next.name.trim() : '';
     if (name) actions.onRenameGroup(group.id, name);
@@ -172,7 +178,7 @@ export async function openGroupContextMenu(
   } else if (picked === 'stop-all') {
     groupEnvs.forEach((env) => actions.onStop(env.id));
   } else if (picked === 'copy-cli') {
-    copyText(
+    copyWithToast(
       groupEnvs.map((env) => `warren exec ${env.id}`).join('\n'),
       `已复制 ${groupEnvs.length} 个环境的 CLI 寻址`,
     );

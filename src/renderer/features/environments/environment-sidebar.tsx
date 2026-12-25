@@ -19,12 +19,15 @@ import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { disclosureInnerClassName, disclosureShellClassName } from '@/lib/disclosure-motion';
 import { getEnvIdentity } from '@/lib/env-identity';
 import { formatMemoryKb } from '@/lib/format';
+import { formatUiError } from '@/lib/labels';
 import type { PluginBadgeSnapshot } from '@/lib/plugin-badges';
 import type { PluginEnvAction, PluginRailPage } from '@/lib/plugin-sdk-types';
-import { cn } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
 import type { SettingsSection, StageRoute } from '@/state/navigation-store';
 import { controlRingFocusClass, listItemInteractiveClass } from '@/theme/surface';
+import { redactProxyUrl, redactUrl } from '@shared/redact';
 import type { Environment, Group, MemorySnapshot, OverlayFormValues } from '@shared/types';
+import { GROUP_NAME_MAX } from '@shared/validation';
 import { SidebarEnvRow } from './sidebar-env-row';
 import { SidebarGroupHeader } from './sidebar-group-header';
 import { openEnvironmentContextMenu, openGroupContextMenu } from './sidebar-menus';
@@ -38,14 +41,16 @@ async function createGroup(): Promise<void> {
     title: '新建分组',
     description: '分组只影响侧栏的组织方式，不影响运行时。',
     submitLabel: '创建',
-    fields: [{ type: 'text', key: 'name', label: '分组名', placeholder: '生产', required: true, maxLength: 80 }],
+    fields: [
+      { type: 'text', key: 'name', label: '分组名', placeholder: '生产', required: true, maxLength: GROUP_NAME_MAX },
+    ],
   });
   const name = typeof values?.name === 'string' ? values.name.trim() : '';
   if (!name) return;
   try {
     await window.envApi.groupCreate(name);
   } catch (error) {
-    toast.error('新建分组失败', { description: error instanceof Error ? error.message : String(error) });
+    toast.error('新建分组失败', { description: formatUiError(error) });
   }
 }
 
@@ -88,6 +93,15 @@ interface Props {
 const UNGROUPED = '__ungrouped__';
 const UNGROUPED_COLLAPSED_KEY = 'warren.sidebar.ungroupedCollapsed';
 
+function readUngroupedCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(UNGROUPED_COLLAPSED_KEY) === '1';
+  } catch (error) {
+    console.warn('[sidebar] 读取未分组折叠状态失败:', error instanceof Error ? error.message : String(error));
+    return false;
+  }
+}
+
 interface Bucket {
   key: string;
   group?: Group;
@@ -108,10 +122,11 @@ function buildBuckets(environments: Environment[], groups: Group[]): Bucket[] {
   return buckets;
 }
 
-function dockItemClass(active: boolean): string {
+function dockItemClass(active: boolean, wrap = false): string {
   return cn(
     controlRingFocusClass,
-    'inline-flex h-[var(--control-height-icon)] min-w-0 flex-1 items-center justify-center gap-1 rounded-[var(--control-radius)] border px-1.5 text-xs transition-none select-none',
+    'inline-flex h-[var(--control-height-icon)] items-center justify-center gap-1 rounded-[var(--control-radius)] border px-1.5 text-xs transition-none select-none',
+    wrap ? 'min-w-[68px] flex-grow' : 'min-w-0 flex-1',
     active
       ? 'border-surface-selected-border bg-surface-selected font-medium text-foreground'
       : 'border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
@@ -163,12 +178,14 @@ export function EnvironmentSidebar({
   const [query, setQuery] = useState('');
   const [memorySnap, setMemorySnap] = useState<MemorySnapshot | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [ungroupedCollapsed, setUngroupedCollapsed] = useState(
-    () => localStorage.getItem(UNGROUPED_COLLAPSED_KEY) === '1',
-  );
+  const [ungroupedCollapsed, setUngroupedCollapsed] = useState<boolean>(readUngroupedCollapsed);
 
   useEffect(() => {
-    localStorage.setItem(UNGROUPED_COLLAPSED_KEY, ungroupedCollapsed ? '1' : '0');
+    try {
+      window.localStorage.setItem(UNGROUPED_COLLAPSED_KEY, ungroupedCollapsed ? '1' : '0');
+    } catch (error) {
+      console.warn('[sidebar] 保存未分组折叠状态失败:', error instanceof Error ? error.message : String(error));
+    }
   }, [ungroupedCollapsed]);
 
   useEffect(() => {
@@ -190,7 +207,9 @@ export function EnvironmentSidebar({
         .then((snap) => {
           if (active && snap) setMemorySnap(snap);
         })
-        .catch(() => undefined);
+        .catch((error) => {
+          console.debug('[sidebar] 后台采样内存快照跳过:', error instanceof Error ? error.message : String(error));
+        });
     };
     pull();
     const timer = window.setInterval(pull, 15_000);
@@ -231,20 +250,32 @@ export function EnvironmentSidebar({
     ? ({ '--env-rail-glow-hue': String(getEnvIdentity(selectedEnv.id, selectedEnv.name).hue) } as CSSProperties)
     : undefined;
 
+  const hasQuery = query.trim().length > 0;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return environments;
     return environments.filter((env) =>
-      [env.id, env.name, env.proxy, env.title, env.currentUrl]
+      [
+        env.id,
+        env.name,
+        env.proxy ? redactProxyUrl(env.proxy) : '',
+        env.title,
+        env.currentUrl ? redactUrl(env.currentUrl) : '',
+      ]
         .filter(Boolean)
         .some((field) => String(field).toLowerCase().includes(q)),
     );
   }, [environments, query]);
 
   const buckets = useMemo(() => buildBuckets(filtered, groups), [filtered, groups]);
+  const visibleBuckets = useMemo(
+    () => (hasQuery ? buckets.filter((bucket) => bucket.environments.length > 0) : buckets),
+    [buckets, hasQuery],
+  );
   const runningCount = environments.filter((env) => env.status === 'running').length;
   const fleetActive = activeRoute === 'fleet';
   const settingsActive = activeRoute === 'settings';
+  const dockWrap = railPages.length > 2;
 
   return (
     <Sidebar
@@ -360,6 +391,14 @@ export function EnvironmentSidebar({
                 size="md"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (isImeEvent(event)) return;
+                  if (event.key === 'Escape' && query) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setQuery('');
+                  }
+                }}
                 placeholder="搜索环境…"
                 aria-label="搜索环境"
                 className={cn(
@@ -432,9 +471,11 @@ export function EnvironmentSidebar({
           <p className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配「{query}」的环境。</p>
         )}
 
-        {buckets.map((bucket) => {
+        {visibleBuckets.map((bucket) => {
           const group = bucket.group;
-          const collapsed = !compact && (group ? group.collapsed : ungroupedCollapsed);
+          const isCollapsedSetting = group ? group.collapsed : ungroupedCollapsed;
+          const forceExpandForSearch = hasQuery && bucket.environments.length > 0;
+          const collapsed = !compact && isCollapsedSetting && !forceExpandForSearch;
           const toggle = () => (group ? onToggleGroup(group.id, !collapsed) : setUngroupedCollapsed(!collapsed));
           const running = bucket.environments.filter((env) => env.status === 'running').length;
 
@@ -538,50 +579,55 @@ export function EnvironmentSidebar({
               </button>
             </ActionTooltip>
 
-            {(railPages.length > 0 || onOpenSettings) && <span className="my-0.5 h-px w-5 bg-border" aria-hidden />}
+            {(railPages.length > 0 || onOpenSettings) && (
+              <>
+                <span className="my-0.5 h-px w-5 bg-border" aria-hidden />
+                <nav data-slot="sidebar-dock" aria-label="全局导航" className="flex flex-col items-center gap-1">
+                  {railPages.map((page) => {
+                    const active =
+                      activeRoute === 'pluginPage' &&
+                      activePluginPage?.pluginId === page.pluginId &&
+                      activePluginPage?.id === page.id;
+                    return (
+                      <ActionTooltip key={`${page.pluginId}:${page.id}`} label={page.title} side="right">
+                        <button
+                          type="button"
+                          data-slot="dock-plugin-page"
+                          data-plugin-id={page.pluginId}
+                          data-surface-id={page.id}
+                          data-kubai-trigger=""
+                          aria-label={page.title}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => onOpenPluginPage?.(page.pluginId, page.id)}
+                          className={compactDockItemClass(active)}
+                        >
+                          <PluginBrandGlyph
+                            pluginId={page.pluginId}
+                            icon={page.icon}
+                            size={16}
+                            className={cn(!active && 'opacity-80')}
+                          />
+                        </button>
+                      </ActionTooltip>
+                    );
+                  })}
 
-            {railPages.map((page) => {
-              const active =
-                activeRoute === 'pluginPage' &&
-                activePluginPage?.pluginId === page.pluginId &&
-                activePluginPage?.id === page.id;
-              return (
-                <ActionTooltip key={`${page.pluginId}:${page.id}`} label={page.title} side="right">
-                  <button
-                    type="button"
-                    data-slot="dock-plugin-page"
-                    data-plugin-id={page.pluginId}
-                    data-surface-id={page.id}
-                    data-kubai-trigger=""
-                    aria-label={page.title}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => onOpenPluginPage?.(page.pluginId, page.id)}
-                    className={compactDockItemClass(active)}
-                  >
-                    <PluginBrandGlyph
-                      pluginId={page.pluginId}
-                      icon={page.icon}
-                      size={16}
-                      className={cn(!active && 'opacity-80')}
-                    />
-                  </button>
-                </ActionTooltip>
-              );
-            })}
-
-            {onOpenSettings && (
-              <ActionTooltip label="设置" side="right">
-                <button
-                  type="button"
-                  data-slot="settings-trigger"
-                  aria-label="设置"
-                  aria-current={settingsActive ? 'page' : undefined}
-                  onClick={() => onOpenSettings()}
-                  className={compactDockItemClass(settingsActive)}
-                >
-                  <Icon name="Settings" className="size-4" />
-                </button>
-              </ActionTooltip>
+                  {onOpenSettings && (
+                    <ActionTooltip label="设置" side="right">
+                      <button
+                        type="button"
+                        data-slot="settings-trigger"
+                        aria-label="设置"
+                        aria-current={settingsActive ? 'page' : undefined}
+                        onClick={() => onOpenSettings()}
+                        className={compactDockItemClass(settingsActive)}
+                      >
+                        <Icon name="Settings" className="size-4" />
+                      </button>
+                    </ActionTooltip>
+                  )}
+                </nav>
+              </>
             )}
 
             {onToggleCompact ? (
@@ -640,7 +686,7 @@ export function EnvironmentSidebar({
               <nav
                 data-slot="sidebar-dock"
                 aria-label="全局导航"
-                className={cn('flex items-center gap-1 pt-0.5', railPages.length > 2 && 'flex-wrap')}
+                className={cn('flex items-center gap-1 pt-0.5', dockWrap && 'flex-wrap')}
               >
                 {railPages.map((page) => {
                   const active =
@@ -659,7 +705,7 @@ export function EnvironmentSidebar({
                       aria-current={active ? 'page' : undefined}
                       title={page.title}
                       onClick={() => onOpenPluginPage?.(page.pluginId, page.id)}
-                      className={dockItemClass(active)}
+                      className={dockItemClass(active, dockWrap)}
                     >
                       <PluginBrandGlyph
                         pluginId={page.pluginId}
@@ -678,7 +724,7 @@ export function EnvironmentSidebar({
                     aria-label="设置"
                     aria-current={settingsActive ? 'page' : undefined}
                     onClick={() => onOpenSettings()}
-                    className={dockItemClass(settingsActive)}
+                    className={dockItemClass(settingsActive, dockWrap)}
                   >
                     <Icon name="Settings" className="size-3.5 shrink-0" />
                     <span className="truncate">设置</span>

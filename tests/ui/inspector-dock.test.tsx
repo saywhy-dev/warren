@@ -5,13 +5,16 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { EnvironmentInspector } from '@/features/environments/environment-inspector';
 import { EnvironmentStage } from '@/features/environments/environment-stage';
 import {
+  ConsoleInspectorPanel,
   EventsInspectorPanel,
+  NetRulesPanel,
   NetworkInspectorPanel,
   REDACTED_VALUE,
   isSensitiveHeaderName,
   redactHeaders,
   type NetworkEntryDetail,
 } from '@/features/environments/inspector-panels';
+import { formatLocalTime } from '@/lib/format';
 import { setInspectorDock, setInspectorOpen, setInspectorTab } from '@/state/navigation-store';
 import type { Environment, EventRecord } from '@shared/types';
 import { installMockEnvApi } from './setup';
@@ -486,5 +489,233 @@ describe('Wave 2A：底部结构化检查器、停靠持久化与 DevTools 共�
       />,
     );
     expect(document.querySelector('[data-slot="events-detail-pane"]')).toBeNull();
+  });
+
+  it('Wave 3：右侧抽屉支持鼠标滚轮横向滚动、溢出快切菜单与跨插件 tab.id 命名空间隔离', async () => {
+    const onTabChange = vi.fn();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <TooltipProvider>
+        <EnvironmentInspector
+          current={makeRunningEnv()}
+          events={makeSampleEvents()}
+          snapshotLoading={false}
+          consoleEntries={[]}
+          networkEntries={[]}
+          netRules={[]}
+          netHits={[]}
+          onNetRuleToggle={vi.fn()}
+          activeTab="plugin:com.warren.alpha:shared"
+          onTabChange={onTabChange}
+          onRefreshSnapshot={vi.fn()}
+          pluginTabs={[
+            {
+              kind: 'inspectorTab',
+              pluginId: 'com.warren.alpha',
+              id: 'shared',
+              title: 'Alpha 同名面板',
+              icon: 'Plug',
+              component: () => <div data-testid="alpha-panel">alpha body</div>,
+            },
+            {
+              kind: 'inspectorTab',
+              pluginId: 'com.warren.beta',
+              id: 'shared',
+              title: 'Beta 同名面板',
+              icon: 'Globe',
+              component: () => <div data-testid="beta-panel">beta body</div>,
+            },
+          ]}
+          dock="right"
+          onToggleDock={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    // 跨插件同 tab.id 不报 React duplicate key 错误，且正确展示 Alpha 面板内容
+    expect(screen.getByTestId('alpha-panel')).toBeTruthy();
+    const duplicateKeyCalls = errorSpy.mock.calls.filter((args) =>
+      args.some((arg) => String(arg).includes('same key')),
+    );
+    expect(duplicateKeyCalls).toHaveLength(0);
+
+    // 右侧抽屉 TabsList 鼠标垂直滚轮转为横向 scrollLeft
+    const tabsList = document.querySelector<HTMLElement>('[data-slot="tabs-list"]')!;
+    Object.defineProperty(tabsList, 'scrollWidth', { value: 520, configurable: true });
+    Object.defineProperty(tabsList, 'clientWidth', { value: 260, configurable: true });
+    tabsList.scrollLeft = 0;
+    fireEvent.wheel(tabsList, { deltaY: 96, deltaX: 0 });
+    expect(tabsList.scrollLeft).toBe(96);
+
+    // 点击溢出快切菜单，验证所有 6 个内置 + 2 个插件项可直达且无 base-ui Group 上下文崩溃
+    const overflowTrigger = document.querySelector<HTMLButtonElement>('[data-slot="inspector-tab-overflow-trigger"]')!;
+    fireEvent.click(overflowTrigger);
+    await waitFor(() => {
+      const popup = document.querySelector('[data-slot="dropdown-menu-content"][data-open]');
+      expect(popup).not.toBeNull();
+      const items = [...popup!.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-item"]')];
+      expect(items).toHaveLength(8);
+    });
+    const betaMenuItem = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-slot="dropdown-menu-content"][data-open] [data-slot="dropdown-menu-item"]',
+      ),
+    ].find((el) => el.textContent?.includes('Beta 同名面板'))!;
+    expect(betaMenuItem).not.toBeUndefined();
+    fireEvent.click(betaMenuItem);
+    expect(onTabChange).toHaveBeenCalledWith('plugin:com.warren.beta:shared');
+    errorSpy.mockRestore();
+  });
+
+  it('Wave 3：ConsoleInspectorPanel、NetRulesPanel 与 NetworkInspectorPanel 统一本地时区、copyText 反馈与 IME 防护', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const sampleIso = '2026-12-25T03:04:05.000Z';
+    const expectedLocal = formatLocalTime(sampleIso);
+
+    render(
+      <div>
+        <ConsoleInspectorPanel
+          wide
+          entries={[
+            { id: 1, level: 'error', message: 'Fatal crash', line: 10, source: 'a.js', at: sampleIso },
+            { id: 2, level: 'warn', message: 'Slow query', line: 20, source: 'b.js', at: sampleIso },
+            { id: 3, level: 'debug', message: 'Trace tick', line: 30, source: 'c.js', at: sampleIso },
+          ]}
+        />
+        <NetRulesPanel
+          rules={[]}
+          hits={[{ at: sampleIso, method: 'GET', url: 'https://api.test/x', status: 200, action: 'passthrough' }]}
+          onToggle={vi.fn()}
+        />
+        <NetworkInspectorPanel entries={makeSampleRequests()} wide />
+      </div>,
+    );
+
+    expect(document.querySelector('[data-slot="console-row-time"]')?.textContent).toBe(expectedLocal);
+    expect(document.querySelector('[data-slot="net-hit-time"]')?.textContent).toBe(expectedLocal);
+
+    // 级别过滤：日志（包含 debug/info/log）与警告
+    fireEvent.click(document.querySelector('[data-slot="console-filter-log"]')!);
+    expect(document.querySelectorAll('[data-slot="console-row"]')).toHaveLength(1);
+    fireEvent.click(document.querySelector('[data-slot="console-filter-warn"]')!);
+    expect(document.querySelectorAll('[data-slot="console-row"]')).toHaveLength(1);
+    fireEvent.click(document.querySelector('[data-slot="console-clear-filter"]')!);
+    expect(document.querySelectorAll('[data-slot="console-row"]')).toHaveLength(3);
+
+    // 复制命令与网络请求 URL 均走 copyText 并展示勾选反馈
+    fireEvent.click(document.querySelector('[data-slot="net-rule-copy-cmd"]')!);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('warren net rule add');
+      expect(document.querySelector('[data-slot="net-rule-copy-cmd"] [data-icon="Check"]')).not.toBeNull();
+    });
+
+    fireEvent.click(document.querySelector('[data-slot="network-copy-url"]')!);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('https://cdn.example.com/assets/app.css');
+      expect(document.querySelector('[data-slot="network-copy-url"]')?.textContent).toContain('已复制');
+    });
+  });
+
+  it('Wave 3：底部检查器 + 底部 DevTools 共享垂直预算不压垮网页，且 localStorage 异常与首屏加载错误均有安全兜底', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storageGetSpy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+    const rectSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const isStageContainer = this.getAttribute('data-slot') === 'stage-container';
+      return {
+        width: 1200,
+        height: isStageContainer ? 560 : 0,
+        top: 0,
+        left: 0,
+        right: 1200,
+        bottom: isStageContainer ? 560 : 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+
+    installMockEnvApi({
+      getDevToolsState: vi.fn(async () => ({ open: true, dock: 'bottom' as const, size: 320 })),
+    });
+    setInspectorDock('bottom');
+    setInspectorOpen(true);
+
+    const onRetryLoad = vi.fn();
+    const { rerender } = render(
+      <TooltipProvider>
+        <EnvironmentStage
+          current={makeRunningEnv()}
+          events={[]}
+          snapshotLoading={false}
+          onRefreshSnapshot={vi.fn()}
+          onReadCookies={vi.fn()}
+          consoleEntries={[]}
+          networkEntries={[]}
+          netRules={[]}
+          netHits={[]}
+          onNetRuleToggle={vi.fn()}
+          stageRef={createRef<HTMLDivElement>()}
+          onStart={vi.fn()}
+          onStartAndNavigate={vi.fn()}
+          onTabSelect={vi.fn()}
+          onTabClose={vi.fn()}
+          onTabCreate={vi.fn()}
+          onTabReopen={vi.fn()}
+          onNavigate={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    // 560px 容器下双底栏同开（300 + 320）按 computeBottomVerticalBudget 缩放至 195px + 199px，保住 160px 网页区
+    await waitFor(() => {
+      const pane = document.querySelector<HTMLElement>('[data-slot="inspector-pane"]')!;
+      expect(pane.style.height).toBe('195px');
+    });
+    expect(warnSpy).toHaveBeenCalled();
+
+    // 首屏加载失败透传给 StageEmptyPlaceholder 并可点击重试
+    rerender(
+      <TooltipProvider>
+        <EnvironmentStage
+          current={undefined}
+          events={[]}
+          snapshotLoading={false}
+          onRefreshSnapshot={vi.fn()}
+          onReadCookies={vi.fn()}
+          consoleEntries={[]}
+          networkEntries={[]}
+          netRules={[]}
+          netHits={[]}
+          onNetRuleToggle={vi.fn()}
+          stageRef={createRef<HTMLDivElement>()}
+          loadError="主进程 SQLite 繁忙"
+          onRetryLoad={onRetryLoad}
+          onStart={vi.fn()}
+          onStartAndNavigate={vi.fn()}
+          onTabSelect={vi.fn()}
+          onTabClose={vi.fn()}
+          onTabCreate={vi.fn()}
+          onTabReopen={vi.fn()}
+          onNavigate={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(document.querySelector('[data-slot="stage-load-error"]')?.textContent).toContain('主进程 SQLite 繁忙');
+    fireEvent.click(document.querySelector('[data-slot="stage-retry-load-button"]')!);
+    expect(onRetryLoad).toHaveBeenCalledTimes(1);
+
+    storageGetSpy.mockRestore();
+    rectSpy.mockRestore();
+    warnSpy.mockRestore();
   });
 });

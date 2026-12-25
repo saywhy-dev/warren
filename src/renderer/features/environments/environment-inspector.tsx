@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type WheelEvent as ReactWheelEvent } from 'react';
 import { PluginSurfaceHost } from '@/app/plugin-surfaces';
 import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
@@ -66,10 +66,14 @@ interface Props {
   onClose?: () => void;
 }
 
+function getPluginTabValue(tab: PluginInspectorTab): string {
+  return `plugin:${tab.pluginId}:${tab.id}`;
+}
+
 /**
  * 结构化检查器（支持默认底部宽屏与右侧抽屉两种停靠形态）：
- * - CSS mask-image 左右边缘滚动渐隐（无翻页箭头噪音）；
- * - 6 个内置结构化标签 + 分隔符后动态挂载的随页插件伴随页；
+ * - CSS mask-image 左右边缘滚动渐隐（无翻页箭头噪音），右侧窄抽屉支持滚轮横滚与溢出快切菜单；
+ * - 6 个内置结构化标签 + 分隔符后动态挂载的随页插件伴随页（按 `plugin:${pluginId}:${id}` 命名空间防碰撞）；
  * - 支持一键切换底部/右侧停靠、全舞台最大化 / 还原 + 关闭按钮。
  */
 export function EnvironmentInspector({
@@ -103,6 +107,7 @@ export function EnvironmentInspector({
   const errorCount = consoleEntries.filter((entry) => entry.level === 'error').length;
   const networkErrorCount = networkEntries.filter((entry) => entry.status === 0 || entry.status >= 400).length;
   const tabsListRef = useRef<HTMLDivElement>(null);
+  const [tabsOverflowing, setTabsOverflowing] = useState(false);
   const [eventActorFilter, setEventActorFilter] = useState<'all' | 'agent' | 'human' | 'system'>('all');
   const [onlyCurrentEnv, setOnlyCurrentEnv] = useState(false);
   const [eventQuery, setEventQuery] = useState('');
@@ -113,9 +118,34 @@ export function EnvironmentInspector({
     if (!list) return;
     const start = list.scrollLeft > 4;
     const end = list.scrollLeft + list.clientWidth < list.scrollWidth - 4;
+    const overflowing = list.scrollWidth > list.clientWidth + 2;
     list.dataset.fadeStart = start ? 'true' : 'false';
     list.dataset.fadeEnd = end ? 'true' : 'false';
+    setTabsOverflowing((prev) => (prev === overflowing ? prev : overflowing));
   }, []);
+
+  const handleTabsWheel = useCallback(
+    (event: ReactWheelEvent<HTMLDivElement>) => {
+      const list = tabsListRef.current;
+      if (!list) return;
+      const hasLayout = list.scrollWidth > 0 || list.clientWidth > 0;
+      const canScrollX = list.scrollWidth > list.clientWidth;
+      if (hasLayout && !canScrollX) return;
+      if (!hasLayout && dock !== 'right') return;
+      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (delta === 0) return;
+      const prev = list.scrollLeft;
+      const next = canScrollX
+        ? Math.max(0, Math.min(list.scrollWidth - list.clientWidth, prev + delta))
+        : Math.max(0, prev + delta);
+      if (next !== prev) {
+        event.preventDefault();
+        list.scrollLeft = next;
+        syncTabFade();
+      }
+    },
+    [dock, syncTabFade],
+  );
 
   useEffect(() => {
     const list = tabsListRef.current;
@@ -232,6 +262,7 @@ export function EnvironmentInspector({
             ref={tabsListRef}
             variant="pill"
             onScroll={syncTabFade}
+            onWheel={handleTabsWheel}
             className="warren-fade-x scroll-fade-x h-[var(--control-height-icon)] w-full min-w-0 justify-start gap-1 overflow-x-auto px-0.5"
           >
             {builtinTabItems.map((item, idx) => {
@@ -266,10 +297,10 @@ export function EnvironmentInspector({
               </span>
             )}
             {pluginTabs.map((tab, pIdx) => {
-              const value = `plugin:${tab.pluginId}:${tab.id}`;
+              const value = getPluginTabValue(tab);
               const isSelected = activeTab === value;
               const nextTab = pluginTabs[pIdx + 1];
-              const nextIsSelected = nextTab ? activeTab === `plugin:${nextTab.pluginId}:${nextTab.id}` : false;
+              const nextIsSelected = nextTab ? activeTab === getPluginTabValue(nextTab) : false;
               return (
                 <TabsTrigger
                   key={value}
@@ -316,12 +347,19 @@ export function EnvironmentInspector({
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
-                <IconButton size="icon-xs" variant="ghost" aria-label="全部工作台面板" title="切换全部工作台面板" />
+                <IconButton
+                  size="icon-xs"
+                  variant={tabsOverflowing || dock === 'right' ? 'secondary' : 'ghost'}
+                  data-slot="inspector-tab-overflow-trigger"
+                  data-overflow={tabsOverflowing ? 'true' : 'false'}
+                  aria-label="全部工作台面板"
+                  title="切换全部工作台面板"
+                />
               }
             >
               <Icon name="ChevronDown" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-40">
+            <DropdownMenuContent align="end" data-inspector-overflow-menu="" className="min-w-44">
               <DropdownMenuGroup>
                 <DropdownMenuLabel>内置调试</DropdownMenuLabel>
                 {builtinTabItems.map((item) => (
@@ -329,10 +367,13 @@ export function EnvironmentInspector({
                     key={item.id}
                     disabled={item.disabled}
                     onClick={() => onTabChange(item.id)}
-                    className="justify-between"
+                    className="justify-between gap-2"
                   >
-                    <span>{item.label}</span>
-                    {activeTab === item.id && <Icon name="Check" className="size-3.5 text-accent-text" />}
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      <span className="truncate">{item.label}</span>
+                      {item.badge}
+                    </span>
+                    {activeTab === item.id && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuGroup>
@@ -342,20 +383,20 @@ export function EnvironmentInspector({
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>插件伴随</DropdownMenuLabel>
                     {pluginTabs.map((tab) => {
-                      const value = `plugin:${tab.pluginId}:${tab.id}`;
+                      const value = getPluginTabValue(tab);
                       return (
                         <DropdownMenuItem
                           key={value}
                           disabled={!running}
                           data-kubai-trigger=""
                           onClick={() => onTabChange(value)}
-                          className="justify-between"
+                          className="justify-between gap-2"
                         >
-                          <span className="flex items-center gap-1.5">
+                          <span className="flex min-w-0 items-center gap-1.5 truncate">
                             <PluginBrandGlyph pluginId={tab.pluginId} icon={tab.icon} size={15} />
-                            {tab.title}
+                            <span className="truncate">{tab.title}</span>
                           </span>
-                          {activeTab === value && <Icon name="Check" className="size-3.5 text-accent-text" />}
+                          {activeTab === value && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
                         </DropdownMenuItem>
                       );
                     })}
@@ -436,32 +477,35 @@ export function EnvironmentInspector({
         />
       </TabsContent>
 
-      <TabsContent value="console" className="min-h-0">
-        <ConsoleInspectorPanel entries={consoleEntries} />
+      <TabsContent value="console" className="flex min-h-0 flex-col">
+        <ConsoleInspectorPanel entries={consoleEntries} wide={wide} />
       </TabsContent>
 
-      {pluginTabs.map((tab) => (
-        <TabsContent key={tab.id} value={`plugin:${tab.pluginId}:${tab.id}`} className="min-h-0">
-          <ScrollArea className="h-full">
-            <div className="p-3">
-              <PluginSurfaceHost
-                pluginId={tab.pluginId}
-                title={tab.title}
-                Component={tab.component}
-                props={{
-                  pluginId: tab.pluginId,
-                  environmentId,
-                  space,
-                  url,
-                  openPluginPage: (surfaceId) => {
-                    if (surfaceId) onOpenPluginPage?.(tab.pluginId, surfaceId);
-                  },
-                }}
-              />
-            </div>
-          </ScrollArea>
-        </TabsContent>
-      ))}
+      {pluginTabs.map((tab) => {
+        const value = getPluginTabValue(tab);
+        return (
+          <TabsContent key={value} value={value} className="min-h-0">
+            <ScrollArea className="h-full">
+              <div className="p-3">
+                <PluginSurfaceHost
+                  pluginId={tab.pluginId}
+                  title={tab.title}
+                  Component={tab.component}
+                  props={{
+                    pluginId: tab.pluginId,
+                    environmentId,
+                    space,
+                    url,
+                    openPluginPage: (surfaceId) => {
+                      if (surfaceId) onOpenPluginPage?.(tab.pluginId, surfaceId);
+                    },
+                  }}
+                />
+              </div>
+            </ScrollArea>
+          </TabsContent>
+        );
+      })}
 
       <TabsContent value="network" className="flex min-h-0 flex-col">
         <NetworkInspectorPanel entries={networkEntries} wide={wide} onOpenRules={() => onTabChange('rules')} />

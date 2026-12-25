@@ -9,15 +9,46 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { cn } from '@/lib/utils';
+import { formatLocalTime } from '@/lib/format';
+import { formatUiError } from '@/lib/labels';
+import { cn, copyText, isImeEvent } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import { PERMISSION_TIERS } from '@shared/permissions';
-import type { InstalledPlugin, PluginLogEntry, PluginSettingValue, PluginSkillDocument } from '@shared/types';
+import type {
+  InstalledPlugin,
+  OverlayFormValues,
+  PluginLogEntry,
+  PluginSettingValue,
+  PluginSkillDocument,
+} from '@shared/types';
 
 const PLUGIN_OPTION_LABELS: Record<string, string> = {
   all: '全部',
   local: '仅本地',
   remote: '仅远程',
+};
+
+/** 插件权限中文可读标签（分层以 `@shared/permissions` 为唯一真相，不另抄分层表）。 */
+const PERMISSION_LABELS: Record<string, string> = {
+  'environment.read': '读取环境信息',
+  'environment.write': '修改环境与代理',
+  'browser.dom.read': '读取页面结构',
+  'browser.screenshot': '页面截图',
+  'browser.navigate': '页面导航',
+  'browser.input': '模拟页面输入',
+  'browser.evaluate': '执行页面脚本',
+  'storage.cookie.read': '读取原始 Cookie',
+  'storage.cookie.write': '写入原始 Cookie',
+  'storage.cookie.port': '受控搬运 Cookie',
+  'vault.fill': '凭据自动填充',
+  'network.observe': '观察网络请求',
+  'network.fetch': '发起网络请求',
+  'ui.mount': '挂载扩展界面',
+  'storage.write': '插件本地存储',
+  'rpc.serve': '提供插件 RPC',
+  'events.subscribe': '订阅环境事件',
+  'process.spawn': '启动外部进程',
+  'filesystem.read': '读取本地文件',
 };
 
 function formatOptionLabel(option: string): string {
@@ -26,21 +57,40 @@ function formatOptionLabel(option: string): string {
 
 function tierBadge(permission: string, needsConfirm = true) {
   const tier = PERMISSION_TIERS[permission] ?? 'denied';
-  if (tier === 'granted') return <Badge variant="secondary">{permission}</Badge>;
+  const label = PERMISSION_LABELS[permission] ?? permission;
+  if (tier === 'granted') {
+    return (
+      <Badge variant="secondary" title={permission}>
+        {label}
+      </Badge>
+    );
+  }
   if (tier === 'confirm') {
     if (!needsConfirm) {
-      return <Badge variant="secondary">{permission} · 已确认</Badge>;
+      return (
+        <Badge variant="secondary" title={permission}>
+          {label} · 已批准
+        </Badge>
+      );
     }
-    return <Badge variant="warning">{permission} · 确认</Badge>;
+    return (
+      <Badge variant="warning" title={permission}>
+        {label} · 待确认
+      </Badge>
+    );
   }
-  return <Badge variant="destructive">{permission} · 禁止</Badge>;
+  return (
+    <Badge variant="destructive" title={permission}>
+      {label} · 已禁止
+    </Badge>
+  );
 }
 
 const STATUS_LABEL: Record<InstalledPlugin['status'], string> = {
   running: '运行中',
   starting: '启动中',
   disabled: '已停用',
-  error: '出错',
+  error: '异常',
   'needs-configuration': '待配置',
 };
 
@@ -70,16 +120,17 @@ function SettingField({
   const [draft, setDraft] = useState(isSecret ? '' : String(setting.value ?? ''));
   const [busy, setBusy] = useState(false);
 
-  const save = async () => {
+  const save = async (nextValue = draft) => {
+    if (busy) return;
     setBusy(true);
     try {
-      await window.envApi.pluginConfigSet(plugin.id, setting.key, draft);
+      await window.envApi.pluginConfigSet(plugin.id, setting.key, nextValue);
       if (isSecret) setDraft('');
       toast.success(`已保存 ${setting.label}`);
       onSaved();
     } catch (error) {
-      toast.error('保存失败', {
-        description: error instanceof Error ? error.message : String(error),
+      toast.error('保存设置失败', {
+        description: formatUiError(error),
       });
     } finally {
       setBusy(false);
@@ -94,10 +145,11 @@ function SettingField({
 
       {setting.options ? (
         <Select
+          disabled={busy}
           value={String(setting.value ?? '')}
           onValueChange={(value) => {
             if (!value) return;
-            void window.envApi.pluginConfigSet(plugin.id, setting.key, value).then(onSaved);
+            void save(value);
           }}
         >
           <SelectTrigger className="flex-1 text-xs" aria-label={setting.label}>
@@ -115,7 +167,13 @@ function SettingField({
         <Input
           type={isSecret ? 'password' : 'text'}
           value={draft}
+          disabled={busy}
           onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (isImeEvent(event) || event.key !== 'Enter') return;
+            if (!draft && isSecret) return;
+            void save();
+          }}
           placeholder={isSecret ? (setting.configured ? '已配置（输入以覆盖）' : '未配置') : ''}
           className="flex-1 text-xs"
         />
@@ -123,7 +181,7 @@ function SettingField({
 
       {!setting.options && (
         <Button variant="ghost" disabled={busy || (!draft && isSecret)} onClick={() => void save()}>
-          保存
+          {busy ? '保存中…' : '保存'}
         </Button>
       )}
     </div>
@@ -133,18 +191,85 @@ function SettingField({
 export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onChanged: () => void }) {
   const [logs, setLogs] = useState<PluginLogEntry[] | undefined>();
   const [logFilter, setLogFilter] = useState('');
+  const [loadingLogs, setLoadingLogs] = useState(false);
   const [skillDoc, setSkillDoc] = useState<PluginSkillDocument | null>(null);
   const [skillOpen, setSkillOpen] = useState(false);
+  const [loadingSkill, setLoadingSkill] = useState(false);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
 
-  const act = async (action: () => Promise<unknown>, failure: string) => {
+  const act = async (key: string, action: () => Promise<unknown>, failure: string) => {
+    if (pendingAction !== null) return;
+    setPendingAction(key);
     try {
       await action();
       onChanged();
     } catch (error) {
       toast.error(failure, {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
+    } finally {
+      setPendingAction(null);
     }
+  };
+
+  const fetchLogs = async () => {
+    if (loadingLogs) return;
+    setLoadingLogs(true);
+    try {
+      const next = await window.envApi.pluginLogs(plugin.id, 100);
+      setLogs(next);
+    } catch (error) {
+      toast.error('读取插件日志失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setLoadingLogs(false);
+    }
+  };
+
+  const openSkillPreview = async () => {
+    if (loadingSkill) return;
+    setLoadingSkill(true);
+    try {
+      const doc = await window.envApi.pluginReadSkill(plugin.id);
+      setSkillDoc(doc);
+      setSkillOpen(true);
+    } catch (error) {
+      toast.error('读取 Skill 失败', {
+        description: formatUiError(error),
+      });
+    } finally {
+      setLoadingSkill(false);
+    }
+  };
+
+  const uninstallPlugin = async () => {
+    if (pendingAction !== null) return;
+    const values = await window.envApi.openOverlay<OverlayFormValues>({
+      kind: 'form',
+      title: `卸载插件「${plugin.name.slice(0, 80)}」`,
+      description: '将停用并移除插件包文件，同时撤销密钥与权限授权。默认保留插件数据目录，如需彻底清除请勾选下方选项。',
+      submitLabel: '卸载',
+      destructive: true,
+      fields: [
+        {
+          type: 'checkbox',
+          key: 'purgeData',
+          label: '同时永久删除插件数据与本地库（含账号库，不可恢复）',
+          initial: false,
+        },
+      ],
+    });
+    if (!values) return;
+    const purgeData = Boolean(values.purgeData);
+    await act(
+      'uninstall',
+      async () => {
+        await window.envApi.pluginUninstall(plugin.id, { purgeData });
+        toast.success(purgeData ? `已卸载插件「${plugin.name}」并永久清除插件数据` : `已卸载插件「${plugin.name}」`);
+      },
+      '卸载插件失败',
+    );
   };
 
   const surfaces = Array.from(new Set(plugin.contributes.surfaces.map((surface) => surface.title)));
@@ -154,6 +279,11 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
     if (!q) return logs;
     return logs.filter((entry) => entry.message.toLowerCase().includes(q) || entry.level.toLowerCase().includes(q));
   }, [logs, logFilter]);
+
+  const skillInjected = plugin.enabled && plugin.skillExposed;
+  const skillStatusLabel = skillInjected ? '已注入' : plugin.skillExposed ? '启用后注入' : '未注入';
+  const skillStatusVariant = skillInjected ? 'success' : plugin.skillExposed ? 'warning' : 'outline';
+  const actionBusy = pendingAction !== null;
 
   return (
     <div className={cn(cardSurfaceClass, 'flex flex-col gap-3')} data-plugin={plugin.id} data-kubai-trigger="">
@@ -196,37 +326,48 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => void act(() => window.envApi.pluginDisable(plugin.id), '停用失败')}
+              disabled={actionBusy}
+              onClick={() => void act('disable', () => window.envApi.pluginDisable(plugin.id), '停用插件失败')}
             >
-              停用
+              {pendingAction === 'disable' ? '停用中…' : '停用'}
             </Button>
           ) : (
-            <Button size="sm" onClick={() => void act(() => window.envApi.pluginEnable(plugin.id), '启用失败')}>
-              启用
+            <Button
+              size="sm"
+              disabled={actionBusy}
+              onClick={() => void act('enable', () => window.envApi.pluginEnable(plugin.id), '启用插件失败')}
+            >
+              {pendingAction === 'enable' ? '启用中…' : '启用'}
             </Button>
           )}
           <IconButton
             title="重载插件"
             aria-label="重载插件"
-            onClick={() => void act(() => window.envApi.pluginReload(plugin.id), '重载失败')}
+            disabled={actionBusy}
+            onClick={() => void act('reload', () => window.envApi.pluginReload(plugin.id), '重载插件失败')}
           >
             <Icon name="Refresh" />
           </IconButton>
           {plugin.updateAvailable && (
-            <Button size="sm" onClick={() => void act(() => window.envApi.pluginUpdate(plugin.id), '更新插件失败')}>
-              更新
+            <Button
+              size="sm"
+              disabled={actionBusy}
+              onClick={() => void act('update', () => window.envApi.pluginUpdate(plugin.id), '更新插件失败')}
+            >
+              {pendingAction === 'update' ? '更新中…' : '更新'}
             </Button>
           )}
           <IconButton
             title={logs ? '收起日志' : '查看日志'}
             aria-label="查看日志"
+            disabled={loadingLogs}
             onClick={() => {
               if (logs) {
                 setLogs(undefined);
                 setLogFilter('');
                 return;
               }
-              void window.envApi.pluginLogs(plugin.id, 100).then(setLogs);
+              void fetchLogs();
             }}
           >
             <Icon name="Code" />
@@ -234,22 +375,8 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
           <IconButton
             title="卸载插件"
             aria-label={`卸载插件 ${plugin.name}`}
-            onClick={() =>
-              void (async () => {
-                const confirmed = await window.envApi.openOverlay<boolean>({
-                  kind: 'confirm',
-                  title: `卸载插件「${plugin.name}」`,
-                  description: '将停用并移除插件包文件（插件独立数据目录保留，重新安装可恢复）。确定继续吗？',
-                  confirmLabel: '卸载',
-                  destructive: true,
-                });
-                if (!confirmed) return;
-                await act(async () => {
-                  await window.envApi.pluginUninstall(plugin.id);
-                  toast.success(`已卸载插件「${plugin.name}」`);
-                }, '卸载插件失败');
-              })()
-            }
+            disabled={actionBusy}
+            onClick={() => void uninstallPlugin()}
           >
             <Icon name="Trash" />
           </IconButton>
@@ -269,33 +396,24 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
             <p className="truncate text-[11px] text-muted-foreground">{plugin.skill.summary}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2.5">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                void window.envApi
-                  .pluginReadSkill(plugin.id)
-                  .then((doc) => {
-                    setSkillDoc(doc);
-                    setSkillOpen(true);
-                  })
-                  .catch((error) => {
-                    toast.error('读取 Skill 失败', {
-                      description: error instanceof Error ? error.message : String(error),
-                    });
-                  });
-              }}
-            >
+            <Button size="sm" variant="outline" disabled={loadingSkill} onClick={() => void openSkillPreview()}>
               <Icon name="Code" className="size-3.5" />
-              预览 Skill
+              {loadingSkill ? '读取中…' : '预览 Skill'}
             </Button>
             <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground select-none">
-              <span>{plugin.skillExposed ? '已注入' : '未注入'}</span>
+              <Badge variant={skillStatusVariant} data-slot="plugin-skill-status">
+                {skillStatusLabel}
+              </Badge>
               <Switch
                 aria-label={`向 Agent 暴露 ${plugin.name} Skill`}
                 checked={plugin.skillExposed}
+                disabled={actionBusy}
                 onCheckedChange={(checked) =>
-                  void act(() => window.envApi.pluginSetSkillExposed(plugin.id, checked), '更新 Skill 暴露设置失败')
+                  void act(
+                    'skill-exposed',
+                    () => window.envApi.pluginSetSkillExposed(plugin.id, checked),
+                    '更新 Skill 暴露设置失败',
+                  )
                 }
               />
             </label>
@@ -309,7 +427,7 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
             <DialogTitle>{skillDoc?.pluginName ?? plugin.name} · Agent Skill 预览</DialogTitle>
             <DialogDescription>
               {skillDoc?.hasExplicitSkill
-                ? `来自插件包内 ${skillDoc.entry ?? 'SKILL.md'}（${skillDoc.bytes} 字节）。开启下方开关后，Warren 会在同步和输出 --skill 时自动注入此手册。`
+                ? `来自插件包内 ${skillDoc.entry ?? 'SKILL.md'}（${skillDoc.bytes} 字节）。开启下方开关且插件处于启用态时，Warren 会自动注入此手册。`
                 : '该插件未提供显式 SKILL.md，当前为宿主按命令清单生成的兜底摘要。'}
             </DialogDescription>
           </DialogHeader>
@@ -318,22 +436,33 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
               <Switch
                 aria-label={`向外部编码 Agent 注入 ${plugin.name} Skill`}
                 checked={plugin.skillExposed}
+                disabled={actionBusy}
                 onCheckedChange={(checked) =>
-                  void act(() => window.envApi.pluginSetSkillExposed(plugin.id, checked), '更新 Skill 暴露设置失败')
+                  void act(
+                    'skill-exposed',
+                    () => window.envApi.pluginSetSkillExposed(plugin.id, checked),
+                    '更新 Skill 暴露设置失败',
+                  )
                 }
               />
-              <span>{plugin.skillExposed ? '已向外部编码 Agent 注入此 Skill' : '当前已暂停向外部编码 Agent 注入'}</span>
+              <span>
+                {skillInjected
+                  ? '已向外部编码 Agent 注入此 Skill'
+                  : plugin.skillExposed
+                    ? '已开启暴露，启用插件后将自动注入外部编码 Agent'
+                    : '当前已暂停向外部编码 Agent 注入'}
+              </span>
             </label>
             <Button
               size="xs"
               variant="outline"
               disabled={!skillDoc?.markdown}
-              onClick={() => {
-                void navigator.clipboard
-                  .writeText(skillDoc?.markdown ?? '')
-                  .then(() => toast.success('已复制 Skill 全文'))
-                  .catch(() => toast.error('复制失败'));
-              }}
+              onClick={() =>
+                void copyText(skillDoc?.markdown ?? '').then((ok) => {
+                  if (ok) toast.success('已复制 Skill 全文');
+                  else toast.error('复制失败，请检查剪贴板权限');
+                })
+              }
             >
               <Icon name="Copy" className="size-3.5" />
               复制全文
@@ -356,11 +485,12 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
               <Button
                 size="sm"
                 className="ml-2"
+                disabled={actionBusy}
                 onClick={() =>
-                  void act(() => window.envApi.pluginGrant(plugin.id, plugin.needsConfirmation), '授权失败')
+                  void act('grant', () => window.envApi.pluginGrant(plugin.id, plugin.needsConfirmation), '授权失败')
                 }
               >
-                全部批准
+                {pendingAction === 'grant' ? '批准中…' : '全部批准'}
               </Button>
             </div>
           </AlertDescription>
@@ -381,21 +511,30 @@ export function PluginCard({ plugin, onChanged }: { plugin: InstalledPlugin; onC
             <Input
               value={logFilter}
               onChange={(event) => setLogFilter(event.target.value)}
+              onKeyDown={(event) => {
+                if (isImeEvent(event)) return;
+                if (event.key === 'Escape' && logFilter) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setLogFilter('');
+                }
+              }}
               placeholder="过滤插件日志…"
               className="flex-1 text-xs"
             />
-            <IconButton
-              title="刷新日志"
-              aria-label="刷新日志"
-              onClick={() => void window.envApi.pluginLogs(plugin.id, 100).then(setLogs)}
-            >
+            <IconButton title="刷新日志" aria-label="刷新日志" disabled={loadingLogs} onClick={() => void fetchLogs()}>
               <Icon name="Refresh" />
             </IconButton>
           </div>
-          <pre className="max-h-44 overflow-auto rounded-[var(--radius-md)] border border-border bg-muted/30 p-2 font-mono text-[length:var(--font-size-micro)] leading-relaxed">
+          <pre
+            data-slot="plugin-logs"
+            className="max-h-44 overflow-auto rounded-[var(--radius-md)] border border-border bg-muted/30 p-2 font-mono text-[length:var(--font-size-micro)] leading-relaxed"
+          >
             {filteredLogs.length
               ? filteredLogs
-                  .map((entry) => `${entry.at.slice(11, 19)} ${entry.level.toUpperCase()} ${entry.message}`)
+                  .map(
+                    (entry) => `${formatLocalTime(entry.at) || entry.at} ${entry.level.toUpperCase()} ${entry.message}`,
+                  )
                   .join('\n')
               : '（没有匹配的日志条目）'}
           </pre>

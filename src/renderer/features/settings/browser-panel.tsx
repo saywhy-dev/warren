@@ -3,11 +3,13 @@ import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { Button, IconButton } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { formatUiError } from '@/lib/labels';
+import { cn } from '@/lib/utils';
 import { setSettingsSection } from '@/state/navigation-store';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
-import { cn } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import type { DevToolsDockMode, DomainPref, ViewportPresetId } from '@shared/types';
+import { URL_HISTORY_LIMIT } from '@shared/validation';
 
 const DOCK_LABELS: Record<DevToolsDockMode, string> = {
   right: '右侧停靠（默认）',
@@ -22,12 +24,18 @@ const VIEWPORT_LABELS: Record<ViewportPresetId, string> = {
   'mobile-390': '手机 · 390×844',
 };
 
-export function BrowserPanel() {
+interface BrowserPanelProps {
+  /** 是否处于当前可见设置分节；false 时暂停订阅与拉取，切回 true 时按需刷新。 */
+  active?: boolean;
+}
+
+export function BrowserPanel({ active = true }: BrowserPanelProps = {}) {
   const { settings } = usePluginState();
   const [domainPrefs, setDomainPrefs] = useState<DomainPref[]>([]);
   const [clearingHistory, setClearingHistory] = useState(false);
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     const pull = () => {
       void window.envApi
@@ -35,7 +43,9 @@ export function BrowserPanel() {
         .then((list) => {
           if (!cancelled) setDomainPrefs(list);
         })
-        .catch(() => {});
+        .catch((error) => {
+          console.warn('[browser-panel] 拉取按域偏好失败:', formatUiError(error));
+        });
     };
     pull();
     const unsub = window.envApi.onEnvDelta(pull);
@@ -43,14 +53,14 @@ export function BrowserPanel() {
       cancelled = true;
       unsub();
     };
-  }, []);
+  }, [active]);
 
-  const save = async (patch: Parameters<typeof pluginActions.updateSettings>[0]) => {
+  const save = async (patch: Parameters<typeof pluginActions.setSettings>[0]) => {
     try {
-      await pluginActions.updateSettings(patch);
+      await pluginActions.setSettings(patch);
     } catch (error) {
       toast.error('保存浏览器设置失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
     }
   };
@@ -61,19 +71,28 @@ export function BrowserPanel() {
       setDomainPrefs((prev) => prev.filter((item) => !(item.envId === envId && item.origin === origin)));
     } catch (error) {
       toast.error('清除按域偏好失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
     }
   };
 
   const clearHistory = async () => {
+    const confirmed = await window.envApi.openOverlay<boolean>({
+      kind: 'confirm',
+      title: '清理全部地址输入历史？',
+      description: '将清空跨环境的地址栏输入联想记录，此操作不可撤销。',
+      confirmLabel: '清理',
+      destructive: true,
+    });
+    if (!confirmed) return;
+
     setClearingHistory(true);
     try {
       const { cleared } = await window.envApi.clearUrlHistory();
       toast.success(`已清理 ${cleared} 条地址输入历史`);
     } catch (error) {
       toast.error('清理地址历史失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
     } finally {
       setClearingHistory(false);
@@ -176,7 +195,9 @@ export function BrowserPanel() {
       <div className={cn(cardSurfaceClass, 'flex items-center justify-between gap-4')}>
         <div className="flex flex-col gap-0.5">
           <span className="text-sm font-medium">地址栏输入历史</span>
-          <span className="text-xs text-muted-foreground">跨环境地址联想只保留最近 200 条非隐私记录。</span>
+          <span className="text-xs text-muted-foreground">
+            跨环境地址联想最多保留最近 {URL_HISTORY_LIMIT} 条非隐私记录。
+          </span>
         </div>
         <Button size="sm" variant="outline" disabled={clearingHistory} onClick={() => void clearHistory()}>
           <Icon name="Trash" /> {clearingHistory ? '清理中…' : '清理全部历史'}

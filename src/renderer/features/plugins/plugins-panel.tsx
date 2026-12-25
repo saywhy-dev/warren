@@ -4,6 +4,8 @@ import { Icon } from '@/components/icons';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { formatUiError } from '@/lib/labels';
+import { isImeEvent } from '@/lib/utils';
 import type { InstalledPlugin } from '@shared/types';
 import { PluginCard } from './plugin-card';
 
@@ -22,16 +24,27 @@ export function PluginsPanel({
   const [source, setSource] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
   const [query, setQuery] = useState('');
+  const [installing, setInstalling] = useState(false);
 
-  const act = async (action: () => Promise<unknown>, failure: string) => {
+  const installFromSource = async (installSource?: string) => {
+    if (installing) return;
+    setInstalling(true);
     try {
-      await action();
+      const result = await window.envApi.pluginInstall(installSource);
+      if (result?.cancelled) return;
       setSource('');
+      if (result?.plugin) {
+        toast.success(`已安装插件「${result.plugin.name}」`);
+      } else {
+        toast.success('插件安装完成');
+      }
       onChanged();
     } catch (error) {
-      toast.error(failure, {
-        description: error instanceof Error ? error.message : String(error),
+      toast.error('安装插件失败', {
+        description: formatUiError(error),
       });
+    } finally {
+      setInstalling(false);
     }
   };
 
@@ -84,21 +97,22 @@ export function PluginsPanel({
       <div className="flex items-center gap-2">
         <Input
           value={source}
+          disabled={installing}
           placeholder="输入 path: / npm: / git: 插件源…"
           onChange={(event) => setSource(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter' || !source.trim()) return;
-            void act(() => window.envApi.pluginInstall(source.trim()), '安装插件失败');
+            if (isImeEvent(event) || event.key !== 'Enter' || !source.trim() || installing) return;
+            void installFromSource(source.trim());
           }}
         />
         <Button
           variant="outline"
-          disabled={!source.trim()}
-          onClick={() => void act(() => window.envApi.pluginInstall(source.trim()), '安装插件失败')}
+          disabled={installing || !source.trim()}
+          onClick={() => void installFromSource(source.trim())}
         >
-          <Icon name="Package" /> 从源安装
+          <Icon name="Package" /> {installing ? '安装中…' : '从源安装'}
         </Button>
-        <Button variant="ghost" onClick={() => void act(() => window.envApi.pluginInstall(), '安装插件失败')}>
+        <Button variant="ghost" disabled={installing} onClick={() => void installFromSource()}>
           选目录…
         </Button>
       </div>
@@ -120,12 +134,20 @@ export function PluginsPanel({
           size="sm"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (isImeEvent(event)) return;
+            if (event.key === 'Escape' && query) {
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery('');
+            }
+          }}
           placeholder="筛选已装插件…"
           className="w-44 text-xs"
         />
       </div>
 
-      {plugins.length === 0 && <p className="text-xs text-muted-foreground">还没有装插件。</p>}
+      {plugins.length === 0 && <p className="text-xs text-muted-foreground">还没有安装插件。</p>}
       {plugins.length > 0 && filtered.length === 0 && (
         <p className="text-xs text-muted-foreground">当前筛选条件下没有匹配的插件。</p>
       )}

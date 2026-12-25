@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { loadPluginApps } from '@/lib/plugin-runtime';
 import { emptyRegistry, type PluginRegistry } from '@/lib/plugin-sdk-types';
-import { applyTheme, type ApplyThemeOptions } from '@/lib/theme';
+import { applyThemePreference, type ApplyThemeOptions } from '@/lib/theme';
 import { DEVTOOLS_BOTTOM_SIZE, DEVTOOLS_RIGHT_SIZE } from '@shared/devtools-layout';
 import { DEFAULT_SKIN_ID } from '@shared/skin';
 import type { AppSettings, InstalledPlugin } from '@shared/types';
@@ -63,7 +63,7 @@ function subscribe(listener: () => void): () => void {
 
 function syncTheme(settings: AppSettings, options?: ApplyThemeOptions): void {
   themeCleanup();
-  themeCleanup = applyTheme(
+  themeCleanup = applyThemePreference(
     settings.theme ?? 'dark',
     settings.skin ?? DEFAULT_SKIN_ID,
     settings.skinOverrides,
@@ -124,17 +124,20 @@ export function usePluginState(): PluginStoreSnapshot {
   return useSyncExternalStore(subscribe, getPluginSnapshot, getPluginSnapshot);
 }
 
+async function commitSettings(patch: Partial<AppSettings>, themeOptions?: ApplyThemeOptions): Promise<AppSettings> {
+  const next = await window.envApi.setSettings(patch);
+  const shouldAnimate =
+    themeOptions?.animate ??
+    (patch.theme !== undefined || patch.skin !== undefined || patch.skinOverrides !== undefined);
+  syncTheme(next, { ...themeOptions, animate: shouldAnimate });
+  state = { ...state, settings: next };
+  emit();
+  return next;
+}
+
 export const pluginActions = {
-  updateSettings: async (patch: Partial<AppSettings>, themeOptions?: ApplyThemeOptions): Promise<AppSettings> => {
-    const next = await window.envApi.setSettings(patch);
-    const shouldAnimate =
-      themeOptions?.animate ??
-      (patch.theme !== undefined || patch.skin !== undefined || patch.skinOverrides !== undefined);
-    syncTheme(next, { ...themeOptions, animate: shouldAnimate });
-    state = { ...state, settings: next };
-    emit();
-    return next;
-  },
+  updateSettings: commitSettings,
+  setSettings: commitSettings,
   refreshAll: () => refreshPluginsAndSettings(true),
   runAction: async (pluginId: string, command: string, environmentId: string): Promise<void> => {
     try {

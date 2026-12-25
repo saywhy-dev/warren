@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
-import { cn } from '@/lib/utils';
+import { formatLocalTime } from '@/lib/format';
+import { cn, copyText, isImeEvent } from '@/lib/utils';
 import { cardSurfaceClass } from '@/theme/surface';
 import type {
   AxNode,
@@ -136,9 +138,24 @@ function formatEventSummary(message: string): string {
 const consoleLevelClass: Record<string, string> = {
   error: 'text-danger-text',
   warn: 'text-warning-text',
+  warning: 'text-warning-text',
   info: 'text-muted-foreground',
+  log: 'text-muted-foreground',
   debug: 'text-muted-foreground/70',
 };
+
+type ConsoleLevelFilter = 'all' | 'error' | 'warn' | 'log';
+
+function classifyConsoleLevel(level: string): Exclude<ConsoleLevelFilter, 'all'> {
+  const normalized = level.trim().toLowerCase();
+  if (normalized === 'error') return 'error';
+  if (normalized === 'warn' || normalized === 'warning') return 'warn';
+  return 'log';
+}
+
+function formatEntryClock(iso: string): string {
+  return formatLocalTime(iso) || '--:--:--';
+}
 
 function statusClass(status: number): string {
   if (status === 0 || status >= 500) return 'text-danger-text';
@@ -163,16 +180,6 @@ function splitUrl(rawUrl: string): { path: string; host: string } {
   } catch {
     return { path: rawUrl, host: '' };
   }
-}
-
-function formatClock(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso.slice(11, 19);
-  return date.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
 }
 
 function AxTree({ nodes }: { nodes: AxNode[] }) {
@@ -318,7 +325,16 @@ export function EventsInspectorPanel({
           <input
             type="text"
             value={query}
+            data-slot="events-filter-input"
             onChange={(event) => onQueryChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeEvent(event)) return;
+              if (event.key === 'Escape' && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                onQueryChange('');
+              }
+            }}
             placeholder="筛选轨迹…"
             aria-label="筛选事件"
             className="h-6 w-full rounded-[var(--radius-sm)] border border-border-strong bg-control pr-2 pl-6 text-[length:var(--font-size-micro)] text-foreground outline-none placeholder:text-subtle-foreground focus:border-focus"
@@ -357,7 +373,7 @@ export function EventsInspectorPanel({
                       )}
                     />
                     <span className="shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums">
-                      {formatClock(event.createdAt)}
+                      {formatEntryClock(event.createdAt)}
                     </span>
                     <span
                       className={cn(
@@ -389,7 +405,7 @@ export function EventsInspectorPanel({
                     </Badge>
                     <span className="font-mono text-[11px] text-muted-foreground">{selectedEvent.type}</span>
                     <span className="ml-auto font-mono text-[11px] text-subtle-foreground tabular-nums">
-                      {formatClock(selectedEvent.createdAt)}
+                      {formatEntryClock(selectedEvent.createdAt)}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-[var(--radius-sm)] border border-border bg-control px-2.5 py-1.5 text-[11px] text-muted-foreground">
@@ -433,7 +449,7 @@ export function EventsInspectorPanel({
                   )}
                 >
                   <span className="shrink-0 font-mono text-[length:var(--font-size-micro)] text-muted-foreground tabular-nums">
-                    {formatClock(event.createdAt)}
+                    {formatEntryClock(event.createdAt)}
                   </span>
                   <span
                     className={cn(
@@ -497,24 +513,197 @@ export function SnapshotInspectorPanel({
   );
 }
 
-export function ConsoleInspectorPanel({ entries }: { entries: ConsoleEntry[] }) {
+export function ConsoleInspectorPanel({ entries, wide = false }: { entries: ConsoleEntry[]; wide?: boolean }) {
+  const [query, setQuery] = useState('');
+  const [levelFilter, setLevelFilter] = useState<ConsoleLevelFilter>('all');
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
+  const recentItems = useMemo(
+    () =>
+      entries
+        .slice(-120)
+        .reverse()
+        .map((entry, index) => ({
+          key: entry.id !== undefined ? `id:${entry.id}` : `${entry.at}:${entry.level}:${index}`,
+          category: classifyConsoleLevel(entry.level),
+          entry,
+        })),
+    [entries],
+  );
+
+  const counts = useMemo(() => {
+    let error = 0;
+    let warn = 0;
+    let log = 0;
+    for (const item of recentItems) {
+      if (item.category === 'error') error += 1;
+      else if (item.category === 'warn') warn += 1;
+      else log += 1;
+    }
+    return { all: recentItems.length, error, warn, log };
+  }, [recentItems]);
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return recentItems.filter(({ category, entry }) => {
+      if (levelFilter !== 'all' && category !== levelFilter) return false;
+      if (!q) return true;
+      return (
+        entry.message.toLowerCase().includes(q) ||
+        entry.source.toLowerCase().includes(q) ||
+        entry.level.toLowerCase().includes(q)
+      );
+    });
+  }, [recentItems, levelFilter, query]);
+
+  const hasActiveFilter = query.trim().length > 0 || levelFilter !== 'all';
+  const clearFilters = () => {
+    setQuery('');
+    setLevelFilter('all');
+  };
+
   return (
-    <ScrollArea className="h-full">
-      <div className="flex flex-col gap-0.5 px-3 py-2 font-mono text-xs">
-        {entries.length === 0 && <p className="text-muted-foreground">还没有 console 输出。</p>}
-        {entries
-          .slice(-120)
-          .reverse()
-          .map((entry, index) => (
-            <div key={`${entry.at}-${index}`} className="flex gap-2">
-              <span className="shrink-0 text-muted-foreground">{entry.at.slice(11, 19)}</span>
-              <span className={cn('w-10 shrink-0', consoleLevelClass[entry.level])}>{entry.level}</span>
-              <span className="truncate">{entry.message}</span>
-              {entry.source && <span className="shrink-0 text-muted-foreground">{entry.source}</span>}
-            </div>
-          ))}
+    <div data-slot="console-inspector-panel" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        className={cn(
+          'flex shrink-0 gap-1.5 border-b border-border/60 px-2.5 py-1.5',
+          wide ? 'flex-row items-center justify-between gap-2' : 'flex-col',
+        )}
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              ['all', `全部 ${counts.all}`, 'console-filter-all'],
+              ['error', `错误 ${counts.error}`, 'console-filter-error'],
+              ['warn', `警告 ${counts.warn}`, 'console-filter-warn'],
+              ['log', `日志 ${counts.log}`, 'console-filter-log'],
+            ] as const
+          ).map(([mode, label, slot]) => {
+            const active = levelFilter === mode;
+            const highlightError = mode === 'error' && counts.error > 0;
+            const highlightWarn = mode === 'warn' && counts.warn > 0;
+            return (
+              <button
+                key={mode}
+                type="button"
+                data-slot={slot}
+                aria-pressed={active}
+                onClick={() => setLevelFilter(mode)}
+                className={cn(
+                  'rounded-[var(--radius-sm)] border px-2 py-0.5 text-[length:var(--font-size-micro)] tabular-nums transition-none outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                  active
+                    ? 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground'
+                    : 'border-transparent text-muted-foreground hover:bg-control-hover hover:text-foreground',
+                  highlightError && !active && 'text-danger-text',
+                  highlightWarn && !active && 'text-warning-text',
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
+          {hasActiveFilter && (
+            <Button
+              size="xs"
+              variant="ghost"
+              data-slot="console-clear-filter"
+              onClick={clearFilters}
+              className="h-5 px-1.5 text-[length:var(--font-size-micro)] text-muted-foreground hover:text-foreground"
+            >
+              <Icon name="X" className="size-3" />
+              清空过滤
+            </Button>
+          )}
+        </div>
+
+        <div className={cn('relative flex items-center', wide ? 'w-60 max-w-[40%] shrink-0' : 'w-full')}>
+          <Icon name="Search" className="pointer-events-none absolute left-2 size-3 text-subtle-foreground" />
+          <input
+            type="text"
+            value={query}
+            data-slot="console-filter-input"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeEvent(event)) return;
+              if (event.key === 'Escape' && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                setQuery('');
+              }
+            }}
+            placeholder="搜索日志内容或来源…"
+            aria-label="筛选控制台日志"
+            className="h-6 w-full rounded-[var(--radius-sm)] border border-border-strong bg-control pr-6 pl-6 text-[length:var(--font-size-micro)] text-foreground outline-none placeholder:text-subtle-foreground focus:border-focus"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="清空控制台搜索"
+              onClick={() => setQuery('')}
+              className="absolute top-1/2 right-1.5 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+            >
+              <Icon name="X" className="size-3" />
+            </button>
+          )}
+        </div>
       </div>
-    </ScrollArea>
+
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="flex flex-col gap-0.5 px-2.5 py-2 font-mono text-xs">
+          {filteredItems.length === 0 && (
+            <div className="flex items-center gap-2 px-1 py-1 font-sans text-muted-foreground">
+              <span>{recentItems.length === 0 ? '还没有 console 输出。' : '没有匹配的控制台日志。'}</span>
+              {hasActiveFilter && (
+                <Button size="xs" variant="outline" onClick={clearFilters}>
+                  重置筛选
+                </Button>
+              )}
+            </div>
+          )}
+          {filteredItems.map(({ key, entry }) => {
+            const expanded = expandedKey === key;
+            const sourceText = entry.source ? (entry.line > 0 ? `${entry.source}:${entry.line}` : entry.source) : '';
+            return (
+              <button
+                key={key}
+                type="button"
+                data-slot="console-row"
+                data-level={entry.level}
+                data-expanded={expanded ? 'true' : 'false'}
+                aria-expanded={expanded}
+                title={expanded ? '点击收起' : `${entry.message}（点击展开全文）`}
+                onClick={() => setExpandedKey((prev) => (prev === key ? null : key))}
+                className={cn(
+                  'flex w-full items-start gap-2 rounded-[var(--radius-sm)] border border-transparent px-1.5 py-0.5 text-left transition-none outline-none hover:bg-surface-hover focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
+                  expanded && 'border-surface-selected-border bg-surface-selected hover:bg-surface-selected',
+                )}
+              >
+                <span data-slot="console-row-time" className="shrink-0 text-muted-foreground tabular-nums">
+                  {formatEntryClock(entry.at)}
+                </span>
+                <span className={cn('w-10 shrink-0', consoleLevelClass[entry.level] ?? 'text-muted-foreground')}>
+                  {entry.level}
+                </span>
+                <span
+                  data-slot="console-row-message"
+                  className={cn(
+                    'min-w-0 flex-1 text-foreground',
+                    expanded ? 'break-all whitespace-pre-wrap' : 'truncate',
+                  )}
+                >
+                  {entry.message}
+                </span>
+                {sourceText && (
+                  <span className="max-w-[160px] shrink-0 truncate text-[11px] text-muted-foreground">
+                    {sourceText}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </ScrollArea>
+    </div>
   );
 }
 
@@ -532,6 +721,30 @@ export function NetworkInspectorPanel({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<NetworkFilterMode>('all');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const copyTimerRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyNetworkUrl = (targetUrl: string) => {
+    void copyText(targetUrl).then((ok) => {
+      if (!ok) {
+        toast.error('复制请求 URL 失败');
+        return;
+      }
+      setCopiedUrl(targetUrl);
+      toast.success('已复制请求 URL');
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedUrl(null);
+        copyTimerRef.current = 0;
+      }, 1500);
+    });
+  };
 
   const recentEntries = useMemo(
     () =>
@@ -608,6 +821,14 @@ export function NetworkInspectorPanel({
             value={query}
             data-slot="network-filter-input"
             onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeEvent(event)) return;
+              if (event.key === 'Escape' && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                setQuery('');
+              }
+            }}
             placeholder="搜索路径、方法或状态码…"
             aria-label="筛选网络请求"
             className="h-6 w-full rounded-[var(--radius-sm)] border border-border-strong bg-control pr-2 pl-6 text-[length:var(--font-size-micro)] text-foreground outline-none placeholder:text-subtle-foreground focus:border-focus"
@@ -687,7 +908,9 @@ export function NetworkInspectorPanel({
                       {host && <span className="ml-1.5 text-[10px] text-subtle-foreground">{host}</span>}
                     </span>
                     <span className="shrink-0 text-[10px] text-subtle-foreground tabular-nums">
-                      {entry.durationMs !== undefined ? `${Math.round(entry.durationMs)}ms` : formatClock(entry.at)}
+                      {entry.durationMs !== undefined
+                        ? `${Math.round(entry.durationMs)}ms`
+                        : formatEntryClock(entry.at)}
                     </span>
                   </button>
                 );
@@ -711,16 +934,20 @@ export function NetworkInspectorPanel({
                       {activeEntry.durationMs !== undefined ? `${Math.round(activeEntry.durationMs)}ms` : '未记录耗时'}
                     </span>
                     <span className="font-mono text-[11px] text-subtle-foreground tabular-nums">
-                      {formatClock(activeEntry.at)}
+                      {formatEntryClock(activeEntry.at)}
                     </span>
                     <div className="ml-auto flex items-center gap-1.5">
                       <Button
                         size="xs"
                         variant="outline"
-                        onClick={() => void navigator.clipboard?.writeText(activeEntry.url)}
+                        data-slot="network-copy-url"
+                        onClick={() => handleCopyNetworkUrl(activeEntry.url)}
                       >
-                        <Icon name="Copy" className="size-3" />
-                        复制 URL
+                        <Icon
+                          name={copiedUrl === activeEntry.url ? 'Check' : 'Copy'}
+                          className={cn('size-3', copiedUrl === activeEntry.url && 'text-[var(--success)]')}
+                        />
+                        {copiedUrl === activeEntry.url ? '已复制' : '复制 URL'}
                       </Button>
                       {onOpenRules && (
                         <Button size="xs" variant="outline" data-slot="network-open-rules" onClick={onOpenRules}>
@@ -799,7 +1026,7 @@ export function NetworkInspectorPanel({
                     )}
                   >
                     <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                      {formatClock(entry.at)}
+                      {formatEntryClock(entry.at)}
                     </span>
                     <span className={cn('w-8 shrink-0 font-semibold tabular-nums', statusClass(entry.status))}>
                       {entry.status || 'ERR'}
@@ -813,12 +1040,26 @@ export function NetworkInspectorPanel({
                       {entry.error && <div className="font-mono text-danger-text">{entry.error}</div>}
                       <HeaderSection title="请求头" headers={entry.requestHeaders} />
                       <HeaderSection title="响应头" headers={entry.responseHeaders} />
-                      {onOpenRules && (
-                        <Button size="xs" variant="outline" className="self-start" onClick={onOpenRules}>
-                          <Icon name="Sliders" className="size-3" />
-                          查看拦截规则
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-slot="network-copy-url"
+                          onClick={() => handleCopyNetworkUrl(entry.url)}
+                        >
+                          <Icon
+                            name={copiedUrl === entry.url ? 'Check' : 'Copy'}
+                            className={cn('size-3', copiedUrl === entry.url && 'text-[var(--success)]')}
+                          />
+                          {copiedUrl === entry.url ? '已复制' : '复制 URL'}
                         </Button>
-                      )}
+                        {onOpenRules && (
+                          <Button size="xs" variant="outline" onClick={onOpenRules}>
+                            <Icon name="Sliders" className="size-3" />
+                            查看拦截规则
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -845,6 +1086,31 @@ export function NetRulesPanel({
   hits: NetHit[];
   onToggle: (ruleId: string, enabled: boolean) => void;
 }) {
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const copyTimerRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyCommand = () => {
+    void copyText('warren net rule add').then((ok) => {
+      if (!ok) {
+        toast.error('复制命令失败');
+        return;
+      }
+      setCopiedCommand(true);
+      toast.success('已复制命令');
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCommand(false);
+        copyTimerRef.current = 0;
+      }, 1500);
+    });
+  };
+
   const hitsOf = (ruleId: string) => hits.filter((hit) => hit.ruleId === ruleId).length;
   return (
     <div className="flex flex-col gap-2 px-3 py-2 text-xs">
@@ -856,12 +1122,16 @@ export function NetRulesPanel({
           </p>
           <button
             type="button"
-            onClick={() => void navigator.clipboard.writeText('warren net rule add')}
+            data-slot="net-rule-copy-cmd"
+            onClick={handleCopyCommand}
             title="点击复制命令"
             className="inline-flex items-center gap-1.5 self-start rounded-[var(--radius-sm)] border border-border bg-[var(--input-fill)] px-2 py-1 font-mono text-[length:var(--font-size-micro)] text-foreground transition-colors hover:bg-surface-hover"
           >
             <span>warren net rule add</span>
-            <Icon name="Copy" className="size-3 text-subtle-foreground" />
+            <Icon
+              name={copiedCommand ? 'Check' : 'Copy'}
+              className={cn('size-3', copiedCommand ? 'text-[var(--success)]' : 'text-subtle-foreground')}
+            />
           </button>
         </div>
       )}
@@ -893,8 +1163,10 @@ export function NetRulesPanel({
       <div className="mt-1 flex flex-col gap-0.5 border-t border-border pt-2 font-mono">
         <p className="text-muted-foreground">命中记录（最近 {hits.length} 条）</p>
         {hits.slice(0, 40).map((hit, index) => (
-          <div key={`${hit.at}-${index}`} className="flex gap-2">
-            <span className="shrink-0 text-muted-foreground">{hit.at.slice(11, 19)}</span>
+          <div key={`${hit.at}-${index}`} data-slot="net-hit-row" className="flex gap-2">
+            <span data-slot="net-hit-time" className="shrink-0 text-muted-foreground tabular-nums">
+              {formatEntryClock(hit.at)}
+            </span>
             <span className={cn('w-9 shrink-0', statusClass(hit.status))}>{hit.status || 'ERR'}</span>
             <span className="w-16 shrink-0 text-muted-foreground">{hit.action}</span>
             <span className="truncate">{hit.url}</span>

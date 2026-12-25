@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { PanelResizer } from '@/components/ui/panel-resizer';
 import { Icon } from '@/components/icons';
-import { cn } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
 import { DevToolsResizeHandle } from './devtools-resize-handle';
 import { EnvironmentAddressBar } from './environment-address-bar';
 import { EnvironmentInspector } from './environment-inspector';
@@ -21,6 +21,7 @@ import type {
   PluginRailPage,
   PluginStatusBadge,
 } from '@/lib/plugin-sdk-types';
+import { environmentActions, useEnvironmentState } from '@/state/environment-store';
 import {
   openPluginPage,
   openSettings,
@@ -31,7 +32,13 @@ import {
   useNavigationState,
   type InspectorDockMode,
 } from '@/state/navigation-store';
-import { shouldExcludeRightPanels } from '@/state/workbench-layout';
+import {
+  computeBottomVerticalBudget,
+  computeThreeColumnHorizontalBudget,
+  MAIN_STAGE_MIN_WIDTH,
+  MIN_BOTTOM_DEVTOOLS_HEIGHT,
+  shouldExcludeRightPanels,
+} from '@/state/workbench-layout';
 import {
   clampDevToolsSize,
   computeDevToolsSplitBounds,
@@ -79,6 +86,10 @@ interface Props {
   agentStageRef?: RefObject<HTMLDivElement | null>;
   spaceLayoutMode?: SpaceLayoutMode;
   stageReplaced?: boolean;
+  loadError?: string;
+  onRetryLoad?: () => void;
+  maxRightInspectorWidth?: number;
+  onRightInspectorWidthChange?: (width: number) => void;
   onInspectorMaximizedChange?: (maximized: boolean) => void;
   onDevToolsDockedChange?: (docked: boolean) => void;
   onExitSplit?: () => void;
@@ -114,6 +125,18 @@ function computeInspectorMaxHeight(containerHeight: number): number {
   return Math.max(240, Math.floor(containerHeight * 0.65));
 }
 
+function readInitialInspectorWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+    if (Number.isFinite(saved) && saved > 0) {
+      return Math.min(INSPECTOR_WIDTH.max, Math.max(INSPECTOR_WIDTH.min, Math.round(saved)));
+    }
+  } catch (err) {
+    console.warn('[warren] read inspector width failed:', err instanceof Error ? err.message : String(err));
+  }
+  return INSPECTOR_WIDTH.default;
+}
+
 function readInitialInspectorHeight(): number {
   try {
     const saved = Number(localStorage.getItem(INSPECTOR_HEIGHT_KEY));
@@ -121,7 +144,7 @@ function readInitialInspectorHeight(): number {
       return Math.max(INSPECTOR_HEIGHT.min, Math.round(saved));
     }
   } catch (err) {
-    console.warn('[warren] read inspector height failed', err);
+    console.warn('[warren] read inspector height failed:', err instanceof Error ? err.message : String(err));
   }
   return INSPECTOR_HEIGHT.default;
 }
@@ -131,7 +154,8 @@ function nextExclusivityHintCount(): number {
     const next = (Number(localStorage.getItem(EXCLUSIVITY_HINT_COUNT_KEY)) || 0) + 1;
     localStorage.setItem(EXCLUSIVITY_HINT_COUNT_KEY, String(next));
     return next;
-  } catch {
+  } catch (err) {
+    console.warn('[warren] persist exclusivity hint count failed:', err instanceof Error ? err.message : String(err));
     return 1;
   }
 }
@@ -154,6 +178,10 @@ export function EnvironmentStage({
   agentStageRef,
   spaceLayoutMode = 'single',
   stageReplaced = false,
+  loadError,
+  onRetryLoad,
+  maxRightInspectorWidth,
+  onRightInspectorWidthChange,
   onInspectorMaximizedChange,
   onDevToolsDockedChange,
   onExitSplit,
@@ -173,6 +201,19 @@ export function EnvironmentStage({
   pluginStatusBadges = [],
   pluginRailPages = [],
 }: Props) {
+  const { error: storeLoadError } = useEnvironmentState();
+  const effectiveLoadError = loadError ?? storeLoadError;
+  const handleRetryLoad = useCallback(() => {
+    if (onRetryLoad) {
+      onRetryLoad();
+      return;
+    }
+    void environmentActions.retryLoad();
+  }, [onRetryLoad]);
+  const stageReplacedRef = useRef(stageReplaced);
+  useEffect(() => {
+    stageReplacedRef.current = stageReplaced;
+  }, [stageReplaced]);
   const running = current?.status === 'running';
   const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
   const splitActive = Boolean(running && spaceLayoutMode === 'split');
@@ -258,29 +299,62 @@ export function EnvironmentStage({
 
   const stageContainerRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [stageContainerWidth, setStageContainerWidth] = useState(0);
   const [stageContainerHeight, setStageContainerHeight] = useState(0);
   const { inspectorOpen, inspectorTab, inspectorDock } = useNavigationState();
   const isBottomDock = inspectorDock === 'bottom';
   const [inspectorMaximized, setInspectorMaximized] = useState(false);
   const inspectorTabIds = [...INSPECTOR_TABS, ...pluginTabs.map((tab) => `plugin:${tab.pluginId}:${tab.id}`)];
   const activeInspectorTab = inspectorTabIds.includes(inspectorTab) ? inspectorTab : 'events';
-  const [inspectorWidth, setInspectorWidth] = useState(() => {
-    const saved = Number(localStorage.getItem(INSPECTOR_WIDTH_KEY));
-    return Number.isFinite(saved) && saved > 0
-      ? Math.min(INSPECTOR_WIDTH.max, Math.max(INSPECTOR_WIDTH.min, saved))
-      : INSPECTOR_WIDTH.default;
-  });
+  const [inspectorWidth, setInspectorWidth] = useState(readInitialInspectorWidth);
   const [inspectorHeight, setInspectorHeight] = useState(readInitialInspectorHeight);
-  const inspectorWidthRef = useRef(inspectorWidth);
+
+  const containerRightBudget =
+    stageContainerWidth > 0
+      ? computeThreeColumnHorizontalBudget({
+          windowWidth: stageContainerWidth,
+          sidebarWidth: 0,
+          rightPanelWidth: inspectorWidth,
+          minRightPanelWidth: INSPECTOR_WIDTH.min,
+          minStageWidth: MAIN_STAGE_MIN_WIDTH,
+        })
+      : null;
+  const propRightMax =
+    maxRightInspectorWidth !== undefined && Number.isFinite(maxRightInspectorWidth)
+      ? Math.max(0, Math.floor(maxRightInspectorWidth))
+      : undefined;
+  const containerRightMax =
+    stageContainerWidth > 0 ? Math.max(0, stageContainerWidth - MAIN_STAGE_MIN_WIDTH) : undefined;
+  const rightInspectorBudgetMax =
+    propRightMax !== undefined && containerRightMax !== undefined
+      ? Math.min(INSPECTOR_WIDTH.max, propRightMax, containerRightMax)
+      : propRightMax !== undefined
+        ? Math.min(INSPECTOR_WIDTH.max, propRightMax)
+        : containerRightMax !== undefined
+          ? Math.min(INSPECTOR_WIDTH.max, containerRightMax)
+          : INSPECTOR_WIDTH.max;
+  const requestedRightWidth = containerRightBudget
+    ? Math.min(inspectorWidth, containerRightBudget.rightPanelWidth)
+    : inspectorWidth;
+  const effectiveInspectorWidth =
+    rightInspectorBudgetMax < INSPECTOR_WIDTH.min
+      ? rightInspectorBudgetMax
+      : Math.min(rightInspectorBudgetMax, Math.max(INSPECTOR_WIDTH.min, requestedRightWidth));
+
+  const inspectorWidthRef = useRef(effectiveInspectorWidth);
   useEffect(() => {
-    inspectorWidthRef.current = inspectorWidth;
-  }, [inspectorWidth]);
+    inspectorWidthRef.current = effectiveInspectorWidth;
+  }, [effectiveInspectorWidth]);
+
+  useEffect(() => {
+    onRightInspectorWidthChange?.(inspectorOpen && !isBottomDock && !inspectorMaximized ? inspectorWidth : 0);
+  }, [inspectorOpen, isBottomDock, inspectorMaximized, inspectorWidth, onRightInspectorWidthChange]);
 
   const persistInspectorWidth = useCallback((nextWidth: number) => {
     try {
       localStorage.setItem(INSPECTOR_WIDTH_KEY, String(Math.round(nextWidth)));
-    } catch {
-      // 忽略存储写入异常
+    } catch (err) {
+      console.warn('[warren] persist inspector width failed:', err instanceof Error ? err.message : String(err));
     }
   }, []);
 
@@ -288,14 +362,51 @@ export function EnvironmentStage({
     try {
       localStorage.setItem(INSPECTOR_HEIGHT_KEY, String(Math.round(nextHeight)));
     } catch (err) {
-      console.warn('[warren] persist inspector height failed', err);
+      console.warn('[warren] persist inspector height failed:', err instanceof Error ? err.message : String(err));
     }
   }, []);
 
-  const effectiveInspectorHeight =
+  const hasBottomDevTools = Boolean(running && devToolsState.open && devToolsState.dock === 'bottom');
+  const bottomVerticalBudget =
     stageContainerHeight > 0
-      ? Math.min(Math.max(INSPECTOR_HEIGHT.min, inspectorHeight), computeInspectorMaxHeight(stageContainerHeight))
-      : Math.max(INSPECTOR_HEIGHT.min, inspectorHeight);
+      ? computeBottomVerticalBudget({
+          stageContainerHeight,
+          inspectorOpen: inspectorOpen && !inspectorMaximized,
+          inspectorDock,
+          inspectorHeight: Math.min(
+            Math.max(INSPECTOR_HEIGHT.min, inspectorHeight),
+            computeInspectorMaxHeight(stageContainerHeight),
+          ),
+          devToolsOpen: hasBottomDevTools,
+          devToolsDock: devToolsState.dock,
+          devToolsHeight: hasBottomDevTools ? devToolsState.size : 0,
+        })
+      : null;
+
+  const computeMaxBottomInspectorHeight = useCallback(
+    (containerHeight: number) => {
+      const ratioMax = computeInspectorMaxHeight(containerHeight);
+      if (!Number.isFinite(containerHeight) || containerHeight <= 0) return ratioMax;
+      const budget = computeBottomVerticalBudget({
+        stageContainerHeight: containerHeight,
+        inspectorOpen: true,
+        inspectorDock: 'bottom',
+        inspectorHeight: ratioMax,
+        devToolsOpen: hasBottomDevTools,
+        devToolsDock: devToolsState.dock,
+        devToolsHeight: hasBottomDevTools ? MIN_BOTTOM_DEVTOOLS_HEIGHT : 0,
+      });
+      return Math.min(ratioMax, budget.inspectorHeight);
+    },
+    [hasBottomDevTools, devToolsState.dock],
+  );
+
+  const effectiveInspectorHeight =
+    bottomVerticalBudget && isBottomDock && inspectorOpen && !inspectorMaximized
+      ? bottomVerticalBudget.inspectorHeight
+      : stageContainerHeight > 0
+        ? Math.min(Math.max(INSPECTOR_HEIGHT.min, inspectorHeight), computeInspectorMaxHeight(stageContainerHeight))
+        : Math.max(INSPECTOR_HEIGHT.min, inspectorHeight);
 
   const shieldDockAnchor: ShieldDockAnchor =
     inspectorOpen && isBottomDock && !inspectorMaximized ? 'top-right-compact' : 'bottom-center';
@@ -702,6 +813,7 @@ export function EnvironmentStage({
   useEffect(() => {
     return window.envApi.onBrowserShortcut((shortcut) => {
       if (shortcut === 'commandBar' || shortcut === 'toggleSplit' || shortcut === 'fleetWall') return;
+      if (stageReplaced || stageReplacedRef.current) return;
       if (shortcut === 'devtools') {
         if (canNavigate && current) toggleDevTools();
         return;
@@ -771,6 +883,7 @@ export function EnvironmentStage({
       }
     });
   }, [
+    stageReplaced,
     canNavigate,
     current,
     running,
@@ -813,7 +926,10 @@ export function EnvironmentStage({
     const node = stageContainerRef.current;
     if (!node) return;
     const sync = () => {
-      const height = Math.round(node.getBoundingClientRect().height);
+      const rect = node.getBoundingClientRect();
+      const width = Math.round(rect.width);
+      const height = Math.round(rect.height);
+      setStageContainerWidth((prev) => (prev === width ? prev : width));
       setStageContainerHeight((prev) => (prev === height ? prev : height));
     };
     const observer = new ResizeObserver(sync);
@@ -825,10 +941,11 @@ export function EnvironmentStage({
     };
   }, []);
 
-  // 未启动环境时按 Enter 快速拉起（不在输入框/按钮/弹窗中时触发）
+  // 未启动环境时按 Enter 快速拉起（不在输入框/按钮/弹窗或 IME 组合态中时触发）
   useEffect(() => {
     if (!current || running || stageReplaced) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeEvent(event)) return;
       if (event.key !== 'Enter' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       const target = event.target;
       if (
@@ -917,12 +1034,14 @@ export function EnvironmentStage({
   const devToolsDocked =
     Boolean(running) && tabs.length > 0 && devToolsState.open && isDockedDevToolsMode(devToolsState.dock);
   const stageViewport = { x: 0, y: 0, width: stageSize.width, height: stageSize.height };
+  const effectiveDevToolsSize =
+    devToolsState.dock === 'bottom' && bottomVerticalBudget ? bottomVerticalBudget.devToolsHeight : devToolsState.size;
   const devToolsSplit =
     devToolsDocked && stageSize.width > 0 && stageSize.height > 0
       ? computeDevToolsSplitBounds({
           viewport: stageViewport,
           mode: devToolsState.dock,
-          size: devToolsState.size,
+          size: effectiveDevToolsSize,
           docked: true,
         })
       : undefined;
@@ -1036,6 +1155,7 @@ export function EnvironmentStage({
         ref={stageContainerRef}
         data-slot="stage-container"
         data-inspector-dock={inspectorDock}
+        data-bottom-budget-overflow={bottomVerticalBudget ? String(bottomVerticalBudget.overflow) : undefined}
         className={cn(
           'relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas',
           isBottomDock ? 'flex-col' : 'flex-row',
@@ -1073,6 +1193,8 @@ export function EnvironmentStage({
                   running={Boolean(running)}
                   locked={locked}
                   activeSpaceId={activeSpaceId}
+                  loadError={effectiveLoadError}
+                  onRetryLoad={handleRetryLoad}
                   onStart={onStart}
                   onTabCreate={onTabCreate}
                 />
@@ -1088,7 +1210,7 @@ export function EnvironmentStage({
               {devToolsDocked && devToolsSplit?.gap && isDockedDevToolsMode(devToolsState.dock) && (
                 <DevToolsResizeHandle
                   dock={devToolsState.dock}
-                  size={devToolsState.size}
+                  size={effectiveDevToolsSize}
                   viewport={stageViewport}
                   gap={devToolsSplit.gap}
                   onResize={resizeDevTools}
@@ -1105,10 +1227,10 @@ export function EnvironmentStage({
             label="调整右侧工作台宽度"
             controls="warren-inspector-pane"
             direction="right"
-            value={inspectorWidth}
+            value={effectiveInspectorWidth}
             defaultValue={INSPECTOR_WIDTH.default}
             min={INSPECTOR_WIDTH.min}
-            max={INSPECTOR_WIDTH.max}
+            max={Math.max(INSPECTOR_WIDTH.min, rightInspectorBudgetMax)}
             onResize={setInspectorWidth}
             onResizeEnd={persistInspectorWidth}
             onReset={() => {
@@ -1128,7 +1250,7 @@ export function EnvironmentStage({
                 ? undefined
                 : isBottomDock
                   ? { height: `${effectiveInspectorHeight}px` }
-                  : { width: `${inspectorWidth}px` }
+                  : { width: `${effectiveInspectorWidth}px` }
             }
             className={cn(
               'flex min-h-0 min-w-0 flex-col overflow-hidden bg-canvas',
@@ -1145,7 +1267,9 @@ export function EnvironmentStage({
                 value={effectiveInspectorHeight}
                 defaultValue={INSPECTOR_HEIGHT.default}
                 min={INSPECTOR_HEIGHT.min}
-                max={() => computeInspectorMaxHeight(stageContainerRef.current?.getBoundingClientRect().height ?? 0)}
+                max={() =>
+                  computeMaxBottomInspectorHeight(stageContainerRef.current?.getBoundingClientRect().height ?? 0)
+                }
                 onResize={setInspectorHeight}
                 onResizeEnd={persistInspectorHeight}
                 onReset={() => {

@@ -7,7 +7,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Input } from '@/components/ui/input';
 import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { ownerLabel, statusLabel } from '@/lib/labels';
-import { cn } from '@/lib/utils';
+import { cn, isImeEvent } from '@/lib/utils';
 import { redactProxyUrl, redactUrl } from '@shared/redact';
 import type { Environment, EnvironmentThumbnailItem } from '@shared/types';
 
@@ -264,7 +264,7 @@ export function EnvironmentFleetWall({
             刷新画面
           </Button>
           <Button size="sm" variant="ghost" data-slot="fleet-back-button" onClick={onClose}>
-            返回当前环境
+            {environments.length === 0 ? '返回工作区' : '返回当前环境'}
           </Button>
         </div>
       </header>
@@ -303,6 +303,14 @@ export function EnvironmentFleetWall({
             size="sm"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeEvent(event)) return;
+              if (event.key === 'Escape' && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                setQuery('');
+              }
+            }}
             placeholder="筛选环境名称、代理或 URL…"
             aria-label="筛选巡检环境"
             data-slot="fleet-search-input"
@@ -331,10 +339,28 @@ export function EnvironmentFleetWall({
               <EmptyTitle>{environments.length === 0 ? '还没有环境' : '没有符合条件的环境'}</EmptyTitle>
               <EmptyDescription>
                 {environments.length === 0
-                  ? '从左侧创建隔离环境后，可在此实时巡检所有画面。'
+                  ? '返回工作区并从左侧创建隔离环境后，可在此实时巡检所有画面。'
                   : '尝试调整筛选条件或搜索词。'}
               </EmptyDescription>
             </EmptyHeader>
+            {environments.length === 0 ? (
+              <Button size="sm" variant="outline" data-slot="fleet-empty-return" onClick={onClose}>
+                <Icon name="ChevronLeft" className="size-3.5" />
+                返回工作区
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                data-slot="fleet-empty-reset"
+                onClick={() => {
+                  setFilter('all');
+                  setQuery('');
+                }}
+              >
+                重置筛选
+              </Button>
+            )}
           </Empty>
         ) : (
           <div data-slot="fleet-grid" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -422,19 +448,25 @@ export function EnvironmentFleetWall({
                       />
                       <button
                         type="button"
+                        data-slot="fleet-card-name"
+                        title={env.name}
                         onClick={() => onOpenEnvironment(env.id)}
                         className="min-w-0 flex-1 cursor-pointer truncate text-left text-[13px] font-medium text-foreground hover:underline"
                       >
                         {env.name}
                       </button>
-                      <span className="max-w-[44%] shrink truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground">
+                      <span
+                        data-slot="fleet-card-proxy"
+                        title={safeProxy}
+                        className="max-w-[44%] min-w-0 shrink truncate font-mono text-[length:var(--font-size-micro)] text-muted-foreground"
+                      >
                         {safeProxy}
                       </span>
                     </div>
 
                     <p
                       data-slot="fleet-card-url"
-                      className="truncate font-mono text-[length:var(--font-size-micro)] text-subtle-foreground"
+                      className="min-w-0 truncate font-mono text-[length:var(--font-size-micro)] text-subtle-foreground"
                       title={env.title ? `${env.title} · ${safeUrl}` : safeUrl}
                     >
                       {env.title ? `${env.title} · ${safeUrl}` : safeUrl}

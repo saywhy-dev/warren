@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
@@ -13,10 +13,13 @@ import {
   ItemTitle,
   SettingsSection,
 } from '@/components/ui/item-group';
-import { Switch } from '@/components/ui/switch';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { useResolvedTheme } from '@/lib/theme';
+import { formatUiError } from '@/lib/labels';
+import { applyThemePreference, useResolvedTheme, type ApplyThemeOptions } from '@/lib/theme';
+import { cn, copyText } from '@/lib/utils';
 import { pluginActions, usePluginState } from '@/state/plugin-store';
 import {
   BUILTIN_SKINS,
@@ -30,7 +33,7 @@ import {
   type SkinColorOverrides,
   type SkinColorPalette,
 } from '@shared/skin';
-import type { AppUpdateStatus, ThemePreference, UpdateInterval } from '@shared/types';
+import type { AppUpdateStatus, SettingsEnvOverride, ThemePreference, UpdateInterval } from '@shared/types';
 
 const UPDATE_INTERVALS: Array<{ value: UpdateInterval; label: string }> = [
   { value: 'off', label: '关闭自动检查' },
@@ -44,6 +47,28 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; hint: string
   { value: 'light', label: '浅色', hint: '柔白清爽日间配色' },
   { value: 'system', label: '跟随系统', hint: '随系统深浅外观自动切换' },
 ];
+
+const ENV_OVERRIDE_META: Record<
+  SettingsEnvOverride['setting'],
+  { label: string; formatEffective: (value: number) => string }
+> = {
+  maxRunning: {
+    label: '并发运行环境上限',
+    formatEffective: (value) => (value === 0 ? '不限制' : `${value} 个环境`),
+  },
+  idleHibernateMinutes: {
+    label: '后台环境闲置休眠',
+    formatEffective: (value) => (value === 0 ? '关闭自动休眠' : `${value} 分钟`),
+  },
+  leaseTtlMs: {
+    label: 'Agent Lease 默认租约时长',
+    formatEffective: (value) =>
+      value >= 60_000 ? `${Math.round(value / 60_000)} 分钟` : `${Math.round(value / 1000)} 秒`,
+  },
+};
+
+const COLOR_DEBOUNCE_MS = 300;
+let cachedDataDir = '';
 
 function MiniSkinCanvas({ palette }: { palette: SkinColorPalette }) {
   return (
@@ -106,74 +131,138 @@ function ThemePreviewThumb({
   );
 }
 
-/** OpenBot 原版 `SettingsPictureChoice` 圆形单选指示器（20px：选中为强调色实心圆勾，未选为空心圆环）。 */
-function ChoiceRadioDot({ checked }: { checked: boolean }) {
-  return checked ? (
-    <span
-      data-slot="choice-radio"
-      data-checked="true"
-      aria-hidden="true"
-      className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-seed text-on-accent"
-    >
-      <Icon name="Check" className="size-3 stroke-[2.75]" />
-    </span>
-  ) : (
-    <span
-      data-slot="choice-radio"
-      aria-hidden="true"
-      className="inline-flex size-5 shrink-0 rounded-full border-[1.5px] border-muted-foreground/45 transition-colors group-hover/choice:border-foreground/55"
-    />
-  );
-}
-
 export function GeneralPanel() {
   const { settings } = usePluginState();
   const resolvedScheme = useResolvedTheme();
-  const [dataDir, setDataDir] = useState<string>('');
+  const [dataDir, setDataDir] = useState<string>(() => cachedDataDir);
+  const [loadingDataDir, setLoadingDataDir] = useState(false);
   const [savingKey, setSavingKey] = useState<string>();
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [jsonDraft, setJsonDraft] = useState('');
+  const [previewOverrides, setPreviewOverrides] = useState<SkinColorOverrides | null>(null);
+  const [envOverrides, setEnvOverrides] = useState<SettingsEnvOverride[]>([]);
   const [update, setUpdate] = useState<AppUpdateStatus>();
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
+  const lastOriginRef = useRef<{ x: number; y: number } | undefined>(undefined);
+  const pendingOverridesRef = useRef<SkinColorOverrides | null>(null);
+  const commitTimerRef = useRef<number | null>(null);
+  const previewCleanupRef = useRef<(() => void) | null>(null);
+
   const activeSkinId = settings.skin ?? DEFAULT_SKIN_ID;
   const activeSkinDef = resolveSkinDefinition(activeSkinId);
-  const darkPalette = resolveSkinPalette(activeSkinId, 'dark', settings.skinOverrides);
-  const lightPalette = resolveSkinPalette(activeSkinId, 'light', settings.skinOverrides);
+  const effectiveOverrides = previewOverrides ?? settings.skinOverrides;
+  const darkPalette = resolveSkinPalette(activeSkinId, 'dark', effectiveOverrides);
+  const lightPalette = resolveSkinPalette(activeSkinId, 'light', effectiveOverrides);
   const currentPalette = resolvedScheme === 'light' ? lightPalette : darkPalette;
-  const customized = hasSkinOverrides(settings.skinOverrides);
+  const customized = hasSkinOverrides(effectiveOverrides);
 
+  // 挂载仅做轻量版本预热与只读环境变量接管检查，绝不在首屏跑重型 systemDoctor()
   useEffect(() => {
     let cancelled = false;
     void window.envApi
-      .systemDoctor()
-      .then((report) => {
-        if (!cancelled) setDataDir(report.dataDir);
+      .appUpdateStatus()
+      .then((status) => {
+        if (!cancelled && status) setUpdate(status);
       })
-      .catch(() => {});
+      .catch((error) => {
+        console.warn('[general-panel] 读取应用版本失败:', formatUiError(error));
+      });
+
+    const readEnvOverrides = window.envApi.settingsEnvOverrides;
+    if (typeof readEnvOverrides === 'function') {
+      void readEnvOverrides()
+        .then((list) => {
+          if (!cancelled && Array.isArray(list)) setEnvOverrides(list);
+        })
+        .catch((error) => {
+          console.warn('[general-panel] 读取环境变量接管项失败:', formatUiError(error));
+        });
+    }
+
     return () => {
       cancelled = true;
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+      previewCleanupRef.current?.();
+      previewCleanupRef.current = null;
+      const pending = pendingOverridesRef.current;
+      pendingOverridesRef.current = null;
+      if (pending) {
+        void pluginActions.setSettings({ skinOverrides: pending }, { animate: false }).catch((error) => {
+          console.warn('[general-panel] 卸载前落盘配色失败:', formatUiError(error));
+        });
+      }
+    };
+  }, []);
+
+  const recordOrigin = (event: PointerEvent<HTMLElement>) => {
+    if (event.clientX > 0 || event.clientY > 0) {
+      lastOriginRef.current = { x: event.clientX, y: event.clientY };
+    }
+  };
+
+  const consumeOrigin = (): { x: number; y: number } | undefined => {
+    const origin = lastOriginRef.current;
+    lastOriginRef.current = undefined;
+    return origin;
+  };
+
+  const cancelPendingColorPreview = useCallback(() => {
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+    pendingOverridesRef.current = null;
+    previewCleanupRef.current?.();
+    previewCleanupRef.current = null;
+    setPreviewOverrides(null);
+  }, []);
+
   const patch = async (
     key: string,
-    next: Parameters<typeof pluginActions.updateSettings>[0],
-    originEvent?: MouseEvent<HTMLElement>,
+    next: Parameters<typeof pluginActions.setSettings>[0],
+    themeOptions?: ApplyThemeOptions,
   ) => {
     setSavingKey(key);
-    const origin = originEvent ? { x: originEvent.clientX, y: originEvent.clientY } : undefined;
     try {
-      await pluginActions.updateSettings(next, origin ? { animate: true, origin } : undefined);
+      await pluginActions.setSettings(next, themeOptions);
     } catch (error) {
       toast.error('保存设置失败', {
-        description: error instanceof Error ? error.message : String(error),
+        description: formatUiError(error),
       });
     } finally {
       setSavingKey(undefined);
     }
   };
+
+  const flushPendingColorOverrides = useCallback(async () => {
+    const toSave = pendingOverridesRef.current;
+    if (!toSave) return;
+    pendingOverridesRef.current = null;
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+    previewCleanupRef.current?.();
+    previewCleanupRef.current = null;
+    try {
+      await pluginActions.setSettings({ skinOverrides: toSave }, { animate: false });
+      setPreviewOverrides(null);
+    } catch (error) {
+      setPreviewOverrides(null);
+      applyThemePreference(settings.theme ?? 'dark', activeSkinId, settings.skinOverrides, { animate: false });
+      toast.error('保存配色失败', { description: formatUiError(error) });
+    }
+  }, [activeSkinId, settings.skinOverrides, settings.theme]);
 
   const checkUpdate = async () => {
     setChecking(true);
@@ -181,7 +270,7 @@ export function GeneralPanel() {
       setUpdate(await window.envApi.appCheckUpdate());
       await window.envApi.pluginCheckUpdates();
     } catch (error) {
-      toast.error('检查更新失败', { description: error instanceof Error ? error.message : String(error) });
+      toast.error('检查更新失败', { description: formatUiError(error) });
     } finally {
       setChecking(false);
     }
@@ -195,35 +284,83 @@ export function GeneralPanel() {
       if (next.downloaded) toast.success('安装包已下载并校验', { description: next.downloaded.path });
       else if (next.error) toast.error('下载更新失败', { description: next.error });
     } catch (error) {
-      toast.error('下载更新失败', { description: error instanceof Error ? error.message : String(error) });
+      toast.error('下载更新失败', { description: formatUiError(error) });
     } finally {
       setDownloading(false);
     }
   };
 
-  const updateSingleColor = (colorKey: SkinColorKey, hex: string) => {
+  const loadDataDirOnDemand = async () => {
+    if (cachedDataDir) {
+      setDataDir(cachedDataDir);
+      return;
+    }
+    setLoadingDataDir(true);
+    try {
+      const report = await window.envApi.systemDoctor();
+      cachedDataDir = report.dataDir;
+      setDataDir(report.dataDir);
+    } catch (error) {
+      toast.error('获取数据目录路径失败', { description: formatUiError(error) });
+    } finally {
+      setLoadingDataDir(false);
+    }
+  };
+
+  const openDataDir = async () => {
+    try {
+      await window.envApi.openDataDir();
+    } catch (error) {
+      toast.error('打开数据目录失败', { description: formatUiError(error) });
+    }
+  };
+
+  const previewSingleColor = (colorKey: SkinColorKey, hex: string) => {
+    const base = pendingOverridesRef.current ?? settings.skinOverrides;
     const nextOverrides: SkinColorOverrides = {
-      ...settings.skinOverrides,
+      ...base,
       [resolvedScheme]: {
-        ...settings.skinOverrides?.[resolvedScheme],
+        ...base?.[resolvedScheme],
         [colorKey]: hex.toLowerCase(),
       },
     };
-    void patch(`skin-color-${colorKey}`, { skinOverrides: nextOverrides });
+    pendingOverridesRef.current = nextOverrides;
+    setPreviewOverrides(nextOverrides);
+    previewCleanupRef.current?.();
+    previewCleanupRef.current = applyThemePreference(settings.theme ?? 'dark', activeSkinId, nextOverrides, {
+      animate: false,
+    });
+
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+    }
+    commitTimerRef.current = window.setTimeout(() => {
+      commitTimerRef.current = null;
+      void flushPendingColorOverrides();
+    }, COLOR_DEBOUNCE_MS);
   };
 
   const resetSkinOverrides = (event: MouseEvent<HTMLButtonElement>) => {
-    void patch('skinOverrides', { skinOverrides: {} }, event).then(() => {
+    cancelPendingColorPreview();
+    void patch(
+      'skinOverrides',
+      { skinOverrides: {} },
+      { animate: true, origin: { x: event.clientX, y: event.clientY } },
+    ).then(() => {
       setJsonDraft('');
       toast.success('已恢复当前皮肤默认色板');
     });
   };
 
-  const exportCurrentPaletteJson = () => {
+  const exportCurrentPaletteJson = async () => {
     const payload = JSON.stringify({ dark: darkPalette, light: lightPalette }, null, 2);
-    void navigator.clipboard?.writeText(payload);
     setJsonDraft(payload);
-    toast.success('已复制当前 12 色皮肤配置到剪贴板');
+    const copied = await copyText(payload);
+    if (copied) {
+      toast.success('已复制当前 12 色皮肤配置到剪贴板');
+    } else {
+      toast.error('复制失败，请手动从下方输入框复制');
+    }
   };
 
   const applyJsonOverrides = () => {
@@ -232,7 +369,8 @@ export function GeneralPanel() {
       toast.error('皮肤配置校验失败', { description: checked.error });
       return;
     }
-    void patch('skinOverrides', { skinOverrides: checked.overrides }).then(() => {
+    cancelPendingColorPreview();
+    void patch('skinOverrides', { skinOverrides: checked.overrides }, { animate: false }).then(() => {
       if (checked.ignoredKeys.length > 0) {
         toast.warning('已应用合法配色，非配色字段已拦截', {
           description: `皮肤仅允许改色板，已忽略：${checked.ignoredKeys.slice(0, 4).join(', ')}`,
@@ -247,26 +385,42 @@ export function GeneralPanel() {
     <div className="flex flex-col gap-6">
       <SettingsSection title="外观模式" description="深浅模式将在主工作台、浮层对话框与悬浮窗卡片间实时同步。">
         <ItemGroup>
-          <div role="radiogroup" aria-label="外观模式" className="grid grid-cols-3 gap-4 px-4 pt-4 pb-3.5">
+          <RadioGroup
+            aria-label="外观模式"
+            value={settings.theme ?? 'dark'}
+            disabled={savingKey === 'theme'}
+            onValueChange={(value) => {
+              const nextTheme = value as ThemePreference;
+              if (nextTheme === (settings.theme ?? 'dark')) return;
+              const origin = consumeOrigin();
+              void patch('theme', { theme: nextTheme }, origin ? { animate: true, origin } : { animate: true });
+            }}
+            className="grid grid-cols-3 gap-4 px-4 pt-4 pb-3.5"
+          >
             {THEME_OPTIONS.map((option) => {
               const active = (settings.theme ?? 'dark') === option.value;
               return (
-                <button
+                <label
                   key={option.value}
-                  type="button"
-                  aria-pressed={active}
                   data-slot={`theme-option-${option.value}`}
-                  disabled={savingKey === 'theme'}
-                  onClick={(event) => void patch('theme', { theme: option.value }, event)}
-                  className="group/choice flex cursor-pointer flex-col items-center gap-2 rounded-[var(--radius-md)] outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-[0.42]"
+                  data-checked={active ? 'true' : undefined}
+                  onPointerDown={recordOrigin}
+                  className={cn(
+                    'group/choice flex cursor-pointer flex-col items-center gap-2 rounded-[var(--radius-md)] outline-none',
+                    savingKey === 'theme' && 'pointer-events-none opacity-[0.42]',
+                  )}
                 >
                   <ThemePreviewThumb mode={option.value} darkPalette={darkPalette} lightPalette={lightPalette} />
                   <span className="text-[13px] leading-[18px] font-medium text-foreground">{option.label}</span>
-                  <ChoiceRadioDot checked={active} />
-                </button>
+                  <RadioGroupItem
+                    value={option.value}
+                    aria-label={option.label}
+                    className="size-5 data-checked:border-accent-seed data-checked:bg-accent-seed data-checked:text-on-accent"
+                  />
+                </label>
               );
             })}
-          </div>
+          </RadioGroup>
         </ItemGroup>
       </SettingsSection>
 
@@ -287,25 +441,38 @@ export function GeneralPanel() {
         }
       >
         <ItemGroup>
-          <div
-            role="radiogroup"
+          <RadioGroup
             aria-label="配色皮肤"
             data-slot="skin-picker"
+            value={activeSkinId}
+            disabled={savingKey === 'skin'}
+            onValueChange={(value) => {
+              const nextSkin = String(value);
+              if (nextSkin === activeSkinId && !customized) return;
+              cancelPendingColorPreview();
+              const origin = consumeOrigin();
+              void patch(
+                'skin',
+                { skin: nextSkin, skinOverrides: {} },
+                origin ? { animate: true, origin } : { animate: true },
+              );
+            }}
             className="grid grid-cols-2 gap-3.5 px-4 pt-4 pb-3.5 sm:grid-cols-4"
           >
             {BUILTIN_SKINS.map((skin) => {
               const active = activeSkinId === skin.id;
               const preview = skin[resolvedScheme];
               return (
-                <button
+                <label
                   key={skin.id}
-                  type="button"
-                  aria-pressed={active}
                   title={skin.description}
                   data-slot={`skin-option-${skin.id}`}
-                  disabled={savingKey === 'skin'}
-                  onClick={(event) => void patch('skin', { skin: skin.id, skinOverrides: {} }, event)}
-                  className="group/choice flex cursor-pointer flex-col items-center gap-2 rounded-[var(--radius-md)] outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-[0.42]"
+                  data-checked={active ? 'true' : undefined}
+                  onPointerDown={recordOrigin}
+                  className={cn(
+                    'group/choice flex cursor-pointer flex-col items-center gap-2 rounded-[var(--radius-md)] outline-none',
+                    savingKey === 'skin' && 'pointer-events-none opacity-[0.42]',
+                  )}
                 >
                   <span
                     aria-hidden
@@ -348,11 +515,15 @@ export function GeneralPanel() {
                     </span>
                   </span>
                   <span className="text-[13px] leading-[18px] font-medium text-foreground">{skin.name}</span>
-                  <ChoiceRadioDot checked={active} />
-                </button>
+                  <RadioGroupItem
+                    value={skin.id}
+                    aria-label={skin.name}
+                    className="size-5 data-checked:border-accent-seed data-checked:bg-accent-seed data-checked:text-on-accent"
+                  />
+                </label>
               );
             })}
-          </div>
+          </RadioGroup>
 
           <Collapsible open={customizerOpen} onOpenChange={setCustomizerOpen}>
             <Item size="compact">
@@ -364,7 +535,9 @@ export function GeneralPanel() {
                   </span>
                   {customized && <Badge variant="primary-light">已微调</Badge>}
                 </ItemTitle>
-                <ItemDescription>直接调整单个色值或导入纯色板 JSON，自动拦截任何非颜色 Token。</ItemDescription>
+                <ItemDescription>
+                  拖动取色器实时预览，松手或停止 300ms 后自动落盘；自动拦截任何非颜色 Token。
+                </ItemDescription>
               </ItemContent>
               <ItemActions>
                 <CollapsibleTrigger render={<Button size="xs" variant="outline" data-slot="skin-customizer-toggle" />}>
@@ -392,7 +565,9 @@ export function GeneralPanel() {
                           type="color"
                           aria-label={`${field.label}色值`}
                           value={value}
-                          onChange={(event) => updateSingleColor(field.key, event.target.value)}
+                          onChange={(event) => previewSingleColor(field.key, event.target.value)}
+                          onBlur={() => void flushPendingColorOverrides()}
+                          onPointerUp={() => void flushPendingColorOverrides()}
                           className="h-6 w-7 shrink-0 cursor-pointer rounded-[4px] border border-border-strong bg-transparent p-0"
                         />
                       </label>
@@ -404,7 +579,7 @@ export function GeneralPanel() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12px] font-medium text-foreground">配色 JSON 导入 / 导出</span>
                     <div className="flex items-center gap-1.5">
-                      <Button size="xs" variant="ghost" onClick={exportCurrentPaletteJson}>
+                      <Button size="xs" variant="ghost" onClick={() => void exportCurrentPaletteJson()}>
                         <Icon name="Copy" className="size-3.5" /> 复制当前色板
                       </Button>
                       <Button size="xs" variant="outline" disabled={!jsonDraft.trim()} onClick={applyJsonOverrides}>
@@ -460,9 +635,43 @@ export function GeneralPanel() {
         </ItemGroup>
       </SettingsSection>
 
+      {envOverrides.length > 0 && (
+        <SettingsSection
+          title={
+            <span className="inline-flex items-center gap-2">
+              <span>环境变量接管项</span>
+              <Badge variant="warning">只读 · 启动参数优先生效</Badge>
+            </span>
+          }
+          description="以下设置正由进程启动环境变量（WARREN_*）接管，运行时优先生效且不会被界面保存覆盖。"
+        >
+          <ItemGroup data-slot="settings-env-overrides">
+            {envOverrides.map((ov) => {
+              const meta = ENV_OVERRIDE_META[ov.setting];
+              return (
+                <Item key={ov.setting} size="compact">
+                  <ItemContent>
+                    <ItemTitle>
+                      <span>{meta.label}</span>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {ov.envVar}={ov.rawValue}
+                      </Badge>
+                    </ItemTitle>
+                    <ItemDescription>当前生效值：{meta.formatEffective(ov.effectiveValue)}（只读）</ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    <Badge variant="secondary">已接管</Badge>
+                  </ItemActions>
+                </Item>
+              );
+            })}
+          </ItemGroup>
+        </SettingsSection>
+      )}
+
       <SettingsSection
         title="更新"
-        description="应用查 GitHub Release，插件查各自的安装源。下载只保存到数据目录，不在运行时替换自己。"
+        description="应用检查 GitHub Release，插件检查各自安装源。下载包仅保存到数据目录，不在运行时替换自身。"
         actions={
           <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkUpdate()}>
             <Icon name="Refresh" /> {checking ? '检查中…' : '检查更新'}
@@ -473,7 +682,7 @@ export function GeneralPanel() {
           <Item>
             <ItemContent>
               <ItemTitle>自动检查</ItemTitle>
-              <ItemDescription>关闭后只在你点「检查更新」时查询。开发态不自动检查。</ItemDescription>
+              <ItemDescription>关闭后仅在手动点击「检查更新」时查询。开发态不自动检查。</ItemDescription>
             </ItemContent>
             <ItemActions>
               <Select
@@ -505,7 +714,7 @@ export function GeneralPanel() {
                     ? `可更新到 ${update.latest?.version}`
                     : update?.checkedAt
                       ? '已是最新'
-                      : '还没有检查'}
+                      : '尚未检查更新'}
               </ItemDescription>
               {update?.downloaded && (
                 <ItemDescription className="truncate font-mono">已下载 {update.downloaded.path}</ItemDescription>
@@ -537,7 +746,12 @@ export function GeneralPanel() {
               <ItemDescription>保存隔离环境 Session、SQLite 与插件数据。</ItemDescription>
             </ItemContent>
             <ItemActions>
-              <Button size="sm" variant="outline" onClick={() => void window.envApi.openDataDir()}>
+              {!dataDir && (
+                <Button size="sm" variant="ghost" disabled={loadingDataDir} onClick={() => void loadDataDirOnDemand()}>
+                  {loadingDataDir ? '读取中…' : '查看实际路径'}
+                </Button>
+              )}
+              <Button size="sm" variant="outline" onClick={() => void openDataDir()}>
                 <Icon name="FolderOpen" /> 打开目录
               </Button>
             </ItemActions>

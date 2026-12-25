@@ -64,12 +64,13 @@ describe('OpenBot 设计体系迁移与可配置配色皮肤回归测试', () =>
       expect(document.querySelector(`[data-slot="skin-option-${skin.id}"]`)).not.toBeNull();
     }
 
-    const neutralBtn = document.querySelector<HTMLButtonElement>('[data-slot="skin-option-neutral"]')!;
-    expect(neutralBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(neutralBtn.querySelector('[data-slot="choice-radio"][data-checked="true"]')).not.toBeNull();
+    const neutralOption = document.querySelector<HTMLElement>('[data-slot="skin-option-neutral"]')!;
+    const neutralRadio = neutralOption.querySelector<HTMLElement>('[role="radio"]')!;
+    expect(neutralRadio.getAttribute('aria-checked')).toBe('true');
+    expect(neutralRadio.hasAttribute('data-checked')).toBe(true);
 
-    const paperBtn = document.querySelector<HTMLButtonElement>('[data-slot="skin-option-paper"]')!;
-    fireEvent.click(paperBtn);
+    const paperOption = document.querySelector<HTMLElement>('[data-slot="skin-option-paper"]')!;
+    fireEvent.click(paperOption);
 
     await waitFor(() => {
       expect(mocks.api.setSettings).toHaveBeenCalledWith({ skin: 'paper', skinOverrides: {} });
