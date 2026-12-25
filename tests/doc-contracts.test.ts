@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MAX_AGENTS_BYTES, MAX_HANDOFF_LINES, validateDocContracts } from '../scripts/check-doc-contracts.mjs';
+import {
+  LAYERED_AGENTS_SPECS,
+  MAX_AGENTS_BYTES,
+  MAX_HANDOFF_LINES,
+  validateDocContracts,
+} from '../scripts/check-doc-contracts.mjs';
+import { PRIVACY_SKIP_FILES } from '../scripts/lib/doc-agents-contracts.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -239,13 +245,74 @@ function createMinimalValidFixture(): string {
   );
   writeFixtureFile(
     rootDir,
+    'package.json',
+    JSON.stringify({
+      name: 'fixture',
+      scripts: {
+        check: 'echo ok',
+        'check:docs': 'echo ok',
+        'test:unit': 'echo ok',
+        'test:ui': 'echo ok',
+      },
+    }),
+  );
+  writeFixtureFile(
+    rootDir,
     'AGENTS.md',
     [
       '# AGENTS',
+      '- 引用 `docs/README.md` 与 `bin/commands.mjs`，校验 `npm run check:docs`。',
+      '- [main](src/main/AGENTS.md)',
+      '- [renderer](src/renderer/AGENTS.md)',
+      '- [bin](bin/AGENTS.md)',
+      '- [plugins](plugins/AGENTS.md)',
+      '- [tests](tests/AGENTS.md)',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'src/main/AGENTS.md',
+    [
+      '> 继承根 [AGENTS.md](../../AGENTS.md) 全仓约束；本文件仅定义本域专属红线。',
       '- 7 层原生视窗槽位：`below → page → pageSecondary → devtools → shield → splitter → overlay`',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'src/renderer/AGENTS.md',
+    [
+      '> 继承根 [AGENTS.md](../../AGENTS.md) 全仓约束；本文件仅定义本域专属红线。',
       '- 基础几何使用标准圆弧圆角（Standard Circular Arcs，不使用 superellipse）。',
       '- 皮肤层为 4 套内置双模皮肤（共 8 组色板）× 12 色键（`SKIN_COLOR_KEYS`：`canvas`、`frame`、`sidebar`、`surface`、`text`、`textMuted`、`border`、`accent`、`accentForeground`、`success`、`warning`、`danger`）。',
-      '- 引用 `docs/README.md` 与 `bin/commands.mjs`。',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'bin/AGENTS.md',
+    [
+      '> 继承根 [AGENTS.md](../AGENTS.md) 全仓约束；本文件仅定义本域专属红线。',
+      '- 真源 `bin/commands.mjs`，运行 `npm run check:docs`。',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'plugins/AGENTS.md',
+    [
+      '> 继承根 [AGENTS.md](../AGENTS.md) 全仓约束；本文件仅定义本域专属红线。',
+      '- 清单 `package.json#warren`。',
+      '',
+    ].join('\n'),
+  );
+  writeFixtureFile(
+    rootDir,
+    'tests/AGENTS.md',
+    [
+      '> 继承根 [AGENTS.md](../AGENTS.md) 全仓约束；本文件仅定义本域专属红线。',
+      '- 运行 `npm run test:unit` 与 `npm run test:ui`。',
       '',
     ].join('\n'),
   );
@@ -264,6 +331,8 @@ function withFixture(fn: (rootDir: string) => void): void {
 test('当前仓库文档契约校验全绿', () => {
   const result = validateDocContracts({ rootDir: REPO_ROOT });
   assert.equal(result.ok, true, result.errors.join('\n'));
+  assert.equal(result.stats.agentsFileCount, LAYERED_AGENTS_SPECS.length);
+  assert.ok(result.stats.totalAgentsLines <= 275, `6 份 AGENTS.md 总行数 ${result.stats.totalAgentsLines} 应 <= 275`);
   assert.ok(
     result.stats.agentsBytes <= MAX_AGENTS_BYTES,
     `AGENTS.md 实际 ${result.stats.agentsBytes} bytes，应 <= ${MAX_AGENTS_BYTES}`,
@@ -278,9 +347,11 @@ test('当前仓库文档契约校验全绿', () => {
   assert.ok(result.stats.rpcMethodCount >= 50);
   assert.ok(result.stats.settingsControlCount >= 30);
   assert.ok(result.stats.checkedLinks >= 20);
+  assert.ok(result.stats.checkedNpmScripts >= 5);
+  assert.ok(result.stats.checkedPrivacyFiles >= 10);
 });
 
-test('负控 1：AGENTS.md 超过 20,000 字节必报错', () => {
+test('负控 1：AGENTS.md 超过字节上限必报错', () => {
   withFixture((rootDir) => {
     const base = readFileSync(path.join(rootDir, 'AGENTS.md'), 'utf8');
     writeFixtureFile(rootDir, 'AGENTS.md', `${base}\n${'a'.repeat(MAX_AGENTS_BYTES)}`);
@@ -296,6 +367,7 @@ test('负控 1：AGENTS.md 超过 20,000 字节必报错', () => {
 test('负控 2：AGENTS.md 混入旧 "5 层原生视窗栈" 或 "superellipse(1.5)" / 未否定 superellipse 必报文件与行号', () => {
   withFixture((rootDir) => {
     const base = readFileSync(path.join(rootDir, 'AGENTS.md'), 'utf8');
+    const baseLines = base.replace(/\r?\n$/, '').split(/\r?\n/).length;
     writeFixtureFile(
       rootDir,
       'AGENTS.md',
@@ -303,9 +375,11 @@ test('负控 2：AGENTS.md 混入旧 "5 层原生视窗栈" 或 "superellipse(1.
     );
     const result = validateDocContracts({ rootDir });
     assert.equal(result.ok, false);
-    assert.ok(result.errors.some((err) => /5 层原生视窗/.test(err) && /AGENTS\.md:6/.test(err)));
-    assert.ok(result.errors.some((err) => /superellipse\(1\.5\)/.test(err) && /AGENTS\.md:7/.test(err)));
-    assert.ok(result.errors.some((err) => /AGENTS\.md:8/.test(err) && /superellipse/.test(err)));
+    assert.ok(result.errors.some((err) => /5 层原生视窗/.test(err) && err.includes(`AGENTS.md:${baseLines + 1}`)));
+    assert.ok(
+      result.errors.some((err) => /superellipse\(1\.5\)/.test(err) && err.includes(`AGENTS.md:${baseLines + 2}`)),
+    );
+    assert.ok(result.errors.some((err) => err.includes(`AGENTS.md:${baseLines + 3}`) && /superellipse/.test(err)));
   });
 });
 
@@ -574,5 +648,146 @@ test('负控 15：src/renderer 或 src/shared 误引 ajv / undici / chokidar 必
     assert.equal(result.ok, false);
     assert.ok(result.errors.some((err) => err.includes('src/renderer/bad.ts') && err.includes('ajv')));
     assert.ok(result.errors.some((err) => err.includes('src/shared/bad.ts') && err.includes('undici')));
+  });
+});
+
+test('负控 16：缺失子 AGENTS.md 或出现野生 AGENTS.md 必报错', () => {
+  withFixture((rootDir) => {
+    rmSync(path.join(rootDir, 'bin/AGENTS.md'));
+    writeFixtureFile(rootDir, 'src/shared/AGENTS.md', '# wild\n');
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('缺少分层规范文件') && err.includes('bin/AGENTS.md')));
+    assert.ok(result.errors.some((err) => err.includes('野生 AGENTS.md') && err.includes('src/shared/AGENTS.md')));
+  });
+});
+
+test('负控 17：子 AGENTS.md 超行数或字节预算必报错', () => {
+  withFixture((rootDir) => {
+    const base = readFileSync(path.join(rootDir, 'bin/AGENTS.md'), 'utf8');
+    writeFixtureFile(rootDir, 'bin/AGENTS.md', `${base}${Array.from({ length: 40 }, () => 'line').join('\n')}\n`);
+    const rendererBase = readFileSync(path.join(rootDir, 'src/renderer/AGENTS.md'), 'utf8');
+    writeFixtureFile(rootDir, 'src/renderer/AGENTS.md', `${rendererBase}${'x'.repeat(4_000)}\n`);
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('bin/AGENTS.md') && err.includes('超过上限')));
+    assert.ok(result.errors.some((err) => err.includes('src/renderer/AGENTS.md') && err.includes('bytes')));
+  });
+});
+
+test('负控 18：根漏链子 AGENTS.md、子文件断链或链接越界必报错', () => {
+  withFixture((rootDir) => {
+    const rootAgents = readFileSync(path.join(rootDir, 'AGENTS.md'), 'utf8');
+    writeFixtureFile(rootDir, 'AGENTS.md', rootAgents.replace('- [tests](tests/AGENTS.md)\n', ''));
+    const binAgents = readFileSync(path.join(rootDir, 'bin/AGENTS.md'), 'utf8');
+    writeFixtureFile(rootDir, 'bin/AGENTS.md', `${binAgents}- [dead](NO_SUCH.md)\n- [escape](../../../outside.md)\n`);
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('AGENTS.md') && err.includes('tests/AGENTS.md')));
+    assert.ok(result.errors.some((err) => err.includes('bin/AGENTS.md') && err.includes('NO_SUCH.md')));
+    assert.ok(result.errors.some((err) => err.includes('bin/AGENTS.md') && err.includes('越出仓库根目录')));
+  });
+});
+
+test('负控 19：文档引用不存在的 npm run ghost:cmd 必报文件与行号', () => {
+  withFixture((rootDir) => {
+    const base = readFileSync(path.join(rootDir, 'AGENTS.md'), 'utf8');
+    const baseLines = base.replace(/\r?\n$/, '').split(/\r?\n/).length;
+    writeFixtureFile(rootDir, 'AGENTS.md', `${base}- 运行 \`npm run ghost:cmd\`\n`);
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.errors.some((err) => err.includes(`AGENTS.md:${baseLines + 1}`) && err.includes('npm run ghost:cmd')),
+      `预期命中 npm run ghost:cmd 报错，实际: ${result.errors.join('; ')}`,
+    );
+  });
+});
+
+test('负控 20：文档含本机隐私路径、.bb/thread-storage 或 thr_* 必报文件与行号', () => {
+  withFixture((rootDir) => {
+    const docsReadme = readFileSync(path.join(rootDir, 'docs/README.md'), 'utf8');
+    writeFixtureFile(
+      rootDir,
+      'docs/README.md',
+      `${docsReadme}\n路径 /Users/alice/work\n存储 .bb/thread-storage\n线程 thr_abc12345\n`,
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('docs/README.md') && err.includes('/Users/alice')));
+    assert.ok(result.errors.some((err) => err.includes('docs/README.md') && err.includes('.bb/thread-storage')));
+    assert.ok(result.errors.some((err) => err.includes('docs/README.md') && err.includes('thr_abc12345')));
+  });
+});
+
+test('负控 21：PRIVACY_SKIP_FILES 为空且拦截相对路径/尖括号链接绕过与全递归隐私向量', () => {
+  assert.equal(PRIVACY_SKIP_FILES.size, 0, 'PRIVACY_SKIP_FILES 必须为空（零文件豁免）');
+  withFixture((rootDir) => {
+    const mainAgents = readFileSync(path.join(rootDir, 'src/main/AGENTS.md'), 'utf8');
+    writeFixtureFile(
+      rootDir,
+      'src/main/AGENTS.md',
+      [
+        mainAgents.trimEnd(),
+        '- 伪造子路径 `ui/ghost.ts` 与相对 `./ghost.ts` 与根越界 `src/../../../package.json`',
+        '- 尖括号死链 [dead](<NO_SUCH.md>) 与 [escape](<../../../outside.md>)',
+        '',
+      ].join('\n'),
+    );
+    writeFixtureFile(rootDir, 'docs/archive/old.md', '历史残留 THR_ABC12345 与 .bb\\thread-storage\n');
+    writeFixtureFile(
+      rootDir,
+      'plugins/demo/SKILL.md',
+      '残留 my_thr_abc12345 与 conversation://12345678-1234-1234-1234-1234567890ab 与 C:\\\\Users\\\\alice\\\\work\n',
+    );
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('src/main/AGENTS.md') && err.includes('ui/ghost.ts')));
+    assert.ok(result.errors.some((err) => err.includes('src/main/AGENTS.md') && err.includes('./ghost.ts')));
+    assert.ok(
+      result.errors.some((err) => err.includes('src/main/AGENTS.md') && err.includes('src/../../../package.json')),
+    );
+    assert.ok(result.errors.some((err) => err.includes('src/main/AGENTS.md') && err.includes('NO_SUCH.md')));
+    assert.ok(result.errors.some((err) => err.includes('src/main/AGENTS.md') && err.includes('../../../outside.md')));
+    assert.ok(result.errors.some((err) => err.includes('docs/archive/old.md') && err.includes('THR_ABC12345')));
+    assert.ok(result.errors.some((err) => err.includes('docs/archive/old.md') && err.includes('.bb\\thread-storage')));
+    assert.ok(result.errors.some((err) => err.includes('plugins/demo/SKILL.md') && err.includes('thr_abc12345')));
+    assert.ok(
+      result.errors.some(
+        (err) =>
+          err.includes('plugins/demo/SKILL.md') && err.includes('conversation://12345678-1234-1234-1234-1234567890ab'),
+      ),
+    );
+    assert.ok(
+      result.errors.some((err) => err.includes('plugins/demo/SKILL.md') && err.includes('C:\\\\Users\\\\alice')),
+    );
+  });
+});
+
+test('负控 22：拦截小写 agents.md、软链 AGENTS.md、子目录 out/AGENTS.md、围栏/注释假链接与扩展文档幽灵 npm script', () => {
+  withFixture((rootDir) => {
+    writeFixtureFile(rootDir, 'src/shared/agents.md', '# lower\n');
+    writeFixtureFile(rootDir, 'src/out/AGENTS.md', '# nested out\n');
+    mkdirSync(path.join(rootDir, 'src/shared/link-dir'), { recursive: true });
+    symlinkSync(path.join(rootDir, 'bin/AGENTS.md'), path.join(rootDir, 'src/shared/link-dir/AGENTS.md'));
+    const rootAgents = readFileSync(path.join(rootDir, 'AGENTS.md'), 'utf8');
+    writeFixtureFile(
+      rootDir,
+      'AGENTS.md',
+      rootAgents
+        .replace('- [main](src/main/AGENTS.md)', '~~~\n- [main](src/main/AGENTS.md)\n~~~')
+        .replace('- [bin](bin/AGENTS.md)', '<!-- - [bin](bin/AGENTS.md) -->'),
+    );
+    const readme = readFileSync(path.join(rootDir, 'README.md'), 'utf8');
+    writeFixtureFile(rootDir, 'README.md', `${readme}\nRun \`npm run ghost:script\`\n`);
+    const result = validateDocContracts({ rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((err) => err.includes('src/shared/agents.md')));
+    assert.ok(result.errors.some((err) => err.includes('src/out/AGENTS.md')));
+    assert.ok(
+      result.errors.some((err) => err.includes('软链 AGENTS.md') && err.includes('src/shared/link-dir/AGENTS.md')),
+    );
+    assert.ok(result.errors.some((err) => err.includes('缺少指向子规范文件') && err.includes('src/main/AGENTS.md')));
+    assert.ok(result.errors.some((err) => err.includes('缺少指向子规范文件') && err.includes('bin/AGENTS.md')));
+    assert.ok(result.errors.some((err) => err.includes('README.md') && err.includes('npm run ghost:script')));
   });
 });

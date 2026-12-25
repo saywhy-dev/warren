@@ -1,8 +1,18 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  LAYERED_AGENTS_SPECS,
+  MAX_AGENTS_BYTES,
+  checkLayeredAgents,
+  checkNpmScriptMentions,
+  checkPrivacyHygiene,
+  countLogicalLines,
+  isPathInsideRoot,
+  stripHtmlCommentsPreserveLines,
+} from './lib/doc-agents-contracts.mjs';
 
-export const MAX_AGENTS_BYTES = 20_000;
+export { LAYERED_AGENTS_SPECS, MAX_AGENTS_BYTES };
 export const MAX_HANDOFF_LINES = 250;
 
 const HANDOFF_ARCHIVE_REL = 'docs/archive/HANDOFF-HISTORY-2026-Q4.md';
@@ -10,7 +20,7 @@ const HANDOFF_ARCHIVE_REL = 'docs/archive/HANDOFF-HISTORY-2026-Q4.md';
 const CORE_CLI_AND_RPC_DOCS = ['README.zh-CN.md', 'README.md', 'skills/warren/SKILL.md', 'docs/RELEASE.md'];
 const CONFLICT_CHECK_DOCS = ['README.zh-CN.md', 'README.md', 'skills/warren/SKILL.md'];
 const RELATIVE_LINK_DOCS = [
-  'AGENTS.md',
+  ...LAYERED_AGENTS_SPECS.map((spec) => spec.path),
   'README.zh-CN.md',
   'README.md',
   'docs/README.md',
@@ -68,6 +78,7 @@ const KNOWN_ROOT_DIRS = [
 ];
 
 const FILE_EXT_RE = /\.(?:md|ts|tsx|mjs|cjs|js|json|css|yml|yaml|sh|html|svg|png|icns|sql)$/;
+const REL_SUBPATH_EXT_RE = /\.(?:ts|tsx|js|mjs|cjs|json|css|html|md|sh|yml|yaml)$/i;
 const NON_RPC_EXT_RE =
   /\.(?:ts|tsx|js|mjs|cjs|json|md|css|db|sock|png|svg|yml|yaml|sh|html|pdf|csv|jsonl|har|tgz|zip|dmg|app|example)$/i;
 
@@ -94,11 +105,6 @@ function readUtf8(filePath, label, errors) {
     return null;
   }
   return readFileSync(filePath, 'utf8');
-}
-
-function countLogicalLines(text) {
-  if (!text) return 0;
-  return text.replace(/\r?\n$/, '').split(/\r?\n/).length;
 }
 
 function extractStringArray(source, pattern, label, errors) {
@@ -359,26 +365,51 @@ function normalizePathCandidate(raw) {
   ) {
     return null;
   }
+  if (candidate.startsWith('./') || candidate.startsWith('../')) {
+    return candidate;
+  }
   if (candidate.endsWith('/')) {
     return KNOWN_ROOT_DIRS.some((prefix) => candidate.startsWith(prefix)) ? candidate : null;
   }
   if (KNOWN_ROOT_DIRS.some((prefix) => candidate.startsWith(prefix))) {
     return candidate;
   }
-  if (!candidate.includes('/') && FILE_EXT_RE.test(candidate)) {
+  if (candidate.includes('/')) {
+    const lastSeg = candidate.slice(candidate.lastIndexOf('/') + 1);
+    return lastSeg && REL_SUBPATH_EXT_RE.test(lastSeg) ? candidate : null;
+  }
+  if (/^\.[a-z0-9]+$/i.test(candidate)) {
+    return null;
+  }
+  if (FILE_EXT_RE.test(candidate)) {
     return candidate;
   }
   return null;
 }
 
+function unwrapAngleBrackets(rawTarget) {
+  const trimmed = rawTarget.trim();
+  if (trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    const inner = trimmed.slice(1, -1);
+    if (!inner || /\s/.test(inner) || inner.includes('<') || inner.includes('>')) {
+      return null;
+    }
+    return inner;
+  }
+  return trimmed;
+}
+
 function collectDocPaths(docText, docRelPath) {
   const refs = new Set();
   const isRootDoc = path.dirname(docRelPath) === '.';
-  for (const match of docText.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
-    const normalized = normalizePathCandidate(match[1]);
+  const cleaned = stripHtmlCommentsPreserveLines(docText);
+  for (const match of cleaned.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+    const unwrapped = unwrapAngleBrackets(match[1]);
+    if (!unwrapped) continue;
+    const normalized = normalizePathCandidate(unwrapped);
     if (normalized) refs.add(normalized);
   }
-  for (const match of docText.matchAll(/`([^`\n]+)`/g)) {
+  for (const match of cleaned.matchAll(/`([^`\n]+)`/g)) {
     const raw = match[1].trim();
     if (raw.startsWith('warren ')) continue;
     const normalized = normalizePathCandidate(raw);
@@ -405,7 +436,34 @@ function checkReferencedPaths(rootDir, docText, docRelPath, errors) {
     checked += 1;
     const rootCandidate = path.resolve(rootDir, ref);
     const relativeCandidate = path.resolve(docDir, ref);
-    if (!existsSync(rootCandidate) && !existsSync(relativeCandidate)) {
+    const rootInside = isPathInsideRoot(rootDir, rootCandidate);
+    const relativeInside = isPathInsideRoot(rootDir, relativeCandidate);
+
+    if (KNOWN_ROOT_DIRS.some((prefix) => ref.startsWith(prefix))) {
+      if (!rootInside) {
+        errors.push(`${docRelPath} 引用了越出仓库根目录的路径: ${ref}`);
+      } else if (!existsSync(rootCandidate)) {
+        errors.push(`${docRelPath} 引用了不存在的路径: ${ref}`);
+      }
+      continue;
+    }
+
+    if (ref.startsWith('./') || ref.startsWith('../')) {
+      if (!relativeInside) {
+        errors.push(`${docRelPath} 引用了越出仓库根目录的相对路径: ${ref}`);
+      } else if (!existsSync(relativeCandidate)) {
+        errors.push(`${docRelPath} 引用了不存在的相对路径: ${ref}`);
+      }
+      continue;
+    }
+
+    if (!rootInside && !relativeInside) {
+      errors.push(`${docRelPath} 引用了越出仓库根目录的路径: ${ref}`);
+      continue;
+    }
+    const rootOk = rootInside && existsSync(rootCandidate);
+    const relOk = relativeInside && existsSync(relativeCandidate);
+    if (!rootOk && !relOk) {
       errors.push(`${docRelPath} 引用了不存在的路径: ${ref}`);
     }
   }
@@ -744,11 +802,11 @@ function checkConflictPhrases(docText, docRelPath, errors) {
   }
 }
 
-function checkAgentsForbiddenPhrases(agentsText, errors) {
+function checkAgentsForbiddenPhrases(agentsText, docLabel, errors) {
   for (const rule of FORBIDDEN_AGENTS_PATTERNS) {
     for (const match of agentsText.matchAll(rule.pattern)) {
       const lineNo = lineNumberOf(agentsText, match.index ?? 0);
-      errors.push(`${rule.message}（AGENTS.md:${lineNo}）`);
+      errors.push(`${rule.message}（${docLabel}:${lineNo}）`);
     }
   }
   const lines = agentsText.split(/\r?\n/);
@@ -757,29 +815,32 @@ function checkAgentsForbiddenPhrases(agentsText, errors) {
     if (!/\bsuperellipse\b/i.test(line)) continue;
     if (/superellipse\s*\(\s*[\d.]+\s*\)/i.test(line) || /corner-shape\s*:\s*superellipse/i.test(line)) continue;
     if (!/(不使用|禁用|禁止|不要|无)/.test(line)) {
-      errors.push(`AGENTS.md:${i + 1} 出现未明确否定的 "superellipse" 表述（权威为标准圆弧圆角）`);
+      errors.push(`${docLabel}:${i + 1} 出现未明确否定的 "superellipse" 表述（权威为标准圆弧圆角）`);
     }
   }
 }
 
 function checkRelativeMarkdownLinks(rootDir, docText, docRelPath, errors) {
   const docDir = path.resolve(rootDir, path.dirname(docRelPath));
-  const lines = docText.split(/\r?\n/);
-  let inFence = false;
+  const lines = stripHtmlCommentsPreserveLines(docText).split(/\r?\n/);
+  let fenceMarker = null;
   let checked = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const rawLine = lines[i];
     const lineNo = i + 1;
-    if (/^\s*```/.test(rawLine)) {
-      inFence = !inFence;
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(rawLine);
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0];
+      if (!fenceMarker) fenceMarker = ch;
+      else if (fenceMarker === ch) fenceMarker = null;
       continue;
     }
-    if (inFence) continue;
+    if (fenceMarker) continue;
     // 剥离行内代码片段，避免代码示例里的 [x](y) 被误当成真实文档链接
     const prose = rawLine.replace(/`[^`]*`/g, '');
     for (const match of prose.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
-      const rawTarget = match[1].trim();
+      const rawTarget = unwrapAngleBrackets(match[1]);
       if (
         !rawTarget ||
         rawTarget.startsWith('http://') ||
@@ -800,6 +861,10 @@ function checkRelativeMarkdownLinks(rootDir, docText, docRelPath, errors) {
       }
       checked += 1;
       const resolved = path.resolve(docDir, target);
+      if (!isPathInsideRoot(rootDir, resolved)) {
+        errors.push(`${docRelPath}:${lineNo} 相对 Markdown 链接越出仓库根目录: ${rawTarget}`);
+        continue;
+      }
       if (!existsSync(resolved)) {
         errors.push(`${docRelPath}:${lineNo} 存在失效相对 Markdown 链接: ${rawTarget}`);
       }
@@ -810,7 +875,6 @@ function checkRelativeMarkdownLinks(rootDir, docText, docRelPath, errors) {
 
 export function validateDocContracts({ rootDir = process.cwd() } = {}) {
   const errors = [];
-  const agentsPath = path.join(rootDir, 'AGENTS.md');
   const handoffPath = path.join(rootDir, 'docs', 'HANDOFF.md');
   const handoffArchivePath = path.join(rootDir, HANDOFF_ARCHIVE_REL);
   const designDocPath = path.join(rootDir, 'docs', 'ui-design-language.md');
@@ -820,7 +884,9 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
   const permissionsPath = path.join(rootDir, 'src', 'shared', 'permissions.ts');
   const commandsPath = path.join(rootDir, 'bin', 'commands.mjs');
 
-  const agentsText = readUtf8(agentsPath, 'AGENTS.md', errors);
+  const { agentsTexts, agentsBytes, totalAgentsLines, agentsFileCount } = checkLayeredAgents(rootDir, errors);
+  const mainAgentsText = agentsTexts.get('src/main/AGENTS.md') ?? null;
+  const rendererAgentsText = agentsTexts.get('src/renderer/AGENTS.md') ?? null;
   const handoffText = readUtf8(handoffPath, 'docs/HANDOFF.md', errors);
   const handoffArchiveText = readUtf8(handoffArchivePath, HANDOFF_ARCHIVE_REL, errors);
   const designDocText = readUtf8(designDocPath, 'docs/ui-design-language.md', errors);
@@ -830,16 +896,11 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
   const permissionsSource = readUtf8(permissionsPath, 'src/shared/permissions.ts', errors);
   const commandsSource = readUtf8(commandsPath, 'bin/commands.mjs', errors);
 
-  let agentsBytes = 0;
-  if (agentsText !== null) {
-    agentsBytes = Buffer.byteLength(agentsText, 'utf8');
-    if (agentsBytes > MAX_AGENTS_BYTES) {
-      errors.push(`AGENTS.md 体积 ${agentsBytes} bytes 超过上限 ${MAX_AGENTS_BYTES} bytes`);
-    }
-    checkAgentsForbiddenPhrases(agentsText, errors);
-    if (!/(标准圆弧|Standard Circular Arcs)/i.test(agentsText)) {
-      errors.push('AGENTS.md 未明确声明基础几何使用标准圆弧圆角（Standard Circular Arcs）');
-    }
+  for (const [agentsRel, text] of agentsTexts) {
+    checkAgentsForbiddenPhrases(text, agentsRel, errors);
+  }
+  if (rendererAgentsText !== null && !/(标准圆弧|Standard Circular Arcs)/i.test(rendererAgentsText)) {
+    errors.push('src/renderer/AGENTS.md 未明确声明基础几何使用标准圆弧圆角（Standard Circular Arcs）');
   }
 
   let handoffLines = 0;
@@ -864,7 +925,7 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
       : null;
 
   if (layerSlots !== null) {
-    if (agentsText !== null) checkLayerSlotsDoc(agentsText, 'AGENTS.md', layerSlots, errors);
+    if (mainAgentsText !== null) checkLayerSlotsDoc(mainAgentsText, 'src/main/AGENTS.md', layerSlots, errors);
     if (designDocText !== null) checkLayerSlotsDoc(designDocText, 'docs/ui-design-language.md', layerSlots, errors);
     if (handoffText !== null) checkLayerSlotsDoc(handoffText, 'docs/HANDOFF.md', layerSlots, errors);
   }
@@ -880,10 +941,10 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
       : null;
 
   if (skinColorKeys !== null) {
-    if (agentsText !== null) {
+    if (rendererAgentsText !== null) {
       checkSkinColorKeysDoc(
-        agentsText,
-        'AGENTS.md',
+        rendererAgentsText,
+        'src/renderer/AGENTS.md',
         skinColorKeys,
         { pattern: /(\d+)\s*色(?:键|板)/g, description: '色键' },
         errors,
@@ -912,7 +973,9 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
   const permissions = parsePermissions(permissionsSource, errors);
   const cli = commandsSource !== null ? parseCliCommands(commandsSource, errors) : null;
   if (cli !== null) {
-    if (agentsText !== null) checkCliMentions(agentsText, 'AGENTS.md', cli, errors);
+    for (const [agentsRel, text] of agentsTexts) {
+      checkCliMentions(text, agentsRel, cli, errors);
+    }
     if (docsReadmeText !== null) checkCliMentions(docsReadmeText, 'docs/README.md', cli, errors);
   }
 
@@ -921,9 +984,10 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
   const docCache = new Map();
   const getDocText = (relPath) => {
     if (docCache.has(relPath)) return docCache.get(relPath);
-    if (relPath === 'AGENTS.md') {
-      docCache.set(relPath, agentsText);
-      return agentsText;
+    if (agentsTexts.has(relPath)) {
+      const value = agentsTexts.get(relPath);
+      docCache.set(relPath, value);
+      return value;
     }
     if (relPath === 'docs/README.md') {
       docCache.set(relPath, docsReadmeText);
@@ -960,7 +1024,9 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
   const pluginContractStats = checkPluginSdkAndDependencyContracts(rootDir, errors);
 
   let checkedPaths = 0;
-  if (agentsText !== null) checkedPaths += checkReferencedPaths(rootDir, agentsText, 'AGENTS.md', errors);
+  for (const [agentsRel, text] of agentsTexts) {
+    checkedPaths += checkReferencedPaths(rootDir, text, agentsRel, errors);
+  }
   if (docsReadmeText !== null) checkedPaths += checkReferencedPaths(rootDir, docsReadmeText, 'docs/README.md', errors);
 
   let checkedLinks = 0;
@@ -970,11 +1036,22 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
     checkedLinks += checkRelativeMarkdownLinks(rootDir, text, relPath, errors);
   }
 
+  const npmScriptDocEntries = [
+    ...[...agentsTexts.entries()].map(([relPath, text]) => ({ relPath, text })),
+    { relPath: 'docs/HANDOFF.md', text: handoffText },
+    { relPath: 'docs/README.md', text: docsReadmeText },
+    ...CORE_CLI_AND_RPC_DOCS.map((relPath) => ({ relPath, text: getDocText(relPath) })),
+  ];
+  const checkedNpmScripts = checkNpmScriptMentions(rootDir, npmScriptDocEntries, errors);
+  const checkedPrivacyFiles = checkPrivacyHygiene(rootDir, errors);
+
   return {
     ok: errors.length === 0,
     errors,
     stats: {
       agentsBytes,
+      totalAgentsLines,
+      agentsFileCount,
       handoffLines,
       layerSlotCount: layerSlots?.length ?? 0,
       skinColorKeyCount: skinColorKeys?.length ?? 0,
@@ -986,6 +1063,8 @@ export function validateDocContracts({ rootDir = process.cwd() } = {}) {
       settingsControlCount,
       checkedLinks,
       checkedPaths,
+      checkedNpmScripts,
+      checkedPrivacyFiles,
       ...pluginContractStats,
     },
   };
@@ -1316,6 +1395,8 @@ function main() {
   }
   const {
     agentsBytes,
+    totalAgentsLines,
+    agentsFileCount,
     handoffLines,
     layerSlotCount,
     skinColorKeyCount,
@@ -1327,9 +1408,11 @@ function main() {
     settingsControlCount,
     checkedLinks,
     checkedPaths,
+    checkedNpmScripts,
+    checkedPrivacyFiles,
   } = result.stats;
   console.log(
-    `文档契约校验通过: AGENTS.md=${agentsBytes}B/${MAX_AGENTS_BYTES}B, HANDOFF.md=${handoffLines}/${MAX_HANDOFF_LINES}L, layers=${layerSlotCount}, skinKeys=${skinColorKeyCount}, cli=${cliGroupCount}g/${cliTopLevelCount}t/${checkedCliFlags} flags, rpc=${rpcMethodCount} methods/${checkedRpcRefs} refs, settings=${settingsControlCount}, links=${checkedLinks}, paths=${checkedPaths}`,
+    `文档契约校验通过: agents=${agentsFileCount}f/${totalAgentsLines}L (root=${agentsBytes}B/${MAX_AGENTS_BYTES}B), HANDOFF.md=${handoffLines}/${MAX_HANDOFF_LINES}L, layers=${layerSlotCount}, skinKeys=${skinColorKeyCount}, cli=${cliGroupCount}g/${cliTopLevelCount}t/${checkedCliFlags} flags, rpc=${rpcMethodCount} methods/${checkedRpcRefs} refs, settings=${settingsControlCount}, links=${checkedLinks}, paths=${checkedPaths}, npmScripts=${checkedNpmScripts}, privacyFiles=${checkedPrivacyFiles}`,
   );
 }
 

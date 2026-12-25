@@ -66,7 +66,7 @@ export async function describe(instance, environments, rulesView, status, settin
  * 同一端口被登记多次时只留一条：优先「端口上跑的就是它」，否则留最新登记的那条。
  * 其余进 `stale`（只报告，不自动删记录——删记录会丢 hostPattern/targetPort 线索）。
  *
- * 导出给单测：真实场景（审计 thr_xt933f3iiz「同端口新旧两个实例记录」）不好复现，
+ * 导出给单测：真实场景（前序审计「同端口新旧两个实例记录」）不好复现，
  * 但判定规则必须能被断言。
  */
 export function splitDuplicatePorts(instances, statuses) {
@@ -287,7 +287,7 @@ export async function forkInstance(host, input) {
  * 把 `list` 里 `alive:false` 的已登记实例按原端口原 storage 拉起来。
  *
  * `open` 只开 Web UI（页面来自实例自己），实例没跑时它只会显示打不开的页面；
- * 「重启已登记实例」是独立动作，不能混在 open 里（审计 thr_xt933f3iiz：open 被当成启动）。
+ * 「重启已登记实例」是独立动作，不能混在 open 里（前序审计：open 被当成启动）。
  */
 export async function startInstance(host, input) {
   const instance = await requireInstance(host, input && input.storage);

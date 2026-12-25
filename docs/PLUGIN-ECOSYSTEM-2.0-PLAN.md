@@ -2,7 +2,7 @@
 
 > 状态：**方案 A 已拍板执行（Phase 1A/2A/3A 零冲突先行，Phase 1B/2B/3B/4 待外壳合入后衔接）**  
 > 日期：2026-11-26  
-> 工作分支：`feat/plugin-ecosystem-2`（worktree：`/Users/euanguo/Documents/projects/work/warren-worktrees/plugin-ecosystem-2`）  
+> 工作分支：`feat/plugin-ecosystem-2`（worktree：`<REPO_ROOT>-worktrees/plugin-ecosystem-2`）  
 > 关联文档：`AGENTS.md`、`docs/HANDOFF.md`、`docs/WARREN-2.0-ARCHITECTURE-PLAN.md`、`docs/SHELL-LAYOUT-INTERACTION-PLAN-2026-11-26.md`、`docs/PLUGIN-CAPABILITY-DESIGN.md`、`plugins/README.md`
 
 ---

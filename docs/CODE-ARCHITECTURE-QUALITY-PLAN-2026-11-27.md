@@ -2,7 +2,7 @@
 
 > **状态**：已定稿，待分波次实施  
 > **基线**：`main` @ `33fa187`（只读全仓审查产出）  
-> **协同前置**：待 `@thread:thr_bfyh6g5v22`（界面交互与视觉缺陷修复 / Vitest 无头 UI 测试迁移）完整收尾后，按本计划自 Wave 0 至 Wave 4 顺序推进，避免与该线程活跃改动的文件发生写冲突。  
+> **协同前置**：待前序会话（界面交互与视觉缺陷修复 / Vitest 无头 UI 测试迁移）完整收尾后，按本计划自 Wave 0 至 Wave 4 顺序推进，避免与该线程活跃改动的文件发生写冲突。  
 > **审查依据**：`code-review-and-quality`、`review-agent`、`interrogate`、`blast-radius`、`tech-debt`、`clean-architecture`、`software-design-philosophy`、`domain-driven-design`、`clean-code`、`typescript-best-practices`、`technical-writing`、`unslop` 及去 Shim 工程原则。
 
 ---
@@ -141,7 +141,7 @@
 - **主进程与 Store**：`main.ts` 拆出 `ipc-routes.ts` + `plugin-protocol.ts`（带插件目录缓存）；`db.ts` 遥测表补 `(tab_id, id)` 索引；`store.ts` 补齐 `tx()`、移除伪 `async`、改静默 `catch` 为告警日志并按子域拆出仓储；`LeaseCoordinator` 真正消费 `domain/environment.ts` 状态机；`telemetry.clear(id)` 仅在 `remove(id)` 执行，停/休眠保留历史；窗口视图 bounds 单归 `WindowLayerManager`，消除 `environments.ts` 40 回调网格；`popover-host.ts` 清理窗口事件，`downloads.ts` / `ops/diff.ts` / `tabs.ts#favicons` 增加清理与上限。
 - **浏览器内核拆分**：`controller.ts`（1,273→~350L）移出 `locator.ts` 并消除 `ops/*` pass-through；`actions.ts` 拆为 `pointer-actions.ts`、`form-actions.ts` 与 `runTargetAction`；`snapshot.ts` 拆出 `screenshot.ts`；`ops/diff.ts` 拆出 `png-codec.ts`；对齐 `batch.ts` 与 `waits.ts` 语义。
 - **插件体系与内置插件拆分**：`plugins/runtime.ts`（950L）拆为 `runtime-base.ts` + `runtime-{host,sandbox}.ts`，消除双份 IPC 协议与 JSON 清洗副本；`plugins/whistle`（`host.mjs` / `app.js`）与 `plugins/account-manager`（`server.js` / `app.js`）拆分为零构建多文件 ESM + `lib/`，统一单表同时注册 `commands` 与 `rpc`、改用 `sql.migrate`、替换原生控件与非标尺寸为 `app.ui` + tokens。
-- **渲染层理顺（合入 `thr_bfyh6g5v22` 后实施）**：收敛主进程广播原因、消除 `PopoverHost` 第二套 `plugin-store` / 主题覆盖、删除 `SidebarProvider` 冲突、用 `navigation-store` 代替 `CustomEvent + rAF`、按结构拆出 `environment-stage` / `address-bar` / `inspector` / `overlay-root` / `popover-root` / `plugins-panel` 及 `plugin-runtime.ts` 子模块。
+- **渲染层理顺（合入前序会话改动后实施）**：收敛主进程广播原因、消除 `PopoverHost` 第二套 `plugin-store` / 主题覆盖、删除 `SidebarProvider` 冲突、用 `navigation-store` 代替 `CustomEvent + rAF`、按结构拆出 `environment-stage` / `address-bar` / `inspector` / `overlay-root` / `popover-root` / `plugins-panel` 及 `plugin-runtime.ts` 子模块。
 
 ### Wave 4 · 测试工程对齐与脚本治理
 
@@ -157,13 +157,13 @@
 
 | 目标文件 | 核心偏差与更新要点 |
 |---|---|
-| [README.md](file:///Users/euanguo/Documents/projects/work/warren/README.md) | 全面升级至最新架构：2 层壳 + 5 层原生栈 + 双 Space；右侧 6+N 检查器 & 6+N 设置中心；透明 AI 护盾；CLI v3（`batch`/`read`/`find`/`diff`/`vitals`/`a11y`/`webmcp`/`notes`/`flow`/`methods`/`skills`）；修正 `exec` 全局含 `emitResult`、Whistle 示例删无效 `--env`、Vault 路径 `~/.warren/core/warren.db`、完整 19 项权限表、可强杀子进程 + 30s 超时、CDP 真正边界（禁长驻 `enable`）、最新目录结构与 `npm run check` + 无头分段校验命令 |
-| [skills/warren/SKILL.md](file:///Users/euanguo/Documents/projects/work/warren/skills/warren/SKILL.md) & `~/.agents/skills/warren/SKILL.md` | 错误码表补齐 `TARGET_STALE`、`TARGET_NOT_FILLABLE`、`ENV_NOT_RUNNING`、`ENV_NOT_LEASED`、`SPACE_FORBIDDEN`、`PATH_DENIED`、`UNSUPPORTED_PAGE_API`；插件章节补齐 **`warren plugin run`** / **`warren plugin rpc`**、`plugin skill`、`skill-exposure`、`--base-only`/`--plugin`、`skills install\|refresh`；补 `browser open --read`、`env hibernate\|wake\|doctor\|renew`、`flow`/`notes`/`net`、`--` 与 `WARREN_ENV`；精简 UI 地址栏历史；最后运行 `warren skills refresh` 同步全部 agent 目录 |
-| [plugins/README.md](file:///Users/euanguo/Documents/projects/work/warren/plugins/README.md) | 补全 `warren.skill` 契约与 32KB 自动注入、8 种 `surfaces` 与清单权限约束、`app.shell`（不含死 `navigation`）、`app.host.environment.activeContext`、`useSettings/useSignal`、`PluginSurfaceProps` 新字段、可强杀子进程与 30s 超时、完整 `host.*`（含 `fillSecret` 4 参签名与 `{ filled, space }`、UI 免 lease、Cookie 受控通道、`events.subscribe`）、多文件 ESM 目录指引及零手写选择器验收示例 |
-| [packages/plugin-sdk/README.md](file:///Users/euanguo/Documents/projects/work/warren/packages/plugin-sdk/README.md) & [index.d.ts](file:///Users/euanguo/Documents/projects/work/warren/packages/plugin-sdk/index.d.ts) | 补齐全部前后端 SDK 类型（`shortcut`、`openSettings`、`storage.cookie`、`vault`、`environment`、`browser`/`net`、`PluginAppApi`/`PluginUi`/`PluginRegisterFn`）与作者指引 |
-| [plugins/account-manager/SKILL.md](file:///Users/euanguo/Documents/projects/work/warren/plugins/account-manager/SKILL.md) & [README.md](file:///Users/euanguo/Documents/projects/work/warren/plugins/account-manager/README.md) | 修正 `:82` 伪命令 `warren page snapshot` → `warren browser snapshot <env>`；删除虚构错误码 `LEASE_REQUIRED`；补全 `export`、注明 `get` 仅在 `rpc` 暴露、补全命令参数与「空域名账号不允许 Agent 填充」约束；`README.md` 补全 4+1 协同挂载面 |
-| [plugins/whistle/SKILL.md](file:///Users/euanguo/Documents/projects/work/warren/plugins/whistle/SKILL.md) & [README.md](file:///Users/euanguo/Documents/projects/work/warren/plugins/whistle/README.md) | 补充 YAML frontmatter；修正 `:16` `entryId` → `reqId`；统一命令前缀；补全 39 个命令紧凑速查表与脱敏范围；`README.md` 补全 7 个挂载面与受控意图组 |
-| [docs/README.md](file:///Users/euanguo/Documents/projects/work/warren/docs/README.md) & [docs/HANDOFF.md](file:///Users/euanguo/Documents/projects/work/warren/docs/HANDOFF.md) & [AGENTS.md](file:///Users/euanguo/Documents/projects/work/warren/AGENTS.md) | 更新已落地计划状态并索引本文；修正 `HANDOFF.md` Skill 预算（单文件 32KB）、Toast 位置（`top-center`）、设置中心分节数（6 内置+插件）、`~/.warren/runtime/` 路径、清空失效 §9；同步 `AGENTS.md` 清理命令路径 `~/.warren/runtime/`、目录地图、插件子进程说明、环境变量与 `#181b21`；同步修复 `agent-panel.tsx:14` `warren doctor` → `warren env doctor` |
+| [README.md](../README.md) | 全面升级至最新架构：2 层壳 + 5 层原生栈 + 双 Space；右侧 6+N 检查器 & 6+N 设置中心；透明 AI 护盾；CLI v3（`batch`/`read`/`find`/`diff`/`vitals`/`a11y`/`webmcp`/`notes`/`flow`/`methods`/`skills`）；修正 `exec` 全局含 `emitResult`、Whistle 示例删无效 `--env`、Vault 路径 `~/.warren/core/warren.db`、完整 19 项权限表、可强杀子进程 + 30s 超时、CDP 真正边界（禁长驻 `enable`）、最新目录结构与 `npm run check` + 无头分段校验命令 |
+| [skills/warren/SKILL.md](../skills/warren/SKILL.md) & `~/.agents/skills/warren/SKILL.md` | 错误码表补齐 `TARGET_STALE`、`TARGET_NOT_FILLABLE`、`ENV_NOT_RUNNING`、`ENV_NOT_LEASED`、`SPACE_FORBIDDEN`、`PATH_DENIED`、`UNSUPPORTED_PAGE_API`；插件章节补齐 **`warren plugin run`** / **`warren plugin rpc`**、`plugin skill`、`skill-exposure`、`--base-only`/`--plugin`、`skills install\|refresh`；补 `browser open --read`、`env hibernate\|wake\|doctor\|renew`、`flow`/`notes`/`net`、`--` 与 `WARREN_ENV`；精简 UI 地址栏历史；最后运行 `warren skills refresh` 同步全部 agent 目录 |
+| [plugins/README.md](../plugins/README.md) | 补全 `warren.skill` 契约与 32KB 自动注入、8 种 `surfaces` 与清单权限约束、`app.shell`（不含死 `navigation`）、`app.host.environment.activeContext`、`useSettings/useSignal`、`PluginSurfaceProps` 新字段、可强杀子进程与 30s 超时、完整 `host.*`（含 `fillSecret` 4 参签名与 `{ filled, space }`、UI 免 lease、Cookie 受控通道、`events.subscribe`）、多文件 ESM 目录指引及零手写选择器验收示例 |
+| [packages/plugin-sdk/README.md](../packages/plugin-sdk/README.md) & [index.d.ts](../packages/plugin-sdk/index.d.ts) | 补齐全部前后端 SDK 类型（`shortcut`、`openSettings`、`storage.cookie`、`vault`、`environment`、`browser`/`net`、`PluginAppApi`/`PluginUi`/`PluginRegisterFn`）与作者指引 |
+| [plugins/account-manager/SKILL.md](../plugins/account-manager/SKILL.md) & [README.md](../plugins/account-manager/README.md) | 修正 `:82` 伪命令 `warren page snapshot` → `warren browser snapshot <env>`；删除虚构错误码 `LEASE_REQUIRED`；补全 `export`、注明 `get` 仅在 `rpc` 暴露、补全命令参数与「空域名账号不允许 Agent 填充」约束；`README.md` 补全 4+1 协同挂载面 |
+| [plugins/whistle/SKILL.md](../plugins/whistle/SKILL.md) & [README.md](../plugins/whistle/README.md) | 补充 YAML frontmatter；修正 `:16` `entryId` → `reqId`；统一命令前缀；补全 39 个命令紧凑速查表与脱敏范围；`README.md` 补全 7 个挂载面与受控意图组 |
+| [docs/README.md](../docs/README.md) & [docs/HANDOFF.md](../docs/HANDOFF.md) & [AGENTS.md](../AGENTS.md) | 更新已落地计划状态并索引本文；修正 `HANDOFF.md` Skill 预算（单文件 32KB）、Toast 位置（`top-center`）、设置中心分节数（6 内置+插件）、`~/.warren/runtime/` 路径、清空失效 §9；同步 `AGENTS.md` 清理命令路径 `~/.warren/runtime/`、目录地图、插件子进程说明、环境变量与 `#181b21`；同步修复 `agent-panel.tsx:14` `warren doctor` → `warren env doctor` |
 
 ---
 

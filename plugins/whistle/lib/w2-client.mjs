@@ -133,7 +133,7 @@ export function whistleRoot(settings) {
 /**
  * 起实例前的自检：w2 可执行、node 可解析、根证书可解析。
  *
- * 审计 thr_4upuc888cu 里 fork 连撞这四关，每一步都要重新试错；这里一次报清，
+ * 前序审计里 fork 连撞这四关，每一步都要重新试错；这里一次报清，
  * 且每项带独立错误码 + 「改哪个设置」。
  */
 export async function preflight(host) {

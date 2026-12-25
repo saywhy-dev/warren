@@ -1,7 +1,7 @@
 # AI 浏览器 CLI 与底层操纵能力深度源码调研与 Warren 对标增强蓝图
 
 > 日期：2026-11-26  
-> 调研基线：Warren `c8620d2`（含 Wave 4 `70e1f35` Agent CLI v2 与 `src/main/browser/ops/`），承接线程 `@thread:thr_8ypk8hvsfp` 与 [WARREN-2.0-ARCHITECTURE-PLAN.md](./WARREN-2.0-ARCHITECTURE-PLAN.md) §5。  
+> 调研基线：Warren `c8620d2`（含 Wave 4 `70e1f35` Agent CLI v2 与 `src/main/browser/ops/`），承接前序调研会话与 [WARREN-2.0-ARCHITECTURE-PLAN.md](./WARREN-2.0-ARCHITECTURE-PLAN.md) §5。  
 > 方法论：**全部基于一手源码与实机 CLI 核验**（GitHub 最新主干源码 + 本机已装 CLI 实测），不采信二手博客转述。
 
 ---

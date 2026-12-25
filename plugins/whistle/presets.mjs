@@ -268,7 +268,7 @@ export function scenarioPresetIds(id) {
  * 静态资源扩展名白名单（小写，按构建产物实际写法）。
  *
  * **不含 `html` / `htm` / `json`**：document 请求与 XHR/POST 不在这张表里，
- * 所以它们天然落到测试后端。审计 thr_8dnz423kwq 的 `/order/check` 主表单 POST
+ * 所以它们天然落到测试后端。前序审计的 `/order/check` 主表单 POST
  * 被本地端口接走成 502，根因就是「不分资源类型地整站映到本地」。
  */
 export const STATIC_ASSET_EXTENSIONS = [

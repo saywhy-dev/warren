@@ -71,9 +71,9 @@ flowchart TB
 ### 支柱一：统一「动作变化引擎 & 输出治理总线」（Action Delta Engine + Unified Output Bus）
 
 > **解决核心痛点**：
-> - 当前 `warren browser click/fill/select/press/check`（[pointer-actions.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/pointer-actions.ts#L68)、[browser.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/browser.mjs#L104-L201)）只回 `{ x, y, url, navigation }` 或 `{ ok: true }`，无页面 Delta，AI 每步后被迫重跑 `snapshot -i`。
-> - 当前 `warren batch`（[browser.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/browser.mjs#L34)）非 `--json` 模式直接 `JSON.stringify(result, null, 2)` 吐出整坨双份重复 JSON，且 `batch`/`eval`/`diff`/`get`/`find`/`console`/`network`/`flow run`/`exec` 全部绕过了 `emitUntrustedText`（无 12KB 截断落盘、无 ANSI 清洗、无 `--content-boundaries`）。
-> - `RefTable.tryHeal`（[locator.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/locator.ts#L514)）自愈后静默吞掉未汇报；弹出新页与下载未在动作结束时主动冒泡。
+> - 当前 `warren browser click/fill/select/press/check`（[pointer-actions.ts](../src/main/browser/pointer-actions.ts#L68)、[browser.mjs](../bin/commands/browser.mjs#L104-L201)）只回 `{ x, y, url, navigation }` 或 `{ ok: true }`，无页面 Delta，AI 每步后被迫重跑 `snapshot -i`。
+> - 当前 `warren batch`（[browser.mjs](../bin/commands/browser.mjs#L34)）非 `--json` 模式直接 `JSON.stringify(result, null, 2)` 吐出整坨双份重复 JSON，且 `batch`/`eval`/`diff`/`get`/`find`/`console`/`network`/`flow run`/`exec` 全部绕过了 `emitUntrustedText`（无 12KB 截断落盘、无 ANSI 清洗、无 `--content-boundaries`）。
+> - `RefTable.tryHeal`（[locator.ts](../src/main/browser/locator.ts#L514)）自愈后静默吞掉未汇报；弹出新页与下载未在动作结束时主动冒泡。
 
 #### 1.1 统一 `ActionDelta` 引擎（新建 `src/main/browser/ops/action-delta.ts`）
 
@@ -195,9 +195,9 @@ delta: url changed -> http://localhost:3000/orders?q=kettle | title: 订单列�
 ### 支柱二：下一代「视口感知 + 语义折叠 + 零噪记忆注入」感知引擎
 
 > **解决核心痛点**：
-> - [snapshot.ts:371](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/snapshot.ts#L371) 的 `scope = 'viewport'` 仅改 `limit`，未过滤视口也无屏外滚动提示。
-> - [snapshot-compact.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/ops/snapshot-compact.ts#L111-L227) 无同类长列表折叠、`siteNotes` 每轮重复刷屏、`saved_flows` 从未主动提示。
-> - [refs.ts:216](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/refs.ts#L216) `tryHeal` 仅按 `(frameId, role, name)` 匹配，缺少容器作用域（dialog/form/row）约束。
+> - [snapshot.ts:371](../src/main/browser/snapshot.ts#L371) 的 `scope = 'viewport'` 仅改 `limit`，未过滤视口也无屏外滚动提示。
+> - [snapshot-compact.ts](../src/main/browser/ops/snapshot-compact.ts#L111-L227) 无同类长列表折叠、`siteNotes` 每轮重复刷屏、`saved_flows` 从未主动提示。
+> - [refs.ts:216](../src/main/browser/refs.ts#L216) `tryHeal` 仅按 `(frameId, role, name)` 匹配，缺少容器作用域（dialog/form/row）约束。
 
 #### 2.1 真视口过滤与空间坐标感知（改造 `snapshot.ts` + `dom-scripts.ts`）
 
@@ -284,7 +284,7 @@ interface TabContextState {
 ### 支柱三：新一代「持久态 + 自省 + 抗超时」脚本引擎（Warren Exec v2）
 
 > **解决核心痛点**：
-> - [exec-runtime.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/exec-runtime.mjs#L10) 为一次性无状态 VM，长循环一旦超时成果清零；
+> - [exec-runtime.mjs](../bin/exec-runtime.mjs#L10) 为一次性无状态 VM，长循环一旦超时成果清零；
 > - `exec --capabilities` 只给方法名数组，无签名/参数/示例；
 > - `exec` 结束时不自动提醒未处理的弹窗/下载，也不在出错时自动附带当前页诊断快照；
 > - 缺少 `--out` 零重述大数据落盘。
@@ -331,8 +331,8 @@ interface TabContextState {
 ### 支柱四：后台并发读取池 & 静默动作录制 Flow v2
 
 > **解决核心痛点**：
-> - [browser.mjs:664-672](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/browser.mjs#L664-L672) 的多 URL `read` 在当前 Tab 串行 `navigate` + `read`，既慢 4x 又毁现场；`--links` 只列链接不抓正文；`--data` 吐全量原始 JSON 不支持切片。
-> - [flow.ts:137](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/ops/flow.ts#L137) 与 [data.mjs:68](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/data.mjs#L68) 要求 AI 手写 URL 模板，未将交互动作与触发的一方 GET JSON 关联录制。
+> - [browser.mjs:664-672](../bin/commands/browser.mjs#L664-L672) 的多 URL `read` 在当前 Tab 串行 `navigate` + `read`，既慢 4x 又毁现场；`--links` 只列链接不抓正文；`--data` 吐全量原始 JSON 不支持切片。
+> - [flow.ts:137](../src/main/browser/ops/flow.ts#L137) 与 [data.mjs:68](../bin/commands/data.mjs#L68) 要求 AI 手写 URL 模板，未将交互动作与触发的一方 GET JSON 关联录制。
 
 #### 4.1 后台 4 并发无污染阅读池（新建 `src/main/browser/ops/batch-reader.ts`）
 
@@ -448,11 +448,11 @@ interface TabContextState {
   - `bin/delta-formatter.mjs`（单步动作与 `batch` 的极简 AI 可读文本渲染器）
   - `bin/output-buffer.mjs`（原子输出缓冲 + Hard-Stop 净化）
 - **核心改造文件**：
-  - [src/shared/types/browser.ts](file:///Users/euanguo/Documents/projects/work/warren/src/shared/types/browser.ts)（新增 `ActionDelta`、`RefHealNotice`、`ActionReceipt` 增补 `healed`/`downloads`/`delta`）
-  - [src/main/browser/pending.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/pending.ts)（`receiptSince` 与 `peekUnhandled` 增补活跃 `downloads` 与未消费 `popups`）
-  - [src/main/browser/ops/batch.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/ops/batch.ts)（切换复用 `action-delta.ts`，支持行内 `--no-changes`/`--no-text`）
-  - [src/main/rpc/browser.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/rpc/browser.ts)（为所有写动作端点接入可选 `includeDelta` 包装，默认 CLI 开启）
-  - [bin/commands/browser.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/browser.mjs) & [bin/formatters.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/formatters.mjs)（`batch`、单步动作改走 `delta-formatter`，全观测命令接入 `emitUntrustedText`）
+  - [src/shared/types/browser.ts](../src/shared/types/browser.ts)（新增 `ActionDelta`、`RefHealNotice`、`ActionReceipt` 增补 `healed`/`downloads`/`delta`）
+  - [src/main/browser/pending.ts](../src/main/browser/pending.ts)（`receiptSince` 与 `peekUnhandled` 增补活跃 `downloads` 与未消费 `popups`）
+  - [src/main/browser/ops/batch.ts](../src/main/browser/ops/batch.ts)（切换复用 `action-delta.ts`，支持行内 `--no-changes`/`--no-text`）
+  - [src/main/rpc/browser.ts](../src/main/rpc/browser.ts)（为所有写动作端点接入可选 `includeDelta` 包装，默认 CLI 开启）
+  - [bin/commands/browser.mjs](../bin/commands/browser.mjs) & [bin/formatters.mjs](../bin/formatters.mjs)（`batch`、单步动作改走 `delta-formatter`，全观测命令接入 `emitUntrustedText`）
 - **验收标准**：
   - 新增 `tests/action-delta.test.ts`、`tests/delta-formatter.test.ts`、`tests/output-buffer.test.ts`；
   - 实测 `warren browser click <env> @N` 在弹窗场景下 1 步返回新弹窗按钮 `@M` + 弹窗文案 + POST 状态码；无变化时输出 `no change`；`warren batch` 输出体积较当前下降 ≥ 65%；`CONTROL_REVOKED` 触发 Hard-Stop 净化。
@@ -465,10 +465,10 @@ interface TabContextState {
   - `src/main/browser/ops/context-tracker.ts`（per-session-once 站点上下文去重与变更感知）
   - `src/main/browser/ops/loop-detector.ts`（滑动窗口无进展/往复循环探测）
 - **核心改造文件**：
-  - [src/main/browser/snapshot.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/snapshot.ts) & [src/main/browser/dom-scripts.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/dom-scripts.ts)（隔离世界采集 `ViewportMetrics` 与 `inViewport`，让 `scope: 'viewport'` 真正按视口过滤并统计上下屏外节点数）
-  - [src/main/browser/ops/snapshot-compact.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/ops/snapshot-compact.ts)（实现视口进度头尾提示、同类长列表折叠、`disabled` 折叠、`# saved-flows` 注入与 `--no-fold` 开关）
-  - [src/main/browser/refs.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/refs.ts) & [src/main/browser/locator.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/locator.ts)（`containerScope` 级唯一自愈，透传 `RefHealNotice`）
-  - [src/main/store/memory.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/store/memory.ts)（新增 `matchSavedFlowsForUrl(url)` 与 `matchSiteKnowledgeForUrl(url)`）
+  - [src/main/browser/snapshot.ts](../src/main/browser/snapshot.ts) & [src/main/browser/dom-scripts.ts](../src/main/browser/dom-scripts.ts)（隔离世界采集 `ViewportMetrics` 与 `inViewport`，让 `scope: 'viewport'` 真正按视口过滤并统计上下屏外节点数）
+  - [src/main/browser/ops/snapshot-compact.ts](../src/main/browser/ops/snapshot-compact.ts)（实现视口进度头尾提示、同类长列表折叠、`disabled` 折叠、`# saved-flows` 注入与 `--no-fold` 开关）
+  - [src/main/browser/refs.ts](../src/main/browser/refs.ts) & [src/main/browser/locator.ts](../src/main/browser/locator.ts)（`containerScope` 级唯一自愈，透传 `RefHealNotice`）
+  - [src/main/store/memory.ts](../src/main/store/memory.ts)（新增 `matchSavedFlowsForUrl(url)` 与 `matchSiteKnowledgeForUrl(url)`）
 - **验收标准**：
   - 新增 `tests/snapshot-viewport-fold.test.ts`、`tests/context-tracker.test.ts`、`tests/loop-detector.test.ts`；
   - 含 80 个 `<option>` 与 30 行表格的 fixture 页面，紧凑快照节点行数压缩 ≥ 70%，底部弹窗与屏外余量提示准确呈现；连续 3 次无效点击触发 `[loop-warning]`；重复拍同站快照不再重复打印 `# site-notes`。
@@ -481,10 +481,10 @@ interface TabContextState {
   - `bin/exec-api-schema.mjs`（单一真相源的 `exec` 全局与 `page`/`locator`/`mouse`/`keyboard` 完整签名 Schema）
   - `src/main/env/exec-state.ts`（环境会话级内存 `state` 管理 + 大小上限 + 敏感词守卫）
 - **核心改造文件**：
-  - [src/main/rpc/system.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/rpc/system.ts) 或新建 `src/main/rpc/exec.ts`（注册 `exec.state.get/set/clear`）
-  - [bin/exec-runtime.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/exec-runtime.mjs)（注入 `state`/`checkpoint`/`help`/`sleep`/`readAll`，追踪 `didMutate` 与 `observedSinceLastMutation`）
-  - [bin/page-contract.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/page-contract.mjs)（`UNSUPPORTED_PAGE_API` 增加模糊匹配建议与 `help()` 指引）
-  - [bin/commands/system.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/system.mjs)（支持 `--out=<file>`、`--reset-state`、`--no-tail-state`、`--capabilities --detailed`、精确源码行号报错、写后自动尾附轻状态与未处理副作用、超时仍持久化 `state`）
+  - [src/main/rpc/system.ts](../src/main/rpc/system.ts) 或新建 `src/main/rpc/exec.ts`（注册 `exec.state.get/set/clear`）
+  - [bin/exec-runtime.mjs](../bin/exec-runtime.mjs)（注入 `state`/`checkpoint`/`help`/`sleep`/`readAll`，追踪 `didMutate` 与 `observedSinceLastMutation`）
+  - [bin/page-contract.mjs](../bin/page-contract.mjs)（`UNSUPPORTED_PAGE_API` 增加模糊匹配建议与 `help()` 指引）
+  - [bin/commands/system.mjs](../bin/commands/system.mjs)（支持 `--out=<file>`、`--reset-state`、`--no-tail-state`、`--capabilities --detailed`、精确源码行号报错、写后自动尾附轻状态与未处理副作用、超时仍持久化 `state`）
 - **验收标准**：
   - 新增 `tests/exec-v2.test.ts`，校验超时断点续跑、`checkpoint` 原子写与路径穿越拦截、`help("page.fill")` 与 `exec-runtime.mjs` 100% 同步防漂移、写后自动尾附状态。
 
@@ -496,9 +496,9 @@ interface TabContextState {
   - `src/main/browser/ops/batch-reader.ts`（基于环境隔离 `Session` 的 4 并发临时后台 `WebContents` 池，读完自动释放）
   - `src/main/browser/ops/action-trace.ts`（200 步 `ActionTraceRing`，动作↔一方 GET JSON 因果关联与自动参数推导）
 - **核心改造文件**：
-  - [src/main/browser/ops/reader.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/ops/reader.ts)（表格/虚拟滚动网格格式化、`--data` 摘要与 `--block`/`--fields`/`--where`/`--limit` 切片）
-  - [src/main/browser/ops/flow.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/ops/flow.ts)（升级 `extractFlowCandidates` 支持关联动作推导参数与采样主列表结构，`flow run` 支持后台同源 `fetch` 与细分错误码/可用字段回传）
-  - [bin/commands/browser.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/browser.mjs) & [bin/commands/data.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/commands/data.mjs)（对接并发 `read <urls>` / `read --links` / `--stdin` 与免手写 `flow save`）
+  - [src/main/browser/ops/reader.ts](../src/main/browser/ops/reader.ts)（表格/虚拟滚动网格格式化、`--data` 摘要与 `--block`/`--fields`/`--where`/`--limit` 切片）
+  - [src/main/browser/ops/flow.ts](../src/main/browser/ops/flow.ts)（升级 `extractFlowCandidates` 支持关联动作推导参数与采样主列表结构，`flow run` 支持后台同源 `fetch` 与细分错误码/可用字段回传）
+  - [bin/commands/browser.mjs](../bin/commands/browser.mjs) & [bin/commands/data.mjs](../bin/commands/data.mjs)（对接并发 `read <urls>` / `read --links` / `--stdin` 与免手写 `flow save`）
 - **验收标准**：
   - 新增 `tests/batch-reader.test.ts`、`tests/action-trace-flow.test.ts`；
   - 实测抓 8 个本地 fixture 链接：当前 Tab URL 纹丝不动、耗时比串行降低 ≥ 65%、结束后无残留渲染进程；
@@ -509,9 +509,9 @@ interface TabContextState {
 ### Wave 5（P2 · 约 2.5–3 天）：复杂控件智能化 + Tab Pinning 协同 + 量化 Efficiency Benchmark + Skill 全量同步
 - **核心收益**：攻克企业后台 DataGrid/Chip/联动表单长尾顽疾，支撑多并发 Agent 零踩踏，并用实测数字验证全部收益。
 - **核心改造文件**：
-  - [src/main/browser/form-actions.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/form-actions.ts) & [src/main/browser/actionability.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/browser/actionability.ts)（DataGrid cell 自动编辑回读、多值 chip `select`、disabled 1.5s 短宽限）
-  - [src/main/tabs.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/tabs.ts) & [src/main/rpc/env.ts](file:///Users/euanguo/Documents/projects/work/warren/src/main/rpc/env.ts)（`openedBy` 归属标记、单调短号 `tN`、`--session` + `--pin-tab` 与 `TAB_GONE` 错误）
-  - [skills/warren/SKILL.md](file:///Users/euanguo/Documents/projects/work/warren/skills/warren/SKILL.md) & [bin/commands.mjs](file:///Users/euanguo/Documents/projects/work/warren/bin/commands.mjs)（同步全部新能力、精炼推荐工作流）
+  - [src/main/browser/form-actions.ts](../src/main/browser/form-actions.ts) & [src/main/browser/actionability.ts](../src/main/browser/actionability.ts)（DataGrid cell 自动编辑回读、多值 chip `select`、disabled 1.5s 短宽限）
+  - [src/main/tabs.ts](../src/main/tabs.ts) & [src/main/rpc/env.ts](../src/main/rpc/env.ts)（`openedBy` 归属标记、单调短号 `tN`、`--session` + `--pin-tab` 与 `TAB_GONE` 错误）
+  - [skills/warren/SKILL.md](../skills/warren/SKILL.md) & [bin/commands.mjs](../bin/commands.mjs)（同步全部新能力、精炼推荐工作流）
 - **新建评测基准**：
   - `scripts/verify/agent-efficiency-bench.mjs`：覆盖 5 类真实任务（多步联动表单+确认弹窗、80 项长下拉+虚拟列表查找、10 页并发采集、长循环超时断点续跑、重复只读查询 Flow 复用），自动统计并输出改造前后对比报告（**动作步数、总返回字符/Token 数、总耗时、首试成功率**）。
 

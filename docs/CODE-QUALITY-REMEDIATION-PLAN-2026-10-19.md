@@ -1,6 +1,6 @@
 # Warren 全仓代码质量改造计划（2026-10-19）
 
-> 来源：独立审查线程 `@thread:thr_d7z3zvyyec` 的全仓只读 review。
+> 来源：独立审查会话的全仓只读 review。
 > 报告全文：`<$BB_THREAD_STORAGE>/warren-code-quality-review.md`
 > 基线：`main` @ `fe18abd`。行号基于该提交；实施后行号会漂移。
 > 状态：**计划，未实施**。本文只列改造项、证据、改法、验收和顺序，不改代码。

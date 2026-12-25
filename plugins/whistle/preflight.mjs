@@ -1,7 +1,7 @@
 /**
  * Whistle 实例启动前的环境自检。
  *
- * 审计（thr_4upuc888cu）里 `fork` 连撞四关：`w2Path` 指向已失效的 `/tmp` 副本、
+ * 前序审计里 `fork` 连撞四关：`w2Path` 指向已失效的 `/tmp` 副本、
  * `PATH` 里没有 `node`（Finder 启动的 app 只有 `/usr/bin:/bin`）、根证书解析失败。
  * 每一关都要 4 分钟试错，而且报错只说「起不来」。
  *
