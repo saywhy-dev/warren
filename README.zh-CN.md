@@ -310,7 +310,9 @@ warren --skill --base-only
 | **账号管理** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` 条命令、`5` 处界面；全量 PSL 匹配、`autoLogin`、RFC 6238 TOTP。**明确明文例外**：仅限测试 / 可丢弃开发账号，明文独立存于 `plugin-data/com.warren.accounts/data.db` 并常驻警告。Agent-first 三态域名绑定，`caller !== 'ui'` 永不返回明文密码、TOTP 种子或用户名 |
 | **示例插件组** | `com.example.{notes,login,cookies,hosty}` | `sandbox` / `host` | 演示环境笔记、`vault.fill`、只搬运不返回 Cookie 值的 `storage.cookie.port` 及 `host` 运行时 |
 
-> **当前 CJS 产物已知问题：** 在基线 `fe6aa47` 的非打包 `.vite/build/main.cjs` 产物中，`officialCatalog()`（[`src/main/plugins/official-catalog.ts`](./src/main/plugins/official-catalog.ts#L44)）使用了 `import.meta.dirname`，在 CJS 输出下为 `undefined`，导致设置 → 插件管理顶部的官方推荐目录显示加载错误条。通过 `warren plugin install path:plugins/whistle` 与 `path:plugins/account-manager` 可正常安装启用。
+<img alt="Warren 设置中心插件管理页：零报错加载随包离线官方推荐工具目录（Whistle 代理与账号管理）" src="./docs/screenshots/settings-plugins.png" width="100%" />
+
+<sub><em>设置 → 插件管理页：由 <code>.vite/build/main.cjs</code> 零报错直读随包离线官方目录（<code>com.warren.whistle@0.3.2</code> · <code>3.83 MB</code>、<code>com.warren.accounts@0.2.0</code> · <code>146.1 KB</code>），展示运行时边界警示与「查看影响并安装」零副作用预览入口。</em></sub>
 
 ---
 

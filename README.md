@@ -310,7 +310,9 @@ Single source of truth in [`src/shared/permissions.ts`](./src/shared/permissions
 | **Account Manager** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` commands, `5` UI surfaces, full PSL matching, `autoLogin`, RFC 6238 TOTP. **Explicit plaintext exception**: disposable test/dev accounts only, stored unencrypted inside `plugin-data/com.warren.accounts/data.db` with persistent warnings. Agent-first three-state domain binding; `caller !== 'ui'` never receives plaintext passwords, TOTP seeds, or usernames |
 | **Notes / Examples** | `com.example.{notes,login,cookies,hosty}` | `sandbox` / `host` | Reference plugins for per-environment notes, `vault.fill`, metadata-only `storage.cookie.port`, and host runtime |
 
-> **Known CJS bundle note:** In the current non-packaged `.vite/build/main.cjs` build at `fe6aa47`, `officialCatalog()` reads `import.meta.dirname` ([`src/main/plugins/official-catalog.ts`](./src/main/plugins/official-catalog.ts#L44)), which evaluates to `undefined` under CJS output and displays an error banner in Settings → Plugins. Installing via `warren plugin install path:plugins/whistle` and `path:plugins/account-manager` works cleanly.
+<img alt="Warren Settings Plugins page displaying the bundled offline official plugin catalog for Whistle Proxy and Account Manager with zero errors" src="./docs/screenshots/settings-plugins.png" width="100%" />
+
+<sub><em>Settings → Plugins loading the bundled offline official catalog (<code>com.warren.whistle@0.3.2</code> · <code>3.83 MB</code>, <code>com.warren.accounts@0.2.0</code> · <code>146.1 KB</code>) directly from <code>.vite/build/main.cjs</code> with zero errors, runtime risk warnings, and zero-side-effect preview triggers.</em></sub>
 
 ---
 
