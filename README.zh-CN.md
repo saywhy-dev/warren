@@ -206,16 +206,16 @@ Agent 操控 `Agent Space` 时，Warren 在真实网页上方挂载透明原生 
     <td width="50%" valign="top">
       <a href="./docs/screenshots/accounts-od2-approval.png"><img src="./docs/screenshots/accounts-od2-approval.png" width="100%" alt="未绑定域名账号填充触发的 OD-2 八元组审批弹窗与右侧账号管理检查器" /></a>
       <br />
-      <strong><code>com.warren.accounts@0.2.0</code> · OD-2 审批</strong>
+      <strong>账号管理 · OD-2 审批</strong>
       <br />
-      <sub>填充未绑定域名（<code>unrestricted</code>）测试账号时，宿主在独立 <code>OverlayHost</code> 强制弹出含完整 Origin、帧 ID、空间、标签与字段明细的审批卡（无视 <code>auto</code> 策略）；右侧检查器统一管理测试账号与实时 TOTP 验证码，绝不向 Agent 返回明文秘密。</sub>
+      <sub>在 <code>com.warren.accounts</code>（<code>0.2.0</code>）中填充未绑定域名（<code>unrestricted</code>）测试账号时，宿主在独立 <code>OverlayHost</code> 强制弹出含完整 Origin、帧 ID、空间、标签与字段明细的审批卡（无视 <code>auto</code> 策略）；右侧检查器统一管理测试账号与实时 TOTP 验证码，绝不向 Agent 返回明文秘密。</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/whistle-proxy-workbench.png"><img src="./docs/screenshots/whistle-proxy-workbench.png" width="100%" alt="绑定 127.0.0.1:8900 回环地址的 Whistle 代理工作台与受控 warren-mock 规则组" /></a>
       <br />
-      <strong><code>com.warren.whistle@0.3.2</code> · 代理与规则</strong>
+      <strong>Whistle 代理 · 抓包与规则</strong>
       <br />
-      <sub>托管独立 <code>whistle@2.10.16</code> 实例，默认锁定本机回环（<code>127.0.0.1:8900</code>），内置受控 <code>warren-mock</code> / <code>warren-fault</code> / <code>warren-local</code> / <code>warren-patch</code> 规则组、Diff 与 <code>ruleTest</code> 诊断。</sub>
+      <sub><code>com.warren.whistle</code>（<code>0.3.2</code>）托管独立 <code>whistle@2.10.16</code> 实例，默认锁定本机回环（<code>127.0.0.1:8900</code>），内置受控 <code>warren-mock</code> / <code>warren-fault</code> / <code>warren-local</code> / <code>warren-patch</code> 规则组、Diff 与 <code>ruleTest</code> 诊断。</sub>
     </td>
   </tr>
 </table>
@@ -307,7 +307,7 @@ warren --skill --base-only
 | 插件 | ID | 运行时 | 核心能力 |
 | :--- | :--- | :--- | :--- |
 | **Whistle 代理** | `com.warren.whistle` (`0.3.2`) | `host` | 隔离 `whistle@2.10.16`、`52` 条命令、`7` 处界面；默认回环监听、OD-3 LAN SSRF 护栏、OD-5 全链路脱敏、`quickMock` / `injectFault` / `mapLocal` / `patchTraffic`、重放 Diff 与 cURL/代码片段导出 |
-| **账号管理** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` 条命令、`5` 处界面；全量 PSL 匹配、`autoLogin`、RFC 6238 TOTP。**明确明文例外**：仅限测试 / 可丢弃开发账号，明文独立存于 `plugin-data/com.warren.accounts/data.db`。Agent-first 三态域名绑定，`caller !== 'ui'` 永不返回明文密码、TOTP 种子或用户名 |
+| **账号管理** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` 条命令、`5` 处界面；全量 PSL 匹配、`autoLogin`、RFC 6238 TOTP。**明确明文例外**：仅限测试 / 可丢弃开发账号，明文独立存于插件隔离目录 `data.db`。Agent-first 三态域名绑定，`caller !== 'ui'` 永不返回明文密码、TOTP 种子或用户名 |
 | **示例插件组** | `com.example.{cookies,hosty}` | `sandbox` / `host` | 演示只搬运不返回 Cookie 值的 `storage.cookie.port` 及 `host` 运行时 |
 
 <img alt="Warren 设置中心插件管理页：零报错加载随包离线官方推荐工具目录（Whistle 代理与账号管理）" src="./docs/screenshots/settings-plugins.png" width="100%" />

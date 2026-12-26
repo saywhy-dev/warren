@@ -206,16 +206,16 @@ Track PID-deduplicated memory across page renderers, plugins, shell views, and G
     <td width="50%" valign="top">
       <a href="./docs/screenshots/accounts-od2-approval.png"><img src="./docs/screenshots/accounts-od2-approval.png" width="100%" alt="OD-2 eight-tuple approval dialog for unrestricted account fill beside Account Manager inspector tab" /></a>
       <br />
-      <strong><code>com.warren.accounts@0.2.0</code> · OD-2 approval</strong>
+      <strong>Account Manager · OD-2 approval</strong>
       <br />
-      <sub>Filling an unbound (<code>unrestricted</code>) test account triggers the host-owned <code>OverlayHost</code> confirmation card with full origin, frame ID, space, tab ID, and fields—even under <code>auto</code> policy. The inspector manages test accounts and live TOTP codes without returning plaintext secrets to agents.</sub>
+      <sub>In <code>com.warren.accounts</code> (<code>0.2.0</code>), filling an unbound (<code>unrestricted</code>) test account triggers the host-owned <code>OverlayHost</code> confirmation card with full origin, frame ID, space, tab ID, and fields—even under <code>auto</code> policy. The inspector manages test accounts and live TOTP codes without returning plaintext secrets to agents.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/whistle-proxy-workbench.png"><img src="./docs/screenshots/whistle-proxy-workbench.png" width="100%" alt="Whistle proxy workbench bound to loopback 127.0.0.1:8900 with isolated warren-mock rule group" /></a>
       <br />
-      <strong><code>com.warren.whistle@0.3.2</code> · Proxy &amp; rules</strong>
+      <strong>Whistle Proxy · Rules &amp; capture</strong>
       <br />
-      <sub>Runs an isolated <code>whistle@2.10.16</code> instance on loopback (<code>127.0.0.1:8900</code>) with HTTPS capture, isolated <code>warren-mock</code> / <code>warren-fault</code> / <code>warren-local</code> / <code>warren-patch</code> rule groups, diff, and <code>ruleTest</code> diagnostics.</sub>
+      <sub><code>com.warren.whistle</code> (<code>0.3.2</code>) runs an isolated <code>whistle@2.10.16</code> instance on loopback (<code>127.0.0.1:8900</code>) with HTTPS capture, isolated <code>warren-mock</code> / <code>warren-fault</code> / <code>warren-local</code> / <code>warren-patch</code> rule groups, diff, and <code>ruleTest</code> diagnostics.</sub>
     </td>
   </tr>
 </table>
@@ -307,7 +307,7 @@ Single source of truth in [`src/shared/permissions.ts`](./src/shared/permissions
 | Plugin | ID | Runtime | Highlights |
 | :--- | :--- | :--- | :--- |
 | **Whistle Proxy** | `com.warren.whistle` (`0.3.2`) | `host` | Isolated `whistle@2.10.16`, `52` commands, `7` UI surfaces, loopback default, OD-3 LAN SSRF guard, OD-5 full redaction, `quickMock` / `injectFault` / `mapLocal` / `patchTraffic`, replay diff, cURL/code snippets |
-| **Account Manager** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` commands, `5` UI surfaces, full PSL matching, `autoLogin`, RFC 6238 TOTP. **Explicit plaintext exception**: disposable test/dev accounts only, stored unencrypted inside `plugin-data/com.warren.accounts/data.db`. Agent-first three-state domain binding; `caller !== 'ui'` never receives plaintext passwords, TOTP seeds, or usernames |
+| **Account Manager** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` commands, `5` UI surfaces, full PSL matching, `autoLogin`, RFC 6238 TOTP. **Explicit plaintext exception**: disposable test/dev accounts only, stored unencrypted in its isolated `plugin-data` `data.db`. Agent-first three-state domain binding; `caller !== 'ui'` never receives plaintext passwords, TOTP seeds, or usernames |
 | **Examples** | `com.example.{cookies,hosty}` | `sandbox` / `host` | Reference plugins for metadata-only `storage.cookie.port` and host runtime |
 
 <img alt="Warren Settings Plugins page displaying the bundled offline official plugin catalog for Whistle Proxy and Account Manager with zero errors" src="./docs/screenshots/settings-plugins.png" width="100%" />
