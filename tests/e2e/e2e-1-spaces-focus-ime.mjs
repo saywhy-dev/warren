@@ -495,6 +495,7 @@ async function run() {
       tabCreateBefore,
       'stageReplaced 设置页期间不得触发后台舞台新建标签快捷键',
     );
+    check.equal(rendererErrors.length, 0, `e2e-1 严禁出现渲染层未捕获错误: ${rendererErrors.join(' | ')}`);
 
     emitE2eReport({
       ok: true,

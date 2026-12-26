@@ -279,7 +279,16 @@ function verifyHardChecksAst(source, scriptRel, errors) {
  */
 function runVerifyRatchet(rootDir, explicitBase) {
   const errors = [];
-  const baseRef = explicitBase ?? (commitExists(rootDir, 'HEAD~1') ? 'HEAD~1' : 'HEAD');
+  const trimmedBase = explicitBase?.trim();
+  const envBaseRef = process.env.GITHUB_BASE_REF?.trim();
+  const originBase = envBaseRef ? `origin/${envBaseRef}` : undefined;
+  const baseRef =
+    trimmedBase ||
+    (originBase && commitExists(rootDir, originBase)
+      ? originBase
+      : commitExists(rootDir, 'HEAD~1')
+        ? 'HEAD~1'
+        : 'HEAD');
   if (!commitExists(rootDir, baseRef)) {
     return { ok: false, errors: [`[ratchet-tamper] 指定的基线提交不存在: ${baseRef}`], message: '' };
   }

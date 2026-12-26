@@ -187,7 +187,8 @@ async function run() {
     check.ok(authProxy.allowedCount >= 1);
     check.ok(loginEvents >= 1 && authProxy.deniedCount >= 1, '应发生真实 407 认证挑战与凭据注入');
 
-    // 真实隐藏 BrowserWindow 导航验证：修复后的 setProxy(无凭据 proxyRules) + app.on('login') 零 ERR_NO_SUPPORTED_PROXIES
+    // 真实隐藏 BrowserWindow 导航验证：先清 auth cache 强制触发新鲜 407 挑战，证明 setProxy(无凭据) + app.on('login') 真实生效
+    await authSes.clearAuthCache();
     const authWin = new BrowserWindow({
       show: false,
       webPreferences: { session: authSes, contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -198,7 +199,7 @@ async function run() {
       await authWin.loadURL(`${target.url}/auth-nav-ok`);
       const navText = await authWin.webContents.executeJavaScript('document.body.innerText');
       check.ok(String(navText).includes('/auth-nav-ok'), '真实页面导航应通过 407 代理返回目标响应');
-      check.ok(loginEvents >= loginBeforeNav && authProxy.allowedCount > allowedBeforeNav, '真实导航应经 407 代理放行');
+      check.ok(loginEvents > loginBeforeNav && authProxy.allowedCount > allowedBeforeNav, '真实导航应经 407 代理放行');
     } finally {
       if (!authWin.isDestroyed()) authWin.destroy();
     }
@@ -267,9 +268,11 @@ async function run() {
       (ses, req) => fetchRequestInSession(ses, req),
     );
     interceptor.attach(hotSes);
+    const ruleHeaderName = 'x-net-rule-req';
+    const ruleHeaderValue = 'via-e2e-rule';
     interceptor.addRule({
       match: { url: '*/post-echo' },
-      action: { type: 'setRequestHeaders', headers: { 'x-net-rule-req': 'via-e2e-rule' } },
+      action: { type: 'setRequestHeaders', headers: { [ruleHeaderName]: ruleHeaderValue } },
     });
     interceptor.addRule({
       match: { url: '*/delayed-int' },
@@ -287,7 +290,11 @@ async function run() {
       headers: { 'content-type': 'application/json', 'x-post-custom': 'pos-include' },
       body: payload,
     });
-    check.equal(posRes.status, 200);
+    check.equal(
+      posRes.status,
+      200,
+      `posRes 应返回 200，实际 ${posRes.status}: ${intEvents.map((e) => e.msg).join(' | ')}`,
+    );
     const posBody = /** @type {{ cookie?: string; injectedHeader?: string; body?: string }} */ (await posRes.json());
     check.ok(posBody.cookie?.includes('auth_sid=cookie-present-check'), '正对照 include 请求必须收到 auth_sid Cookie');
     check.equal(posBody.injectedHeader, 'via-e2e-rule', '正对照必须注入 NetInterceptor 规则头');
@@ -299,17 +306,19 @@ async function run() {
       new Request(`${target.url}/post-echo`, {
         method: 'POST',
         credentials: 'omit',
-        headers: { 'content-type': 'application/json', 'x-post-custom': 'e2e-hdr', 'x-net-rule-req': 'via-e2e-rule' },
+        headers: { 'content-type': 'application/json', 'x-post-custom': 'e2e-hdr' },
         body: payload,
       }),
     );
     check.equal(postOmitResp.status, 200);
-    const postEcho = /** @type {{ method?: string; cookie?: string; injectedHeader?: string; body?: string }} */ (
-      await postOmitResp.json()
-    );
+    const postEcho =
+      /** @type {{ method?: string; cookie?: string; customHeader?: string; injectedHeader?: string; body?: string }} */ (
+        await postOmitResp.json()
+      );
     check.equal(postEcho.method, 'POST');
     check.equal(postEcho.cookie, 'NO_COOKIE', 'POST omit 必须严格剥离 auth_sid Cookie');
-    check.equal(postEcho.injectedHeader, 'via-e2e-rule');
+    check.equal(postEcho.customHeader, 'e2e-hdr', 'POST omit 必须保留自定义请求头');
+    check.equal(postEcho.injectedHeader, '', 'fetchRequestInSession 带 bypassCustomProtocolHandlers 不应被拦截器改写');
     check.equal(postEcho.body, payload);
 
     const delayResp = await hotSes.fetch(`${target.url}/delayed-int`);

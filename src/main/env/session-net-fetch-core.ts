@@ -59,6 +59,7 @@ interface NetRequestOptionsLike {
   session: Session;
   url: string;
   method: string;
+  origin?: string;
   credentials?: string;
   useSessionCookies?: boolean;
   cache?: string;
@@ -72,6 +73,7 @@ export interface NetRequestStreamOptions {
   session: Session;
   url: string;
   method: string;
+  origin?: string;
   headers: Iterable<[string, string]>;
   body?: string | ReadableStream<Uint8Array> | null;
   signal: AbortSignal;
@@ -271,11 +273,19 @@ export function executeNetRequestStreamWith(
     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
+    // Electron 45 net.request 要求 credentials='same-origin' 必同时传 origin；无 origin 时按 useSessionCookies 归一化
+    const effectiveCredentials =
+      options.credentials === 'same-origin' && !options.origin
+        ? options.useSessionCookies === false
+          ? 'omit'
+          : 'include'
+        : options.credentials;
     const req = createRequest({
       session: options.session,
       url: options.url,
       method: options.method,
-      credentials: options.credentials,
+      ...(options.origin ? { origin: options.origin } : {}),
+      credentials: effectiveCredentials,
       useSessionCookies: options.useSessionCookies,
       cache: options.cache,
       redirect: options.redirect,
@@ -551,10 +561,12 @@ export async function fetchRequestInSessionWith(
         const currentUrl = lookupSessionProxyUrl(ses);
         return currentUrl ? parseProxyCredentials(currentUrl) : undefined;
       });
+    const requestOrigin = request.headers.get('origin') || undefined;
     const result = await executeNetRequestStreamWith(createRequest, {
       session: ses,
       url: request.url,
       method: request.method,
+      origin: requestOrigin,
       headers: request.headers.entries(),
       body: request.body,
       signal: request.signal,

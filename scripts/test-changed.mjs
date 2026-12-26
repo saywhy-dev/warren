@@ -69,7 +69,7 @@ const PATH_RULES = [
   {
     match: /^src\/main\/browser\//,
     unit: allUnitTests.filter((t) =>
-      /browser|input|snapshot|refs|target|login|batch|ops|remedy|page-contract|exec|paths|pending|wave0|w1-host-plugin-security|w1-account-trust-boundary/.test(
+      /browser|input|snapshot|refs|target|login|batch|ops|remedy|page-contract|exec|paths|pending|wave0|w1-host-plugin-security|w1-account-trust-boundary|benchmark-fixes|fill-secret-closed-shadow|dirty-edit-tracking/.test(
         t,
       ),
     ),
@@ -82,8 +82,12 @@ const PATH_RULES = [
   },
   {
     match: /^plugins\/(whistle|account-manager)\//,
-    unit: allUnitTests.filter((t) => /whistle|account-manager|wave0/.test(t)),
+    unit: allUnitTests.filter((t) => /whistle|account-manager|wave0|w5-official-plugins-offline/.test(t)),
     ui: allUiTests.filter((t) => /whistle|plugins-contract|pw3-plugin-ui-governance|w5-plugins-and-release-ui/.test(t)),
+  },
+  {
+    match: /^plugins\/example-cookies\//,
+    unit: ['tests/w5-official-plugins-offline.test.ts', 'tests/plugin-package-contract.test.ts'],
   },
   {
     match: /^src\/main\/(rpc\.ts|rpc\/|rpc-dispatch\.ts)/,
@@ -104,16 +108,34 @@ const PATH_RULES = [
   },
   {
     match:
-      /^src\/main\/(main\.ts|ipc-routes\.ts|paths\.ts|doctor\.ts|diagnostics\.ts|newtab\.ts)|^src\/preload\/|^forge\.config\.cjs$/,
+      /^src\/main\/(main\.ts|ipc-routes\.ts|paths\.ts|doctor\.ts|diagnostics\.ts|newtab\.ts)|^src\/preload\/|^forge\.config\.cjs$|^tsconfig(?:\.[^/]+)?\.json$/,
     unit: allUnitTests,
     ui: allUiTests,
+  },
+  {
+    match: /^src\/main\/app-protocol\.ts$/,
+    unit: ['tests/csp-and-security-headers.test.ts', 'tests/plugin-protocol-security.test.ts'],
+  },
+  {
+    match: /^\.dependency-cruiser\.cjs$/,
+    unit: ['tests/architecture-boundaries.test.ts'],
+  },
+  {
+    match: /^\.github\/workflows\//,
+    unit: ['tests/doc-contracts.test.ts', 'tests/forge-dmg-notarize.test.ts', 'tests/knip-ratchet-base.test.ts'],
+  },
+  {
+    match: /^scripts\/lib\/notarize-dmg\.cjs$/,
+    unit: ['tests/forge-dmg-notarize.test.ts'],
   },
   {
     match: /^bin\//,
     unit: [
       'tests/bin-cli-commands.test.ts',
       'tests/cli-command-dispatch.test.ts',
+      'tests/cli-commands-fixes.test.ts',
       'tests/cli-help.test.ts',
+      'tests/doc-contracts.test.ts',
       'tests/eco-w1-plugin-safety.test.ts',
       'tests/rpc-dispatch.test.ts',
       'tests/memory-management.test.ts',
@@ -142,12 +164,22 @@ const PATH_RULES = [
   {
     match: /^package\.json$|(^|\/)AGENTS\.md$|^scripts\/|^knip\.json$/,
     unit: allUnitTests.filter((t) =>
-      /doc-contracts|code-health|knip-gate|expected-error|architecture-boundaries|wave0/.test(t),
+      /doc-contracts|code-health|knip-gate|knip-ratchet-base|test-changed-routing|expected-error|architecture-boundaries|wave0/.test(
+        t,
+      ),
     ),
   },
   {
     match: /^scripts\/(check-code-health\.mjs|lib\/code-health-ratchet\.mjs|code-health-baseline\.json)$/,
-    unit: ['tests/code-health.test.ts'],
+    unit: ['tests/code-health.test.ts', 'tests/code-health-gate.test.ts'],
+  },
+  {
+    match: /^scripts\/check-knip\.mjs$/,
+    unit: ['tests/knip-gate.test.ts', 'tests/knip-ratchet-base.test.ts'],
+  },
+  {
+    match: /^scripts\/test-changed\.mjs$/,
+    unit: ['tests/test-changed-routing.test.ts'],
   },
   {
     match: /^scripts\/(check-coverage-ratchet\.mjs|coverage-baseline\.json)$/,
@@ -200,6 +232,15 @@ if (forceAll) {
         if (candidate === `tests/${base}.test.ts`) unitSet.add(candidate);
       }
     }
+  }
+}
+
+if (!forceAll && unitSet.size === 0 && uiSet.size === 0) {
+  const changed = collectChangedFiles();
+  const hasNonDocChange = changed.some((file) => !/\.(?:md|mdx)$/i.test(file));
+  if (hasNonDocChange) {
+    console.warn('定向无头测试：检测到未命中路由的非文档改动，fail-closed 回退执行全量无头单测套件。');
+    for (const t of allUnitTests) unitSet.add(t);
   }
 }
 

@@ -407,6 +407,7 @@ void test('callAgentApi 表驱动路由覆盖全动作（rules/values/plugins/ht
         return;
       }
       if (req.url?.startsWith('/cgi-bin/saved/sessions')) {
+        assert.equal(req.method, 'GET', 'network.getSavedSessions 必须发送 HTTP GET 请求');
         const { gzipSync } = await import('node:zlib');
         res.setHeader('content-type', 'application/octet-stream');
         res.end(gzipSync(JSON.stringify([{ id: 'saved-1' }])));

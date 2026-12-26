@@ -347,6 +347,27 @@ async function run() {
     const benchRaw = benchStart >= 0 ? benchRes.stdout.slice(benchStart) : benchRes.stdout;
     const benchJson = JSON.parse(benchRaw);
     check.equal(benchJson.scenarios?.length, 5, 'efficiency bench 应跑通 5/5 场景');
+    const [scDelta, scFold, scConc, scResume, scFlow] = benchJson.scenarios;
+    check.ok(
+      typeof scDelta?.tokenReductionPct === 'number' &&
+        scDelta.tokenReductionPct > 0 &&
+        scDelta.turnsAfter < scDelta.turnsBefore,
+      `场景 1 效率指标未达标: ${JSON.stringify(scDelta)}`,
+    );
+    check.ok(
+      typeof scFold?.tokenReductionPct === 'number' && scFold.tokenReductionPct > 0,
+      `场景 2 压缩指标未达标: ${JSON.stringify(scFold)}`,
+    );
+    const speedup = Number.parseFloat(String(scConc?.speedup ?? '0'));
+    check.ok(Number.isFinite(speedup) && speedup > 1, `场景 3 并发加速比必须 > 1: ${JSON.stringify(scConc)}`);
+    check.ok(
+      typeof scResume?.reworkPagesAfter === 'number' &&
+        typeof scResume?.reworkPagesBefore === 'number' &&
+        scResume.reworkPagesAfter <= scResume.reworkPagesBefore &&
+        scResume.reworkPagesAfter === 0,
+      `场景 4 续跑返工页数未达标: ${JSON.stringify(scResume)}`,
+    );
+    check.ok(scFlow?.turnsAfter < scFlow?.turnsBefore, `场景 5 复跑回合数未达标: ${JSON.stringify(scFlow)}`);
 
     emitE2eReport({
       ok: true,

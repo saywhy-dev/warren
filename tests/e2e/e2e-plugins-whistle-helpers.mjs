@@ -212,17 +212,16 @@ export function findNonLoopbackIpv4() {
 }
 
 export function rawHttpRequest({ host, port, path: reqPath, headers = {} }) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const req = http.request({ host, port, path: reqPath, method: 'GET', headers, timeout: 3_000 }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
     });
     req.on('timeout', () => {
-      req.destroy();
-      resolve({ status: 0, body: 'timeout' });
+      req.destroy(new Error(`rawHttpRequest timeout: ${host}:${port}${reqPath}`));
     });
-    req.on('error', (err) => resolve({ status: 0, body: err.message }));
+    req.on('error', (err) => reject(err));
     req.end();
   });
 }

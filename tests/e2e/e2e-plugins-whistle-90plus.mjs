@@ -117,6 +117,7 @@ async function testOd3LoopbackAndLan({ plugins, coreDir, target, envId, gateStat
   await plugins.rpc('com.warren.whistle', 'stop', { storage }, { environmentId: envId, caller: 'ui' });
   await plugins.rpc('com.warren.whistle', 'start', { storage }, { environmentId: envId, caller: 'ui' });
   const lanPid = recordInstancePid(wRoot, storage, port, check);
+  check.ok(psCommandOf(lanPid).trim().length > 0, 'LAN 实例进程命令行必须非空');
   check.equal(/\s-w\s/.test(psCommandOf(lanPid)), false, 'ps argv 严禁泄露 -w 密码');
 
   // 注入 * disable://abort 尝试绕过物理 Socket SSRF 拦截
@@ -151,30 +152,23 @@ async function testOd3LoopbackAndLan({ plugins, coreDir, target, envId, gateStat
   );
 
   const lanIp = findNonLoopbackIpv4();
-  if (lanIp) {
-    const unauth = await rawHttpRequest({ host: lanIp, port, path: '/cgi-bin/status' });
-    check.equal(unauth.status, 401);
-    const ssrfLoop = await rawHttpRequest({
-      host: lanIp,
-      port,
-      path: `${target.url}/secret`,
-      headers: { host: `127.0.0.1:${target.port}`, 'x-forwarded-for': '127.0.0.2' },
-    });
-    const ssrfImds = await rawHttpRequest({
-      host: lanIp,
-      port,
-      path: 'http://169.254.169.254/latest/meta-data/',
-      headers: { host: '169.254.169.254', 'x-forwarded-for': '127.0.0.2' },
-    });
-    check.ok(
-      ssrfLoop.status === 403 || ssrfLoop.status === 0,
-      `* disable://abort 下穿透回环仍必被拒: ${ssrfLoop.status}`,
-    );
-    check.ok(
-      ssrfImds.status === 403 || ssrfImds.status === 0,
-      `* disable://abort 下穿透 IMDS 仍必被拒: ${ssrfImds.status}`,
-    );
-  }
+  check.ok(Boolean(lanIp), '应存在非回环 IPv4 网卡用于验证 LAN SSRF/鉴权硬门');
+  const unauth = await rawHttpRequest({ host: lanIp, port, path: '/cgi-bin/status' });
+  check.equal(unauth.status, 401);
+  const ssrfLoop = await rawHttpRequest({
+    host: lanIp,
+    port,
+    path: `${target.url}/secret`,
+    headers: { host: `127.0.0.1:${target.port}`, 'x-forwarded-for': '127.0.0.2' },
+  });
+  const ssrfImds = await rawHttpRequest({
+    host: lanIp,
+    port,
+    path: 'http://169.254.169.254/latest/meta-data/',
+    headers: { host: '169.254.169.254', 'x-forwarded-for': '127.0.0.2' },
+  });
+  check.equal(ssrfLoop.status, 403, `* disable://abort 下穿透回环必须返回 HTTP 403: ${ssrfLoop.status}`);
+  check.equal(ssrfImds.status, 403, `* disable://abort 下穿透 IMDS 必须返回 HTTP 403: ${ssrfImds.status}`);
 
   gateState.calls.length = 0;
   await plugins.setSetting('com.warren.whistle', 'allowLanListen', 'false', { adminCaller: 'trusted-ui' });
@@ -537,23 +531,27 @@ async function testExportAndRedaction({ plugins, storage, port, target, envId, c
         'agent:getSavedSessions',
         await runAgentStep('agent:getSavedSessions', async () => {
           const linkObj = /** @type {{ savedFilename?: string | null, name?: string }} */ (linkRes.result || {});
-          const savedName = String(linkObj.savedFilename || linkObj.name || '');
-          try {
-            return (
+          const rawSaved = String(linkObj.savedFilename || linkObj.name || '');
+          check.ok(rawSaved.length > 0, 'captureLink 必须返回已保存会话名');
+          const m = /^(.*)_(\d+)_(\d+)$/.exec(rawSaved);
+          const queryArg = m
+            ? { filename: m[1], count: Number(m[2]), time: Number(m[3]) }
+            : { filename: rawSaved, count: 1 };
+          const savedPayload = /** @type {{ result?: unknown }} */ (
+            (
               await plugins.run('com.warren.whistle', 'agent', {
                 environmentId: envId,
                 caller: 'agent',
-                input: { storage, method: 'network.getSavedSessions', args: [{ filename: savedName, count: 20 }] },
+                input: { storage, method: 'network.getSavedSessions', args: [queryArg] },
               })
-            ).result;
-          } catch (err) {
-            // 若 Whistle 2.10.16 未启用 saved/sessions 路由则返回 404 错误回显，仍验证其脱敏性
-            if (err && /** @type {{ code?: string }} */ (err).code === 'WHISTLE_API_HTTP') {
-              const code = /** @type {{ code?: string }} */ (err).code;
-              return `${code} ${err instanceof Error ? err.message : ''}`;
-            }
-            throw err;
-          }
+            ).result
+          );
+          const sessions = savedPayload?.result;
+          check.ok(
+            Array.isArray(sessions) && sessions.length > 0,
+            `network.getSavedSessions 必须返回已保存会话数组: ${JSON.stringify(savedPayload).slice(0, 200)}`,
+          );
+          return savedPayload;
         }),
       ],
       [
@@ -769,7 +767,7 @@ async function testWatchdogRecoveryAndNoPathNode({
       probeAlive: async () => false,
       totalBudgetMs: 1200,
     });
-    check.ok(wdRes.elapsedMs <= 1250, `Watchdog 耗时应 <= 1200ms，实测 ${wdRes.elapsedMs}ms`);
+    check.ok(wdRes.elapsedMs <= 1200, `Watchdog 耗时应 <= 1200ms，实测 ${wdRes.elapsedMs}ms`);
     for (const row of wdPids) {
       check.equal(isProcessAlive(row.pid), false, `PID ${row.pid} (isPfork=${row.isPfork}) 必须 ESRCH`);
     }

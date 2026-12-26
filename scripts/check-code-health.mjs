@@ -69,6 +69,7 @@ const EXPECTED_ERROR_WHITELIST = [
 ];
 
 const TS_EXPECT_ERROR_ALLOWLIST = [];
+const DYNAMIC_IMPORT_ALLOWLIST = new Set(['src/renderer/lib/plugin-runtime.ts']);
 
 const TYPE_AWARE_RATCHET_RULES = [
   'typescript/no-floating-promises',
@@ -425,18 +426,126 @@ function scanAstEscapes(node, stats) {
   }
 }
 
-function isDynamicExpectedErrorLoad(node) {
-  if (node.type === 'Import' || node.type === 'ImportExpression') {
-    const src = node.source;
-    return src?.type === 'StringLiteral' && src.value.includes('expected-error');
+function unwrapTsExpr(expr) {
+  let cur = expr;
+  while (
+    cur &&
+    (cur.type === 'TSAsExpression' || cur.type === 'TSSatisfiesExpression' || cur.type === 'ParenthesizedExpression')
+  ) {
+    cur = cur.expression;
   }
+  return cur;
+}
+
+function isPureConstantExpr(expr) {
+  const node = unwrapTsExpr(expr);
+  if (!node) return true;
+  if (
+    node.type === 'NullLiteral' ||
+    node.type === 'BooleanLiteral' ||
+    node.type === 'NumericLiteral' ||
+    node.type === 'StringLiteral'
+  ) {
+    return true;
+  }
+  if (node.type === 'Identifier' && node.name === 'undefined') return true;
+  if (node.type === 'TemplateLiteral') return node.expressions.length === 0;
+  if (
+    node.type === 'UnaryExpression' &&
+    (node.operator === 'void' || node.operator === '-' || node.operator === '+' || node.operator === '!')
+  ) {
+    return isPureConstantExpr(node.argument);
+  }
+  if (node.type === 'ArrayExpression') {
+    return node.elements.every((el) => el && el.type !== 'SpreadElement' && isPureConstantExpr(el));
+  }
+  if (node.type === 'ObjectExpression') {
+    return node.properties.every(
+      (prop) => prop.type === 'ObjectProperty' && !prop.computed && isPureConstantExpr(prop.value),
+    );
+  }
+  return false;
+}
+
+function hasDiagnosticObjectProp(objExpr) {
+  if (!objExpr || objExpr.type !== 'ObjectExpression') return false;
+  for (const prop of objExpr.properties) {
+    if (prop.type !== 'ObjectProperty' || prop.computed) continue;
+    const keyName =
+      prop.key?.type === 'Identifier' ? prop.key.name : prop.key?.type === 'StringLiteral' ? prop.key.value : null;
+    if (keyName !== 'error' && keyName !== 'message' && keyName !== 'reason') continue;
+    const val = unwrapTsExpr(prop.value);
+    if (val?.type === 'StringLiteral' && val.value.trim().length > 0) return true;
+    if (val?.type === 'TemplateLiteral') {
+      const staticText = val.quasis.map((q) => q.value?.cooked ?? q.value?.raw ?? '').join('');
+      if (staticText.trim().length > 0 || val.expressions.length > 0) return true;
+    }
+  }
+  return false;
+}
+
+function isSilentReturnExpr(expr) {
+  const node = unwrapTsExpr(expr);
+  if (!node) return true;
+  if (isTrivialLiteralExpr(node)) return true;
+  if (node.type === 'ArrayExpression') {
+    return node.elements.every((el) => el && el.type !== 'SpreadElement' && isSilentReturnExpr(el));
+  }
+  if (node.type === 'ObjectExpression') {
+    if (hasDiagnosticObjectProp(node)) return false;
+    return node.properties.every(
+      (prop) => prop.type === 'ObjectProperty' && !prop.computed && isPureConstantExpr(prop.value),
+    );
+  }
+  return false;
+}
+
+function isSideEffectFreeCatchStmt(stmt) {
+  if (stmt.type === 'EmptyStatement') return true;
+  if (stmt.type === 'ExpressionStatement') {
+    const expr = unwrapTsExpr(stmt.expression);
+    if (!expr) return true;
+    if (expr.type === 'Identifier') return true;
+    if (expr.type === 'UnaryExpression' && expr.operator === 'void') {
+      return isPureConstantExpr(expr.argument) || expr.argument?.type === 'Identifier';
+    }
+    return isTrivialLiteralExpr(expr);
+  }
+  if (stmt.type === 'VariableDeclaration') {
+    return stmt.declarations.every(
+      (decl) => decl.id?.type === 'Identifier' && (!decl.init || isPureConstantExpr(decl.init)),
+    );
+  }
+  return false;
+}
+
+function isSilentCatchBody(stmts) {
+  const effective = stmts.filter((stmt) => !isSideEffectFreeCatchStmt(stmt));
+  if (effective.length === 0) return true;
+  return effective.length === 1 && effective[0].type === 'ReturnStatement' && isSilentReturnExpr(effective[0].argument);
+}
+
+function getDynamicImportArg(node) {
+  if (node.type === 'ImportExpression') return { matched: true, arg: node.source };
   if (node.type === 'CallExpression' && node.callee?.type === 'Import') {
-    const arg = node.arguments?.[0];
-    return arg?.type === 'StringLiteral' && arg.value.includes('expected-error');
+    return { matched: true, arg: node.arguments?.[0] };
   }
+  return { matched: false, arg: null };
+}
+
+function isDisallowedDynamicImport(node, relFile) {
+  const { matched, arg } = getDynamicImportArg(node);
+  if (!matched) return false;
+  if (arg?.type === 'StringLiteral') return false;
+  return !DYNAMIC_IMPORT_ALLOWLIST.has(relFile);
+}
+
+function isDynamicExpectedErrorLoad(node) {
+  const { matched, arg } = getDynamicImportArg(node);
+  if (matched) return arg?.type === 'StringLiteral' && arg.value.includes('expected-error');
   if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'require') {
-    const arg = node.arguments?.[0];
-    return arg?.type === 'StringLiteral' && arg.value.includes('expected-error');
+    const reqArg = node.arguments?.[0];
+    return reqArg?.type === 'StringLiteral' && reqArg.value.includes('expected-error');
   }
   return false;
 }
@@ -650,13 +759,22 @@ function analyzeFile(relFile, rootDir) {
         antiCheat.push(`[anti-cheat:alias-catch-param] ${relFile}:${line} 禁止 const _ = e 伪消费 catch 参数`);
         return;
       }
-      if (stmt.type === 'ReturnStatement' && isTrivialLiteralExpr(stmt.argument)) {
+      if (isSilentCatchBody(body)) {
         if (hasIgnoreComment(node.body, raw, allComments)) {
           antiCheat.push(`[anti-cheat:ignore-comment] ${relFile}:${line} 吞错返回字面量禁止仅靠注释豁免`);
           return;
         }
         silentCatches += 1;
       }
+      return;
+    }
+
+    if (isSilentCatchBody(body)) {
+      if (hasIgnoreComment(node.body, raw, allComments)) {
+        antiCheat.push(`[anti-cheat:ignore-comment] ${relFile}:${line} 静默吞错禁止仅靠注释豁免`);
+        return;
+      }
+      silentCatches += 1;
     }
   }
 
@@ -687,10 +805,10 @@ function analyzeFile(relFile, rootDir) {
         if (cheat) antiCheat.push(`[anti-cheat:${cheat}] ${relFile}:${line} 禁止在 ${label} 伪处理异常参数`);
       } else if (stmts.length === 1 && isUnusedAliasCatchStmt(stmts[0], paramName)) {
         antiCheat.push(`[anti-cheat:alias-catch-param] ${relFile}:${line} 禁止在 ${label} 伪消费异常参数`);
-      } else if (stmts.length === 1 && stmts[0].type === 'ReturnStatement' && isTrivialLiteralExpr(stmts[0].argument)) {
+      } else if (isSilentCatchBody(stmts)) {
         silentCatches += 1;
       }
-    } else if (isTrivialLiteralExpr(handler.body)) {
+    } else if (isSilentReturnExpr(handler.body)) {
       silentCatches += 1;
     }
   }
@@ -714,6 +832,8 @@ function analyzeFile(relFile, rootDir) {
       antiCheat.push(
         `[anti-cheat:dynamic-expected-error] ${relFile}:${node.loc?.start?.line ?? 1} 禁止动态加载 expected-error`,
       );
+    } else if (isDisallowedDynamicImport(node, relFile)) {
+      antiCheat.push(`[anti-cheat:dynamic-import] ${relFile}:${node.loc?.start?.line ?? 1} 禁止非常量动态 import()`);
     }
 
     let nextEnclosing = enclosingName;

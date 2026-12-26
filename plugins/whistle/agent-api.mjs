@@ -502,7 +502,8 @@ export async function callAgentApi(instance, w2, method, ...args) {
   const [pathname, prefix] = resolved.endpoint;
   const spec = AGENT_METHOD_HANDLERS[canonical] || {};
   const query = spec.buildQuery ? spec.buildQuery(args) : prefix || '';
-  const data = spec.buildData ? spec.buildData(args) : args[0];
+  // 仅声明 buildQuery 且未声明 buildData 的只读接口必须走 HTTP GET，避免误传 args[0] 变成 POST 命中 404
+  const data = spec.buildData ? spec.buildData(args) : spec.buildQuery ? undefined : args[0];
   const result = await requestPort(instance, pathname + (query ? `?${query}` : ''), data, spec.raw ? 'raw' : undefined);
   return spec.transform ? spec.transform(result) : result;
 }

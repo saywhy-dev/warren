@@ -89,11 +89,19 @@ jobs:
           set -euo pipefail
           SIGNING_KEYCHAIN="${RUNNER_TEMP}/warren-signing.keychain-db"
           for var in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-            if [ -z "${!var:-}" ]; then
-              echo "::error::正式版 Release 硬门中止：缺少必需 Secret ${var}，严禁降级产出未签名正式包。"
+            trimmed="$(printf '%s' "${!var:-}" | tr -d '[:space:]')"
+            if [ -z "$trimmed" ]; then
+              echo "::error::正式版 Release 硬门中止：缺少或仅含空白的必需 Secret ${var}，严禁降级产出未签名正式包。"
               exit 1
             fi
           done
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            trimmed_identity="$(printf '%s' "${APPLE_SIGNING_IDENTITY}" | tr -d '[:space:]')"
+            if [ -z "$trimmed_identity" ]; then
+              echo "::error::正式版 Release 硬门中止：APPLE_SIGNING_IDENTITY 仅含空白字符。"
+              exit 1
+            fi
+          fi
           if [ -n "${APPLE_CERTIFICATE_P12_BASE64:-}" ] && [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
             keychain_pass="$(openssl rand -hex 24)"
             cert_path="${RUNNER_TEMP}/warren-dev-id.p12"

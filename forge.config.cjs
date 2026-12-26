@@ -2,34 +2,36 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
+const {
+  assertValidAppleSigningAndNotarizeCreds,
+  buildOsxNotarizeConfig,
+  hasValidAppleNotarizeCreds,
+  notarizeAndStapleDmgs,
+  trimEnv,
+} = require('./scripts/lib/notarize-dmg.cjs');
 
 /**
  * 发布链路与签名公证硬门。
  *
  * 1. **官方离线插件随包分发**：`./build/official-plugins` 随包落入 `Contents/Resources/official-plugins`。
  * 2. **正式版签名公证硬门**：当 `WARREN_RELEASE_CHANNEL === 'stable'`、`GITHUB_REF` 为 `refs/tags/v*`，
- *    或显式设置 `WARREN_REQUIRE_SIGNING === '1'` 时，若缺少任一 Apple 签名公证环境变量，直接抛错拒绝未签名出包！
+ *    或显式设置 `WARREN_REQUIRE_SIGNING === '1'` 时，若缺少任一 Apple 签名公证环境变量（含纯空白值），直接抛错拒绝未签名出包！
  * 3. **本地/主干预览构建**：未设置正式发布标记且无凭据时仍可出未签名预览包（由 CI 追加 `-preview` 标识）。
  *
  * 凭据**只从环境变量读**，不落进仓库、也不落进配置（`APPLE_APP_SPECIFIC_PASSWORD` 为 App 专用密码）。
  */
-const hasAppleCreds = Boolean(
-  process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID,
-);
-const isTagRelease = typeof process.env.GITHUB_REF === 'string' && process.env.GITHUB_REF.startsWith('refs/tags/v');
-const isStableChannel = process.env.WARREN_RELEASE_CHANNEL === 'stable' || isTagRelease;
-const requireSigning = process.env.WARREN_REQUIRE_SIGNING === '1' || isStableChannel;
-const enableSigning = requireSigning || process.env.WARREN_ENABLE_SIGNING === '1';
+const hasAppleCreds = hasValidAppleNotarizeCreds(process.env);
+const isTagRelease = trimEnv(process.env, 'GITHUB_REF').startsWith('refs/tags/v');
+const isStableChannel = trimEnv(process.env, 'WARREN_RELEASE_CHANNEL') === 'stable' || isTagRelease;
+const requireSigning = trimEnv(process.env, 'WARREN_REQUIRE_SIGNING') === '1' || isStableChannel;
+const enableSigning = requireSigning || trimEnv(process.env, 'WARREN_ENABLE_SIGNING') === '1';
 
 if (requireSigning && !hasAppleCreds) {
-  const missing = ['APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID'].filter((key) => !process.env[key]);
-  throw new Error(
-    `正式发布签名硬门拒绝未签名出包：缺少必需环境变量 ${missing.join(', ')}。` +
-      '本地开发或预览构建请勿设置 WARREN_REQUIRE_SIGNING=1 或 WARREN_RELEASE_CHANNEL=stable。',
-  );
+  assertValidAppleSigningAndNotarizeCreds(process.env);
 }
 
 const shouldSign = enableSigning && hasAppleCreds;
+const signingIdentity = trimEnv(process.env, 'APPLE_SIGNING_IDENTITY');
 
 module.exports = {
   packagerConfig: {
@@ -47,13 +49,9 @@ module.exports = {
       ? {
           osxSign: {
             hardenedRuntime: true,
-            ...(process.env.APPLE_SIGNING_IDENTITY ? { identity: process.env.APPLE_SIGNING_IDENTITY } : {}),
+            ...(signingIdentity ? { identity: signingIdentity } : {}),
           },
-          osxNotarize: {
-            appleId: process.env.APPLE_ID,
-            appleIdPassword: process.env.APPLE_APP_SPECIFIC_PASSWORD,
-            teamId: process.env.APPLE_TEAM_ID,
-          },
+          osxNotarize: buildOsxNotarizeConfig(process.env),
         }
       : {}),
   },
@@ -97,6 +95,12 @@ module.exports = {
           throw new Error(`${baseMsg} Empty or invalid archive: ${fileName}`);
         }
       }
+    },
+    postMake: async (_config, makeResults) => {
+      if (shouldSign && process.platform === 'darwin') {
+        await notarizeAndStapleDmgs(makeResults, { env: process.env });
+      }
+      return makeResults;
     },
   },
   makers: [

@@ -270,3 +270,72 @@ void test('CF-P0-02 & CF-P1-04: effectiveProxyFor 显式直连不回退旧代理
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+void test('fetchRequestInSessionWith: credentials=same-origin 无 origin 归一化为 include，有 origin 原样透传', async () => {
+  const ses = {} as Session;
+  registerSessionProxyResolver(ses, () => 'http://127.0.0.1:8899');
+  const seen: Array<{ origin?: string; credentials?: string; useSessionCookies?: boolean }> = [];
+  const createFakeReq = (opts: { origin?: string; credentials?: string; useSessionCookies?: boolean }) => {
+    seen.push({ origin: opts.origin, credentials: opts.credentials, useSessionCookies: opts.useSessionCookies });
+    const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+    const req: NetClientRequestLike = {
+      setHeader() {},
+      write() {},
+      end() {
+        queueMicrotask(() => {
+          const fakeRes = {
+            statusCode: 200,
+            statusMessage: 'OK',
+            headers: {},
+            on(ev: string, fn: (...args: unknown[]) => void) {
+              if (ev === 'end') queueMicrotask(fn);
+            },
+            once() {},
+            removeListener() {},
+            pause() {},
+            resume() {},
+          };
+          for (const fn of handlers.get('response') ?? []) fn(fakeRes);
+        });
+      },
+      abort() {},
+      followRedirect() {},
+      on(ev, fn) {
+        const list = handlers.get(ev) ?? [];
+        list.push(fn);
+        handlers.set(ev, list);
+        return req;
+      },
+      once(ev, fn) {
+        return req.on(ev, fn);
+      },
+      removeListener() {
+        return req;
+      },
+    };
+    return req;
+  };
+  try {
+    const r1 = await fetchRequestInSessionWith(
+      createFakeReq,
+      ses,
+      new Request('http://target.test/a', { credentials: 'same-origin' }),
+    );
+    assert.equal(r1.status, 200);
+    const r2 = await fetchRequestInSessionWith(
+      createFakeReq,
+      ses,
+      new Request('http://target.test/b', {
+        credentials: 'same-origin',
+        headers: { origin: 'http://target.test' },
+      }),
+    );
+    assert.equal(r2.status, 200);
+    assert.deepEqual(seen, [
+      { origin: undefined, credentials: 'include', useSessionCookies: true },
+      { origin: 'http://target.test', credentials: 'same-origin', useSessionCookies: true },
+    ]);
+  } finally {
+    unregisterSessionProxyResolver(ses);
+  }
+});

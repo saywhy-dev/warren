@@ -215,7 +215,8 @@ async function checkOopifAndSandbox({ plugins, envState, win, srvA, srvOopif, ga
     const frameB = await ensureIframeReady(win, frameBOrigin);
     await frameB.executeJavaScript('const el = document.querySelector("#f-pw"); if (el) el.value = "";');
     const oopifTarget = await waitDetectedPasswordTarget(plugins, envState.id);
-    const oopifFieldArgs = oopifTarget ? { fields: { password: oopifTarget } } : { autoDetect: true };
+    check.ok(oopifTarget, 'OOPIF 跨源子帧必须成功检出 password target');
+    const oopifFieldArgs = { fields: { password: oopifTarget } };
 
     insertCounter.reset();
     const agentOopifErr = await unwrapPluginError(
