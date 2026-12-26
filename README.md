@@ -1,33 +1,53 @@
 <div align="center">
 
-<img src="./assets/icon.png" alt="Warren" width="108" />
+<img src="./assets/icon.png" width="84" height="84" alt="Warren" />
 
-# Warren
+<h1>Warren</h1>
 
-**Agent-first trusted dual-space browser workbench — built around L1 Delegate → L2 Supervise → L3 Debug & Recover → L4 Extend.**
+<p><strong>An agent-first isolated browser workbench where you and coding agents share login state across separate Person and Agent spaces.</strong></p>
 
-An Electron desktop workbench and native CLI where each **Environment** pairs isolated Chromium storage, a dedicated proxy + CA trust boundary, and dual **Person / Agent** spaces under single-writer lease control so you can hand real browser tasks to AI, verify the exact target at a glance, and take over anytime.
-
-**English** · [简体中文](./README.zh-CN.md) · [Quick Start](#quick-start) · [Visual Tour](#visual-tour) · [CLI & Skills](#cli--agent-workflow) · [Architecture](#architecture) · [Plugins](#plugin-system-v4) · [Docs](./docs/README.md)
+<p>Every environment keeps its own Chromium storage, proxy egress, and CA trust boundary under single-writer lease control. Native macOS app with a zero-dependency CLI. Licensed under MIT.</p>
 
 <p>
-  <a href="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml"><img src="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml/badge.svg" alt="CI" height="20" /></a>
-  <img src="./assets/badges/electron.svg" alt="Electron 45.5" height="20" />
-  <img src="./assets/badges/node.svg" alt="Node.js 24+" height="20" />
-  <img src="./assets/badges/typescript.svg" alt="TypeScript 7.0" height="20" />
-  <a href="#quick-start"><img src="./assets/badges/platform.svg" alt="Platform: macOS" height="20" /></a>
-  <a href="./LICENSE"><img src="./assets/badges/license.svg" alt="License: MIT" height="20" /></a>
+  <a href="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml/badge.svg" height="20" /></a>
+  <img alt="Electron 45.5" src="./assets/badges/electron.svg" height="20" />
+  <img alt="Node.js 24+" src="./assets/badges/node.svg" height="20" />
+  <img alt="TypeScript 7.1.2" src="./assets/badges/typescript.svg" height="20" />
+  <a href="#quick-start"><img alt="Platform: macOS" src="./assets/badges/platform.svg" height="20" /></a>
+  <a href="./LICENSE"><img alt="License: MIT" src="./assets/badges/license.svg" height="20" /></a>
+</p>
+
+<p>
+  <strong>English</strong>
+  &nbsp;·&nbsp;
+  <a href="./README.zh-CN.md">简体中文</a>
+  &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a>
+  &nbsp;·&nbsp;
+  <a href="#walkthrough">Walkthrough</a>
+  &nbsp;·&nbsp;
+  <a href="#cli-and-agent-workflow">CLI</a>
+  &nbsp;·&nbsp;
+  <a href="#security-privacy-and-isolation">Security</a>
+  &nbsp;·&nbsp;
+  <a href="#plugin-system">Plugins</a>
+  &nbsp;·&nbsp;
+  <a href="#architecture-and-quality-gates">Architecture</a>
+  &nbsp;·&nbsp;
+  <a href="#repository-layout">Layout</a>
+  &nbsp;·&nbsp;
+  <a href="./docs/README.md">Docs</a>
 </p>
 
 <br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/screenshots/01-workbench-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="./docs/screenshots/02-workbench-light.png" />
-  <img src="./docs/screenshots/01-workbench-dark.png" alt="Warren Workbench — Dark & Light Adaptive Preview" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/screenshots/hero-workbench-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/screenshots/hero-workbench-light.png" />
+  <img alt="Warren workbench showing grouped environments, an isolated staging console, and the right-hand accessibility snapshot inspector" src="./docs/screenshots/hero-workbench-dark.png" width="100%" />
 </picture>
 
-<sub><i>Dark &amp; light adaptive preview — OpenBot flat-precision chrome, Kubai plugin icons, grouped environments, live websites (<code>linear.app</code> / <code>vercel.com</code>), and the right Workbench Inspector.</i></sub>
+<sub><em>Main workbench (adapts to GitHub Light and Dark): grouped environments on the left, an isolated Chromium session in the center, and a live 62-node accessibility snapshot inspector on the right.</em></sub>
 
 </div>
 
@@ -35,463 +55,360 @@ An Electron desktop workbench and native CLI where each **Environment** pairs is
 
 ## Why Warren
 
-> **Etymology** — A *warren* is a network of rabbit burrows: one interconnected system where **each burrow has its own entrance and exit**. Every Environment gets its own identity and network egress while living inside one shared workbench.
+A *warren* is a network of burrows: one connected system where each burrow has its own entrance and exit.
 
-Most browser-automation setups split into two extremes: headless scripts you cannot watch or rescue mid-flight, or anti-detect fingerprint managers built around spoofed browser identities. Warren structures capabilities across four layers—**trustworthy human-AI collaboration and recovery first, extensions second**:
+Most browser-automation tools fall into two camps: headless scripts you cannot watch or take over mid-flight, or anti-detect managers built around spoofed browser fingerprints. Warren keeps real Chromium environments in a single desktop workbench so you can delegate tasks to coding agents, see every action target clearly, and step in without losing your own tabs.
 
-| Layer | What It Solves |
-|---|---|
-| **L1 First Delegation** | Offline dual-space demo and built-in `warren://newtab` start page—delegate, observe, take over, and finish without pre-configuring proxies, package sources, or manual `--lease` renewal. |
-| **L2 Multi-Task Supervision** | Shared session with separate **Person Space** (always human-owned) and **Agent Space** (single-writer lease); the Fleet Wall groups tasks by urgency and binds thumbnail, text, enter, and takeover to the same `PageKey` without substituting Person pages for missing Agent pages. |
-| **L3 Debug & Recovery** | Generation-tagged snapshots prevent cross-page stale reads; non-atomic `batch` receipts report succeeded/failed/skipped/unknown step ranges with recovery guidance; four-tier telemetry budgets and dirty-edit hibernate guards protect active drafts. |
-| **L4 Ecosystem & Governance** | Bundled offline official plugin task cards (Whistle proxy / Account Manager test accounts) in Settings; custom `path: / npm: / git:` sources and 12-color skin tuning stay tucked inside advanced developer controls. |
+### How a typical workflow runs
 
----
-
-## Visual Tour
-
-### Slow-Flow Ardia `PowerUp + Halo` WebGL2 Native AI Shield (Dark & Light)
-
-When an agent drives `Agent Space`, Warren's native `shield` layer (`InputShield`) renders a slow-flow **Ardia `PowerUp + Halo` WebGL2 physical light field** directly above live pages (`linear.app` / `react.dev`)—combining Oklab perceptual spectrum blending, 3D Simplex Noise penumbra, hollow 4-strip perimeter geometry, a gradient AI arrow cursor, target lock-on box (`@N`), and a bottom-center macOS Liquid Glass HUD with one-click **Take Over** and **Finish**.
-
-<table>
-  <tr>
-    <td width="100%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="./docs/screenshots/03-agent-shield-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="./docs/screenshots/04-agent-shield-light.png" />
-        <img src="./docs/screenshots/03-agent-shield-dark.png" alt="Warren Slow-Flow Ardia PowerUp+Halo WebGL2 AI Input Shield (Dark & Light)" width="100%" />
-      </picture>
-    </td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/07-devtools-bottom-workbench.png">
-        <img src="./docs/screenshots/07-devtools-bottom-workbench.png" alt="7-Layer Native View Stack with Resizable Bottom DevTools & Network Inspector" width="100%" />
-      </a>
-      <br />
-      <strong>Resizable Docked DevTools &amp; 3-Pane Coexist</strong>
-      <br />
-      <sub>Native Chrome DevTools (<code>right</code> / <code>bottom</code> / <code>detach</code>) with a draggable splitter coexists cleanly alongside <code>react.dev</code> and the <code>360px</code> Network Inspector—zero z-index clipping.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/06-simulated-viewport-mobile.png">
-        <img src="./docs/screenshots/06-simulated-viewport-mobile.png" alt="Centered Simulated Mobile Viewport (390×844)" width="100%" />
-      </a>
-      <br />
-      <strong>Centered Simulated Viewport Studio</strong>
-      <br />
-      <sub>Preset sizes (<code>390×844</code> Mobile Touch, <code>1280×800</code>, <code>1440×900</code>) center smoothly on a dotted recessed canvas with real-time CDP <code>scale</code> fit, floating device pill, and one-click reset.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/05-agent-idle-readonly.png">
-        <img src="./docs/screenshots/05-agent-idle-readonly.png" alt="Persistent Agent Thinking Session Mode with Calm Ardia Glow" width="100%" />
-      </a>
-      <br />
-      <strong>Persistent Agent Session · Calm Thinking Mode</strong>
-      <br />
-      <sub>Between CLI commands, the write lock frees automatically while the Agent operating session smoothly shifts into a serene <code>thinking</code> glow—eliminating shield flicker until AI calls <code>warren env finish</code> or you click <strong>Take Over / Finish</strong>.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/09-workbench-snapshot-hn.png">
-        <img src="./docs/screenshots/09-workbench-snapshot-hn.png" alt="Workbench Accessibility Snapshot Inspector on Vite.dev" width="100%" />
-      </a>
-      <br />
-      <strong>Live AXTree Snapshot Inspector</strong>
-      <br />
-      <sub>Inspect what agents perceive on live sites like <code>vite.dev</code> (111 semantic accessibility nodes) directly beside the viewport, or jump to Console, Network, Rules, and Storage.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/10-workbench-accounts-tab.png">
-        <img src="./docs/screenshots/10-workbench-accounts-tab.png" alt="Account Manager Inspector Tab with Live 2FA TOTP" width="100%" />
-      </a>
-      <br />
-      <strong>Plugin Workbench Tabs &amp; Live 2FA TOTP</strong>
-      <br />
-      <sub>Contextual plugin tabs (such as <code>com.warren.accounts</code>) match current origins like <code>github.com</code> with live TOTP countdowns, selector binding, and one-click form autofill.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/11-command-palette.png">
-        <img src="./docs/screenshots/11-command-palette.png" alt="Global Command Palette (⌘K)" width="100%" />
-      </a>
-      <br />
-      <strong>Global Command Palette · <code>⌘K</code></strong>
-      <br />
-      <sub>Pre-warmed transparent <code>OverlayHost</code> floats cleanly above live <code>WebContentsView</code> pages for instant environment switching, actions, and plugin command-bar entries.</sub>
-    </td>
-  </tr>
-</table>
-
-<details>
-<summary><strong>More Real-Site Captures: Right-Dock Exclusivity, Stopped Env Launchpad, Whistle Proxy, Accounts &amp; Memory Governance</strong></summary>
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/08-devtools-right-exclusive.png">
-        <img src="./docs/screenshots/08-devtools-right-exclusive.png" alt="Right-Docked DevTools & Exclusivity Notice Banner" width="100%" />
-      </a>
-      <br />
-      <strong>Smart Right-Dock Exclusivity &amp; One-Click Bottom Switch</strong>
-      <br />
-      <sub>Docking DevTools on the right auto-collapses the Workbench drawer cleanly and offers a one-click jump to bottom coexist mode.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/12-stopped-env-cta.png">
-        <img src="./docs/screenshots/12-stopped-env-cta.png" alt="Stopped Environment Launchpad with Proxy Badge" width="100%" />
-      </a>
-      <br />
-      <strong>Stopped Environment Launchpad</strong>
-      <br />
-      <sub>Shows per-environment egress proxy (<code>127.0.0.1:1080</code>) and start URL before booting with <code>Enter</code> or editing configuration.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/13-global-accounts-page.png">
-        <img src="./docs/screenshots/13-global-accounts-page.png" alt="Account Manager Global Keep-Alive Workspace" width="100%" />
-      </a>
-      <br />
-      <strong>Global Account Manager Workspace (<code>com.warren.accounts</code>)</strong>
-      <br />
-      <sub>Full-page keep-alive plugin view with tag filters, 2FA TOTP filter, domain matching rules, and explicit plaintext test-only warning.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/14-global-whistle-page.png">
-        <img src="./docs/screenshots/14-global-whistle-page.png" alt="Whistle Multi-Instance Proxy Workbench" width="100%" />
-      </a>
-      <br />
-      <strong>Whistle Multi-Instance Proxy Workbench (<code>com.warren.whistle</code>)</strong>
-      <br />
-      <sub>Per-environment <code>whistle@2.10.16</code> instance binding, live <code>quickMock</code> / <code>injectFault</code> / <code>patchTraffic</code> rule groups, syntax check, and <code>ruleTest</code> hit diagnostics.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/15-global-settings-general.png">
-        <img src="./docs/screenshots/15-global-settings-general.png" alt="General & Theme Settings" width="100%" />
-      </a>
-      <br />
-      <strong>Settings Center — Appearance &amp; Detachable Skin Engine</strong>
-      <br />
-      <sub>OpenBot flat-precision theme cards (Dark / Light / System) paired with 4 detachable color-only skins (Neutral, Cool Slate, Warm Ink, Pitch Black) and live custom palette tuning.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="./docs/screenshots/16-global-settings-memory.png">
-        <img src="./docs/screenshots/16-global-settings-memory.png" alt="Performance & Real-Time PID Memory Governance Panel" width="100%" />
-      </a>
-      <br />
-      <strong>Performance &amp; Real-Time Memory Governance</strong>
-      <br />
-      <sub>PID-deduplicated memory attribution across environments, plugins, shell, and GPU processes with one-click hibernate/wake, tab sleep, cache cleanup, and automated pressure policies. Hibernating frees browser processes while preserving login cookies/session storage and tab URLs; waking reloads pages, so unsaved form inputs and temporary JS state may be lost. Pages with unsaved-edit risk are automatically skipped during background hibernate, and manual CLI hibernate requires explicit <code>--discard-unsaved</code>.</sub>
-    </td>
-  </tr>
-</table>
-
-</details>
+1. **Create an isolated environment.** Give a project its own Chromium `Session` (cookies, storage, cache), egress proxy, and optional per-environment CA certificate.
+2. **Keep human and agent tabs apart.** Stay inside **Person Space** while agents work in **Agent Space** under single-writer lease control. Shared cookies avoid redundant logins; separate tab lists prevent accidental clicks.
+3. **Delegate over the native CLI.** Run `warren` commands from any coding agent without MCP server boilerplate. Omit `--lease` for automatic per-command locking inside a managed session, or pass `--lease` for multi-step exclusive runs.
+4. **Inspect, take over, or recover.** Watch the native WebGL2 shield track targets in real time, review non-atomic `batch` receipts before retrying, or click **Take Over** to drop the agent lock immediately.
 
 ---
 
-## Quick Start
+<a id="quick-start"></a>
 
-### 1. Install Official macOS Release (Zero External Node Required)
+## Quick start
 
-Download `Warren-<version>-arm64.dmg` or `Warren-darwin-arm64-<version>.zip` from [GitHub Releases](https://github.com/saywhy-dev/warren/releases) (macOS Apple Silicon `darwin-arm64`).
+### 1. Install the macOS app (no system Node required)
 
-- **Signed & notarized official Releases**: Official CI Releases enforce Apple Developer ID signing, Hardened Runtime, and notarization as a hard gate (missing credentials abort the release rather than silently shipping an unsigned installer), accompanied by `SHA256SUMS.txt` checksums. Drag `Warren.app` into `/Applications` and launch normally—no Gatekeeper bypass steps required.
-- **One-click bundled `warren` CLI (no Node.js / npm or source checkout needed)**: Open Warren → **Settings → Agent Integration** and click to install the bundled CLI launcher (defaults to `~/.local/bin/warren`). Internally it invokes the signed `Warren.app` binary with `ELECTRON_RUN_AS_NODE=1` against `Contents/Resources/bin/warren.mjs`, with RPC protocol version handshaking and one-click link repair after moving or upgrading the app.
-- For contributor self-compiled or explicitly labeled `-preview` unsigned builds, see the **Developer Local Source Build / Unsigned Preview Builds** section at the bottom of Quick Start.
+Download `Warren-<version>-arm64.dmg` or `Warren-darwin-arm64-<version>.zip` from [GitHub Releases](https://github.com/saywhy-dev/warren/releases) (Apple Silicon `darwin-arm64`).
 
-### 2. Run from Source (Contributors)
+- **Signed and notarized stable releases.** Official `refs/tags/v*` CI releases require Developer ID signing, Hardened Runtime, notarization, DMG stapling, and `SHA256SUMS.txt` verification (missing secrets abort the build). Drag `Warren.app` into `/Applications` and launch directly.
+- **One-click bundled `warren` CLI.** Open **Settings → Agent & Approval** to install the launcher at `~/.local/bin/warren`. It runs `Contents/Resources/bin/warren.mjs` inside the signed app via `ELECTRON_RUN_AS_NODE=1` with RPC protocol version handshaking and one-click link repair after moving or updating the app.
 
-Prerequisites: **macOS** (Apple Silicon) + **Node.js `24+`** and `npm`.
+### 2. First agent loop (automatic lease)
+
+Every mutation explicitly names `<env>`; selecting an environment in the sidebar never grants implicit write access. The snippet below matches [`docs/examples/quickstart-manifest.json`](./docs/examples/quickstart-manifest.json) and runs offline against `warren://newtab`:
 
 ```bash
-git clone https://github.com/saywhy-dev/warren.git
-cd warren
-npm run bootstrap:all     # Cleanly install root & official plugin deps and build single-file bundles
-npm start                 # Starts Electron Core + local Unix socket RPC (~/.warren/runtime/envd.sock)
+warren env create quickstart --start-url=warren://newtab
+warren env start quickstart
+
+# Automatic lease: omits --lease, releases the write lock per command, keeps the managed session
+warren browser open quickstart warren://newtab --read
+warren browser snapshot quickstart -i
+
+# End the managed agent session and dismiss the shield
+warren env finish quickstart
 ```
 
-In a second terminal (optionally run `npm link` once in development to expose `warren` globally):
+When approval is required, confirm from the top banner or fleet wall inside Warren (denial exits immediately).
+
+<details>
+<summary>Run from source (requires macOS Apple Silicon and Node.js &gt;= 24)</summary>
 
 ```bash
-npm link                  # Optional: links `warren` -> bin/warren.mjs
+git clone https://github.com/saywhy-dev/warren.git && cd warren
+npm run bootstrap:all     # installs root and official plugin deps, builds bundles and offline .tgz archives
+npm start                 # launches Electron Core and ~/.warren/runtime/envd.sock
+```
+
+In a second terminal (optionally run `npm link` once to put `warren` on `PATH`):
+
+```bash
+warren env status
 warren env list
 warren help
 ```
 
-### 3. First Agent Loop (Automatic Lease)
-
-Every mutation explicitly names `<env>`—selecting a row in the sidebar never grants implicit write access. This loop mirrors [`docs/examples/quickstart-manifest.json`](./docs/examples/quickstart-manifest.json) and uses the built-in `warren://newtab` page with zero external network dependency:
-
-```bash
-# Create & boot an isolated environment (built-in start page warren://newtab; swap for a local URL or --proxy as needed)
-warren env create quickstart --start-url=warren://newtab
-warren env start quickstart
-
-# Automatic lease loop: omitting --lease acquires per command, releases the write lock, and keeps the managed session
-warren browser open quickstart warren://newtab --read
-warren browser snapshot quickstart -i
-
-# Finish the Agent operating session and dismiss the overlay shield
-warren env finish quickstart
-```
-
-> When first-time approval is required, approve from the top banner or fleet wall in the Warren window (denial exits immediately).
-
-#### Advanced: Explicit Lease for Multi-Step Exclusive Tasks
-
-When a workflow must stay exclusive across multiple commands, capture `leaseId` from `acquire --json` and pass `--lease="$LEASE_ID"` to **every write command** (including `browser`, `batch`, and `exec`). Never follow `env acquire` with a write command that omits `--lease`, or it will self-lock with `ENV_BUSY`.
+For multi-step exclusive tasks, capture `leaseId` from `warren env acquire --json` and pass `--lease="$LEASE_ID"` on every write command (including `batch` and `exec`) to avoid self-locking with `ENV_BUSY`:
 
 ```bash
 LEASE_ID=$(warren env acquire quickstart --json | node -e "process.stdin.toArray().then(c=>console.log(JSON.parse(Buffer.concat(c)).leaseId))")
 warren browser open quickstart warren://newtab --lease="$LEASE_ID"
-
-# Sequential exclusive batch (non-atomic: failures do not roll back side effects; snapshot/read before resuming remaining steps)
 warren batch quickstart --lease="$LEASE_ID" --bail <<'EOF'
 snapshot -i
 EOF
-
 warren exec quickstart --lease="$LEASE_ID" <<'JS'
 const snap = await page.snapshot();
 emitResult({ url: snap.url, count: snap.nodes.length });
 JS
-
-# Renew during long workflows and explicitly release when finished (distinct from auto-lease env finish)
 warren env renew quickstart --lease="$LEASE_ID"
 warren env release quickstart --lease="$LEASE_ID"
 ```
 
-<details>
-<summary><strong>Developer Local Source Build / Unsigned Preview Builds (<code>Warren.app</code> / <code>.dmg</code> / <code>.zip</code>)</strong></summary>
-
-Make sure `npm start` is stopped before packaging so Vite build outputs in `.vite/` do not collide (see [docs/RELEASE.md](./docs/RELEASE.md)):
-
-```bash
-npm run bootstrap:all     # Install deps, build account-manager bundle, and pack bundled official plugin .tgz archives
-npm run make
-# Outputs under out/make/:
-#   out/make/dmg/arm64/Warren-<version>-arm64.dmg
-#   out/make/zip/darwin/arm64/Warren-darwin-arm64-<version>.zip
-```
-
-Apple signing & notarization (credentials are read exclusively from environment variables):
-
-```bash
-APPLE_ID=you@example.com \
-APPLE_APP_SPECIFIC_PASSWORD=xxxx-xxxx-xxxx-xxxx \
-APPLE_TEAM_ID=XXXXXXXXXX \
-npm run make
-```
-
-> Strictly for **contributor self-compiled or unsigned `-preview` builds** (never for official signed & notarized Releases): if you build locally without Developer ID credentials and macOS quarantines the ad-hoc bundle during testing, contributors may run `xattr -cr /Applications/Warren.app` on their own test machine.
+To build local unsigned `-preview` packages, stop `npm start` first (both write `.vite/`) and run `WARREN_RELEASE_CHANNEL=preview npm run make`. See [`docs/RELEASE.md`](./docs/RELEASE.md) for signing credentials and release promotion gates.
 
 </details>
 
 ---
 
-## CLI & Agent Workflow
+<a id="walkthrough"></a>
 
-`warren` (`bin/warren.mjs` → `bin/cli.mjs` + `bin/commands/*.mjs`) drives the running desktop Core over `~/.warren/runtime/envd.sock`. Untrusted page content is sanitized against terminal escapes, bounded to `--max-output` (`12000` bytes by default, spilling overflow to `~/.warren/tmp/`), and optionally wrapped in randomized `--content-boundaries` nonces.
+## Workspace walkthrough
 
-### Command Overview
+### Slow-flow WebGL2 native AI shield
 
-| Group | Key Subcommands | Purpose |
-|---|---|---|
-| `env` | `list`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | Environment lifecycle, hibernate/wake (preserves login cookies/session storage and tab URLs; waking reloads pages and may lose unsaved form inputs/temporary JS state; background hibernate skips dirty pages and manual CLI hibernate requires `--discard-unsaved`), proxy/CA updates, leases, diagnostics |
-| `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | Sidebar grouping and per-space tab management |
-| `browser` | `open`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `fill`, `type`, `press`, `select`, `drag`, `drop`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | Isolated-world CDP control, actionability checks, a11y trees, telemetry |
-| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | Sequential exclusive batch (non-atomic; failures do not roll back—re-read with `snapshot`/`read` before resuming remaining steps) with step summary & Delta Receipts; `node:vm` scripts |
-| `net` | `rules`, `rule add\|enable\|disable\|remove`, `hits`, `body`, `passthrough`, `record`, `replay` | Built-in per-environment mocks, blocks, redirects, HAR record/replay |
-| `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | Per-domain agent notes (auto-injected into snapshots) & read-only GET flows |
-| `extension` / `shot` | `extension list\|add\|remove` · `shot diff` | Unpacked extension loading and pixel-level screenshot diff |
-| `plugin` / `skills` | `plugin list\|create\|dev\|install\|update\|enable\|disable\|grant\|revoke\|run\|rpc\|logs\|config` · `skills status\|install\|refresh\|plugin` | v4 plugin lifecycle, zero-delete-risk dev hot reload, dynamic skill synthesis, agent harness sync |
-| `rpc` / meta | `methods`, `call`, `events`, `evidence capture`, `help`, `warren --skill` | Live introspection across all registered RPC endpoints |
+When an agent controls `Agent Space`, Warren attaches a transparent native `InputShield` view above the live page. It renders a slow-flow WebGL2 light field, a gradient agent cursor, a target lock-on box (`@2 Promote Canary`), and a bottom Liquid Glass pill with step count, elapsed time, **Take Over**, and **Finish**—with zero DOM injection into the target site.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/screenshots/agent-shield-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/screenshots/agent-shield-light.png" />
+  <img alt="Warren WebGL2 native AI shield showing target lock-on box over Promote Canary button and bottom control pill in Dark and Light modes" src="./docs/screenshots/agent-shield-dark.png" width="100%" />
+</picture>
+
+### Fleet wall for multi-environment supervision (`⌘E`)
+
+Monitor all environments grouped by state—needs human action, active agent sessions, running idle, and hibernated/stopped. Thumbnails, status copy, enter, and takeover actions bind to the same `PageKey`, so an empty Agent Space never silently shows a Person tab.
+
+<img alt="Warren Fleet Wall grouping active agent sessions and idle environments with one-click takeover and hibernate controls" src="./docs/screenshots/fleet-wall.png" width="100%" />
+
+### Docked DevTools, inspector, and simulated viewports
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="./docs/screenshots/devtools-bottom-workbench.png"><img src="./docs/screenshots/devtools-bottom-workbench.png" width="100%" alt="Bottom-docked Chrome DevTools with drag splitter and right Network Inspector" /></a>
+      <br />
+      <strong>Bottom DevTools &amp; 3-pane coexist</strong>
+      <br />
+      <sub>Native Chrome DevTools docks on the bottom with a draggable splitter while the right 360 px Network Inspector stays open and reports the per-environment telemetry budget (<code>24 rows · 5.3 KB</code>).</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="./docs/screenshots/simulated-viewport-mobile.png"><img src="./docs/screenshots/simulated-viewport-mobile.png" width="100%" alt="Centered 390x844 mobile simulated viewport on recessed dotted canvas" /></a>
+      <br />
+      <strong>Centered simulated viewport</strong>
+      <br />
+      <sub>Presets (<code>390×844</code>, <code>1280×800</code>, <code>1440×900</code>) center on a dotted canvas with real-time CDP scale fit (<code>85%</code>) and a one-click reset pill.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="./docs/screenshots/command-palette.png"><img src="./docs/screenshots/command-palette.png" width="100%" alt="Global Command Palette (⌘K) floating inside transparent OverlayHost" /></a>
+      <br />
+      <strong>Global command palette (<code>⌘K</code>)</strong>
+      <br />
+      <sub>Pre-warmed transparent <code>OverlayHost</code> floats above live pages for switching environments, groups, settings, and plugin command-bar actions.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="./docs/screenshots/settings-appearance.png"><img src="./docs/screenshots/settings-appearance.png" width="100%" alt="Settings center appearance modes and 4 built-in 12-color skins" /></a>
+      <br />
+      <strong>Appearance &amp; 12-key skin engine</strong>
+      <br />
+      <sub>Switch Dark, Light, or System alongside four color-only skins (Neutral, Cool Slate, Warm Ink, Pitch Black) and live JSON overrides without altering layout tokens.</sub>
+    </td>
+  </tr>
+</table>
+
+### Real-time memory governance
+
+Track PID-deduplicated memory across page renderers, plugins, shell views, and GPU processes. Hibernate idle environments while preserving login cookies/session storage and tab URLs; waking reloads pages, so unsaved form inputs and temporary JS state may be lost. Background hibernation automatically skips tabs with unsaved edits, while manual CLI hibernation requires `--discard-unsaved`.
+
+<img alt="Warren Performance and Memory settings with PID-deduplicated attribution and eco, balanced, and performance policy presets" src="./docs/screenshots/settings-memory.png" width="100%" />
+
+### Official plugins in action
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="./docs/screenshots/accounts-od2-approval.png"><img src="./docs/screenshots/accounts-od2-approval.png" width="100%" alt="OD-2 eight-tuple approval dialog for unrestricted account fill beside Account Manager inspector tab" /></a>
+      <br />
+      <strong><code>com.warren.accounts@0.2.0</code> · OD-2 approval</strong>
+      <br />
+      <sub>Filling an unbound (<code>unrestricted</code>) test account triggers the host-owned <code>OverlayHost</code> confirmation card with full origin, frame ID, space, tab ID, and fields—even under <code>auto</code> policy. Persistent plaintext warning sits beside the inspector tab.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="./docs/screenshots/whistle-proxy-workbench.png"><img src="./docs/screenshots/whistle-proxy-workbench.png" width="100%" alt="Whistle proxy workbench bound to loopback 127.0.0.1:8900 with isolated warren-mock rule group" /></a>
+      <br />
+      <strong><code>com.warren.whistle@0.3.2</code> · Proxy &amp; rules</strong>
+      <br />
+      <sub>Runs an isolated <code>whistle@2.10.16</code> instance on loopback (<code>127.0.0.1:8900</code>) with HTTPS capture, isolated <code>warren-mock</code> / <code>warren-fault</code> / <code>warren-local</code> / <code>warren-patch</code> rule groups, diff, and <code>ruleTest</code> diagnostics.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+<a id="cli-and-agent-workflow"></a>
+
+## CLI and agent workflow
+
+`warren` (`bin/warren.mjs`) is a zero-dependency Node client talking to the running Core over `~/.warren/runtime/envd.sock`. Page text is scrubbed of terminal escape sequences, capped at `--max-output` (`12000` bytes by default, spilling overflow to `~/.warren/tmp/`), and optionally wrapped with randomized `--content-boundaries` nonces.
+
+| Group | Subcommands | Purpose |
+| :--- | :--- | :--- |
+| `env` | `list`, `status`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | Lifecycle, proxy/CA updates, leases, hibernate guards, protocol check |
+| `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | Sidebar grouping and per-space tab control |
+| `browser` | `open`, `back`, `forward`, `reload`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `dblclick`, `fill`, `type`, `press`, `hover`, `focus`, `check`, `uncheck`, `select`, `drag`, `drop`, `scroll`, `scrollintoview`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `info`, `events`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | Isolated-world CDP actions, AXTree snapshots, diagnostics, PDF/screenshot capture |
+| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | Non-atomic sequential batch with step-range receipts; restricted `node:vm` scripts |
+| `net` | `rules`, `rule`, `hits`, `body`, `passthrough`, `record`, `replay` | Per-environment mocks, blocks, redirects, HAR record/replay |
+| `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | Per-domain notes injected into snapshots and read-only GET flows |
+| `extension` / `shot` | `extension list\|add\|remove` · `shot diff` | Unpacked extension management and pixel-level image diff |
+| `plugin` / `skills` | `plugin list\|install\|create\|dev\|doctor\|pack\|safe-mode\|update\|enable\|disable\|uninstall\|grant\|revoke\|reload\|status\|logs\|commands\|config\|skill\|skill-exposure\|rpc\|run` · `skills install\|status\|refresh\|plugin` | Plugin 3.0 lifecycle, diagnostics, packing, safe mode, skill sync |
+| `system` / meta | `system memory\|reclaim` · `events`, `evidence`, `methods`, `call`, `help`, `warren --skill`, `warren --version` | Memory attribution, shell reclaim, live RPC introspection |
 
 <details>
-<summary><strong>Sandboxed <code>warren exec</code> &amp; Agent Skill Sync Examples</strong></summary>
+<summary>Restricted <code>warren exec</code> and skill synchronization examples</summary>
 
-`warren exec` executes scripts inside a locked `node:vm` context exposing **only 5 globals** (`page`, `console`, `setTimeout`, `clearTimeout`, `emitResult`)—never `process`, `require`, `fs`, or raw network sockets:
+`warren exec` runs scripts in a `node:vm` context without `process`, `require`, `fs`, or raw sockets:
 
 ```bash
-warren exec dev <<'JS'
+warren exec quickstart <<'JS'
 await page.goto('warren://newtab');
 const snap = await page.snapshot();
-emitResult({ url: snap.url, interactiveCount: snap.nodes.length });
+emitResult({ url: snap.url, count: snap.nodes.length });
 JS
 warren exec --capabilities
 ```
 
-Synchronize Warren's base skill and all enabled plugin skills (`SKILL.md` + `references/`) directly into your local agent directories (`~/.agents`, `~/.claude`, `~/.codex`):
+Sync the synthesized Warren manual (including enabled plugin skills) to local agent directories:
 
 ```bash
 warren skills status
 warren skills refresh
-warren --skill --base-only        # Base Warren manual only
-warren --skill --plugin=<id>      # Single plugin manual
+warren --skill --base-only
 ```
 
 </details>
 
 ---
 
-## Architecture
+<a id="security-privacy-and-isolation"></a>
+
+## Security, privacy, and isolation
+
+- **Per-environment proxy and CA isolation.** Each environment binds its own Chromium `Session`. `trustedCa` verifies leaf certificates with `X509Certificate.verify` inside that session only; proxy authentication refuses missing credentials rather than failing open.
+- **POSIX `namei` symlink guard.** [`src/main/browser/policy.ts`](./src/main/browser/policy.ts) walks path segments step by step with `lstatSync`/`readlinkSync` (no upfront `path.normalize()`), blocking dangling-symlink escapes, `..` traversal, and symlink loops with `PATH_DENIED`.
+- **Full-pipeline Whistle redaction (OD-5).** [`plugins/whistle/lib/redact.mjs`](./plugins/whistle/lib/redact.mjs) scrubs URLs, headers, cookies, Bearer/Basic/JWT tokens, JSON, forms, multipart, GraphQL, SSE, Socket.IO, compressed payloads, WebSocket frames, rules, and error strings before returning data to agents or writing exports.
+- **Loopback default and LAN SSRF guard (OD-3).** Whistle starts with `-H 127.0.0.1 --no-prev-options`. Enabling `allowLanListen` requires explicit approval via `OverlayHost`, generates random credentials passed via a `0o600` config file (never CLI `argv`), and enforces shadow rules plus socket-level SSRF blocking (`lan-ssrf-middleware.cjs` / `ip-cidr-guard.cjs`) against host loopback, cloud IMDS, and Whistle admin origins.
+- **OD-2 unrestricted fill approval.** Unbound accounts in `com.warren.accounts` carry `domainRestriction: 'unrestricted'` and require an eight-tuple one-time approval ticket in `OverlayHost` (`account.unrestrictedFill`), regardless of `auto` or `trusted-ui` mode. Cross-origin exemptions and `Person Space` fills from `caller !== 'ui'` are denied.
+- **Encrypted secrets and `plugins.revoked`.** Generic plugin `type: 'secret'` settings are encrypted via `safeStorage` (`SecretCipher`) with `secure_delete` erasure; CLI accepts secrets strictly through `--stdin` (never `argv`), with no plaintext `reveal` channel for agents. Individual revocations in `plugins.revoked` override global `pluginPolicy: 'auto'`.
+- **Human-only governance.** `controlPolicy` and per-environment `approval` rules can only be mutated via desktop IPC, never via CLI or RPC.
+- **Four-tier telemetry budget.** Native `console-message` and `webRequest` telemetry persists in WAL SQLite (`warren.db`) without keeping `Runtime.enable` or `Network.enable` attached: `300` rows per query by default, `300` rows per active tab per category, and a persistent per-environment budget of `6,000` rows / `16 MiB` text payload / `7 days` across active and historical tabs (oldest evicted first; individual fields capped at `<= 8 KiB`).
+
+---
+
+<a id="plugin-system"></a>
+
+## Plugin system (3.0, `apiVersion: "4"`)
+
+Plugins are standalone npm packages declaring metadata under `package.json#warren`, typed by [`@warren/plugin-sdk`](./packages/plugin-sdk/index.d.ts). See [`plugins/README.md`](./plugins/README.md) for the authoring contract.
+
+- **Killable subprocess runtimes.** Both `runtime: "sandbox"` (restricted `node:vm` worker) and `runtime: "host"` (full Node ESM worker) run in separate child processes with a default `30_000ms` timeout (`WARREN_PLUGIN_TIMEOUT_MS`). Neither runtime is an OS-level malware sandbox; install only trusted packages.
+- **Safe mode and crash-loop protection.** Trigger `--safe-mode`, `WARREN_SAFE_MODE=1`, `<WARREN_HOME>/safe-mode.json`, or `warren plugin safe-mode on|off|status`. [`src/main/startup-safety.ts`](./src/main/startup-safety.ts) auto-enters safe mode after two consecutive unready boots via `boot-sentinel.json` without modifying `plugins.enabled`, and trips per-plugin breakers after two crashes within 10 seconds.
+- **APFS CoW snapshots and dual rollback.** Before upgrading a plugin, [`src/main/plugins/installer-snapshot.ts`](./src/main/plugins/installer-snapshot.ts) runs `PRAGMA wal_checkpoint(TRUNCATE)` and clones `plugin-data/<id>` with `cp -cRp` (falling back to `cp -Rp`). If activation fails inside the 3-second health window, it closes handles, clears stale `-wal`/`-shm`, and atomically restores both code and data.
+- **Offline catalog, `doctor`, and `pack`.** [`scripts/pack-official-plugins.mjs`](./scripts/pack-official-plugins.mjs) builds deterministic SHA-256-verified `.tgz` archives for `com.warren.whistle` and `com.warren.accounts`; pure-Node `bin/lib/tar-pack.mjs` powers `warren plugin doctor` and `warren plugin pack`. Temporary clone/unpack directories strip `.npmrc` and `.yarnrc*` before install.
+
+### Three-tier permission model
+
+Single source of truth in [`src/shared/permissions.ts`](./src/shared/permissions.ts) (`19` permissions total):
+
+| Tier | Permissions | Policy |
+| :--- | :--- | :--- |
+| `granted` (`6`) | `environment.read`, `browser.dom.read`, `browser.screenshot`, `ui.mount`, `storage.write`, `rpc.serve` | Granted on install |
+| `confirm` (`8`) | `environment.write`, `browser.navigate`, `browser.input`, `vault.fill`, `network.observe`, `network.fetch`, `storage.cookie.port`, `events.subscribe` | Requires explicit grant or approval |
+| `denied` (`5`) | `browser.evaluate`, `storage.cookie.read`, `storage.cookie.write`, `process.spawn`, `filesystem.read` | Permanently blocked even if declared |
+
+### Official and example plugins
+
+| Plugin | ID | Runtime | Highlights |
+| :--- | :--- | :--- | :--- |
+| **Whistle Proxy** | `com.warren.whistle` (`0.3.2`) | `host` | Isolated `whistle@2.10.16`, `52` commands, `7` UI surfaces, loopback default, OD-3 LAN SSRF guard, OD-5 full redaction, `quickMock` / `injectFault` / `mapLocal` / `patchTraffic`, replay diff, cURL/code snippets |
+| **Account Manager** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` commands, `5` UI surfaces, full PSL matching, `autoLogin`, RFC 6238 TOTP. **Explicit plaintext exception**: disposable test/dev accounts only, stored unencrypted inside `plugin-data/com.warren.accounts/data.db` with persistent warnings. Agent-first three-state domain binding; `caller !== 'ui'` never receives plaintext passwords, TOTP seeds, or usernames |
+| **Notes / Examples** | `com.example.{notes,login,cookies,hosty}` | `sandbox` / `host` | Reference plugins for per-environment notes, `vault.fill`, metadata-only `storage.cookie.port`, and host runtime |
+
+> **Known CJS bundle note:** In the current non-packaged `.vite/build/main.cjs` build at `fe6aa47`, `officialCatalog()` reads `import.meta.dirname` ([`src/main/plugins/official-catalog.ts`](./src/main/plugins/official-catalog.ts#L44)), which evaluates to `undefined` under CJS output and displays an error banner in Settings → Plugins. Installing via `warren plugin install path:plugins/whistle` and `path:plugins/account-manager` works cleanly.
+
+---
+
+<a id="architecture-and-quality-gates"></a>
+
+## Architecture and quality gates
 
 ```mermaid
 flowchart TB
   subgraph Clients["Clients"]
     direction LR
-    CLI["Coding Agent / CLI<br/>bin/warren.mjs · batch · exec"]
-    UI["React 19 Desktop Shell<br/>2-Row Chrome · Inspector · Settings"]
+    CLI["Agent CLI (Zero Deps)<br/>bin/warren.mjs · batch · exec"]
+    UI["React 19 Shell<br/>2-Row Chrome · Inspector · Settings"]
   end
 
-  CLI -->|"Unix Socket + 0600 Token<br/>~/.warren/runtime/envd.sock"| RPC["RPC_REGISTRY<br/>src/main/rpc/*"]
+  CLI -->|"Unix Socket + 0600 Token<br/>~/.warren/runtime/envd.sock"| RPC["RPC_REGISTRY (176 methods)<br/>src/main/rpc/*"]
   UI <-->|"contextBridge IPC<br/>src/preload/preload.ts"| Core
   RPC --> Core
 
-  subgraph Core["Electron Main Process (Core)"]
+  subgraph Core["Electron Main Process"]
     direction LR
     Env["EnvironmentManager<br/>Lifecycle · Session · Lease"]
-    CDP["Isolated-World CDP<br/>Actionability · AXTree · OOPIF"]
-    Store["SQLite (WAL) + SecretCipher<br/>~/.warren/core/warren.db"]
-    Plugins["PluginHost (v4)<br/>sandbox (node:vm) · host (ESM)"]
+    CDP["Isolated-World CDP<br/>AXTree · Actionability · OOPIF"]
+    Store["SQLite WAL + SecretCipher<br/>~/.warren/core/warren.db"]
+    Plugins["PluginHost (3.0 / apiVersion 4)<br/>sandbox · host"]
   end
 
-  Core --> Layers["WindowLayerManager<br/>7-Layer Native View Slots<br/>below → page → pageSecondary → devtools → shield → splitter → overlay"]
+  Core --> Layers["WindowLayerManager (7 Slots)<br/>below → page → pageSecondary → devtools → shield → splitter → overlay"]
 ```
 
-### Core Architectural Decisions
-
-- **Two-Row Minimal Chrome + Keep-Alive Shell**:
-  - **Row 1 (`40px`)**: Sidebar collapse (`⌘B`), environment pill, `Person | Agent` space switcher, tab strip, single lease/takeover pill (control release preserves the active view), `⌘K` command bar trigger, global settings.
-  - **Row 2 (`40px`)**: Navigation, decomposed URL bar with one-click copy, omnibox history popover, plugin `statusBadge` / `popover` slots, zoom, centered/scaled simulated viewport presets (`390×844` / `1280×800` / `1440×900` over a dotted canvas), direct Downloads trigger, DevTools, and right Workbench Inspector toggle.
-  - Switching to full-page Settings or a plugin `railPage` preserves live sidebar and page views with zero teardown.
-- **7-Layer Native Window Stack ([`layer-order.ts`](src/main/ui/layer-order.ts))**: Every Chromium `WebContentsView` is ordered strictly by `below → page → pageSecondary → devtools → shield → splitter → overlay` with standard circular arc corners (independent native `tooltip` child window sits outside the layer slots)—guaranteeing `OverlayHost` (`⌘K` / dialogs), `PopoverHost` (omnibox / downloads / find / plugin popovers), 3-layer WebGL `InputShield`, draggable `splitter`, and docked `DevToolsHost` (`right` / `bottom` / `detach`) never clip or occlude each other.
-- **Clean Telemetry & Four-Tier Retention Budget**: Warren never keeps `Runtime.enable` or `Network.enable` permanently attached. Console and network logs come from Electron's native `console-message` and `webRequest` hooks and persist in WAL SQLite (`warren.db`, retained across stop/hibernate and cleared only on `env remove` or explicit per-environment cleanup). Warren enforces a **four-tier quota contract**: `300` rows per query default, `300` rows per active tab per category, and a **persistent per-environment total budget of `6,000` rows / `16 MiB` logical text payload / `7 days` across all historical & active tabs** (evicting oldest entries once any cap hits; individual fields capped at `<= 8 KiB`). You can clear one environment's diagnostic logs from the Inspector without deleting the environment; SQLite free pages and WAL space are reclaimed via checkpoint / periodic incremental `PRAGMA incremental_vacuum`. CSS/XPath locators run inside `Page.createIsolatedWorld` rather than polluting page globals.
-- **Right Workbench Inspector & 6+N Settings**: On-demand `360px` drawer bundling 6 built-in tabs (`events`, `snapshot`, `console`, `network`, `rules`, `storage`) + plugin `inspectorTab` contributions, paired with a searchable control-level Settings center and **4 built-in dual-mode skins (8 palettes) × 12 color keys** (`src/shared/skin.ts`).
+- **Layered governance (`AGENTS.md`).** Six scoped rule files enforced by `npm run check:docs`: strict one-way DAG (`src/shared/` ← `{ src/main/domain/ ← src/main/, src/preload/, src/renderer/ }`), zero-dependency `bin/`, pure-type `packages/plugin-sdk/`, max 1,000 lines per logic file, `CC <= 35`, zero runtime value cycles.
+- **Measured quality baseline (at `fe6aa47`).**
+  - **Resident Electron E2E:** `5` continuous suites in [`tests/e2e/run-e2e.mjs`](./tests/e2e/run-e2e.mjs) covering dual spaces/IME, proxy/interceptor isolation, crash recovery/safe mode, Plugin 3.0 safety/APFS rollback, and CLI/RPC matrix.
+  - **Official plugin live suites:** `19` scenarios across [`tests/e2e/run-builtin-plugins-e2e.mjs`](./tests/e2e/run-builtin-plugins-e2e.mjs) (OD-2/OD-3/OD-5, LAN SSRF bypass defense, redaction, watchdog).
+  - **Public browser benchmarks ([`docs/BENCHMARK-EVALUATION.md`](./docs/BENCHMARK-EVALUATION.md)):** MiniWoB++ `24/24` (`15/15` core + `9/9` hard); full suite `42/42` including UITP and The Internet *(note: `window.prompt()` is intentionally unimplemented in Electron)*.
+  - **Coverage ratchet ([`scripts/coverage-baseline.json`](./scripts/coverage-baseline.json)):** `83.76%` line coverage (`62,792 / 74,966`, ratchet floor `83.26%`) across `15` directory buckets and `34` mandatory core files.
+  - **Production dependency audit:** `0` vulnerabilities reported by `npm audit --omit=dev --registry=https://registry.npmjs.org`.
 
 ---
 
-## Security & Data Boundaries
+<a id="repository-layout"></a>
 
-Everything Warren persists lives under a single configurable data root (`WARREN_HOME`, defaulting to `~/.warren`, defined symmetrically in [`src/main/paths.ts`](src/main/paths.ts) and [`bin/paths.mjs`](bin/paths.mjs)):
-
-```text
-~/.warren/
-├── app/                   # Electron shell Chromium userData
-├── core/
-│   ├── warren.db          # Unified SQLite WAL DB (envs, groups, history, telemetry, notes, flows, plugin_values)
-│   ├── sessions/<env>/    # Partitioned browser storage per Environment
-│   ├── plugins/<id>/      # Installed plugin code bundles (read-only via warren-plugin://)
-│   └── plugin-data/<id>/  # Isolated per-plugin data.db (preserved on default uninstall)
-├── runtime/
-│   ├── envd.sock          # Local Unix socket RPC server
-│   └── runtime.json       # Ephemeral 0600 auth token
-└── whistle/               # Shared Whistle root CA & per-instance state (WHISTLE_PATH)
-```
-
-- **Encrypted Plugin Secrets without Plaintext Leak**: Plugin settings declared as `type: 'secret'` are encrypted via `SecretCipher` (Electron `safeStorage`) with `secure_delete` + `VACUUM` erasure. `warren plugin config <id> set <key> --stdin` reads secrets **strictly from `stdin`** (never `argv`), desktop UI enters them via an isolated `OverlayHost` layer, and controlled autofill into page inputs is gated by the `vault.fill` permission (no plaintext `reveal` channel for agents).
-- **Per-Environment CA & Proxy Auth**: Setting `EnvironmentConfig.trustedCa` verifies leaf certificates with `X509Certificate.verify` inside that environment's `Session` only; proxy auth in `app.on('login')` denies immediately if no matching credential exists.
-- **Human-Only Approval Policy**: `controlPolicy` and per-environment `approval` rules can only be mutated via the desktop IPC channel—never via CLI/RPC.
-
----
-
-## Plugin System (v4)
-
-Warren plugins are standard npm packages declaring metadata under `package.json#warren` (`apiVersion: "4"`), typed by [`@warren/plugin-sdk`](./packages/plugin-sdk/index.d.ts). See [`plugins/README.md`](./plugins/README.md) for the full authoring guide.
-
-- **Subprocess Execution with Hard Timeout**: Both `runtime: "sandbox"` (restricted `node:vm` inside a worker process—no `require`, `fs`, or `process`) and `runtime: "host"` (full Node ESM worker process) run inside killable child processes (`utilityProcess.fork` / `child_process.fork`) enforced by a `30_000ms` default kill timeout (`WARREN_PLUGIN_TIMEOUT_MS`). Neither runtime is an OS-level malware sandbox—only install trusted plugins.
-- **8 Fail-Closed UI Surfaces**: Zero-build frontend ESM (`warren-plugin://<id>/app.js`) reuses host `app.ui`, `app.shell`, and `app.host` across `railPage`, `settingsSection`, `inspectorTab`, `envAction`, `envBadge`, `popover`, `statusBadge`, and `commandBarAction`.
-- **Automatic Skill Injection**: Enabled plugins synthesize `SKILL.md` and `references/` (capped at `32KB` per plugin) into the main Warren agent skill automatically.
-
-### Three-Tier Permission Model
-
-Single source of truth in [`src/shared/permissions.ts`](src/shared/permissions.ts) (`19` total permissions):
-
-| Tier | Permissions | Policy |
-|---|---|---|
-| `granted` (`6`) | `environment.read`, `browser.dom.read`, `browser.screenshot`, `ui.mount`, `storage.write`, `rpc.serve` | Granted on install |
-| `confirm` (`8`) | `environment.write`, `browser.navigate`, `browser.input`, `vault.fill`, `network.observe`, `network.fetch`, `storage.cookie.port`, `events.subscribe` | Requires explicit user approval (`warren plugin grant` or UI prompt) |
-| `denied` (`5`) | `browser.evaluate`, `storage.cookie.read`, `storage.cookie.write`, `process.spawn`, `filesystem.read` | **Permanently denied**, ignored even if declared |
-
-### Official Offline Task Cards & Example Plugins
-
-Open **Settings → Plugins** to browse two bundled offline (`.tgz`) official task cards directly—no package specifiers, network access, or external `npm` required. Preview permissions and impact first (zero side effects), then install in one click (plugins start disabled until explicitly granted and enabled):
-
-- **Debug Network Traffic (Whistle, `runtime: "host"`)**: Separate local Node process for HTTPS capture, controlled rules, and fault injection.
-- **Manage Test Accounts (Account Manager, `runtime: "sandbox"`, plaintext test-only)**: Test/disposable dev account autofill and 2FA, with persistent plaintext risk warnings and notes distinguishing encrypted `type: 'secret'` storage.
-
-Custom `path: / npm: / git:` sources and local directory install remain available in the collapsed **Developer & Advanced Install** section at the bottom of the Plugins panel.
-
-| Plugin | ID | Runtime | Highlights |
-|---|---|---|---|
-| **Whistle Proxy** | `com.warren.whistle` | `host` | Isolated `whistle@2.10.16` instances per environment (`52` commands, `7` UI surfaces): loopback-only by default with end-to-end AI redaction, HTTPS traffic capture, `trafficSummary`, `quickMock` / `injectFault` / `mapLocal` / `patchTraffic` intent groups, `toSnippet`, `ensureBound`, redacted replay diff, cURL export, and preflight doctor. |
-| **Account Manager** | `com.warren.accounts` | `sandbox` | Zero-selector login autofill + multi-step `autoLogin` + full PSL + RFC 6238 TOTP (`19` commands, `5` UI surfaces). **Explicit product exception**: intended strictly for test/disposable dev accounts, stored in plaintext inside isolated `plugin-data/com.warren.accounts/data.db` with persistent UI warnings (plugin secrets use `type: 'secret'` + `SecretCipher` / `safeStorage` via `--stdin` or `OverlayHost`). Domain binding is Agent-first (unconfigured allowed and flagged `unrestricted` with explicit human confirmation via the host's independent security overlay, configured non-empty strictly enforced by the host, invalid domain input rejected). Callers with `caller !== 'ui'` cannot target Person Space and never receive plaintext passwords, TOTP seeds, or plaintext usernames. |
-| **Notes** | `com.example.notes` | `sandbox` | Per-environment & global agent memory/todo store (`9` commands, `5` UI surfaces). |
-| **Login / Cookies / Host** | `com.example.{login,cookies,hosty}` | `sandbox` / `host` | Minimal reference plugins demonstrating `vault.fill`, metadata-only `storage.cookie.port`, and host Node runtime. |
-
-```bash
-# Install & use a bundled plugin
-warren plugin install path:plugins/whistle
-warren plugin enable com.warren.whistle
-warren plugin run com.warren.whistle presetPreview --input='{"storage":"<instance>","scenario":"test"}'
-warren plugin run com.warren.whistle presetApply --input='{"storage":"<instance>","scenario":"test","expectedHash":"<preview-hash>"}'
-```
-
----
-
-## Project Layout & Development
+## Repository layout
 
 ```text
 warren/
-├── bin/                   Agent CLI entrypoint (warren.mjs) & domain commands/*.mjs
+├── bin/                   Zero-dependency CLI (warren.mjs, commands/, lib/tar-pack.mjs)
 ├── src/
-│   ├── shared/            Cross-process contracts (permissions.ts, plugin-host-api.ts, types/*.ts)
-│   ├── main/              Electron Core: env/, ui/ (7-layer slots), browser/, net/, plugins/, rpc/, store/
-│   ├── preload/           Type-safe contextBridge IPC preload
+│   ├── shared/            Cross-process contracts (permissions.ts, skin.ts, types/*.ts)
+│   ├── main/              Electron Core (domain/, env/, ui/, browser/, net/, plugins/, rpc/, updates/, store/)
+│   ├── preload/           contextBridge IPC preload scripts
 │   └── renderer/          React 19 + Vite 8 + Tailwind v4 + base-ui desktop shell
-├── packages/plugin-sdk/   @warren/plugin-sdk TypeScript package contract
-├── plugins/               Official & reference plugins (whistle, account-manager, example-*)
-├── skills/warren/         Built-in Warren Agent Skill template
-├── tests/                 Node unit tests (tests/*.test.ts) + Vitest/happy-dom UI tests (tests/ui/)
-├── scripts/               Fixture server, changed-test selector, and regression suite
-└── docs/                  Architecture plans, product specs, UI design language & handoff
+├── packages/plugin-sdk/   Pure TypeScript contract (@warren/plugin-sdk)
+├── plugins/               Official and example plugins (whistle, account-manager, example-*)
+├── skills/warren/         Built-in agent skill template
+├── fixtures/              Capability, login, extension, and plugin test fixtures
+├── tests/                 Node unit tests, Vitest/happy-dom UI tests, and Electron E2E suites
+├── scripts/               Bootstrap, bundlers, health/knip/coverage/doc gates, benchmarks
+└── docs/                  Handoff, PRD, design language, release guide, and screenshots
 ```
-
-### Verification Commands
-
-```bash
-npm run bootstrap:all             # Cleanly install root & official plugin deps and build single-file bundles
-npm run verify:clean              # Run bootstrap:all followed by the full headless verification gate
-npm run check:changed             # Daily workflow: oxlint + prettier + tsc + git-diff headless tests
-npm run test:ui                   # Headless React UI test suite (Vitest + happy-dom)
-npm run check                     # Full headless CI gate: plugin-deps/docs/bundle checks, lint, format, typecheck, unit + UI tests, Vite build
-npx tsc -p tsconfig.check.json    # Full typecheck across src/, tests/, and @warren/plugin-sdk
-```
-
-### Documentation Map
-
-| Topic | Document |
-|---|---|
-| Docs index & reading order | [`docs/README.md`](./docs/README.md) |
-| 60→90+ trust & delivery refactoring plan | [`docs/WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md`](./docs/WARREN-TRUST-AND-DELIVERY-PLAN-2026-12-25.md) |
-| Architecture decisions & current state | [`docs/HANDOFF.md`](./docs/HANDOFF.md) |
-| Product requirements & CLI contracts | [`docs/PRD.md`](./docs/PRD.md) |
-| Tech stack rationale | [`docs/TECH-STACK-RESEARCH.md`](./docs/TECH-STACK-RESEARCH.md) |
-| Design system & component contract | [`docs/ui-design-language.md`](./docs/ui-design-language.md) |
-| Plugin authoring guide & SDK | [`plugins/README.md`](./plugins/README.md) · [`packages/plugin-sdk/README.md`](./packages/plugin-sdk/README.md) |
-| Build, signing & notarization | [`docs/RELEASE.md`](./docs/RELEASE.md) |
 
 ---
 
-## License
+## Data ownership, status, and tradeoffs
+
+All persisted state lives under `WARREN_HOME` (default `~/.warren`), symmetric between [`src/main/paths.ts`](./src/main/paths.ts) and [`bin/paths.mjs`](./bin/paths.mjs):
+
+```text
+~/.warren/
+├── app/                   Shell Chromium userData
+├── core/
+│   ├── warren.db          SQLite WAL DB (envs, groups, history, telemetry, notes, flows, settings)
+│   ├── sessions/<env>/    Isolated Chromium storage per environment
+│   ├── plugins/<id>/      Installed plugin code bundles (served read-only via warren-plugin://)
+│   └── plugin-data/<id>/  Per-plugin isolated data.db (kept on default uninstall)
+├── runtime/               envd.sock and ephemeral 0600 runtime.json auth token
+├── whistle/               Shared Whistle root CA and instance registry (WHISTLE_PATH)
+├── logs/                  Local logs
+└── crashDumps/            Local crash dumps (uploadToServer: false)
+```
+
+Current scope boundaries at `0.3.5`:
+
+- **Platform target.** First-class support is macOS Apple Silicon (`darwin-arm64`).
+- **Pending release sign-offs.** G4 (12-participant usability and VoiceOver blind testing) and G6 (live Apple Developer ID signed DMG black-box test on a clean macOS account without Node) remain open before declaring GA.
+- **Known platform deviations.** Electron loads unpacked extensions only (no `.crx` or DevTools panels); `window.prompt()` is disabled; `keyboard.paste` inserts text without firing DOM `paste` events; the address bar does not fall back to web search.
+
+---
+
+## Development and license
+
+```bash
+npm run check:changed      # docs, deps, knip, health, lint, format, typecheck, diff-scoped tests
+npm run check              # full headless CI gate including renderer Vite build
+npm run check:coverage     # unit + UI coverage with 15-bucket ratchet check
+npm run test:e2e           # 5 resident Electron continuous E2E suites (macOS)
+```
+
+Documentation index: [`docs/README.md`](./docs/README.md) · [`docs/HANDOFF.md`](./docs/HANDOFF.md) · [`docs/PRD.md`](./docs/PRD.md) · [`docs/ui-design-language.md`](./docs/ui-design-language.md) · [`docs/RELEASE.md`](./docs/RELEASE.md) · [`plugins/README.md`](./plugins/README.md) · [`docs/BENCHMARK-EVALUATION.md`](./docs/BENCHMARK-EVALUATION.md)
 
 Licensed under the [MIT License](./LICENSE).

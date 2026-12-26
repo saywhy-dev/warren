@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="117" height="20" role="img" aria-label="TypeScript: 7.0">
-  <title>TypeScript: 7.0</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="127" height="20" role="img" aria-label="TypeScript: 7.1.2">
+  <title>TypeScript: 7.1.2</title>
   <defs>
     <linearGradient id="bg-left" x1="50%" y1="0%" x2="50%" y2="100%">
       <stop stop-color="#444D56" offset="0%"/>
@@ -10,12 +10,12 @@
       <stop stop-color="#235A97" offset="100%"/>
     </linearGradient>
     <clipPath id="clip">
-      <rect width="117" height="20" rx="3"/>
+      <rect width="127" height="20" rx="3"/>
     </clipPath>
   </defs>
   <g clip-path="url(#clip)">
     <rect width="87" height="20" fill="url(#bg-left)"/>
-    <rect x="87" width="30" height="20" fill="url(#bg-right)"/>
+    <rect x="87" width="40" height="20" fill="url(#bg-right)"/>
   </g>
   <g transform="translate(5.5 3)">
     <rect x="1" y="1" width="12" height="12" rx="2" fill="#3178C6"/>
@@ -25,7 +25,7 @@
   <g fill="#FFFFFF" font-family="'DejaVu Sans',Verdana,Geneva,sans-serif" font-size="110" text-anchor="middle">
     <text x="550" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="580" lengthAdjust="spacing" aria-hidden="true">TypeScript</text>
     <text x="550" y="140" transform="scale(.1)" textLength="580" lengthAdjust="spacing">TypeScript</text>
-    <text x="1020" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="180" lengthAdjust="spacing" aria-hidden="true">7.0</text>
-    <text x="1020" y="140" transform="scale(.1)" textLength="180" lengthAdjust="spacing">7.0</text>
+    <text x="1070" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="280" lengthAdjust="spacing" aria-hidden="true">7.1.2</text>
+    <text x="1070" y="140" transform="scale(.1)" textLength="280" lengthAdjust="spacing">7.1.2</text>
   </g>
 </svg>
