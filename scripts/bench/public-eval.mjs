@@ -434,7 +434,7 @@ function miniwobCoreTasks(baseUrl) {
       id: 'miniwob:focus-text-2',
       run: (h) => {
         const q = startMiniwob(h, baseUrl, 'focus-text-2');
-        const idx = /second/i.test(q) ? 1 : 0;
+        const idx = /\b(3rd|third)\b/i.test(q) ? 2 : /\b(2nd|second)\b/i.test(q) ? 1 : 0;
         const nodes = h.snapshot();
         const boxes = nodes.filter((n) => n.ref && /textbox/i.test(n.role));
         if (!boxes[idx]) throw new Error(`未找到第 ${idx + 1} 个文本框`);

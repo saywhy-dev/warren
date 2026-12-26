@@ -142,6 +142,21 @@ void test('keymouse + actions: 坐标键鼠修饰键保持、DIALOG_OPEN 拦截�
 
     await moveAlongPath(harness.ctx, { x: 40, y: 60 }, true);
     assert.ok(harness.inputCalls.length >= 1);
+    const beforeFlyoutMove = harness.inputCalls.length;
+    await moveAlongPath(harness.ctx, { x: 74, y: 128 }, false);
+    assert.deepEqual(
+      harness.inputCalls.slice(beforeFlyoutMove).map((call) => [call.params?.type, call.params?.x, call.params?.y]),
+      [
+        ['mouseMoved', 40, 60],
+        ['mouseMoved', 74, 128],
+      ],
+    );
+    const beforeSamePointMove = harness.inputCalls.length;
+    await moveAlongPath(harness.ctx, { x: 74, y: 128 }, false);
+    assert.deepEqual(
+      harness.inputCalls.slice(beforeSamePointMove).map((call) => [call.params?.type, call.params?.x, call.params?.y]),
+      [['mouseMoved', 74, 128]],
+    );
     emitVisualAction(harness.ctx, 'click', 10, 20, { x: 10, y: 20, width: 30, height: 40 }, 'Save');
     assert.equal(harness.visualActions.at(-1)?.x, 15);
 

@@ -60,10 +60,12 @@ function shouldHumanizeMove(humanize?: boolean): boolean {
   return process.env.WARREN_INPUT_PATH === '1';
 }
 
-/** 把鼠标移到目标坐标；按需走拟人化贝塞尔曲线。 */
+/** 把鼠标移到目标坐标；非拟人化跨点移动时先在起点派发 1 帧零等待 mouseMoved，提前消解浮层 document.one('mousemove') 旧悬停陷阱。 */
 export async function moveAlongPath(ctx: PageContext, to: Point, humanize?: boolean): Promise<void> {
   const lastMouse = lastMouseOf(ctx.wc);
-  const points = shouldHumanizeMove(humanize) ? mousePath(lastMouse, to) : [to];
+  const human = shouldHumanizeMove(humanize);
+  const moved = lastMouse.x !== to.x || lastMouse.y !== to.y;
+  const points = human ? mousePath(lastMouse, to) : moved ? [{ x: lastMouse.x, y: lastMouse.y }, to] : [to];
   for (let i = 0; i < points.length; i += 1) {
     const p = points[i]!;
     await ctx.sendInput('Input.dispatchMouseEvent', {
@@ -73,7 +75,7 @@ export async function moveAlongPath(ctx: PageContext, to: Point, humanize?: bool
       buttons: 0,
       pointerType: 'mouse',
     });
-    if (i < points.length - 1) await abortableSleep(STEP_DELAY_MS);
+    if (human && i < points.length - 1) await abortableSleep(STEP_DELAY_MS);
   }
   lastMouse.x = to.x;
   lastMouse.y = to.y;
