@@ -99,20 +99,20 @@ const BUCKET_KEYS: readonly BucketKey[] = ['attention', 'agent', 'running', 'ina
 
 export function computeFleetGridCols(tier: 'attention' | 'agent' | 'running', containerWidth: number): number {
   if (tier === 'attention') {
-    if (containerWidth >= 1280) return 3;
-    if (containerWidth >= 768) return 2;
+    if (containerWidth >= 1120) return 3;
+    if (containerWidth >= 680) return 2;
     return 1;
   }
-  if (containerWidth >= 1536) return 4;
-  if (containerWidth >= 1280) return 3;
-  if (containerWidth >= 768) return 2;
+  if (containerWidth >= 1480) return 4;
+  if (containerWidth >= 1080) return 3;
+  if (containerWidth >= 680) return 2;
   return 1;
 }
 
 function computePreviewCardHeight(containerWidth: number, cols: number): number {
   const innerWidth = Math.max(240, containerWidth - FLEET_PADDING_X);
   const colWidth = Math.max(180, (innerWidth - Math.max(0, cols - 1) * FLEET_PREVIEW_ROW_GAP) / Math.max(1, cols));
-  return Math.max(280, Math.round((colWidth * 10) / 16) + 128);
+  return Math.max(240, Math.round((colWidth * 10) / 16) + 92);
 }
 
 export function estimateFleetRowHeight(
@@ -128,12 +128,12 @@ export function estimateFleetRowHeight(
     const hasRunning = envs.some((env) => env.status === 'running');
     const maxReasons = envs.reduce((acc, env) => Math.max(acc, getAttentionReasons(env).length), 1);
     const previewPart = hasRunning ? Math.round((colWidth * 10) / 16) : 40;
-    const footerWrapBuffer = colWidth < 380 || containerWidth < 640 ? 64 : 28;
-    return Math.max(hasRunning ? basePreview : 188, previewPart + 124 + maxReasons * 24 + footerWrapBuffer);
+    const footerWrapBuffer = colWidth < 360 || containerWidth < 640 ? 40 : 12;
+    return Math.max(hasRunning ? basePreview : 164, previewPart + 96 + maxReasons * 24 + footerWrapBuffer);
   }
   const hasControlDetail = envs.some((env) => Boolean(resolveControlPresentation(env).detail));
-  const narrowWrapBuffer = colWidth < 360 || containerWidth < 640 ? 44 : 0;
-  return basePreview + narrowWrapBuffer + (hasControlDetail ? 20 : 0);
+  const narrowWrapBuffer = colWidth < 340 || containerWidth < 640 ? 32 : 0;
+  return basePreview + narrowWrapBuffer + (hasControlDetail ? 18 : 0);
 }
 
 export function estimateCompactRowHeight(containerWidth: number): number {
@@ -517,7 +517,7 @@ function resolveSpaceTabTarget(
  * - 其他视图下绑定 `env.activeSpaceId`，仅在无 `spaces` 结构（停机/休眠/旧夹具）时读顶层标题与 URL。
  */
 export function resolveCardTarget(env: Environment, filter: FleetFilter): CardTargetInfo {
-  const targetSpace: SpaceId = filter === 'agent' ? 'agent' : (env.activeSpaceId ?? 'person');
+  const targetSpace: SpaceId = filter === 'agent' ? 'agent' : (env.activeSpaceId ?? 'agent');
   const hasSpaces = Array.isArray(env.spaces) && env.spaces.length > 0;
   const spaceObj = env.spaces?.find((item) => item.id === targetSpace);
 

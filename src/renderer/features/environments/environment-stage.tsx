@@ -116,7 +116,7 @@ const INSPECTOR_TABS = ['events', 'snapshot', 'console', 'network', 'rules', 'st
 
 function deriveStageTarget(current: Environment | undefined, spaceLayoutMode: SpaceLayoutMode, nav?: NavigationState) {
   const running = current?.status === 'running';
-  const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
+  const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'agent';
   const splitActive = Boolean(running && spaceLayoutMode === 'split');
   // 双面同屏时顶栏/地址栏默认锚定「我的空间」，避免 Agent 托管锁死左侧人工操作
   const activeSpaceId: SpaceId = splitActive ? 'person' : rawActiveSpaceId;

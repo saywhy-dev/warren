@@ -233,6 +233,7 @@ export class BrowserController {
         return out;
       },
       onVisualAction: this.#ctx.onVisualAction,
+      getVisualScale: () => this.#emulatedScale,
       onEditDirty: this.#ctx.onEditDirty,
       ensureNetworkSynced: this.#ctx.ensureNetworkSynced,
     };

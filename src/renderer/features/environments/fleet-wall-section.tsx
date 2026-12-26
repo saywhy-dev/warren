@@ -1,6 +1,6 @@
 import { Icon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { StatusDot } from '@/components/ui/status-dot';
@@ -159,14 +159,16 @@ export function FleetWallToolbar({
             className="pl-8 pr-7"
           />
           {query && (
-            <button
+            <IconButton
               type="button"
+              size="icon-xs"
+              variant="ghost"
               aria-label="清空巡检搜索"
               onClick={() => onSetQuery('')}
-              className="absolute top-1/2 right-2 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full"
             >
               <Icon name="X" className="size-3" />
-            </button>
+            </IconButton>
           )}
         </div>
       </div>
@@ -246,9 +248,7 @@ export function FleetVirtualSection({
           top: location.row.top,
           left,
           width: location.row.kind === 'compact' ? '100%' : colW,
-          minHeight: location.row.height,
         }}
-        className={location.row.kind === 'grid' ? 'flex flex-col [&>*]:flex-1' : undefined}
       >
         {renderCard(env, section.tier)}
       </div>
@@ -279,9 +279,9 @@ export function FleetVirtualSection({
               top: row.top,
               left: 0,
               right: 0,
-              minHeight: row.height,
               display: 'grid',
               gridTemplateColumns: `repeat(${row.cols}, minmax(0, 1fr))`,
+              alignItems: 'start',
               gap: FLEET_PREVIEW_ROW_GAP,
             }}
           >

@@ -1,3 +1,7 @@
+import { ActionTooltip } from '@/components/action-tooltip';
+import { Icon } from '@/components/icons';
+import { Button } from '@/components/ui/button';
+import { Kbd } from '@/components/ui/kbd';
 import { EnvironmentSpaceSwitcher } from '@/features/environments/environment-space-switcher';
 import { EnvironmentTabstrip } from '@/features/environments/environment-tabstrip';
 import { cn } from '@/lib/utils';
@@ -32,6 +36,7 @@ interface Props {
   onTabReorder: (id: string, space: SpaceId, from: number, to: number) => void;
   onTabToggleMute: (id: string, space: SpaceId, ref: TabRef, muted: boolean) => void;
   onTabSleep?: (id: string, space: SpaceId, ref: TabRef) => void;
+  onOpenCommandBar?: () => void;
 }
 
 /**
@@ -63,6 +68,7 @@ export function AppTitlebar({
   onTabReorder,
   onTabToggleMute,
   onTabSleep,
+  onOpenCommandBar,
 }: Props) {
   const compactDarwinClearance = sidebarCompact && hostEnvApi.platform === 'darwin';
 
@@ -70,13 +76,13 @@ export function AppTitlebar({
     <header
       data-slot="app-header"
       className={cn(
-        'relative z-10 -mb-px flex h-[var(--shell-top-row-height)] w-full min-w-0 shrink-0 items-center gap-1.5 overflow-hidden bg-transparent pr-2',
+        'relative z-10 -mb-px flex h-[var(--shell-top-row-height)] w-full min-w-0 shrink-0 items-center gap-0 overflow-hidden bg-transparent pr-2',
         compactDarwinClearance ? 'pl-[18px]' : 'pl-2',
         DRAG_CLASS,
       )}
     >
       {environment && running && (environment.spaces?.length ?? 0) > 0 && (
-        <div className={cn('flex shrink-0 items-center gap-1.5', NO_DRAG_CLASS)}>
+        <div className={cn('flex shrink-0 items-center gap-2', NO_DRAG_CLASS)}>
           <EnvironmentSpaceSwitcher
             spaces={environment.spaces ?? []}
             activeSpaceId={activeSpaceId}
@@ -113,6 +119,26 @@ export function AppTitlebar({
           />
         ) : null}
       </div>
+
+      {onOpenCommandBar && (
+        <div className={cn('flex shrink-0 items-center pl-2', NO_DRAG_CLASS)}>
+          <ActionTooltip label="命令栏与全局搜索" shortcut="⌘K" side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-slot="command-bar-trigger"
+              aria-label="命令栏 (⌘K)"
+              onClick={onOpenCommandBar}
+              className="h-[26px] gap-1.5 rounded-full border border-border/70 bg-control/70 px-2.5 text-muted-foreground hover:border-border-strong hover:bg-control-active hover:text-foreground"
+            >
+              <Icon name="Search" className="size-3.5 shrink-0" />
+              <span className="hidden text-xs sm:inline">命令</span>
+              <Kbd>⌘K</Kbd>
+            </Button>
+          </ActionTooltip>
+        </div>
+      )}
     </header>
   );
 }

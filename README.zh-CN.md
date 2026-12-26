@@ -226,7 +226,7 @@ Agent 操控 `Agent Space` 时，Warren 在真实网页上方挂载透明原生 
 
 ## CLI 与 Agent 工作流
 
-`warren`（`bin/warren.mjs`）零第三方依赖，经 `~/.warren/runtime/envd.sock` 与桌面主进程通信。网页正文默认净化终端转义符，按 `--max-output`（默认 `12000` 字节，溢出写入 `~/.warren/tmp/`）截断，并支持 `--content-boundaries` 随机 nonce 边界隔离。
+`warren`（`bin/warren.mjs`）零第三方依赖，经 `~/.warren/runtime/envd.sock` 与桌面主进程通信。网页正文默认净化终端转义符，按 `--max-output`（默认 `12000` 字符，溢出写入 `~/.warren/tmp/`）截断，并支持 `--content-boundaries` 随机 nonce 边界隔离。
 
 | 命令组 | 子命令 | 用途 |
 | :--- | :--- | :--- |
@@ -307,8 +307,8 @@ warren --skill --base-only
 | 插件 | ID | 运行时 | 核心能力 |
 | :--- | :--- | :--- | :--- |
 | **Whistle 代理** | `com.warren.whistle` (`0.3.2`) | `host` | 隔离 `whistle@2.10.16`、`52` 条命令、`7` 处界面；默认回环监听、OD-3 LAN SSRF 护栏、OD-5 全链路脱敏、`quickMock` / `injectFault` / `mapLocal` / `patchTraffic`、重放 Diff 与 cURL/代码片段导出 |
-| **账号管理** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` 条命令、`5` 处界面；全量 PSL 匹配、`autoLogin`、RFC 6238 TOTP。**明确明文例外**：仅限测试 / 可丢弃开发账号，明文独立存于 `plugin-data/com.warren.accounts/data.db` 并常驻警告。Agent-first 三态域名绑定，`caller !== 'ui'` 永不返回明文密码、TOTP 种子或用户名 |
-| **示例插件组** | `com.example.{notes,login,cookies,hosty}` | `sandbox` / `host` | 演示环境笔记、`vault.fill`、只搬运不返回 Cookie 值的 `storage.cookie.port` 及 `host` 运行时 |
+| **账号管理** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` 条命令、`5` 处界面；全量 PSL 匹配、`autoLogin`、RFC 6238 TOTP。**明确明文例外**：仅限测试 / 可丢弃开发账号，明文独立存于 `plugin-data/com.warren.accounts/data.db`。Agent-first 三态域名绑定，`caller !== 'ui'` 永不返回明文密码、TOTP 种子或用户名 |
+| **示例插件组** | `com.example.{cookies,hosty}` | `sandbox` / `host` | 演示只搬运不返回 Cookie 值的 `storage.cookie.port` 及 `host` 运行时 |
 
 <img alt="Warren 设置中心插件管理页：零报错加载随包离线官方推荐工具目录（Whistle 代理与账号管理）" src="./docs/screenshots/settings-plugins.png" width="100%" />
 

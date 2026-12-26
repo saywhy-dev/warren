@@ -69,7 +69,7 @@ const HOST_READ_CAPABILITIES: Record<PluginHostReadMethod, HostReadCapability> =
       if (!selectedId) return null;
       const env = deps.manager.get(selectedId);
       if (!env) return null;
-      const space = env.activeSpaceId ?? 'person';
+      const space = env.activeSpaceId ?? 'agent';
       const snapshot: TargetEnvSnapshot = {
         envId: env.id,
         runId: env.runtime?.runId ?? undefined,

@@ -41,7 +41,7 @@ export interface ViewThumbnailServiceDeps {
 }
 
 function defaultSpaceFor(purpose: PreviewPurpose, expectedSpace?: SpaceId): SpaceId {
-  return purpose === 'agent-task' ? 'agent' : (expectedSpace ?? 'person');
+  return purpose === 'agent-task' ? 'agent' : (expectedSpace ?? 'agent');
 }
 
 function buildHiddenItem(
@@ -420,7 +420,7 @@ export class ViewThumbnailService {
       };
     }
     const size = image.getSize();
-    const resized = size.width > 480 ? image.resize({ width: 480 }) : image;
+    const resized = size.width > 960 ? image.resize({ width: 960 }) : image;
     return {
       envId: beforeKey.envId,
       space,
@@ -437,7 +437,7 @@ export class ViewThumbnailService {
 
   #targetEnvSnapshot(envId: string, spaces: EnvironmentSpaces | undefined): TargetEnvSnapshot {
     if (!spaces) {
-      return { envId, status: 'stopped', activeSpaceId: 'person', spaces: [] };
+      return { envId, status: 'stopped', activeSpaceId: 'agent', spaces: [] };
     }
     return {
       envId,

@@ -106,7 +106,7 @@ export function toEnvironment(config: EnvironmentConfig, patch: Partial<Environm
     ...publicConfig,
     status: 'stopped',
     owner: 'none',
-    activeSpaceId: 'person',
+    activeSpaceId: 'agent',
     spaces: [],
     ...patch,
   };

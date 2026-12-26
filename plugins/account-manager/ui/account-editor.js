@@ -436,7 +436,6 @@ export function createAccountEditorView(ctx) {
             { className: 'text-[17px] font-semibold tracking-tight text-foreground' },
             editing ? `编辑「${editing.name}」` : '新建账号',
           ),
-          h(Badge, { variant: 'warning' }, '本地 data.db 明文保存'),
           renderEditorDomainBadge(editing),
           isDirty ? h(Badge, { variant: 'secondary' }, '未保存') : null,
         ),

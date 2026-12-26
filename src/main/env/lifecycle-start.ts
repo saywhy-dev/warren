@@ -102,7 +102,7 @@ export function materializeEnvironmentSpaces(
   const spaces: EnvironmentSpaces = {
     person: host.createSpaceManager(id, 'person', ses, trustedCa, pending),
     agent: host.createSpaceManager(id, 'agent', ses, trustedCa, pending),
-    active: 'person',
+    active: 'agent',
   };
   host.setSpaces(id, spaces);
   host.attachSessionTelemetry(ses);

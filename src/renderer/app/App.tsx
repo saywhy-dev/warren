@@ -387,17 +387,17 @@ export function App() {
           data-compact-topbar={settings.compactTopbar ? 'true' : 'false'}
           data-horizontal-budget-fits={horizontalBudget ? String(horizontalBudget.fitsWithoutOverflow) : undefined}
           className={cn(
-            'grid h-full w-full min-w-0 overflow-clip bg-frame pr-[var(--shell-frame-lip)] pb-[var(--shell-frame-lip)] text-foreground select-none',
+            'grid h-full w-full min-w-0 overflow-clip bg-frame text-foreground select-none',
             'transition-[grid-template-columns] duration-[var(--panel-resize-duration)] ease-[var(--ease-panel)]',
           )}
-          style={{ gridTemplateColumns: 'var(--left-panel-width) 0px minmax(0, 1fr)' }}
+          style={{ gridTemplateColumns: 'var(--left-panel-width) 8px minmax(0, 1fr)' }}
         >
           {/* 常驻外层左环境轨：浏览、插件页与设置全态可见可交互 */}
           <div
             id="warren-sidebar-pane"
             data-slot="sidebar-pane"
             data-mode={sidebarMode}
-            className="h-full min-h-0 min-w-0 overflow-hidden bg-sidebar pr-[var(--shell-frame-lip)]"
+            className="h-full min-h-0 min-w-0 overflow-hidden bg-sidebar"
           >
             <EnvironmentSidebar
               environments={environments}
@@ -421,7 +421,6 @@ export function App() {
               onRemove={(id) => void environmentActions.remove(id)}
               onTakeover={(id) => void environmentActions.takeover(id)}
               onRelease={(id) => void environmentActions.release(id)}
-              onOpenCommandBar={shell.openCommandBar}
               onToggleFleetWall={handleFleetShortcut}
               onOpenPluginPage={(pluginId, surfaceId) => {
                 if (
@@ -481,7 +480,7 @@ export function App() {
           <div
             data-slot="stage-column"
             className={cn(
-              'flex h-full min-h-0 min-w-0 flex-col overflow-hidden',
+              'flex h-full min-h-0 min-w-0 flex-col overflow-hidden pr-[var(--shell-frame-lip)] pb-[var(--shell-frame-lip)]',
               stageReplaced && !showReplacedCompactDragBar && 'pt-[var(--shell-frame-lip)]',
             )}
           >
@@ -540,6 +539,7 @@ export function App() {
                 onTabReorder={(id, space, from, to) => void environmentActions.tabReorder(id, space, from, to)}
                 onTabToggleMute={(id, space, ref, muted) => void environmentActions.tabMute(id, space, ref, muted)}
                 onTabSleep={(id, space, ref) => void environmentActions.tabSleep(id, space, ref)}
+                onOpenCommandBar={shell.openCommandBar}
               />
             )}
 

@@ -33,7 +33,7 @@ export function decorateEnvironment(env: Environment, lifecycle: EnvLifecycle, l
   const agentSession = leases.agentSession(env.id);
   const spaces = lifecycle.spacesFor(env.id);
   const runtime = lifecycle.runtimeOf(env.id);
-  const activeSpaceId = spaces?.active ?? 'person';
+  const activeSpaceId = spaces?.active ?? 'agent';
   const tabs = spaces?.[activeSpaceId];
   const active = tabs?.activeState?.() ?? tabs?.active()?.state;
   return {

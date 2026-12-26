@@ -984,7 +984,7 @@ void test('G1-W3 EnvLifecycle 边界锁：冷启 abort 回滚、插件代理快�
   await lifecycle.start('sleep-env');
   const sleptCount = lifecycle.sleepIdleTabs('sleep-env');
   assert.equal(sleptCount, 2);
-  assert.deepEqual(sleptTabs, ['sleep-env:person:false', 'sleep-env:agent:true']);
+  assert.deepEqual(sleptTabs, ['sleep-env:person:true', 'sleep-env:agent:false']);
 
   lifecycle.shutdown();
 });

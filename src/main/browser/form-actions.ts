@@ -33,7 +33,7 @@ import {
   sandboxDeniedError,
 } from './frame-security.ts';
 import { keyEvents } from './input.ts';
-import { boxCenter, boxRect, frameOffsetFor } from './locator.ts';
+import { boxCenter, boxPointAndRect, boxRect, frameOffsetFor } from './locator.ts';
 import { heldModifiers } from './mouse-state.ts';
 import { assertNoDialog, evalOnNode, nodeIdFor, resolveTarget, scrollIntoView } from './page-helpers.ts';
 import { checkInputFiles } from './policy.ts';
@@ -322,6 +322,20 @@ export async function selectOption(
       const { backendNodeId, sessionId } = await resolveTarget(ctx, target);
       await scrollIntoView(ctx, backendNodeId, retry, sessionId);
       await checkActionable(ctx, backendNodeId, requiredStates('selectOption'), sessionId);
+      const selectRect = await boxRect(ctx, backendNodeId, sessionId).catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:selectOption:boxRect' });
+        return undefined;
+      });
+      if (selectRect) {
+        emitVisualAction(
+          ctx,
+          'select',
+          selectRect.x + selectRect.width / 2,
+          selectRect.y + selectRect.height / 2,
+          selectRect,
+          `select ${tname(target)}`,
+        );
+      }
       const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
 
       // 先判定元素是原生 <select> 还是 ARIA combobox/listbox
@@ -592,8 +606,9 @@ export async function setChecked(
       if (state.visible) {
         await scrollIntoView(ctx, backendNodeId, retry, sessionId);
         await checkActionable(ctx, backendNodeId, requiredStates(action), sessionId);
-        const point = await boxCenter(ctx, backendNodeId, undefined, sessionId);
-        await dispatchMouseClick(ctx, point);
+        const { x, y, rect } = await boxPointAndRect(ctx, backendNodeId, undefined, sessionId);
+        emitVisualAction(ctx, 'check', x, y, rect, `${action} ${tname(target)}`);
+        await dispatchMouseClick(ctx, { x, y });
       } else {
         // 隐藏的原生 checkbox（sr-only / opacity:0）：尝试关联 label 点击，否则原生 DOM click
         const postNodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
@@ -650,6 +665,20 @@ export async function focus(
     attempt: async () => {
       const { backendNodeId, sessionId } = await resolveTarget(ctx, target);
       await checkActionable(ctx, backendNodeId, requiredStates('focus'), sessionId);
+      const focusRect = await boxRect(ctx, backendNodeId, sessionId).catch((err: unknown) => {
+        ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:focus:boxRect' });
+        return undefined;
+      });
+      if (focusRect) {
+        emitVisualAction(
+          ctx,
+          'focus',
+          focusRect.x + focusRect.width / 2,
+          focusRect.y + focusRect.height / 2,
+          focusRect,
+          `focus ${tname(target)}`,
+        );
+      }
       const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
       await ctx.sendOn(sessionId, 'DOM.focus', { nodeId });
       return { ok: true, ...ctx.pending.receiptSince(since) };

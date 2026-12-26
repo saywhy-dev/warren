@@ -120,70 +120,56 @@ export const SHIELD_STYLES = `
     100% { transform: translateY(400%); opacity: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
-    #prism-ring, #status-orb::before, #drawer-orb::before, #target-box::after { animation: none !important; }
+    #prism-ring, #status-orb::before, #drawer-orb::before { animation: none !important; }
     #island-wrap, #island-drawer, #status-chip, #chip-chevron { transition: none !important; }
   }
 
-  /* 光学目标锁定框 */
+  /* 精准元素锁定框（贴合 border 盒，无虚胖外扩与花哨重影） */
   #target-box {
-    position: fixed; z-index: 5; pointer-events: none; opacity: 0; overflow: hidden;
-    border: 1.5px solid rgba(59, 130, 246, 0.88);
-    background: rgba(59, 130, 246, 0.08);
-    box-shadow: 0 0 0 1px rgba(253, 20, 224, 0.18), 0 0 18px rgba(59, 130, 246, 0.28);
-    border-radius: 7px;
-    transition: opacity 0.18s ease, left 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.14s ease, height 0.14s ease;
-  }
-  #target-box::after {
-    content: ''; position: absolute; left: 0; right: 0; top: 0; height: 28%;
-    background: linear-gradient(180deg, transparent, rgba(147, 197, 253, 0.26), transparent);
-    animation: warren-scanline 1.35s ease-in-out infinite;
+    position: fixed; z-index: 5; pointer-events: none; opacity: 0;
+    border: 1.5px solid rgba(59, 130, 246, 0.92);
+    background: rgba(59, 130, 246, 0.06);
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.16);
+    border-radius: 6px;
+    transition: opacity 0.16s ease, left 0.12s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.12s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.12s ease, height 0.12s ease;
   }
   #target-tag {
     position: fixed; z-index: 6; pointer-events: none; opacity: 0;
-    padding: 2px 8px; border-radius: 6px;
-    background: rgba(15, 23, 42, 0.90); color: #f8fafc;
-    border: 1px solid rgba(96, 165, 250, 0.44);
-    box-shadow: 0 4px 12px rgba(2, 6, 23, 0.38);
+    padding: 2px 7px; border-radius: 5px;
+    background: rgba(15, 23, 42, 0.92); color: #f8fafc;
+    border: 1px solid rgba(96, 165, 250, 0.36);
+    box-shadow: 0 4px 12px rgba(2, 6, 23, 0.28);
     font: 500 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
     max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    transition: opacity 0.18s ease;
+    transition: opacity 0.16s ease;
   }
 
-  /* 渐变描边 AI 箭头光标 */
+  /* 克制 AI 箭头光标 */
   #cursor {
     position: fixed; z-index: 7; pointer-events: none; opacity: 0;
-    width: 26px; height: 26px; margin: -2px 0 0 -3px;
-    filter: drop-shadow(0 4px 10px rgba(3, 88, 247, 0.42));
-    transition: left 0.20s cubic-bezier(0.2, 0.85, 0.25, 1), top 0.20s cubic-bezier(0.2, 0.85, 0.25, 1), opacity 0.24s ease;
+    width: 20px; height: 20px; margin: -1px 0 0 -2px;
+    filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.34));
+    transition: left 0.18s cubic-bezier(0.2, 0.85, 0.25, 1), top 0.18s cubic-bezier(0.2, 0.85, 0.25, 1), opacity 0.2s ease;
   }
   #cursor svg { width: 100%; height: 100%; display: block; }
-  #cursor.clicking { animation: warren-cursor-press 0.26s cubic-bezier(0.2, 0.9, 0.3, 1); }
+  #cursor.clicking { animation: warren-cursor-press 0.22s cubic-bezier(0.2, 0.9, 0.3, 1); }
   @keyframes warren-cursor-press {
     0% { transform: scale(1); }
-    40% { transform: scale(0.82); }
+    40% { transform: scale(0.84); }
     100% { transform: scale(1); }
   }
 
-  /* 双环点击冲击波 */
+  /* 轻盈单环点击反馈 */
   #ripple {
     position: fixed; z-index: 6; pointer-events: none; opacity: 0;
-    width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 999px;
-    border: 1.5px solid rgba(59, 130, 246, 0.92);
-    box-shadow: 0 0 14px rgba(59, 130, 246, 0.42);
+    width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 999px;
+    border: 1.5px solid rgba(59, 130, 246, 0.85);
+    box-shadow: 0 0 8px rgba(59, 130, 246, 0.24);
   }
-  #ripple::after {
-    content: ''; position: absolute; inset: -6px; border-radius: 999px;
-    border: 1.2px solid rgba(253, 20, 224, 0.68); opacity: 0;
-  }
-  #ripple.pop { animation: warren-ripple 0.56s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-  #ripple.pop::after { animation: warren-ripple-outer 0.62s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+  #ripple.pop { animation: warren-ripple 0.44s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
   @keyframes warren-ripple {
-    0% { opacity: 0.96; transform: scale(0.28); }
-    100% { opacity: 0; transform: scale(1.9); }
-  }
-  @keyframes warren-ripple-outer {
-    0% { opacity: 0.76; transform: scale(0.42); }
-    100% { opacity: 0; transform: scale(2.35); }
+    0% { opacity: 0.9; transform: scale(0.35); }
+    100% { opacity: 0; transform: scale(1.65); }
   }
 
   /* 液态玻璃 Agent 灵动岛容器（支持底部居中展开 ↔ 右上角紧凑避让） */

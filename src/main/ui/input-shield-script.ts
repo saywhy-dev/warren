@@ -586,12 +586,40 @@ export function buildShieldScript(maxSteps: number): string {
       };
 
       const hideTraces = () => {
+        clearTimeout(cursorTimer);
+        clearTimeout(boxTimer);
         cursor.style.opacity = '0';
         targetBox.style.opacity = '0';
         targetTag.style.opacity = '0';
+        ripple.classList.remove('pop');
         nudge.classList.remove('show');
         tempActionText = '';
         setExpanded(false);
+      };
+
+      const computeTagPosition = (rx, ry, rw, rh, tagW, tagH) => {
+        const vw = Math.max(120, window.innerWidth);
+        const vh = Math.max(120, window.innerHeight);
+        const pad = 8;
+        const gap = 6;
+        const bottomSafe = state.showControlPill && state.dockAnchor === 'bottom-center' ? 56 : pad;
+        const alignHoriz = () => {
+          if (rx + tagW <= vw - pad) return Math.max(pad, rx);
+          return Math.max(pad, Math.min(vw - tagW - pad, rx + rw - tagW));
+        };
+        if (ry - gap - tagH >= pad) {
+          return { left: alignHoriz(), top: ry - gap - tagH };
+        }
+        if (ry + rh + gap + tagH <= vh - bottomSafe) {
+          return { left: alignHoriz(), top: ry + rh + gap };
+        }
+        if (rx - gap - tagW >= pad) {
+          return { left: rx - gap - tagW, top: Math.max(pad, Math.min(vh - tagH - bottomSafe, ry)) };
+        }
+        if (rx + rw + gap + tagW <= vw - pad) {
+          return { left: rx + rw + gap, top: Math.max(pad, Math.min(vh - tagH - bottomSafe, ry)) };
+        }
+        return { left: Math.max(pad, Math.min(vw - tagW - pad, rx + 4)), top: Math.max(pad, ry + 4) };
       };
 
       chipToggle.addEventListener('click', () => {
@@ -655,45 +683,82 @@ export function buildShieldScript(maxSteps: number): string {
         }, 2600);
 
         const hasRect = act.rect && act.rect.width > 0 && act.rect.height > 0;
-        const cx = hasRect && act.kind === 'fill' ? act.rect.x + act.rect.width - 4 : x;
-        const cy = hasRect && act.kind === 'fill' ? act.rect.y + act.rect.height - 2 : y;
-        cursor.style.left = cx + 'px';
-        cursor.style.top = cy + 'px';
-        cursor.style.opacity = '1';
-        if (act.kind === 'click') {
-          cursor.classList.remove('clicking');
-          void cursor.offsetWidth;
-          cursor.classList.add('clicking');
-        }
-        clearTimeout(cursorTimer);
-        cursorTimer = setTimeout(() => { cursor.style.opacity = state.mode === 'agent' ? '0.45' : '0'; }, 2600);
-
+        const isPressKind = act.kind === 'click' || act.kind === 'dblclick' || act.kind === 'check';
+        const isCornerKind = act.kind === 'fill' || act.kind === 'select' || act.kind === 'focus';
+        let rx = 0;
+        let ry = 0;
+        let rw = 0;
+        let rh = 0;
         if (hasRect) {
-          const rx = Math.max(0, act.rect.x - 4);
-          const ry = Math.max(0, act.rect.y - 4);
+          const vw = Math.max(20, window.innerWidth);
+          const vh = Math.max(20, window.innerHeight);
+          rx = Math.max(1, Math.min(vw - 9, Math.round(act.rect.x) - 1));
+          ry = Math.max(1, Math.min(vh - 9, Math.round(act.rect.y) - 1));
+          rw = Math.max(8, Math.min(vw - rx - 1, Math.round(act.rect.width) + 2));
+          rh = Math.max(8, Math.min(vh - ry - 1, Math.round(act.rect.height) + 2));
+          const br = Math.min(8, Math.max(4, Math.round(Math.min(rw, rh) * 0.22)));
           targetBox.style.left = rx + 'px';
           targetBox.style.top = ry + 'px';
-          targetBox.style.width = (act.rect.width + 8) + 'px';
-          targetBox.style.height = (act.rect.height + 8) + 'px';
+          targetBox.style.width = rw + 'px';
+          targetBox.style.height = rh + 'px';
+          targetBox.style.borderRadius = br + 'px';
           targetBox.style.opacity = '1';
+
           targetTag.textContent = safeLabel || String(act.kind || '');
-          targetTag.style.left = Math.min(rx, Math.max(8, window.innerWidth - 200)) + 'px';
-          targetTag.style.top = Math.max(6, ry - 25) + 'px';
+          const tagW = Math.ceil(targetTag.offsetWidth || 120);
+          const tagH = Math.ceil(targetTag.offsetHeight || 22);
+          const tagPos = computeTagPosition(rx, ry, rw, rh, tagW, tagH);
+          targetTag.style.left = tagPos.left + 'px';
+          targetTag.style.top = tagPos.top + 'px';
           targetTag.style.opacity = '1';
           clearTimeout(boxTimer);
           boxTimer = setTimeout(() => {
             targetBox.style.opacity = '0';
             targetTag.style.opacity = '0';
-          }, 1900);
+          }, 1200);
         }
 
-        if (act.kind === 'click') {
-          ripple.style.left = x + 'px';
-          ripple.style.top = y + 'px';
+        const cx = hasRect
+          ? isCornerKind
+            ? Math.min(rx + rw - 4, rx + rw)
+            : isPressKind
+              ? Math.min(rx + rw - 6, Math.max(rx + 6, x + Math.min(18, Math.round(rw * 0.22))))
+              : x
+          : x;
+        const cy = hasRect
+          ? isCornerKind
+            ? Math.min(ry + rh - 2, ry + rh)
+            : isPressKind
+              ? Math.min(ry + rh - 4, Math.max(ry + 6, y + Math.min(8, Math.round(rh * 0.18))))
+              : y
+          : y;
+        cursor.style.left = cx + 'px';
+        cursor.style.top = cy + 'px';
+        cursor.style.opacity = '1';
+        if (isPressKind) {
+          cursor.classList.remove('clicking');
+          void cursor.offsetWidth;
+          cursor.classList.add('clicking');
+        }
+        clearTimeout(cursorTimer);
+        cursorTimer = setTimeout(() => { cursor.style.opacity = '0'; }, 1500);
+
+        if (isPressKind) {
+          ripple.style.left = cx + 'px';
+          ripple.style.top = cy + 'px';
           ripple.classList.remove('pop');
           void ripple.offsetWidth;
           ripple.classList.add('pop');
         }
+      };
+
+      window.__warrenShieldClearTraces = () => {
+        clearTimeout(cursorTimer);
+        clearTimeout(boxTimer);
+        cursor.style.opacity = '0';
+        targetBox.style.opacity = '0';
+        targetTag.style.opacity = '0';
+        ripple.classList.remove('pop');
       };
 
       window.__warrenShieldStats = () => ({

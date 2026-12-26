@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
-import { Button } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn, copyText, isImeEvent } from '@/lib/utils';
 import type { ConsoleEntry } from '@shared/types';
@@ -103,23 +104,23 @@ export function ConsoleInspectorPanel({ entries, wide = false }: { entries: Cons
             const highlightError = mode === 'error' && counts.error > 0;
             const highlightWarn = mode === 'warn' && counts.warn > 0;
             return (
-              <button
+              <Button
                 key={mode}
                 type="button"
+                size="xs"
+                variant={active ? 'secondary' : 'ghost'}
                 data-slot={slot}
                 aria-pressed={active}
                 onClick={() => setLevelFilter(mode)}
                 className={cn(
-                  'rounded-[var(--radius-sm)] border px-2 py-0.5 text-[length:var(--font-size-micro)] tabular-nums transition-none outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
-                  active
-                    ? 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground'
-                    : 'border-transparent text-muted-foreground hover:bg-control-hover hover:text-foreground',
+                  'h-6 px-2 text-[length:var(--font-size-micro)] tabular-nums',
+                  active && 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground',
                   highlightError && !active && 'text-danger-text',
                   highlightWarn && !active && 'text-warning-text',
                 )}
               >
                 {label}
-              </button>
+              </Button>
             );
           })}
           {consoleTruncated && (
@@ -146,8 +147,8 @@ export function ConsoleInspectorPanel({ entries, wide = false }: { entries: Cons
 
         <div className={cn('relative flex items-center', wide ? 'w-60 max-w-[40%] shrink-0' : 'w-full')}>
           <Icon name="Search" className="pointer-events-none absolute left-2 size-3 text-subtle-foreground" />
-          <input
-            type="text"
+          <Input
+            size="sm"
             value={query}
             data-slot="console-filter-input"
             onChange={(event) => setQuery(event.target.value)}
@@ -161,17 +162,19 @@ export function ConsoleInspectorPanel({ entries, wide = false }: { entries: Cons
             }}
             placeholder="搜索日志内容或来源…"
             aria-label="筛选控制台日志"
-            className="h-6 w-full rounded-[var(--radius-sm)] border border-border-strong bg-control pr-6 pl-6 text-[length:var(--font-size-micro)] text-foreground outline-none placeholder:text-subtle-foreground focus:border-focus"
+            className="h-6 rounded-[var(--radius-sm)] pr-6 pl-6 text-[length:var(--font-size-micro)]"
           />
           {query && (
-            <button
+            <IconButton
               type="button"
+              size="icon-xs"
+              variant="ghost"
               aria-label="清空控制台搜索"
               onClick={() => setQuery('')}
-              className="absolute top-1/2 right-1.5 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+              className="absolute top-1/2 right-1 -translate-y-1/2 rounded-full"
             >
               <Icon name="X" className="size-3" />
-            </button>
+            </IconButton>
           )}
         </div>
       </div>
@@ -227,16 +230,18 @@ export function ConsoleInspectorPanel({ entries, wide = false }: { entries: Cons
                     </span>
                   )}
                 </button>
-                <button
+                <IconButton
                   type="button"
+                  size="icon-xs"
+                  variant="ghost"
                   data-slot="console-copy-row"
                   aria-label="复制此条日志"
                   title="复制此条日志"
                   onClick={() => copyConsoleRow(entry)}
-                  className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-subtle-foreground opacity-60 outline-none hover:bg-surface-hover hover:text-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]"
+                  className="mt-0.5 shrink-0 text-subtle-foreground opacity-60 hover:opacity-100 focus-visible:opacity-100"
                 >
                   <Icon name="Copy" className="size-3" />
-                </button>
+                </IconButton>
               </div>
             );
           })}

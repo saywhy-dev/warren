@@ -202,16 +202,13 @@ describe('内置插件纯 ESM 静态契约门禁', () => {
     }
   });
 
-  it('账号管理 popover.js / dialogs-page.js / inspector.js 均包含常驻明文警示渲染（AGENTS.md #8 / D-04）', () => {
-    const popoverCode = readFileSync(path.join(ACCOUNT_UI_DIR, 'popover.js'), 'utf8');
-    const dialogsCode = readFileSync(path.join(ACCOUNT_UI_DIR, 'dialogs-page.js'), 'utf8');
-    const inspectorCode = readFileSync(path.join(ACCOUNT_UI_DIR, 'inspector.js'), 'utf8');
-
-    expect(dialogsCode).toMatch(/h\(\s*PlaintextWarning\b/);
-    expect(inspectorCode).toMatch(/h\(\s*PlaintextWarning\b/);
-    // popover.js 内 QuickCreateInPopover 与 QuickAutofillPopover 两个视图都必须渲染 PlaintextWarning
-    const popoverMatches = [...popoverCode.matchAll(/h\(\s*PlaintextWarning\b/g)];
-    expect(popoverMatches.length).toBeGreaterThanOrEqual(2);
+  it('账号管理 popover.js / dialogs-page.js / inspector.js / account-editor.js 已按产品决策移除常驻明文警示条与明文徽标', () => {
+    for (const file of ['shared.js', 'popover.js', 'dialogs-page.js', 'inspector.js', 'account-editor.js']) {
+      const code = readFileSync(path.join(ACCOUNT_UI_DIR, file), 'utf8');
+      expect(code, `${file} 不应再包含 PlaintextWarning / account-plaintext-warning`).not.toMatch(
+        /PlaintextWarning|account-plaintext-warning|本地 data\.db 明文保存/,
+      );
+    }
   });
 
   it('base-ui 白屏防线：凡使用 DropdownMenuLabel / SelectLabel 均须处于对应 *Group 内', () => {
@@ -328,7 +325,7 @@ describe('内置插件共享原语与深修行为回归', () => {
       updatedAt: '2026-01-01T00:00:00.000Z',
     }));
 
-    // 1. D-04: QuickAutofillPopover 顶部常驻明文警示条 + 失败重试
+    // 1. QuickAutofillPopover 不再渲染明文警示条 + 失败重试
     let failFirst = true;
     const popEnv = createMockPluginApp({
       rpcImpl: async (method) => {
@@ -347,7 +344,7 @@ describe('内置插件共享原语与深修行为回归', () => {
     const { container, unmount } = render(
       React.createElement(QuickAutofillPopover, { environmentId: 'env-1', url: 'https://example.com' }),
     );
-    expect(container.querySelector('[data-slot="account-plaintext-warning"]')).toBeTruthy();
+    expect(container.querySelector('[data-slot="account-plaintext-warning"]')).toBeNull();
     await waitFor(() => expect(screen.getByText(/模拟匹配读取失败/)).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect(screen.getByText('当前站点暂无匹配账号')).toBeTruthy());
@@ -362,7 +359,7 @@ describe('内置插件共享原语与深修行为回归', () => {
     const pageView = render(React.createElement(AccountsPage, { environmentId: 'env-1' }));
     await waitFor(() => expect(screen.getByText('还没有保存任何账号')).toBeTruthy());
     expect(screen.getAllByRole('button', { name: /新建账号/ }).length).toBe(1);
-    expect(pageView.container.querySelector('[data-slot="account-plaintext-warning"]')).toBeTruthy();
+    expect(pageView.container.querySelector('[data-slot="account-plaintext-warning"]')).toBeNull();
     pageView.unmount();
 
     // 3. D-08: AccountsInspectorTab 展开全部后渲染全部 15 条，不再被 .slice(0, 10) 截断

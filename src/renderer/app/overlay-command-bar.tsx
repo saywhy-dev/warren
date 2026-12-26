@@ -251,7 +251,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
   const items = useMemo<CommandItem[]>(() => {
     const list: CommandItem[] = [];
     if (parsedUrl && current) {
-      const space = current.activeSpaceId ?? 'person';
+      const space = current.activeSpaceId ?? 'agent';
       list.push(
         {
           id: `url:new-tab:${parsedUrl}`,
@@ -334,7 +334,7 @@ export function CommandBarCard({ initialQuery = '' }: { initialQuery?: string })
       });
     }
     if (current && current.status === 'running') {
-      const space = current.activeSpaceId ?? 'person';
+      const space = current.activeSpaceId ?? 'agent';
       list.push(
         {
           id: 'action:new-tab',

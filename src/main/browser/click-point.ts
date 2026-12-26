@@ -106,9 +106,20 @@ export function findIntegerPointInsideQuad(quad: Quad): Point2D {
   return center;
 }
 
+/** 计算单个四边形的视口外接矩形。 */
+export function quadBoundingRect(quad: Quad): { x: number; y: number; width: number; height: number } {
+  const xs = [quad[0]!, quad[2]!, quad[4]!, quad[6]!];
+  const ys = [quad[1]!, quad[3]!, quad[5]!, quad[7]!];
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
 /**
  * 通过 `DOM.getContentQuads` 获取元素最佳点击点（子 frame 视口局部坐标），
- * 若无 quads 则优雅退回 `DOM.getBoxModel`。
+ * 并优先以 `DOM.getBoxModel().border` 返回用户肉眼可见的 border 外框矩形（多行折行内联元素保留最大单行 quad 避免跨行虚胖）。
  */
 export async function localQuadClickPoint(
   ctx: PageContext,
@@ -117,35 +128,34 @@ export async function localQuadClickPoint(
   sessionId?: string,
 ): Promise<{ point: Point2D; quad: Quad; rect: { x: number; y: number; width: number; height: number } }> {
   const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId);
-  const quadsResp = await ctx
-    .sendOn<{ quads?: number[][] }>(sessionId, 'DOM.getContentQuads', { backendNodeId })
-    .catch((err: unknown) => {
+  const [quadsResp, box] = await Promise.all([
+    ctx.sendOn<{ quads?: number[][] }>(sessionId, 'DOM.getContentQuads', { backendNodeId }).catch((err: unknown) => {
       ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:clickPoint:getContentQuads' });
       return null;
-    });
-  let best = quadsResp?.quads ? largestQuad(quadsResp.quads) : null;
-  if (!best) {
-    const box = await ctx
-      .sendOn<{ model?: { content?: number[] } }>(sessionId, 'DOM.getBoxModel', { nodeId })
+    }),
+    ctx
+      .sendOn<{ model?: { content?: number[]; border?: number[] } }>(sessionId, 'DOM.getBoxModel', { nodeId })
       .catch((err: unknown) => {
         ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:clickPoint:getBoxModel' });
         return null;
-      });
-    if (box?.model?.content && box.model.content.length >= 8) {
-      best = box.model.content;
-    }
+      }),
+  ]);
+  const quads = quadsResp?.quads ?? [];
+  let best = quads.length > 0 ? largestQuad(quads) : null;
+  if (!best && box?.model?.content && box.model.content.length >= 8) {
+    best = box.model.content;
+  }
+  if (!best && box?.model?.border && box.model.border.length >= 8) {
+    best = box.model.border;
   }
   if (!best) {
     throw richErr('NOT_ACTIONABLE', '元素没有布局盒（display:none 或零尺寸）');
   }
-  const xs = [best[0]!, best[2]!, best[4]!, best[6]!];
-  const ys = [best[1]!, best[3]!, best[5]!, best[7]!];
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
-  const rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-  const point = position ? { x: minX + position.x, y: minY + position.y } : findIntegerPointInsideQuad(best);
+  const contentRect = quadBoundingRect(best);
+  const borderQuad = quads.length <= 1 && box?.model?.border && box.model.border.length >= 8 ? box.model.border : null;
+  const borderRect = borderQuad ? quadBoundingRect(borderQuad) : null;
+  const rect = borderRect && borderRect.width > 0 && borderRect.height > 0 ? borderRect : contentRect;
+  const point = position ? { x: rect.x + position.x, y: rect.y + position.y } : findIntegerPointInsideQuad(best);
   return { point, quad: best, rect };
 }
 

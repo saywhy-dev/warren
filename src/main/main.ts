@@ -741,12 +741,17 @@ app.whenReady().then(async () => {
   window.webContents.once('did-finish-load', () => {
     bootStabilityTimer?.cancel();
     bootStabilityTimer = createBootStabilityTimer({ homeDir: paths.home });
+    // 主窗首绘后轻量预热 1 个共享 Overlay 模态层（~60MB），避免「新建环境」/⌘K/审批卡现场冷启渲染进程；
+    // Popover / Tooltip 仍按需懒建，且真实内存超软顶压力时 MemoryMonitor 仍会回收闲置 Overlay。
+    const warmupTimer = setTimeout(() => {
+      if (window && !window.isDestroyed()) overlayHost?.warmup();
+    }, 250);
+    warmupTimer.unref();
   });
 
   loadMainWindow(window);
 
-  // Overlay / Popover 改为首次触发按需懒创建，避免冷启动常驻 3 个空闲渲染进程占用 ~450MB 内存，
-  // 且打开后在空闲 3 分钟由 MemoryMonitor 自动回收。
+  // Popover / Tooltip 保持首次触发按需懒创建并在空闲 3 分钟后自动回收；共享 Overlay 在首绘后预热保活。
 
   rpc = new RpcServer(manager, store, {
     plugins,

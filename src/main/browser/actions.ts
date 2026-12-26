@@ -3,7 +3,13 @@
  */
 import type { DownloadStatus, TargetInput } from '../../shared/types.ts';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
-import { abortableSleep, activeCallSignal, throwIfCallCancelled, type PageContext } from './ctx.ts';
+import {
+  abortableSleep,
+  activeCallSignal,
+  throwIfCallCancelled,
+  type PageContext,
+  type VisualActionEvent,
+} from './ctx.ts';
 import { richErr } from './errors.ts';
 import { mousePath, STEP_DELAY_MS, type Point } from './input-synthesis.ts';
 import { lastMouseOf, takePendingRelease } from './mouse-state.ts';
@@ -15,10 +21,10 @@ export function tname(target: TargetInput): string {
   return typeof target === 'string' ? target : JSON.stringify(target).slice(0, 60);
 }
 
-/** 换算当前页面缩放比并向透明遮罩层播报动作位置（安全静默，永不中断主操作）。 */
+/** 换算页面缩放比与模拟视口缩放系数，向透明遮罩层播报动作位置（安全静默，永不中断主操作）。 */
 export function emitVisualAction(
   ctx: PageContext,
-  kind: 'click' | 'fill' | 'hover',
+  kind: VisualActionEvent['kind'],
   x: number,
   y: number,
   rect?: { x: number; y: number; width: number; height: number },
@@ -28,17 +34,20 @@ export function emitVisualAction(
   try {
     const rawZoom = typeof ctx.wc.getZoomFactor === 'function' ? ctx.wc.getZoomFactor() : 1;
     const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+    const rawSimScale = typeof ctx.getVisualScale === 'function' ? ctx.getVisualScale() : 1;
+    const simScale = Number.isFinite(rawSimScale) && rawSimScale > 0 ? rawSimScale : 1;
+    const scale = zoom * simScale;
     ctx.onVisualAction({
       kind,
-      x: Math.round(x * zoom),
-      y: Math.round(y * zoom),
+      x: Math.round(x * scale),
+      y: Math.round(y * scale),
       ...(rect
         ? {
             rect: {
-              x: Math.round(rect.x * zoom),
-              y: Math.round(rect.y * zoom),
-              width: Math.round(rect.width * zoom),
-              height: Math.round(rect.height * zoom),
+              x: Math.round(rect.x * scale),
+              y: Math.round(rect.y * scale),
+              width: Math.round(rect.width * scale),
+              height: Math.round(rect.height * scale),
             },
           }
         : {}),

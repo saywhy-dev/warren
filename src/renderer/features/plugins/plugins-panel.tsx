@@ -4,7 +4,7 @@ import { Icon } from '@/components/icons';
 import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
@@ -19,7 +19,6 @@ import { disclosureChevronClassName } from '@/lib/disclosure-motion';
 import { formatLocalTime } from '@/lib/format';
 import { formatUiError } from '@/lib/labels';
 import { cn, isImeEvent } from '@/lib/utils';
-import { cardSurfaceClass } from '@/theme/surface';
 import { PERMISSION_TIERS } from '@shared/permissions';
 import type {
   InstalledPlugin,
@@ -48,6 +47,179 @@ function permissionSummaryLabel(permission: string): string {
   return PERMISSION_LABELS[permission] ?? permission;
 }
 
+function OfficialPluginsDrawer({
+  open,
+  onOpenChange,
+  officialItems,
+  officialError,
+  installedById,
+  previewLoadingId,
+  installingOfficial,
+  onOpenPreview,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  officialItems: OfficialPluginCatalogItem[];
+  officialError: string | null;
+  installedById: Map<string, InstalledPlugin>;
+  previewLoadingId: string | null;
+  installingOfficial: boolean;
+  onOpenPreview: (item: OfficialPluginCatalogItem) => void;
+}) {
+  const installedCount = officialItems.filter((item) => installedById.has(item.id)).length;
+  const remainingCount = Math.max(0, officialItems.length - installedCount);
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      data-slot="official-plugins-section"
+      className="rounded-[var(--radius-lg)] border border-border bg-grouped dark:border-transparent"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <CollapsibleTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="sm"
+              data-slot="official-plugins-toggle"
+              className="justify-start gap-2 px-1.5 text-xs font-medium text-foreground"
+            />
+          }
+        >
+          <Icon name="ChevronRight" className={disclosureChevronClassName(open)} />
+          <span>推荐插件安装（随包离线可装）</span>
+        </CollapsibleTrigger>
+        <div className="flex items-center gap-2 pr-1">
+          {officialError ? (
+            <Badge variant="warning">目录异常</Badge>
+          ) : officialItems.length > 0 ? (
+            <Badge variant={remainingCount === 0 ? 'success' : 'secondary'}>
+              {remainingCount === 0
+                ? `已全部安装 ${installedCount}/${officialItems.length}`
+                : `可离线安装 ${remainingCount} 项`}
+            </Badge>
+          ) : null}
+        </div>
+      </div>
+
+      <CollapsibleContent keepMounted>
+        <div className="flex flex-col gap-3 border-t border-border px-3 py-3">
+          <p className="text-xs text-muted-foreground">
+            无需外部 npm 或联网；点击「查看影响并安装」先做零副作用校验，安装后默认停用，需核对权限后再启用。
+          </p>
+
+          {officialError && (
+            <Alert variant="warning">
+              <Icon name="AlertTriangle" />
+              <AlertTitle>无法加载官方推荐工具目录</AlertTitle>
+              <AlertDescription>{officialError}</AlertDescription>
+            </Alert>
+          )}
+
+          {officialItems.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {officialItems.map((item) => {
+                const installed = installedById.get(item.id);
+                const isHost = item.runtime === 'host';
+                const isAccounts = item.id === 'com.warren.accounts';
+                return (
+                  <div
+                    key={item.id}
+                    data-slot="official-plugin-card"
+                    data-plugin-id={item.id}
+                    className="flex flex-col justify-between gap-3 rounded-[var(--radius-md)] border border-border bg-canvas p-3.5"
+                  >
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-start gap-2.5">
+                        <PluginBrandGlyph pluginId={item.id} variant="chip" size={30} className="mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[13px] font-medium text-foreground">{item.taskTitle}</span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs text-muted-foreground">
+                              {item.name} · v{item.version}
+                            </span>
+                            <Badge variant={isHost ? 'warning' : 'outline'}>
+                              {isHost ? 'runtime: "host" · 独立本地 Node 进程' : 'runtime: "sandbox" · 受限 VM 进程'}
+                            </Badge>
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="text-xs leading-relaxed text-muted-foreground">{item.taskSummary}</p>
+
+                      {isHost && (
+                        <p className="rounded-[var(--radius-sm)] border border-warning/35 bg-warning-soft/50 px-2.5 py-1.5 text-[11px] leading-relaxed text-warning-text">
+                          以 <code className="font-mono">runtime: &quot;host&quot;</code> 全权 Node
+                          进程运行（非安全沙箱），绑定环境后会经本地代理并写入本地 CA 根证书（
+                          <code className="font-mono">trusted-ca.pem</code>）。
+                        </p>
+                      )}
+
+                      {(item.plaintextWarning || isAccounts) && (
+                        <p
+                          data-slot="official-plugin-plaintext-warning"
+                          className="rounded-[var(--radius-sm)] border border-warning/35 bg-warning-soft/50 px-2.5 py-1.5 text-[11px] leading-relaxed text-warning-text"
+                        >
+                          {item.plaintextWarning ??
+                            '账号、密码、TOTP 与备注以明文保存在 core/plugin-data/com.warren.accounts/data.db，仅限可丢弃测试/开发账号使用。'}{' '}
+                          {item.vaultAlternativeNote ??
+                            '通用插件的 secret 设置项由系统 safeStorage 加密落盘（Vault 替代）；高敏生产凭据请勿存入本明文插件。'}
+                        </p>
+                      )}
+
+                      <div className="flex flex-col gap-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                        <p>
+                          <span className="font-medium text-foreground">适用场景：</span>
+                          {item.whenToUse}
+                        </p>
+                        <p>
+                          <span className="font-medium text-foreground">不适用场景：</span>
+                          {item.whenNotToUse}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        {item.permissions.map((permission) => (
+                          <Badge key={permission} variant="secondary" title={permission}>
+                            {permissionSummaryLabel(permission)}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        离线归档 · {formatArchiveSize(item.bytes)}
+                      </span>
+                      {installed ? (
+                        <Badge variant="success" data-slot="official-plugin-installed-badge">
+                          已安装 v{installed.version}
+                        </Badge>
+                      ) : (
+                        <Button
+                          size="xs"
+                          data-slot="official-plugin-preview-button"
+                          disabled={previewLoadingId !== null || installingOfficial}
+                          onClick={() => onOpenPreview(item)}
+                        >
+                          {previewLoadingId === item.id ? '校验中…' : '查看影响并安装'}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 /** 设置里的「插件管理」页：官方任务导向离线目录 + 零副作用预览 + 高级源折叠 + 已装管理。 */
 export function PluginsPanel({
   onChanged,
@@ -70,6 +242,8 @@ export function PluginsPanel({
   const [errorLogs, setErrorLogs] = useState<Record<string, PluginLogEntry[]>>({});
   const [loadingErrorLogId, setLoadingErrorLogId] = useState<string | null>(null);
 
+  const [officialOpenOverride, setOfficialOpenOverride] = useState<boolean | null>(null);
+  const officialOpen = officialOpenOverride ?? plugins.length === 0;
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [source, setSource] = useState('');
   const [sourcePreview, setSourcePreview] = useState<PluginSourcePreview | null>(null);
@@ -457,134 +631,6 @@ export function PluginsPanel({
         </Alert>
       ))}
 
-      {(officialItems.length > 0 || officialError) && (
-        <section data-slot="official-plugins-section" className="flex flex-col gap-2.5">
-          <div className="flex flex-col gap-0.5">
-            <h3 className="text-sm font-medium text-foreground">官方推荐工具（随包离线可装）</h3>
-            <p className="text-xs text-muted-foreground">
-              无需外部 npm 或联网；点击「查看影响并安装」先做零副作用校验，安装后默认停用，需核对权限后再启用。
-            </p>
-          </div>
-
-          {officialError && (
-            <Alert variant="warning">
-              <Icon name="AlertTriangle" />
-              <AlertTitle>无法加载官方推荐工具目录</AlertTitle>
-              <AlertDescription>{officialError}</AlertDescription>
-            </Alert>
-          )}
-
-          {officialItems.length > 0 && (
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {officialItems.map((item) => {
-                const installed = installedById.get(item.id);
-                const isHost = item.runtime === 'host';
-                const isAccounts = item.id === 'com.warren.accounts';
-                return (
-                  <div
-                    key={item.id}
-                    data-slot="official-plugin-card"
-                    data-plugin-id={item.id}
-                    className={cn(cardSurfaceClass, 'flex flex-col justify-between gap-3')}
-                  >
-                    <div className="flex flex-col gap-2.5">
-                      <div className="flex items-start gap-3">
-                        <PluginBrandGlyph pluginId={item.id} variant="chip" size={32} className="mt-0.5" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-sm font-medium text-foreground">{item.taskTitle}</span>
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs text-muted-foreground">
-                              {item.name} · v{item.version}
-                            </span>
-                            <Badge variant={isHost ? 'warning' : 'outline'}>
-                              {isHost ? 'runtime: "host" · 独立本地 Node 进程' : 'runtime: "sandbox" · 受限 VM 进程'}
-                            </Badge>
-                          </div>
-                        </div>
-                      </div>
-
-                      <p className="text-xs leading-relaxed text-muted-foreground">{item.taskSummary}</p>
-
-                      {isHost && (
-                        <Alert variant="warning">
-                          <Icon name="AlertTriangle" />
-                          <AlertTitle>独立 Node 进程与本地代理影响</AlertTitle>
-                          <AlertDescription>
-                            <p>
-                              以 <code className="font-mono">runtime: &quot;host&quot;</code> 全权 Node
-                              进程运行（非安全沙箱）。绑定环境后流量会经过本地代理端口，并写入与信任本地 CA 根证书（
-                              <code className="font-mono">trusted-ca.pem</code>）。
-                            </p>
-                          </AlertDescription>
-                        </Alert>
-                      )}
-
-                      {(item.plaintextWarning || isAccounts) && (
-                        <Alert variant="warning" data-slot="official-plugin-plaintext-warning">
-                          <Icon name="Shield" />
-                          <AlertTitle>明文存储警示（仅限可丢弃测试 / 开发账号）</AlertTitle>
-                          <AlertDescription>
-                            <p>
-                              {item.plaintextWarning ??
-                                '账号、密码、TOTP 与备注以明文保存在 core/plugin-data/com.warren.accounts/data.db，仅限可丢弃测试/开发账号使用。'}
-                            </p>
-                            <p>
-                              {item.vaultAlternativeNote ??
-                                '通用插件的 secret 设置项由系统 safeStorage 加密落盘；高敏生产凭据请勿存入本明文插件。'}
-                            </p>
-                          </AlertDescription>
-                        </Alert>
-                      )}
-
-                      <div className="flex flex-col gap-1 text-[11px] leading-relaxed text-muted-foreground">
-                        <p>
-                          <span className="font-medium text-foreground">适用场景：</span>
-                          {item.whenToUse}
-                        </p>
-                        <p>
-                          <span className="font-medium text-foreground">不适用场景：</span>
-                          {item.whenNotToUse}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1">
-                        {item.permissions.map((permission) => (
-                          <Badge key={permission} variant="secondary" title={permission}>
-                            {permissionSummaryLabel(permission)}
-                          </Badge>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        离线归档 · {formatArchiveSize(item.bytes)}
-                      </span>
-                      {installed ? (
-                        <Badge variant="success" data-slot="official-plugin-installed-badge">
-                          已安装 v{installed.version}
-                        </Badge>
-                      ) : (
-                        <Button
-                          size="sm"
-                          data-slot="official-plugin-preview-button"
-                          disabled={previewLoadingId !== null || installingOfficial}
-                          onClick={() => void openOfficialPreview(item)}
-                        >
-                          {previewLoadingId === item.id ? '校验中…' : '查看影响并安装'}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
           {filterChips.map((chip) => (
@@ -598,24 +644,45 @@ export function PluginsPanel({
             </Button>
           ))}
         </div>
-        <Input
-          size="sm"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (isImeEvent(event)) return;
-            if (event.key === 'Escape' && query) {
-              event.preventDefault();
-              event.stopPropagation();
-              setQuery('');
-            }
-          }}
-          placeholder="筛选已装插件…"
-          className="w-44 text-xs"
-        />
+        <div className="relative w-44">
+          <Icon
+            name="Search"
+            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            size="sm"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (isImeEvent(event)) return;
+              if (event.key === 'Escape' && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                setQuery('');
+              }
+            }}
+            placeholder="筛选已装插件…"
+            aria-label="筛选已装插件"
+            className="pr-7 pl-8 text-xs"
+          />
+          {query && (
+            <IconButton
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="清空插件搜索"
+              onClick={() => setQuery('')}
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full"
+            >
+              <Icon name="X" className="size-3" />
+            </IconButton>
+          )}
+        </div>
       </div>
 
-      {plugins.length === 0 && <p className="text-xs text-muted-foreground">还没有安装插件。</p>}
+      {plugins.length === 0 && (
+        <p className="text-xs text-muted-foreground">还没有安装插件，可在下方「推荐插件安装」或高级来源中安装。</p>
+      )}
       {plugins.length > 0 && filtered.length === 0 && (
         <p className="text-xs text-muted-foreground">当前筛选条件下没有匹配的插件。</p>
       )}
@@ -633,10 +700,23 @@ export function PluginsPanel({
         />
       ))}
 
+      {(officialItems.length > 0 || officialError) && (
+        <OfficialPluginsDrawer
+          open={officialOpen}
+          onOpenChange={setOfficialOpenOverride}
+          officialItems={officialItems}
+          officialError={officialError}
+          installedById={installedById}
+          previewLoadingId={previewLoadingId}
+          installingOfficial={installingOfficial}
+          onOpenPreview={(item) => void openOfficialPreview(item)}
+        />
+      )}
+
       <Collapsible
         open={advancedOpen}
         onOpenChange={setAdvancedOpen}
-        className="rounded-[var(--radius-lg)] border border-border bg-grouped"
+        className="rounded-[var(--radius-lg)] border border-border bg-grouped dark:border-transparent"
       >
         <div className="flex items-center justify-between px-3 py-2">
           <CollapsibleTrigger

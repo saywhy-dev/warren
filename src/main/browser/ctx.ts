@@ -77,7 +77,7 @@ export interface PendingSink {
 }
 
 export interface VisualActionEvent {
-  kind: 'click' | 'fill' | 'hover' | 'move';
+  kind: 'click' | 'dblclick' | 'fill' | 'hover' | 'move' | 'drag' | 'select' | 'check' | 'focus';
   x: number;
   y: number;
   rect?: { x: number; y: number; width: number; height: number };
@@ -137,6 +137,8 @@ export interface PageContext {
   consumeHealedRefs?: () => RefHealNotice[];
   /** 可选：上报 AI 动作在主 frame 视口内的坐标与控件框，供透明遮罩渲染轨迹动画（绝不携带输入明文）。 */
   onVisualAction?: (action: VisualActionEvent) => void;
+  /** 可选：当前模拟视口额外缩放系数（`Emulation.setDeviceMetricsOverride({ scale })`），默认 `1`。 */
+  getVisualScale?: () => number;
   /** 可选：自动化表单写入成功后标记目标标签存在未提交编辑（零载荷）。 */
   onEditDirty?: () => void;
 }

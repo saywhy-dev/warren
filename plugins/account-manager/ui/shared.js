@@ -1,5 +1,5 @@
 /**
- * 账号管理 UI 共享常量、纯格式化 helper、站点首字色块、TOTP Hook、常驻明文警示条、密码生成器与填充调度 Hook。
+ * 账号管理 UI 共享常量、纯格式化 helper、站点首字色块、TOTP Hook、密码生成器与填充调度 Hook。
  * 无构建纯浏览器 ESM：严禁 JSX、TS 语法、CSS import 或裸 npm 包。
  */
 import {
@@ -436,7 +436,7 @@ export function createAccountUiContext(app) {
   }
 
   // ---------------------------------------------------------------------------
-  // 共享 Hooks 与复用组件（站点首字标 / TOTP / 明文警示条 / 密码生成器 / 自动填充）
+  // 共享 Hooks 与复用组件（站点首字标 / TOTP / 密码生成器 / 自动填充）
   // ---------------------------------------------------------------------------
 
   const MONOGRAM_SIZES = {
@@ -599,53 +599,6 @@ export function createAccountUiContext(app) {
           ),
           style: { width: `${pct}%` },
         }),
-      ),
-    );
-  }
-
-  /**
-   * 常驻本地明文存储警示条（AGENTS.md #8）：禁止折叠、隐藏或移除。
-   */
-  function PlaintextWarning({ compact = false, fullBleed = false, className = '' }) {
-    return h(
-      'div',
-      {
-        role: 'note',
-        'data-slot': 'account-plaintext-warning',
-        className: cn(
-          'flex shrink-0 items-center justify-between gap-3 bg-warning-soft text-warning-text',
-          fullBleed
-            ? 'w-full border-b border-warning/30 px-5 py-2 text-xs leading-snug'
-            : compact
-              ? 'flex-wrap rounded-[var(--radius-md)] border border-warning/30 px-2.5 py-2 text-[11px] leading-snug'
-              : 'rounded-[var(--radius-lg)] border border-warning/30 px-3.5 py-2 text-xs leading-relaxed',
-          className,
-        ),
-      },
-      h(
-        'div',
-        { className: 'flex min-w-0 flex-1 items-center gap-2' },
-        h(Icon, {
-          name: 'AlertTriangle',
-          className: cn('shrink-0 text-warning', compact ? 'size-3.5' : 'size-4'),
-        }),
-        h(
-          'p',
-          { className: 'min-w-0 flex-1' },
-          compact
-            ? '本插件数据存于独立 data.db，明文仅限人工界面查看；Agent 通道永远不返回明文。'
-            : '本插件数据存于独立 data.db，明文仅限当前人工界面查看；Agent 通道永远不返回明文，登录由主进程直接填充',
-        ),
-      ),
-      h(
-        'span',
-        {
-          className: cn(
-            'shrink-0 font-mono text-warning-text/70 select-text',
-            compact ? 'text-[length:var(--font-size-micro)]' : 'text-[11px]',
-          ),
-        },
-        'com.warren.accounts',
       ),
     );
   }
@@ -984,7 +937,6 @@ export function createAccountUiContext(app) {
     SiteMonogram,
     useTotp,
     TotpLiveBar,
-    PlaintextWarning,
     PasswordGeneratorPanel,
     useAutoFillRunner,
   };

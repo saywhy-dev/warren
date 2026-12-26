@@ -42,7 +42,8 @@ export interface ViewTabOpsDeps {
     'spaceManager' | 'activeSpaceOf' | 'touch' | 'rememberTabs' | 'onSpaceEmpty' | 'isTabThrottlingEnabled'
   > &
     Partial<Pick<EnvLifecycle, 'monoNow' | 'ensureNetworkSynced'>>;
-  getLeases: () => Pick<LeaseCoordinator, 'showVisualAction' | 'touchAgentSession'>;
+  getLeases: () => Pick<LeaseCoordinator, 'showVisualAction' | 'touchAgentSession'> &
+    Partial<Pick<LeaseCoordinator, 'clearVisualTraces'>>;
   getSelected: () => string | undefined;
   getLayoutMode: () => SpaceLayoutMode;
   getBoundsFor: (id: string, space: SpaceId) => ViewportRect;
@@ -215,10 +216,14 @@ export class ViewTabOps {
       console.warn('[view-coordinator] attachTabTelemetry failed:', err instanceof Error ? err.message : String(err));
     }
     wc.on('did-navigate', (_event, url) => {
+      if (space === 'agent') this.#deps.getLeases().clearVisualTraces?.(id);
       this.#deps.emitBusEvent('nav.committed', id, { tabId, space, url: redactUrl(url) });
     });
     wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) this.#deps.emitBusEvent('nav.committed', id, { tabId, space, url: redactUrl(url) });
+      if (isMainFrame) {
+        if (space === 'agent') this.#deps.getLeases().clearVisualTraces?.(id);
+        this.#deps.emitBusEvent('nav.committed', id, { tabId, space, url: redactUrl(url) });
+      }
     });
     const controller = this.#deps.createBrowserController(wc, {
       envId: id,

@@ -181,7 +181,7 @@ export function deriveAppRoute(
 
 export function deriveAppTarget(current: Environment | undefined, effectiveLayoutMode: SpaceLayoutMode) {
   const running = current?.status === 'running';
-  const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'person';
+  const rawActiveSpaceId: SpaceId = current?.activeSpaceId ?? 'agent';
   // 双面同屏时顶栏标签与地址栏锚定「我的空间」，不随 Agent 托管锁死左侧人工操作
   const activeSpaceId: SpaceId = effectiveLayoutMode === 'split' ? 'person' : rawActiveSpaceId;
   const activeSpace = (current?.spaces ?? []).find((space) => space.id === activeSpaceId);

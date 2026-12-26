@@ -1,6 +1,7 @@
 import { Icon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { cn, isImeEvent } from '@/lib/utils';
@@ -59,40 +60,41 @@ export function EventsInspectorPanel({
               ['system', '系统'],
             ] as const
           ).map(([value, label]) => (
-            <button
+            <Button
               key={value}
               type="button"
+              size="xs"
+              variant={actorFilter === value ? 'secondary' : 'ghost'}
               onClick={() => onActorFilterChange(value)}
               className={cn(
-                'rounded-[var(--radius-sm)] border px-2 py-0.5 text-[length:var(--font-size-micro)] transition-none outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
-                actorFilter === value
-                  ? 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground'
-                  : 'border-transparent text-muted-foreground hover:bg-control-hover hover:text-foreground',
+                'h-6 px-2 text-[length:var(--font-size-micro)]',
+                actorFilter === value &&
+                  'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground',
               )}
             >
               {label}
-            </button>
+            </Button>
           ))}
           {onToggleOnlyCurrentEnv && (
-            <button
+            <Button
               type="button"
+              size="xs"
+              variant={onlyCurrentEnv ? 'secondary' : 'outline'}
               aria-pressed={onlyCurrentEnv}
               onClick={onToggleOnlyCurrentEnv}
               className={cn(
-                'rounded-[var(--radius-sm)] border px-2 py-0.5 text-[length:var(--font-size-micro)] transition-none outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
-                onlyCurrentEnv
-                  ? 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground'
-                  : 'border-border text-muted-foreground hover:bg-control-hover hover:text-foreground',
+                'h-6 px-2 text-[length:var(--font-size-micro)]',
+                onlyCurrentEnv && 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground',
               )}
             >
               仅当前环境
-            </button>
+            </Button>
           )}
         </div>
         <div className={cn('relative flex items-center', wide ? 'w-60 max-w-[40%] shrink-0' : 'w-full')}>
           <Icon name="Search" className="pointer-events-none absolute left-2 size-3 text-subtle-foreground" />
-          <input
-            type="text"
+          <Input
+            size="sm"
             value={query}
             data-slot="events-filter-input"
             onChange={(event) => onQueryChange(event.target.value)}
@@ -106,8 +108,20 @@ export function EventsInspectorPanel({
             }}
             placeholder="筛选轨迹…"
             aria-label="筛选事件"
-            className="h-6 w-full rounded-[var(--radius-sm)] border border-border-strong bg-control pr-2 pl-6 text-[length:var(--font-size-micro)] text-foreground outline-none placeholder:text-subtle-foreground focus:border-focus"
+            className="h-6 rounded-[var(--radius-sm)] pr-6 pl-6 text-[length:var(--font-size-micro)]"
           />
+          {query && (
+            <IconButton
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="清空轨迹搜索"
+              onClick={() => onQueryChange('')}
+              className="absolute top-1/2 right-1 -translate-y-1/2 rounded-full"
+            >
+              <Icon name="X" className="size-3" />
+            </IconButton>
+          )}
         </div>
       </div>
 

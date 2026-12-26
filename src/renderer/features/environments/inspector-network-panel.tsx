@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Icon } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn, copyText, isImeEvent } from '@/lib/utils';
 import {
@@ -216,8 +217,8 @@ export function NetworkInspectorPanel({
       >
         <div className={cn('relative flex items-center', wide ? 'w-64 max-w-[40%] shrink-0' : 'w-full')}>
           <Icon name="Search" className="pointer-events-none absolute left-2 size-3 text-subtle-foreground" />
-          <input
-            type="text"
+          <Input
+            size="sm"
             value={query}
             data-slot="network-filter-input"
             onChange={(event) => setQuery(event.target.value)}
@@ -231,8 +232,20 @@ export function NetworkInspectorPanel({
             }}
             placeholder="搜索路径、方法或状态码…"
             aria-label="筛选网络请求"
-            className="h-6 w-full rounded-[var(--radius-sm)] border border-border-strong bg-control pr-2 pl-6 text-[length:var(--font-size-micro)] text-foreground outline-none placeholder:text-subtle-foreground focus:border-focus"
+            className="h-6 rounded-[var(--radius-sm)] pr-6 pl-6 text-[length:var(--font-size-micro)]"
           />
+          {query && (
+            <IconButton
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="清空网络搜索"
+              onClick={() => setQuery('')}
+              className="absolute top-1/2 right-1 -translate-y-1/2 rounded-full"
+            >
+              <Icon name="X" className="size-3" />
+            </IconButton>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {(
@@ -245,22 +258,22 @@ export function NetworkInspectorPanel({
             const active = filter === mode;
             const highlightError = mode === 'errors' && counts.errors > 0;
             return (
-              <button
+              <Button
                 key={mode}
                 type="button"
+                size="xs"
+                variant={active ? 'secondary' : 'ghost'}
                 data-slot={slot}
                 aria-pressed={active}
                 onClick={() => setFilter(mode)}
                 className={cn(
-                  'rounded-[var(--radius-sm)] border px-2 py-0.5 text-[length:var(--font-size-micro)] tabular-nums transition-none outline-none focus-visible:[box-shadow:0_0_0_1px_var(--border-focus)]',
-                  active
-                    ? 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground'
-                    : 'border-transparent text-muted-foreground hover:bg-control-hover hover:text-foreground',
+                  'h-6 px-2 text-[length:var(--font-size-micro)] tabular-nums',
+                  active && 'border-surface-selected-border bg-surface-tab-selected font-medium text-foreground',
                   highlightError && !active && 'text-danger-text',
                 )}
               >
                 {label}
-              </button>
+              </Button>
             );
           })}
           {entries.length > 120 ? (

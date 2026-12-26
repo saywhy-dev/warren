@@ -5,11 +5,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, IconButton } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { ItemGroup } from '@/components/ui/item-group';
 import { Kbd } from '@/components/ui/kbd';
 import { Spinner } from '@/components/ui/spinner';
 import { WarrenMark } from '@/components/warren-mark';
 import { formatUiError, HONEST_HIBERNATE_SUMMARY } from '@/lib/labels';
 import { cn, copyText } from '@/lib/utils';
+import { cardSurfaceClass } from '@/theme/surface';
 import {
   environmentActions,
   retryLoadEnvironments,
@@ -172,10 +174,7 @@ export function AgentConnectionDiagnosticsCard({
     <section
       data-slot="agent-diagnostics-card"
       aria-label="连接已有 Agent 诊断面板"
-      className={cn(
-        'w-full max-w-[600px] rounded-[var(--radius-lg)] border border-border-strong bg-grouped p-4 text-left text-xs text-foreground',
-        className,
-      )}
+      className={cn(cardSurfaceClass, 'w-full max-w-[600px] text-left text-xs text-foreground', className)}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">
@@ -183,7 +182,7 @@ export function AgentConnectionDiagnosticsCard({
             <Icon name="Code" className="size-3.5 shrink-0 text-muted-foreground" />
             <h3 className="text-[13px] font-semibold text-foreground">连接已有 Agent（CLI / Skill）</h3>
           </div>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
+          <p className="text-xs leading-relaxed text-muted-foreground">
             本地内置演示走应用内受权通道，不等同于外部 Agent CLI 已真实连入。
           </p>
         </div>
@@ -200,34 +199,30 @@ export function AgentConnectionDiagnosticsCard({
             重新自检
           </Button>
           {onClose && (
-            <IconButton type="button" size="icon-xs" variant="ghost" aria-label="关闭诊断面板" onClick={onClose}>
+            <IconButton type="button" size="icon-sm" variant="ghost" aria-label="关闭诊断面板" onClick={onClose}>
               <Icon name="X" />
             </IconButton>
           )}
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[11px]">
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="inline-flex items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">本地内置演示</span>
-          <Badge variant={demoCompleted ? 'info' : 'secondary'} data-slot="diag-demo-badge" className="h-[18px] px-1.5">
+          <Badge variant={demoCompleted ? 'info' : 'secondary'} data-slot="diag-demo-badge">
             {demoCompleted ? '已跑通' : '未运行'}
           </Badge>
-        </span>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[11px]">
+        </div>
+        <div className="inline-flex items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">外部 Agent CLI</span>
-          <Badge
-            variant={diag?.socketListening ? 'success' : 'warning'}
-            data-slot="diag-external-badge"
-            className="h-[18px] px-1.5"
-          >
+          <Badge variant={diag?.socketListening ? 'success' : 'warning'} data-slot="diag-external-badge">
             {loading
               ? '检测中…'
               : diag?.socketListening
                 ? 'Socket 已监听（外部 CLI 可真实连入）'
                 : '尚未监听外部 CLI 通道'}
           </Badge>
-        </span>
+        </div>
       </div>
 
       {error && (
@@ -240,13 +235,13 @@ export function AgentConnectionDiagnosticsCard({
 
       {!error && diag && (
         <div className="mt-3 flex flex-col gap-3">
-          <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-[var(--radius-md)] border border-border bg-canvas px-3 py-2.5 sm:grid-cols-2">
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-[var(--radius-md)] border border-border bg-canvas px-3 py-2.5 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-0.5">
               <dt className="text-[11px] text-muted-foreground">CLI 入口路径</dt>
               <dd
                 data-slot="diag-cli-path"
                 title={diag.cliEntryPath}
-                className="truncate font-mono text-[11px] text-foreground"
+                className="truncate font-mono text-xs text-foreground"
               >
                 {diag.cliEntryPath}
               </dd>
@@ -256,7 +251,7 @@ export function AgentConnectionDiagnosticsCard({
               <dd
                 data-slot="diag-socket-status"
                 title={diag.socketPath}
-                className="truncate font-mono text-[11px] text-foreground"
+                className="truncate font-mono text-xs text-foreground"
               >
                 {diag.socketListening ? '监听中 · ' : '未监听 · '}
                 {diag.socketPath}
@@ -264,13 +259,13 @@ export function AgentConnectionDiagnosticsCard({
             </div>
             <div className="flex items-center justify-between gap-2 sm:flex-col sm:items-start sm:gap-0.5">
               <dt className="text-[11px] text-muted-foreground">应用版本</dt>
-              <dd data-slot="diag-app-version" className="font-mono text-[11px] text-foreground">
+              <dd data-slot="diag-app-version" className="font-mono text-xs text-foreground">
                 {diag.appVersion}
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 sm:flex-col sm:items-start sm:gap-0.5">
               <dt className="text-[11px] text-muted-foreground">已安装 Skill</dt>
-              <dd data-slot="diag-skills-count" className="tabular-nums text-[11px] text-foreground">
+              <dd data-slot="diag-skills-count" className="tabular-nums text-xs text-foreground">
                 {diag.skillsInstalledCount} 个
               </dd>
             </div>
@@ -281,13 +276,16 @@ export function AgentConnectionDiagnosticsCard({
               <p className="text-[11px] font-medium text-muted-foreground">
                 标准接入命令{envId ? `（已代入环境 ${envId}）` : ''}
               </p>
-              <ul className="flex flex-col gap-1.5" data-slot="diag-commands-list">
+              <ItemGroup
+                className="rounded-[var(--radius-md)] bg-canvas dark:border-border"
+                data-slot="diag-commands-list"
+              >
                 {diag.sampleCommands.map((cmd, idx) => (
-                  <li
-                    key={`${idx}-${cmd}`}
-                    className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-canvas px-2.5 py-1.5"
-                  >
-                    <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-foreground">
+                  <div key={`${idx}-${cmd}`} className="flex min-w-0 items-center justify-between gap-2 px-3 py-1.5">
+                    <code
+                      title={cmd}
+                      className="scroll-fade-x min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] leading-5 text-foreground"
+                    >
                       {cmd}
                     </code>
                     <Button
@@ -301,9 +299,9 @@ export function AgentConnectionDiagnosticsCard({
                       <Icon name={copiedIndex === idx ? 'Check' : 'Copy'} className="size-3" />
                       {copiedIndex === idx ? '已复制' : '复制'}
                     </Button>
-                  </li>
+                  </div>
                 ))}
-              </ul>
+              </ItemGroup>
             </div>
           )}
         </div>
@@ -396,21 +394,30 @@ function StagePlaceholderHeader({
           </p>
         )}
         <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
+          <Badge
+            variant="outline"
+            className="h-auto gap-1.5 border-border bg-surface-elevated px-2.5 py-0.5 font-normal text-muted-foreground"
+          >
             <span>标识</span>
             <code data-slot="stage-env-id" className="font-mono font-medium text-foreground">
               {current.id}
             </code>
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
+          </Badge>
+          <Badge
+            variant="outline"
+            className="h-auto gap-1.5 border-border bg-surface-elevated px-2.5 py-0.5 font-normal text-muted-foreground"
+          >
             <span>网络出口</span>
             <span className="font-mono font-medium text-foreground">{redactProxyUrl(current.proxy) || '直连'}</span>
-          </span>
+          </Badge>
           {current.startUrl && (
-            <span className="inline-flex max-w-[420px] items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-muted-foreground">
+            <Badge
+              variant="outline"
+              className="h-auto max-w-[420px] gap-1.5 border-border bg-surface-elevated px-2.5 py-0.5 font-normal text-muted-foreground"
+            >
               <span className="shrink-0">默认页</span>
               <span className="truncate font-mono font-medium text-foreground">{current.startUrl}</span>
-            </span>
+            </Badge>
           )}
         </div>
       </div>
@@ -590,9 +597,7 @@ export function StageEmptyPlaceholder({
       <EmptyHeader>
         <EmptyMedia className="relative mb-2">
           <div aria-hidden className="warren-brand-aura pointer-events-none absolute -inset-12 rounded-full" />
-          <div className="relative flex size-16 items-center justify-center rounded-[var(--radius-xl)] border border-border-strong bg-grouped">
-            <WarrenMark className="size-11" />
-          </div>
+          <WarrenMark className="relative size-14 rounded-[14px]" />
         </EmptyMedia>
         <StagePlaceholderHeader stageState={stageState} current={current} effectiveLoadError={effectiveLoadError} />
       </EmptyHeader>
@@ -751,7 +756,7 @@ export function SimulatedViewportBackdrop({
       }}
       className={cn(
         'absolute overflow-hidden bg-surface-recessed select-none',
-        'bg-[radial-gradient(color-mix(in_srgb,var(--border-heavy)_42%,transparent)_1px,transparent_1px)] [background-size:16px_16px]',
+        'bg-[radial-gradient(color-mix(in_srgb,var(--foreground)_14%,transparent)_1px,transparent_1px)] [background-size:16px_16px]',
         roundedOuter && 'rounded-[var(--shell-stage-radius)]',
       )}
     >
@@ -774,16 +779,18 @@ export function SimulatedViewportBackdrop({
           </span>
         )}
         {onReset && (
-          <button
+          <IconButton
             type="button"
+            size="icon-xs"
+            variant="ghost"
             data-slot="viewport-reset"
             aria-label="还原自适应视口"
             title="还原自适应工作区"
             onClick={onReset}
-            className="flex size-4 shrink-0 items-center justify-center rounded-full text-subtle-foreground transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:border focus-visible:border-focus"
+            className="size-4 shrink-0 rounded-full text-subtle-foreground hover:bg-surface-hover hover:text-foreground"
           >
             <Icon name="X" className="size-3" />
-          </button>
+          </IconButton>
         )}
       </div>
       <div
@@ -795,7 +802,7 @@ export function SimulatedViewportBackdrop({
           width: layout.bounds.width,
           height: layout.bounds.height,
         }}
-        className="pointer-events-none absolute rounded-[8px] bg-background ring-1 ring-border-heavy [box-shadow:var(--elevation-popover)]"
+        className="pointer-events-none absolute rounded-[8px] bg-background [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--foreground)_24%,transparent),0_12px_36px_rgba(0,0,0,0.28)]"
       />
     </div>
   );

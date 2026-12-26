@@ -53,7 +53,6 @@ export function createWorkbenchViews(ctx, views) {
     createDirtyGuard,
     DirtyGuardDialog,
     sortLabelOf,
-    PlaintextWarning,
   } = ctx;
   const { useCallback, useEffect, useMemo, useState } = React;
   const { AccountDetailView, AccountEditorView } = views;
@@ -580,8 +579,6 @@ export function createWorkbenchViews(ctx, views) {
         onMatchSettings: () => setMatchSettingsOpen(true),
         onCreate: startCreate,
       }),
-      // 常驻暖琥珀色明文警示条（AGENTS.md #8：禁止折叠、隐藏或移除）
-      h(PlaintextWarning, { fullBleed: true }),
       h(
         ResizablePanelGroup,
         { orientation: 'horizontal', className: 'min-h-0 min-w-0 flex-1' },

@@ -261,6 +261,16 @@ export class OverlayHost {
     if (!this.#open) {
       this.#onBeforeOpen?.();
     }
+    // 预热就绪快路径：免除异步 await 跳帧，同帧直接呈现透明模态层
+    if (this.#view && !this.#view.webContents.isDestroyed() && this.#readySettled) {
+      if (this.#pendingResolve) {
+        const preempted = this.#pendingResolve;
+        this.#pendingResolve = undefined;
+        preempted(null);
+      }
+      this.#presentRequest(request, resolve, this.#view);
+      return;
+    }
     this.#opening = true;
     this.#openingRequest = request;
     this.#openingResolve = resolve;

@@ -109,7 +109,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
     dark: {
       frame: '#0b0d11',
       canvas: '#15181f',
-      sidebar: '#15181f',
+      sidebar: '#0b0d11',
       surface: '#1d212b',
       text: '#f5f7fb',
       textMuted: '#9aa4b8',
@@ -123,7 +123,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
     light: {
       frame: '#e3e7ef',
       canvas: '#f2f4f8',
-      sidebar: '#f2f4f8',
+      sidebar: '#e3e7ef',
       surface: '#ffffff',
       text: '#111621',
       textMuted: '#515b6e',
@@ -142,7 +142,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
     dark: {
       frame: '#100f0d',
       canvas: '#1c1a17',
-      sidebar: '#1c1a17',
+      sidebar: '#100f0d',
       surface: '#26231f',
       text: '#f7f3ec',
       textMuted: '#aca496',
@@ -156,7 +156,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
     light: {
       frame: '#e8e3da',
       canvas: '#f6f3ed',
-      sidebar: '#f6f3ed',
+      sidebar: '#e8e3da',
       surface: '#fffdfa',
       text: '#1d1a15',
       textMuted: '#5e564b',
@@ -175,7 +175,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
     dark: {
       frame: '#050505',
       canvas: '#101010',
-      sidebar: '#101010',
+      sidebar: '#050505',
       surface: '#191919',
       text: '#ffffff',
       textMuted: '#9b9ba1',
@@ -189,7 +189,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
     light: {
       frame: '#e4e4e7',
       canvas: '#fafafa',
-      sidebar: '#fafafa',
+      sidebar: '#e4e4e7',
       surface: '#ffffff',
       text: '#09090b',
       textMuted: '#575760',

@@ -177,25 +177,27 @@ function PreviewCardViewport({
         </div>
       )}
 
-      <div
+      <Badge
+        variant="outline"
         data-slot="fleet-control-state"
         data-control-state={control.state}
-        className="pointer-events-none absolute top-2 left-2 flex max-w-[60%] items-center gap-1.5 truncate rounded-full border border-border bg-sheet/90 px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium text-foreground backdrop-blur-sm"
+        className="pointer-events-none absolute top-2 left-2 h-auto max-w-[60%] gap-1.5 border-border bg-sheet/90 px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium text-foreground backdrop-blur-sm"
       >
         <StatusDot tone={envStatusTone(env)} className={cn(control.state === 'acting' && 'animate-pulse')} />
         <span className="truncate">{statusChipText}</span>
-      </div>
+      </Badge>
 
-      <div
+      <Badge
+        variant="outline"
         data-slot="fleet-card-space"
         className={cn(
-          'pointer-events-none absolute top-2 right-2 rounded-full border px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium backdrop-blur-sm',
+          'pointer-events-none absolute top-2 right-2 h-auto px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium backdrop-blur-sm',
           spaceToneClass,
         )}
       >
         {spaceDisplayName(cardTarget.space)}
         {callerSuffix}
-      </div>
+      </Badge>
 
       {showStaleBanner && (
         <div
@@ -459,10 +461,17 @@ export const FleetPreviewCard = memo(function FleetPreviewCard({
       onBlurCapture={(event) => callbacks.onBlurCapture(env.id, event)}
       className={cn(
         'flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-sheet',
-        tier === 'attention' && (s.hasSevereError ? 'border-danger/45' : 'border-warning/45'),
-        isSelected
-          ? 'border-surface-selected-border ring-1 ring-surface-selected-border'
-          : tier !== 'attention' && 'border-border',
+        tier === 'attention'
+          ? s.hasSevereError
+            ? isSelected
+              ? 'border-danger/70'
+              : 'border-danger/45'
+            : isSelected
+              ? 'border-warning/70'
+              : 'border-warning/45'
+          : isSelected
+            ? 'border-border-strong'
+            : 'border-border',
       )}
     >
       <PreviewCardViewport
@@ -481,7 +490,7 @@ export const FleetPreviewCard = memo(function FleetPreviewCard({
         onKeyDown={callbacks.onCardKeyDown}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col gap-2 p-2.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <Badge
             variant={tier === 'attention' ? (s.hasSevereError ? 'destructive' : 'warning') : 'secondary'}
@@ -614,7 +623,7 @@ export const FleetCompactRow = memo(function FleetCompactRow({
       onBlurCapture={(event) => callbacks.onBlurCapture(env.id, event)}
       className={cn(
         'flex min-h-[52px] min-w-0 flex-wrap items-center gap-2 rounded-[var(--radius-md)] border bg-sheet px-2.5 py-2 sm:flex-nowrap',
-        isSelected ? 'border-surface-selected-border ring-1 ring-surface-selected-border' : 'border-border',
+        isSelected ? 'border-border-strong' : 'border-border',
       )}
     >
       <button
@@ -637,16 +646,17 @@ export const FleetCompactRow = memo(function FleetCompactRow({
 
       <MiddleEllipsisName name={env.name} onClick={handleOpen} />
 
-      <span
+      <Badge
+        variant="outline"
         title={dormant ? HONEST_HIBERNATE_SUMMARY : undefined}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface-recessed px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium text-muted-foreground"
+        className="h-auto shrink-0 gap-1.5 border-border bg-surface-recessed px-2 py-0.5 text-[length:var(--font-size-micro)] font-medium text-muted-foreground"
       >
         <StatusDot tone={envStatusTone(env)} />
         <span>
           {statusLabel[env.status] ?? env.status}
           {dormant && tabCount > 0 ? ` · ${tabCount} 页` : ''}
         </span>
-      </span>
+      </Badge>
 
       {isPinned && (
         <Badge

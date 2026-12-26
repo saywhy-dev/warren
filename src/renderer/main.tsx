@@ -1,5 +1,5 @@
 import './lib/host-bridge';
-import React, { Suspense, lazy } from 'react';
+import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { ErrorBoundary } from './app/error-boundary';
 import './globals.css';
@@ -7,20 +7,19 @@ import './globals.css';
 const surface = new URLSearchParams(window.location.search).get('surface') ?? 'main';
 document.documentElement.dataset.surface = surface;
 
-const App = lazy(() => import('./app/App').then((m) => ({ default: m.App })));
-const OverlayRoot = lazy(() => import('./app/overlay-root').then((m) => ({ default: m.OverlayRoot })));
-const PopoverRoot = lazy(() => import('./app/popover-root').then((m) => ({ default: m.PopoverRoot })));
-const TooltipRoot = lazy(() => import('./app/tooltip-root').then((m) => ({ default: m.TooltipRoot })));
+async function loadSurfaceRoot(): Promise<React.ComponentType> {
+  if (surface === 'overlay') return (await import('./app/overlay-root')).OverlayRoot;
+  if (surface === 'popover') return (await import('./app/popover-root')).PopoverRoot;
+  if (surface === 'tooltip') return (await import('./app/tooltip-root')).TooltipRoot;
+  return (await import('./app/App')).App;
+}
 
-const Root =
-  surface === 'overlay' ? OverlayRoot : surface === 'popover' ? PopoverRoot : surface === 'tooltip' ? TooltipRoot : App;
-
-createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <Suspense fallback={null}>
+void loadSurfaceRoot().then((Root) => {
+  createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <ErrorBoundary>
         <Root />
-      </Suspense>
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+});

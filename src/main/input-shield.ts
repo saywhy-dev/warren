@@ -220,6 +220,21 @@ export class InputShield {
       });
   }
 
+  /** 页面发生导航或文档切换时立刻清除上一页遗留的锁定框与光标轨迹，避免悬空僵框。 */
+  clearTraces(): void {
+    if (!this.#attached || !this.#ready || this.#view.webContents.isDestroyed()) return;
+    void this.#view.webContents
+      .executeJavaScript('window.__warrenShieldClearTraces?.();')
+      .then(() => {
+        if (!this.#view.webContents.isDestroyed()) this.#view.webContents.invalidate();
+      })
+      .catch((err) => {
+        if (!this.#view.webContents.isDestroyed()) {
+          console.warn('[input-shield] clear traces failed:', err instanceof Error ? err.message : String(err));
+        }
+      });
+  }
+
   #pushState(): void {
     if (!this.#ready || this.#view.webContents.isDestroyed()) return;
     const payload = JSON.stringify({

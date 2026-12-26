@@ -105,6 +105,8 @@ interface StageViewportChromeProps {
 }
 
 export function StageViewportChrome(p: StageViewportChromeProps) {
+  const showFramedStage = p.splitActive || (p.running && p.tabCount > 0) || p.devToolsDocked;
+
   return (
     <div
       ref={p.stageContainerRef}
@@ -118,7 +120,8 @@ export function StageViewportChrome(p: StageViewportChromeProps) {
     >
       <div
         className={cn(
-          'min-w-0 flex-1 px-1.5 pt-0 pb-1.5',
+          'min-w-0 flex-1',
+          showFramedStage && 'px-1.5 pt-0 pb-1.5',
           p.isBottomDock ? 'min-h-[160px]' : 'h-full min-h-0',
           p.inspectorOpen && p.inspectorMaximized && 'hidden',
         )}
@@ -141,8 +144,8 @@ export function StageViewportChrome(p: StageViewportChromeProps) {
             ref={p.stageRef}
             data-slot="stage-placeholder"
             className={cn(
-              'relative h-full overflow-hidden rounded-[var(--shell-stage-radius)] border border-border-strong',
-              p.devToolsDocked ? 'bg-sheet-inset' : 'bg-canvas',
+              'relative h-full overflow-hidden bg-canvas',
+              showFramedStage && 'rounded-[var(--shell-stage-radius)]',
             )}
           >
             {(!p.running || p.tabCount === 0) && (

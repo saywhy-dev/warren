@@ -183,8 +183,8 @@ export class MemoryMonitor {
   }
 
   /** 主动回收隐藏态 Overlay / Popover 与未挂载输入护盾（`idleMs = 0` 表示立即回收）。 */
-  reclaimShellSurfaces(idleMs = 0): number {
-    const overlay = this.#deps.getOverlayHost()?.reclaimIdle(idleMs) ?? 0;
+  reclaimShellSurfaces(idleMs = 0, options: { includeOverlay?: boolean } = {}): number {
+    const overlay = options.includeOverlay === false ? 0 : (this.#deps.getOverlayHost()?.reclaimIdle(idleMs) ?? 0);
     const popover = this.#deps.getPopoverHost()?.reclaimIdle(idleMs) ?? 0;
     const tooltip = this.#deps.getTooltipHost()?.reclaimIdle(idleMs) ?? 0;
     const shield = this.#deps.getManager()?.reclaimIdleShield(idleMs) ?? 0;
@@ -335,11 +335,11 @@ export class MemoryMonitor {
 
   /**
    * 周期性内存水位巡检：
-   * 1. 超过 3 分钟未用的隐藏 Overlay/Popover 自动回收；
-   * 2. 总内存超软顶且度过冷却期时，先休眠闲置标签，再按迟滞目标（85%）休眠非保护后台环境。
+   * 1. 超过 3 分钟未用的隐藏 Popover/Tooltip/护盾自动回收（保留预热的共享 Overlay 避免弹窗反复冷启）；
+   * 2. 总内存超软顶且度过冷却期时，一并回收闲置 Overlay、休眠闲置标签，再按迟滞目标（85%）休眠非保护后台环境。
    */
   async sweepPressure(): Promise<{ sleptTabs: number; hibernated: string[]; reclaimedShells: number }> {
-    const reclaimedShells = this.reclaimShellSurfaces(SHELL_IDLE_RECLAIM_MS);
+    let reclaimedShells = this.reclaimShellSurfaces(SHELL_IDLE_RECLAIM_MS, { includeOverlay: false });
     const manager = this.#deps.getManager();
     if (!manager || this.#softLimitMb <= 0 || !manager.hasRunningEnvironments()) {
       return { sleptTabs: 0, hibernated: [], reclaimedShells };
@@ -355,6 +355,7 @@ export class MemoryMonitor {
     }
 
     this.#lastPressureActionAt = now;
+    reclaimedShells += this.#deps.getOverlayHost()?.reclaimIdle(SHELL_IDLE_RECLAIM_MS) ?? 0;
     const sleptTabs = manager.sleepIdleTabs();
     const toHibernate = pickPressureHibernations(snap, this.#softLimitMb);
     const hibernated: string[] = [];

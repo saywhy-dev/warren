@@ -1,5 +1,5 @@
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
 import { Icon } from '@/components/icons';
 import { controlStateLabel, formatAgentRecoverHint, formatInactiveDuration } from '@/lib/labels';
 import { cn } from '@/lib/utils';
@@ -58,9 +58,9 @@ export function StageDemoBanner({
             <Icon name="Trash" className="size-3" />
             清理示例环境
           </Button>
-          <Button size="icon-xs" variant="ghost" aria-label="收起示例引导" onClick={onDismissDemo}>
+          <IconButton size="icon-xs" variant="ghost" aria-label="收起示例引导" onClick={onDismissDemo}>
             <Icon name="X" />
-          </Button>
+          </IconButton>
         </div>
       </div>
       {diagnosticsOpen && (

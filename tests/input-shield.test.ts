@@ -9,6 +9,8 @@ import {
   redactShieldText,
   shouldShieldAnimate,
 } from '../src/main/ui/input-shield-view.ts';
+import { emitVisualAction } from '../src/main/browser/actions.ts';
+import type { PageContext, VisualActionEvent } from '../src/main/browser/ctx.ts';
 
 test('shouldShieldAnimate：仅在挂载+可见+agent+未开启减弱动态时启用动态光效', () => {
   assert.equal(
@@ -192,6 +194,7 @@ void test('buildShieldHtml：锁定主题 CSS 变量注入、接管/结束/轨�
     "catchEl.addEventListener('pointerdown'",
     'window.__warrenShieldState =',
     'window.__warrenShieldAction =',
+    'window.__warrenShieldClearTraces =',
     'window.__warrenShieldStats =',
     "nudgeTakeover.classList.remove('hidden')",
     "nudgeFinish.classList.remove('hidden')",
@@ -228,4 +231,53 @@ void test('redactShieldText 与 normalizeShieldSteps：非字符串、控制字�
     { label: 'neg-time', at: 0 },
     { label: 'float-time', at: 123, detail: 'ok-detail', tone: 'danger' },
   ]);
+});
+
+void test('computeTagPosition：顶边目标自动翻至框下且零重叠，右边缘右对齐不越界', () => {
+  const html = buildShieldHtml();
+  const start = html.indexOf('const computeTagPosition =');
+  const end = html.indexOf("chipToggle.addEventListener('click'");
+  assert.ok(start > 0 && end > start, '应能提取 computeTagPosition 定义');
+  const fnSrc = html.slice(start, end);
+  const sandbox = {
+    window: { innerWidth: 1200, innerHeight: 800 },
+    state: { showControlPill: true, dockAnchor: 'bottom-center' },
+  };
+  const computeTagPosition = vm.runInNewContext(`${fnSrc}\ncomputeTagPosition;`, sandbox) as (
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+    tagW: number,
+    tagH: number,
+  ) => { left: number; top: number };
+
+  // 顶部右侧按钮（类似 Promote Canary）：上方不足 22+6+8=36px，必须自动翻到框下方且右对齐不越界
+  const topRight = computeTagPosition(1040, 22, 130, 38, 160, 22);
+  assert.ok(topRight.top >= 22 + 38 + 6, `顶边目标标签应翻到框下且无重叠，实际 top=${topRight.top}`);
+  assert.ok(topRight.left + 160 <= 1200 - 8, `右边缘标签不得溢出视口，实际 left=${topRight.left}`);
+
+  // 中部目标：优先放在框上方且留 6px 间距，不压框上边
+  const mid = computeTagPosition(300, 260, 140, 36, 130, 22);
+  assert.equal(mid.top, 260 - 6 - 22);
+  assert.equal(mid.left, 300);
+});
+
+void test('emitVisualAction：统一乘以页面 zoom 与模拟视口 scale，并支持扩展动作类型', () => {
+  const emitted: VisualActionEvent[] = [];
+  const fakeCtx = {
+    wc: { getZoomFactor: () => 1.25 },
+    getVisualScale: () => 0.5,
+    onVisualAction: (action: VisualActionEvent) => emitted.push(action),
+  } as unknown as PageContext;
+
+  emitVisualAction(fakeCtx, 'dblclick', 200, 100, { x: 160, y: 80, width: 80, height: 40 }, 'Promote Canary');
+  assert.equal(emitted.length, 1);
+  assert.deepEqual(emitted[0], {
+    kind: 'dblclick',
+    x: 125,
+    y: 63,
+    rect: { x: 100, y: 50, width: 50, height: 25 },
+    label: 'Promote Canary',
+  });
 });

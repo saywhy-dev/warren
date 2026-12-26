@@ -226,7 +226,7 @@ Track PID-deduplicated memory across page renderers, plugins, shell views, and G
 
 ## CLI and agent workflow
 
-`warren` (`bin/warren.mjs`) is a zero-dependency Node client talking to the running Core over `~/.warren/runtime/envd.sock`. Page text is scrubbed of terminal escape sequences, capped at `--max-output` (`12000` bytes by default, spilling overflow to `~/.warren/tmp/`), and optionally wrapped with randomized `--content-boundaries` nonces.
+`warren` (`bin/warren.mjs`) is a zero-dependency Node client talking to the running Core over `~/.warren/runtime/envd.sock`. Page text is scrubbed of terminal escape sequences, capped at `--max-output` (`12000` characters by default, spilling overflow to `~/.warren/tmp/`), and optionally wrapped with randomized `--content-boundaries` nonces.
 
 | Group | Subcommands | Purpose |
 | :--- | :--- | :--- |
@@ -307,8 +307,8 @@ Single source of truth in [`src/shared/permissions.ts`](./src/shared/permissions
 | Plugin | ID | Runtime | Highlights |
 | :--- | :--- | :--- | :--- |
 | **Whistle Proxy** | `com.warren.whistle` (`0.3.2`) | `host` | Isolated `whistle@2.10.16`, `52` commands, `7` UI surfaces, loopback default, OD-3 LAN SSRF guard, OD-5 full redaction, `quickMock` / `injectFault` / `mapLocal` / `patchTraffic`, replay diff, cURL/code snippets |
-| **Account Manager** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` commands, `5` UI surfaces, full PSL matching, `autoLogin`, RFC 6238 TOTP. **Explicit plaintext exception**: disposable test/dev accounts only, stored unencrypted inside `plugin-data/com.warren.accounts/data.db` with persistent warnings. Agent-first three-state domain binding; `caller !== 'ui'` never receives plaintext passwords, TOTP seeds, or usernames |
-| **Notes / Examples** | `com.example.{notes,login,cookies,hosty}` | `sandbox` / `host` | Reference plugins for per-environment notes, `vault.fill`, metadata-only `storage.cookie.port`, and host runtime |
+| **Account Manager** | `com.warren.accounts` (`0.2.0`) | `sandbox` | `19` commands, `5` UI surfaces, full PSL matching, `autoLogin`, RFC 6238 TOTP. **Explicit plaintext exception**: disposable test/dev accounts only, stored unencrypted inside `plugin-data/com.warren.accounts/data.db`. Agent-first three-state domain binding; `caller !== 'ui'` never receives plaintext passwords, TOTP seeds, or usernames |
+| **Examples** | `com.example.{cookies,hosty}` | `sandbox` / `host` | Reference plugins for metadata-only `storage.cookie.port` and host runtime |
 
 <img alt="Warren Settings Plugins page displaying the bundled offline official plugin catalog for Whistle Proxy and Account Manager with zero errors" src="./docs/screenshots/settings-plugins.png" width="100%" />
 

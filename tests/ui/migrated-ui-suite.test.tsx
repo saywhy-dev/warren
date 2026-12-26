@@ -127,16 +127,19 @@ describe('无头迁移：原 scripts/regress/ui.cjs 核心外壳 / 工作台 / �
       onTabToggleMute: vi.fn(),
     };
 
+    const onOpenCommandBar = vi.fn();
     const { rerender } = render(
       <TooltipProvider>
-        <AppTitlebar {...baseProps} activeSpaceId="person" locked={false} />
+        <AppTitlebar {...baseProps} activeSpaceId="person" locked={false} onOpenCommandBar={onOpenCommandBar} />
       </TooltipProvider>,
     );
 
     expect(screen.queryByRole('button', { name: '扩展与全局页' })).toBeNull();
     expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
     expect(document.querySelector('[data-slot="env-capsule"]')).toBeNull();
-    expect(document.querySelector('[data-slot="command-bar-trigger"]')).toBeNull();
+    expect(document.querySelector('[data-slot="command-bar-trigger"]')).not.toBeNull();
+    fireEvent.click(document.querySelector('[data-slot="command-bar-trigger"]')!);
+    expect(onOpenCommandBar).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
 
     // 切到 Agent Space

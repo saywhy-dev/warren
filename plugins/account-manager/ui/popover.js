@@ -33,7 +33,6 @@ export function createPopoverViews(ctx) {
     createDirtyGuard,
     DirtyGuardDialog,
     TotpLiveBar,
-    PlaintextWarning,
     useAutoFillRunner,
   } = ctx;
   const { useCallback, useEffect, useRef, useState } = React;
@@ -183,7 +182,6 @@ export function createPopoverViews(ctx) {
         h('span', { className: 'text-xs font-medium text-foreground' }, '为当前站点快速新建账号'),
         h(Button, { type: 'button', size: 'xs', variant: 'ghost', onClick: requestCancel }, '返回列表'),
       ),
-      h(PlaintextWarning, { compact: true }),
       saveError
         ? h(
             'div',
@@ -420,11 +418,10 @@ export function createPopoverViews(ctx) {
         className: 'flex h-full min-h-0 flex-col',
         'data-slot': 'account-quick-popover',
       },
-      // 顶部常驻明文警示（AGENTS.md #8 / D-04）+ 站点上下文与搜索
+      // 站点上下文与搜索
       h(
         'div',
         { className: 'flex shrink-0 flex-col gap-2 border-b border-divider p-2.5' },
-        h(PlaintextWarning, { compact: true }),
         h(
           'div',
           { className: 'flex items-center gap-1.5 text-[11px]' },

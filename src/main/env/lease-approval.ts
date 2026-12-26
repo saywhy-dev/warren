@@ -431,7 +431,7 @@ export function makeFallbackLeaseEnv(id: string): FallbackLeaseEnv {
     createdAt: '',
     updatedAt: '',
     owner: 'none',
-    activeSpaceId: 'person',
+    activeSpaceId: 'agent',
     spaces: [],
   };
 }

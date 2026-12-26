@@ -377,7 +377,7 @@ export class EnvLifecycle {
   }
 
   activeSpaceOf(id: string): SpaceId {
-    return this.#spaces.get(id)?.active ?? 'person';
+    return this.#spaces.get(id)?.active ?? 'agent';
   }
 
   spaceManager(id: string, space?: SpaceId): TabManager | undefined {

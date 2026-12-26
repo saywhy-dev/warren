@@ -226,7 +226,7 @@ export function SidebarEnvRow({
             </div>
           </ListRowBody>
         </ListRowMain>
-        <ListRowActions alwaysVisible={selected || env.status === 'starting'}>
+        <ListRowActions alwaysVisible>
           {env.status === 'starting' ? (
             <ListRowActionButton size="icon-sm" disabled title="启动中…" aria-label="启动中">
               <Spinner className="size-3.5" />

@@ -68,6 +68,7 @@ test('deriveSkinCssVars 只输出颜色类 CSS 变量，绝不覆盖圆角/字�
       const vars = deriveSkinCssVars(palette, scheme);
       assert.equal(vars['--bg-canvas'], palette.canvas);
       assert.equal(vars['--bg-frame'], palette.frame);
+      assert.equal(palette.sidebar, palette.frame, `${skin.id}.${scheme} 外框与左环境轨必须同色阶一体，避免底边露缝`);
       assert.equal(vars['--accent-seed'], palette.accent);
       for (const name of Object.keys(vars)) {
         assert.ok(

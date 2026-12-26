@@ -6,6 +6,7 @@
  */
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { ActionReceipt } from '../../shared/types.ts';
+import { emitVisualAction } from './actions.ts';
 import { abortableSleep, type PageContext } from './ctx.ts';
 import { keyEvents, modifierBitOf, mouseButtonParams, parseChord, type MouseButton } from './input.ts';
 import { evaluate } from './escape.ts';
@@ -37,20 +38,7 @@ export async function mouseClick(
     buttons: 0,
     pointerType: 'mouse',
   });
-  if (ctx.onVisualAction) {
-    try {
-      const rawZoom = typeof ctx.wc.getZoomFactor === 'function' ? ctx.wc.getZoomFactor() : 1;
-      const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
-      ctx.onVisualAction({
-        kind: 'click',
-        x: Math.round(x * zoom),
-        y: Math.round(y * zoom),
-        ...(opts.label ? { label: opts.label.slice(0, 48) } : {}),
-      });
-    } catch (err) {
-      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'keymouse:onVisualAction:click' });
-    }
-  }
+  emitVisualAction(ctx, 'click', x, y, undefined, opts.label);
   await ctx.sendInput('Input.dispatchMouseEvent', {
     type: 'mousePressed',
     x,
@@ -94,20 +82,7 @@ export async function mouseMove(
   const lastMouse = lastMouseOf(ctx.wc);
   lastMouse.x = x;
   lastMouse.y = y;
-  if (ctx.onVisualAction) {
-    try {
-      const rawZoom = typeof ctx.wc.getZoomFactor === 'function' ? ctx.wc.getZoomFactor() : 1;
-      const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
-      ctx.onVisualAction({
-        kind: 'move',
-        x: Math.round(x * zoom),
-        y: Math.round(y * zoom),
-        ...(opts.label ? { label: opts.label.slice(0, 48) } : {}),
-      });
-    } catch (err) {
-      ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'keymouse:onVisualAction:move' });
-    }
-  }
+  emitVisualAction(ctx, 'move', x, y, undefined, opts.label);
   if (opts.label) ctx.record('browser.action', `移鼠 ${opts.label} @${x | 0},${y | 0}`);
   return { x, y };
 }

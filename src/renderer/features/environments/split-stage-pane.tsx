@@ -221,7 +221,7 @@ export function SplitStagePane({
       <section
         data-slot="split-pane-person"
         aria-label="我的空间"
-        className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--shell-stage-radius)] border border-border-strong bg-canvas"
+        className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--shell-stage-radius)] border border-border bg-canvas"
       >
         <div
           data-slot="split-pane-header-person"
@@ -260,7 +260,7 @@ export function SplitStagePane({
       <section
         data-slot="split-pane-agent"
         aria-label="Agent 空间"
-        className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--shell-stage-radius)] border border-border-strong bg-canvas"
+        className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--shell-stage-radius)] border border-border bg-canvas"
       >
         <div
           data-slot="split-pane-header-agent"

@@ -19,6 +19,7 @@ export type ShieldLike = Pick<InputShield, 'attached' | 'setCallerLabel' | 'setV
   setDockAnchor?: (anchor: ShieldDockAnchor) => void;
   setSession?: (session: ShieldSessionSnapshot) => void;
   showAction?: (action: ShieldVisualAction) => void;
+  clearTraces?: () => void;
   osProcessId?: number;
 };
 
@@ -40,12 +41,23 @@ export interface LeaseShieldSyncDeps {
 
 function formatVisualStepLabel(action: ShieldVisualAction): string | undefined {
   if (action.label) {
-    if (/^(click|fill|hover|move|点击|输入|悬停)\b/i.test(action.label)) return action.label;
+    if (
+      /^(click|dblclick|fill|hover|move|drag|drop|select|check|uncheck|focus|点击|双击|输入|悬停|拖拽|选择|勾选|聚焦)\b/i.test(
+        action.label,
+      )
+    ) {
+      return action.label;
+    }
     return `${action.kind}("${action.label}")`;
   }
   if (action.kind === 'move') return undefined;
   if (action.kind === 'click') return '点击页面';
+  if (action.kind === 'dblclick') return '双击页面';
   if (action.kind === 'fill') return '输入内容';
+  if (action.kind === 'drag') return '拖拽元素';
+  if (action.kind === 'select') return '选择选项';
+  if (action.kind === 'check') return '切换勾选';
+  if (action.kind === 'focus') return '聚焦元素';
   return '悬停元素';
 }
 
@@ -234,5 +246,11 @@ export class LeaseShieldSync {
     if (!this.#deps.getViewVisible() || !agentOperating) return;
     if (this.#shieldOwnerEnvId !== id) return;
     this.#sharedShield?.showAction?.(safeAction);
+  }
+
+  /** 页面发生主帧导航时立刻清除护盾上残留的锁定框与光标轨迹。 */
+  clearVisualTraces(id: string): void {
+    if (this.#shieldOwnerEnvId !== id) return;
+    this.#sharedShield?.clearTraces?.();
   }
 }

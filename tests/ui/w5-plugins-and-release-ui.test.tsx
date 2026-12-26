@@ -146,6 +146,7 @@ describe('W5 F22 UI: 官方任务插件目录、零副作用预览、高级源�
     await waitFor(() => {
       expect(document.querySelectorAll('[data-slot="official-plugin-card"]').length).toBe(2);
     });
+    expect(document.querySelector('[data-slot="official-plugins-toggle"]')?.getAttribute('aria-expanded')).toBe('true');
 
     const whistleCard = document.querySelector<HTMLElement>(
       '[data-slot="official-plugin-card"][data-plugin-id="com.warren.whistle"]',
@@ -232,12 +233,20 @@ describe('W5 F22 UI: 官方任务插件目录、零副作用预览、高级源�
     );
 
     await waitFor(() => {
+      const toggle = document.querySelector<HTMLButtonElement>('[data-slot="official-plugins-toggle"]');
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false');
       const whistleCard = document.querySelector(
         '[data-slot="official-plugin-card"][data-plugin-id="com.warren.whistle"]',
       );
       expect(whistleCard?.querySelector('[data-slot="official-plugin-installed-badge"]')?.textContent).toBe(
         '已安装 v0.3.2',
       );
+    });
+
+    const officialToggle = document.querySelector<HTMLButtonElement>('[data-slot="official-plugins-toggle"]')!;
+    fireEvent.click(officialToggle);
+    await waitFor(() => {
+      expect(officialToggle.getAttribute('aria-expanded')).toBe('true');
     });
 
     const accountsCard = document.querySelector<HTMLElement>(

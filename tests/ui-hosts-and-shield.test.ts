@@ -283,6 +283,20 @@ void test('OverlayHost: 非抢占 FIFO 排队、#opening 审批防抢占与 rend
   assert.equal(host.resolveApproval('wrong-nonce', true), false);
   host.resolve(true); // 通用 resolve() 遇到 pluginApproval 一律拒为 false
   assert.equal(await pApproval, false);
+
+  // 预热就绪后再次打开走同步快路径（无需等待新 load）
+  const activeView = views[1]!;
+  const beforeFastOpen = activeView.sent.filter((m) => m.ch === 'overlay:state').length;
+  const pFast = host.open({ kind: 'create-env' });
+  assert.equal(
+    activeView.sent.filter((m) => m.ch === 'overlay:state').length,
+    beforeFastOpen + 1,
+    '预热就绪后 open() 必须同帧直推 overlay:state，免去冷启动等待',
+  );
+  assert.equal(host.currentState()?.kind, 'create-env');
+  host.resolve(null);
+  assert.equal(await pFast, null);
+  host.destroy();
 });
 
 void test('InputShield + devtools-splitter: 注入 viewFactory 控制态切换与 HTML 契约', () => {

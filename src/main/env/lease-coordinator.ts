@@ -476,6 +476,11 @@ export class LeaseCoordinator {
     this.#shield.showVisualAction(id, action, this.#agentSessions.get(id), this.isAgentOperating(id));
   }
 
+  /** 主帧导航或页面切换时立刻清除护盾残留的锁定框与光标轨迹。 */
+  clearVisualTraces(id: string): void {
+    this.#shield.clearVisualTraces(id);
+  }
+
   acquire(
     id: string,
     owner: 'agent' | 'human',

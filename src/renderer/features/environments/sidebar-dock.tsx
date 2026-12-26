@@ -2,39 +2,35 @@ import type { MouseEvent } from 'react';
 import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
 import { PluginBrandGlyph } from '@/components/identity-glyphs';
-import { IconButton } from '@/components/ui/button';
-import { SidebarFooter } from '@/components/ui/sidebar';
+import { Button, IconButton } from '@/components/ui/button';
+import { Separator } from '@/components/ui/separator';
+import { SidebarFooter, SidebarHeader, SidebarInput } from '@/components/ui/sidebar';
 import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
 import { formatMemoryKb } from '@/lib/format';
 import { hostEnvApi } from '@/lib/host-bridge';
 import type { PluginRailPage } from '@/lib/plugin-sdk-types';
 import { cn, isImeEvent } from '@/lib/utils';
 import type { SettingsSection, StageRoute } from '@/state/navigation-store';
-import { controlRingFocusClass, listItemInteractiveClass } from '@/theme/surface';
 import type { MemorySnapshot } from '@shared/types';
 import type { RefObject } from 'react';
-import { Kbd } from '@/components/ui/kbd';
-import { SidebarHeader, SidebarInput } from '@/components/ui/sidebar';
 import { createGroup } from './sidebar-model';
 
 function dockItemClass(active: boolean, wrap = false): string {
   return cn(
-    controlRingFocusClass,
-    'inline-flex h-[var(--control-height-icon)] items-center justify-center gap-1 rounded-[var(--control-radius)] border px-1.5 text-xs transition-none select-none',
+    'h-[var(--control-height-icon)] justify-center gap-1 px-1.5 text-xs',
     wrap ? 'min-w-0 flex-1 basis-[calc(50%-2px)]' : 'min-w-0 flex-1 basis-0',
     active
-      ? 'border-surface-selected-border bg-surface-selected font-medium text-foreground'
-      : 'border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
+      ? 'border-surface-selected-border bg-surface-selected font-medium text-foreground hover:bg-surface-selected'
+      : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground',
   );
 }
 
 function compactDockItemClass(active: boolean): string {
   return cn(
-    controlRingFocusClass,
-    'relative inline-flex size-8 items-center justify-center rounded-[var(--control-radius)] border transition-none',
+    'relative size-8',
     active
-      ? 'border-surface-selected-border bg-surface-selected text-foreground'
-      : 'border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
+      ? 'border-surface-selected-border bg-surface-selected text-foreground hover:bg-surface-selected'
+      : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground',
   );
 }
 
@@ -47,7 +43,6 @@ interface SidebarSearchHeaderProps {
   onToggleFleetWall?: () => void;
   onExpandFromCompact?: () => void;
   onToggleCompact?: () => void;
-  onOpenCommandBar?: () => void;
 }
 
 export function SidebarSearchHeader({
@@ -59,7 +54,6 @@ export function SidebarSearchHeader({
   onToggleFleetWall,
   onExpandFromCompact,
   onToggleCompact,
-  onOpenCommandBar,
 }: SidebarSearchHeaderProps) {
   return (
     <SidebarHeader
@@ -67,11 +61,26 @@ export function SidebarSearchHeader({
         'relative z-[1] flex shrink-0 items-center py-0',
         compact
           ? 'h-auto flex-col justify-center gap-1.5 px-1.5 pb-1.5'
-          : 'h-[var(--shell-address-row-height)] flex-row px-2',
+          : 'h-[var(--shell-address-row-height)] flex-row pr-1 pl-3',
       )}
     >
       {compact ? (
         <div className="flex w-full flex-col items-center justify-center gap-1">
+          {onToggleCompact && (
+            <ActionTooltip label="展开侧栏" shortcut="⌘B" side="right">
+              <IconButton
+                variant="ghost"
+                size="icon"
+                data-slot="sidebar-toggle"
+                aria-label="展开侧栏"
+                aria-expanded={false}
+                className="size-8"
+                onClick={onToggleCompact}
+              >
+                <Icon name="PanelLeftOpen" />
+              </IconButton>
+            </ActionTooltip>
+          )}
           {onToggleFleetWall && (
             <ActionTooltip label="实时巡检墙" shortcut="⌘E" side="right">
               <IconButton
@@ -128,35 +137,20 @@ export function SidebarSearchHeader({
               aria-label="搜索环境"
               className={cn(
                 'h-[var(--control-size-md)] rounded-full border-0 bg-control pl-8 text-[13px] shadow-none hover:bg-control-active focus-visible:bg-control-active focus-visible:[box-shadow:inset_0_0_0_1px_var(--border-grouped)]',
-                query ? 'pr-7' : 'pr-3 @[146px]:pr-12',
+                query ? 'pr-7' : 'pr-3',
               )}
             />
-            {query ? (
-              <button
+            {query && (
+              <IconButton
                 type="button"
+                variant="ghost"
+                size="icon-xs"
                 aria-label="清空环境搜索"
                 onClick={() => onQueryChange('')}
-                className="absolute top-1/2 right-2 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-none hover:bg-surface-hover hover:text-foreground"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full"
               >
                 <Icon name="X" className="size-3" />
-              </button>
-            ) : (
-              onOpenCommandBar && (
-                <ActionTooltip label="命令栏与全局搜索" shortcut="⌘K" side="bottom">
-                  <button
-                    type="button"
-                    data-slot="command-bar-trigger"
-                    aria-label="命令栏 (⌘K)"
-                    onClick={onOpenCommandBar}
-                    className={cn(
-                      controlRingFocusClass,
-                      'absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center rounded-full px-1 py-0.5 text-muted-foreground transition-none hover:bg-surface-hover hover:text-foreground @[146px]:inline-flex',
-                    )}
-                  >
-                    <Kbd>⌘K</Kbd>
-                  </button>
-                </ActionTooltip>
-              )
+              </IconButton>
             )}
           </div>
           <ActionTooltip label="新建环境" side="bottom">
@@ -189,7 +183,6 @@ interface SidebarDockFooterProps {
   onOpenMemoryQuick: (event: MouseEvent<HTMLButtonElement>) => void;
   onOpenPluginPage?: (pluginId: string, surfaceId: string) => void;
   onOpenSettings?: (section?: SettingsSection) => void;
-  onToggleCompact?: () => void;
 }
 
 export function SidebarDockFooter({
@@ -204,7 +197,6 @@ export function SidebarDockFooter({
   onOpenMemoryQuick,
   onOpenPluginPage,
   onOpenSettings,
-  onToggleCompact,
 }: SidebarDockFooterProps) {
   const settingsActive = activeRoute === 'settings';
   const dockWrap = railPages.length > 2;
@@ -231,24 +223,22 @@ export function SidebarDockFooter({
             label={memorySnap ? `${memoryStatusText} · ${formatMemoryKb(memorySnap.totalMemoryKb)}` : '查看内存占用'}
             side="right"
           >
-            <button
+            <IconButton
               type="button"
+              variant="ghost"
               data-slot="sidebar-memory-capsule"
               aria-label="查看内存占用与一键休眠"
               onClick={onOpenMemoryQuick}
-              className={cn(
-                listItemInteractiveClass,
-                'relative inline-flex size-8 items-center justify-center text-muted-foreground hover:text-foreground',
-              )}
+              className="relative size-8 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
             >
               <Icon name="Activity" className="size-4" />
               <StatusDot tone={memoryTone} className="absolute top-1.5 right-1.5 ring-1 ring-sidebar" />
-            </button>
+            </IconButton>
           </ActionTooltip>
 
           {(railPages.length > 0 || onOpenSettings) && (
             <>
-              <span className="my-0.5 h-px w-5 bg-border" aria-hidden />
+              <Separator className="my-0.5 w-5" />
               <nav data-slot="sidebar-dock" aria-label="全局导航" className="flex flex-col items-center gap-1">
                 {railPages.map((page) => {
                   const active =
@@ -257,8 +247,9 @@ export function SidebarDockFooter({
                     activePluginPage?.id === page.id;
                   return (
                     <ActionTooltip key={`${page.pluginId}:${page.id}`} label={page.title} side="right">
-                      <button
+                      <IconButton
                         type="button"
+                        variant="ghost"
                         data-slot="dock-plugin-page"
                         data-plugin-id={page.pluginId}
                         data-surface-id={page.id}
@@ -273,14 +264,15 @@ export function SidebarDockFooter({
                           size={16}
                           className={cn(!active && 'opacity-80')}
                         />
-                      </button>
+                      </IconButton>
                     </ActionTooltip>
                   );
                 })}
                 {onOpenSettings && (
                   <ActionTooltip label="设置" side="right">
-                    <button
+                    <IconButton
                       type="button"
+                      variant="ghost"
                       data-slot="settings-trigger"
                       aria-label="设置"
                       aria-current={settingsActive ? 'page' : undefined}
@@ -288,26 +280,11 @@ export function SidebarDockFooter({
                       className={compactDockItemClass(settingsActive)}
                     >
                       <Icon name="Settings" className="size-4" />
-                    </button>
+                    </IconButton>
                   </ActionTooltip>
                 )}
               </nav>
             </>
-          )}
-
-          {onToggleCompact && (
-            <ActionTooltip label="展开侧栏" shortcut="⌘B" side="right">
-              <IconButton
-                variant="ghost"
-                data-slot="sidebar-toggle"
-                aria-label="展开侧栏"
-                aria-expanded={false}
-                className="size-8"
-                onClick={onToggleCompact}
-              >
-                <Icon name="PanelLeftOpen" />
-              </IconButton>
-            </ActionTooltip>
           )}
         </div>
       </SidebarFooter>
@@ -315,7 +292,8 @@ export function SidebarDockFooter({
   }
 
   return (
-    <SidebarFooter className="relative z-[1] gap-1.5 border-t border-border px-2 py-2">
+    <SidebarFooter className="relative z-[1] gap-1.5 pr-1 pb-2.5 pl-3 pt-0">
+      <Separator className="mb-1" />
       <div className="flex items-center px-1 text-[length:var(--font-size-micro)] leading-4 text-subtle-foreground tabular-nums">
         <span>
           {!ready && environmentCount === 0 ? '正在加载环境…' : `${runningCount} 运行 / ${environmentCount} 环境`}
@@ -323,16 +301,15 @@ export function SidebarDockFooter({
       </div>
 
       <div className="flex items-center gap-1">
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           data-slot="sidebar-memory-capsule"
           title="查看内存占用与一键休眠"
           aria-label="查看内存占用与一键休眠"
           onClick={onOpenMemoryQuick}
-          className={cn(
-            listItemInteractiveClass,
-            'inline-flex h-[var(--control-height-icon)] min-w-0 flex-1 items-center gap-1.5 border border-border bg-control/80 px-2 text-[length:var(--font-size-micro)] text-muted-foreground hover:bg-control-hover hover:text-foreground',
-          )}
+          className="h-[var(--control-height-icon)] min-w-0 flex-1 justify-start gap-1.5 bg-control/80 px-2 text-[length:var(--font-size-micro)] font-normal text-muted-foreground hover:bg-control-hover hover:text-foreground"
         >
           <StatusDot tone={memoryTone} />
           <span className="min-w-0 truncate">{memoryStatusText}</span>
@@ -341,7 +318,7 @@ export function SidebarDockFooter({
               {formatMemoryKb(memorySnap.totalMemoryKb)}
             </span>
           )}
-        </button>
+        </Button>
         <ActionTooltip label="新建分组" side="top">
           <IconButton variant="ghost" aria-label="新建分组" onClick={() => void createGroup()}>
             <Icon name="FolderPlus" />
@@ -361,9 +338,11 @@ export function SidebarDockFooter({
               activePluginPage?.pluginId === page.pluginId &&
               activePluginPage?.id === page.id;
             return (
-              <button
+              <Button
                 key={`${page.pluginId}:${page.id}`}
                 type="button"
+                variant="ghost"
+                size="sm"
                 data-slot="dock-plugin-page"
                 data-plugin-id={page.pluginId}
                 data-surface-id={page.id}
@@ -380,12 +359,14 @@ export function SidebarDockFooter({
                   className={cn(!active && 'opacity-80')}
                 />
                 <span className="truncate">{page.title}</span>
-              </button>
+              </Button>
             );
           })}
           {onOpenSettings && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
               data-slot="settings-trigger"
               aria-label="设置"
               aria-current={settingsActive ? 'page' : undefined}
@@ -394,7 +375,7 @@ export function SidebarDockFooter({
             >
               <Icon name="Settings" className="size-3.5 shrink-0" />
               <span className="truncate">设置</span>
-            </button>
+            </Button>
           )}
         </nav>
       )}

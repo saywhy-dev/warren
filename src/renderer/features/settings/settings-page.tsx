@@ -611,7 +611,7 @@ export function SettingsPage({
         onValueChange={(value) => onSectionChange(value as SettingsSection)}
         className="min-h-0 flex-1 gap-0"
       >
-        <div className="flex w-[clamp(160px,24vw,220px)] shrink-0 flex-col border-r border-border bg-sidebar">
+        <div className="flex w-[clamp(160px,24vw,220px)] shrink-0 flex-col border-r border-border bg-sheet-inset/55">
           <div className="flex flex-col gap-2 px-3 pt-3 pb-2">
             {onClose && (
               <Button
@@ -619,7 +619,7 @@ export function SettingsPage({
                 variant="ghost"
                 data-slot="settings-back"
                 onClick={onClose}
-                className="w-full justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                className="-mx-1 w-[calc(100%+0.5rem)] justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
               >
                 <Icon name="ChevronLeft" className="size-3.5" />
                 <span>返回工作区</span>

@@ -8,7 +8,7 @@ import { checkActionable, isVisibleFloatingFlyout, requiredStates, runAction } f
 import { dispatchMouseClick, emitVisualAction, moveAlongPath, tname } from './actions.ts';
 import { richErr } from './errors.ts';
 import { isMac, mouseButtonParams } from './input.ts';
-import { boxCenter, boxPointAndRect, boxRect } from './locator.ts';
+import { boxPointAndRect, boxRect } from './locator.ts';
 import { heldModifiers, lastMouseOf } from './mouse-state.ts';
 import {
   assertNoDialog,
@@ -90,7 +90,8 @@ export async function dblclick(
       const skipScroll = retry === 0 && (await isVisibleFloatingFlyout(ctx, backendNodeId, sessionId));
       if (!skipScroll) await scrollIntoView(ctx, backendNodeId, retry, sessionId);
       await checkActionable(ctx, backendNodeId, requiredStates('dblclick'), sessionId);
-      const { x, y } = await boxCenter(ctx, backendNodeId, opts.position, sessionId);
+      const { x, y, rect } = await boxPointAndRect(ctx, backendNodeId, opts.position, sessionId);
+      emitVisualAction(ctx, 'dblclick', x, y, rect, opts.label ?? tname(target));
       const urlBefore = ctx.wc.getURL();
       const navigated = opts.noWaitAfter
         ? Promise.resolve<NavigationReceipt>('none')
@@ -159,7 +160,8 @@ export async function drag(
       await scrollIntoView(ctx, tId, retry, to.sessionId);
       await checkActionable(ctx, sId, requiredStates('drag'), from.sessionId);
       await checkActionable(ctx, tId, requiredStates('drag'), to.sessionId);
-      const s = await boxCenter(ctx, sId, undefined, from.sessionId);
+      const sRes = await boxPointAndRect(ctx, sId, undefined, from.sessionId);
+      const s = { x: sRes.x, y: sRes.y };
       const tRect = await boxRect(ctx, tId, to.sessionId);
       const t = {
         x: tRect.x + tRect.width / 2,
@@ -170,6 +172,7 @@ export async function drag(
               ? tRect.y + Math.min(tRect.height - 2, tRect.height * 0.85)
               : tRect.y + tRect.height / 2,
       };
+      emitVisualAction(ctx, 'drag', s.x, s.y, sRes.rect, `drag ${tname(source)}`);
       const steps = Math.max(2, opts.steps ?? 12);
       const { button, buttons } = mouseButtonParams(opts.button ?? 'left');
       const signal = activeCallSignal();
@@ -221,6 +224,7 @@ export async function drag(
           );
       }
       throwIfCallCancelled(signal);
+      emitVisualAction(ctx, 'drag', t.x, t.y, tRect, `drop ${tname(target)}`);
       const lastMouse = lastMouseOf(ctx.wc);
       lastMouse.x = t.x;
       lastMouse.y = t.y;

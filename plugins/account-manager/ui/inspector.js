@@ -34,7 +34,6 @@ export function createInspectorViews(ctx) {
     copyText,
     SiteMonogram,
     TotpLiveBar,
-    PlaintextWarning,
     useAutoFillRunner,
   } = ctx;
   const { useCallback, useEffect, useState } = React;
@@ -629,7 +628,6 @@ export function createInspectorViews(ctx) {
         className: '@container flex flex-col gap-3 pb-6 text-xs',
         'data-slot': 'account-inspector',
       },
-      h(PlaintextWarning, { compact: true }),
       h(
         'div',
         { className: 'flex items-center justify-between gap-2' },

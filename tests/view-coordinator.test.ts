@@ -908,7 +908,7 @@ test('EnvViewCoordinator：captureThumbnails 限制并发 3、超时兜底与错
   let inFlight = 0;
   let maxInFlight = 0;
 
-  // 5 个正常环境（其中 env-1 宽度 960 需缩至 480）+ 1 个抛错环境 + 1 个永久挂起触发超时的环境
+  // 5 个正常环境（其中 env-1 宽度 1280 需缩至 960）+ 1 个抛错环境 + 1 个永久挂起触发超时的环境
   for (let i = 1; i <= 5; i += 1) {
     const env = h.addEnv(`env-${i}`);
     env.person.tabs[0]!.webContents.captureHandler = async () => {
@@ -917,7 +917,7 @@ test('EnvViewCoordinator：captureThumbnails 限制并发 3、超时兜底与错
       await new Promise((resolve) => setTimeout(resolve, 18));
       inFlight -= 1;
       return new FakeNativeImage({
-        width: i === 1 ? 960 : 400,
+        width: i === 1 ? 1280 : 400,
         height: 300,
         dataUrl: `data:image/png;base64,env-${i}`,
       });
@@ -962,7 +962,7 @@ test('EnvViewCoordinator：captureThumbnails 限制并发 3、超时兜底与错
   assert.ok(maxInFlight <= 3, `并发度不应超过 3，实测 ${maxInFlight}`);
   assert.equal(maxInFlight, 3, '应跑满并发上限 3');
 
-  assert.equal(byId.get('env-1')?.dataUrl, 'data:image/png;base64,env-1@w480');
+  assert.equal(byId.get('env-1')?.dataUrl, 'data:image/png;base64,env-1@w960');
   for (let i = 2; i <= 5; i += 1) {
     assert.equal(byId.get(`env-${i}`)?.dataUrl, `data:image/png;base64,env-${i}`);
     assert.equal(byId.get(`env-${i}`)?.error, undefined);

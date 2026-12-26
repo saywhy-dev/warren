@@ -119,7 +119,7 @@ export function resolveSpaceTarget(env: TargetEnvSnapshot | undefined, spaceId: 
 /**
  * 按业务意图解析巡检缩略图目标：
  * - `purpose === 'agent-task'` 强制只解析 `agent` Space，绝不回退读取 `person` Space；
- * - `purpose === 'workspace-current'` 按 `expectedSpace ?? env.activeSpaceId ?? 'person'` 严格解析单空间。
+ * - `purpose === 'workspace-current'` 按 `expectedSpace ?? env.activeSpaceId ?? 'agent'` 严格解析单空间。
  */
 export function resolvePreviewTarget(
   env: TargetEnvSnapshot | undefined,
@@ -127,7 +127,7 @@ export function resolvePreviewTarget(
   options?: ResolvePreviewOptions,
 ): ResolvedTarget {
   const spaceId: SpaceId =
-    purpose === 'agent-task' ? 'agent' : (options?.expectedSpace ?? env?.activeSpaceId ?? 'person');
+    purpose === 'agent-task' ? 'agent' : (options?.expectedSpace ?? env?.activeSpaceId ?? 'agent');
   return resolveSpaceTarget(env, spaceId);
 }
 
@@ -136,7 +136,7 @@ export function resolveWorkspaceView(
   env: TargetEnvSnapshot | undefined,
   options: ResolveWorkspaceViewOptions,
 ): WorkspaceView {
-  const activeSpace: SpaceId = env?.activeSpaceId ?? 'person';
+  const activeSpace: SpaceId = env?.activeSpaceId ?? 'agent';
   const personTarget = resolveSpaceTarget(env, 'person');
   const agentTarget = resolveSpaceTarget(env, 'agent');
 

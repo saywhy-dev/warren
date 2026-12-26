@@ -62,7 +62,7 @@ function buildPreviewSection(
     const rowKey = `${tier}:row:${i}`;
     const estimatedHeight = estimateFleetRowHeight(tier, chunk, width, cols);
     const measured = measuredRowHeights[rowKey];
-    const rowHeight = measured && measured > 0 ? Math.max(measured, estimatedHeight) : estimatedHeight;
+    const rowHeight = measured && measured > 0 ? measured : estimatedHeight;
     const row: FleetVirtualRow = {
       key: rowKey,
       tier,

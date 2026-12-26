@@ -28,7 +28,7 @@ export interface ShieldSessionSnapshot {
 }
 
 export interface ShieldVisualAction {
-  kind: 'click' | 'fill' | 'hover' | 'move';
+  kind: 'click' | 'dblclick' | 'fill' | 'hover' | 'move' | 'drag' | 'select' | 'check' | 'focus';
   x: number;
   y: number;
   rect?: { x: number; y: number; width: number; height: number };

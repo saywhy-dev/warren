@@ -13,7 +13,17 @@ import {
 } from 'react';
 import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
-import { IconButton } from '@/components/ui/button';
+import { Button, IconButton } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getEnvIdentity } from '@/lib/env-identity';
@@ -22,7 +32,6 @@ import type { PluginBadgeSnapshot } from '@/lib/plugin-badges';
 import type { PluginEnvAction, PluginRailPage } from '@/lib/plugin-sdk-types';
 import { cn, isImeEvent } from '@/lib/utils';
 import type { SettingsSection, StageRoute } from '@/state/navigation-store';
-import { controlRingFocusClass } from '@/theme/surface';
 import type { Environment, Group, MemorySnapshot } from '@shared/types';
 import { SidebarDockFooter, SidebarSearchHeader } from './sidebar-dock';
 import { SidebarEnvRow } from './sidebar-env-row';
@@ -36,8 +45,16 @@ import {
   DEFAULT_SIDEBAR_VIEWPORT_HEIGHT,
   DRAG_ENV_MIME,
   matchesSidebarQuery,
+  persistSidebarGroupMode,
+  persistSidebarSortMode,
+  persistStatusCollapsedMap,
   persistUngroupedCollapsed,
+  readSidebarGroupMode,
+  readSidebarSortMode,
+  readStatusCollapsedMap,
   readUngroupedCollapsed,
+  type SidebarGroupMode,
+  type SidebarSortMode,
 } from './sidebar-model';
 
 const DRAG_CLASS = 'select-none [app-region:drag] [-webkit-app-region:drag]';
@@ -70,7 +87,6 @@ interface Props {
   onRemove: (id: string) => void;
   onTakeover: (id: string) => void;
   onRelease: (id: string) => void;
-  onOpenCommandBar?: () => void;
   onToggleFleetWall?: () => void;
   onOpenPluginPage?: (pluginId: string, surfaceId: string) => void;
   onOpenSettings?: (section?: SettingsSection) => void;
@@ -99,6 +115,100 @@ function queryRowFocusable(container: HTMLElement | null, envId: string): HTMLEl
   );
 }
 
+const GROUP_MODE_LABELS: Record<SidebarGroupMode, string> = {
+  group: '按分组',
+  status: '按状态',
+  flat: '不分组',
+};
+
+const SORT_MODE_LABELS: Record<SidebarSortMode, string> = {
+  manual: '默认顺序',
+  status: '运行优先',
+  recent: '最近活跃',
+  name: '名称 A–Z',
+};
+
+function SidebarOrganizeMenu({
+  groupMode,
+  sortMode,
+  onGroupModeChange,
+  onSortModeChange,
+}: {
+  groupMode: SidebarGroupMode;
+  sortMode: SidebarSortMode;
+  onGroupModeChange: (next: SidebarGroupMode) => void;
+  onSortModeChange: (next: SidebarSortMode) => void;
+}) {
+  const isCustom = groupMode !== 'group' || sortMode !== 'manual';
+  return (
+    <DropdownMenu>
+      <ActionTooltip
+        label={`组织与排序 · ${GROUP_MODE_LABELS[groupMode]} / ${SORT_MODE_LABELS[sortMode]}`}
+        side="bottom"
+      >
+        <DropdownMenuTrigger
+          render={
+            <IconButton
+              variant={isCustom ? 'secondary' : 'ghost'}
+              data-slot="sidebar-organize-trigger"
+              aria-label="组织与排序"
+              className={cn(isCustom && 'border-surface-selected-border bg-surface-selected text-foreground')}
+            />
+          }
+        >
+          <Icon name="Sliders" />
+        </DropdownMenuTrigger>
+      </ActionTooltip>
+      <DropdownMenuContent align="end" className="w-44 min-w-44">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>组织方式</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={groupMode}
+            onValueChange={(value) => {
+              if (value === 'group' || value === 'status' || value === 'flat') onGroupModeChange(value);
+            }}
+          >
+            <DropdownMenuRadioItem value="group" data-slot="sidebar-group-mode-group">
+              按分组
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="status" data-slot="sidebar-group-mode-status">
+              按状态
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="flat" data-slot="sidebar-group-mode-flat">
+              不分组（平铺）
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>排序方式</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={sortMode}
+            onValueChange={(value) => {
+              if (value === 'manual' || value === 'status' || value === 'recent' || value === 'name') {
+                onSortModeChange(value);
+              }
+            }}
+          >
+            <DropdownMenuRadioItem value="manual" data-slot="sidebar-sort-mode-manual">
+              默认顺序
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="status" data-slot="sidebar-sort-mode-status">
+              运行中优先
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="recent" data-slot="sidebar-sort-mode-recent">
+              最近活跃
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="name" data-slot="sidebar-sort-mode-name">
+              名称 A–Z
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function EnvironmentSidebar({
   environments,
   groups,
@@ -118,7 +228,6 @@ export function EnvironmentSidebar({
   onRemove,
   onTakeover,
   onRelease,
-  onOpenCommandBar,
   onToggleFleetWall,
   onOpenPluginPage,
   onOpenSettings,
@@ -139,6 +248,9 @@ export function EnvironmentSidebar({
   const [query, setQuery] = useState('');
   const [memorySnap, setMemorySnap] = useState<MemorySnapshot | null>(null);
   const [ungroupedCollapsed, setUngroupedCollapsed] = useState<boolean>(readUngroupedCollapsed);
+  const [groupMode, setGroupMode] = useState<SidebarGroupMode>(readSidebarGroupMode);
+  const [sortMode, setSortMode] = useState<SidebarSortMode>(readSidebarSortMode);
+  const [statusCollapsedMap, setStatusCollapsedMap] = useState<Record<string, boolean>>(readStatusCollapsedMap);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(DEFAULT_SIDEBAR_VIEWPORT_HEIGHT);
   const [focusedEnvId, setFocusedEnvId] = useState<string | null>(null);
@@ -158,6 +270,18 @@ export function EnvironmentSidebar({
   useEffect(() => {
     persistUngroupedCollapsed(ungroupedCollapsed);
   }, [ungroupedCollapsed]);
+
+  useEffect(() => {
+    persistSidebarGroupMode(groupMode);
+  }, [groupMode]);
+
+  useEffect(() => {
+    persistSidebarSortMode(sortMode);
+  }, [sortMode]);
+
+  useEffect(() => {
+    persistStatusCollapsedMap(statusCollapsedMap);
+  }, [statusCollapsedMap]);
 
   useEffect(() => {
     if (!searchFocusToken || compact) return;
@@ -240,11 +364,14 @@ export function EnvironmentSidebar({
     buckets: visibleBuckets,
     runningTotal: runningCount,
     matchedCount,
-  } = useMemo(() => buildBucketsSinglePass(environments, groups, query), [environments, groups, query]);
+  } = useMemo(
+    () => buildBucketsSinglePass(environments, groups, query, groupMode, sortMode),
+    [environments, groups, query, groupMode, sortMode],
+  );
 
   const { logicalRows, envIndexById, visibleEnvIds, totalHeight } = useMemo(
-    () => buildSidebarLogicalRows(visibleBuckets, ungroupedCollapsed, hasQuery, compact),
-    [visibleBuckets, ungroupedCollapsed, hasQuery, compact],
+    () => buildSidebarLogicalRows(visibleBuckets, ungroupedCollapsed, hasQuery, compact, statusCollapsedMap),
+    [visibleBuckets, ungroupedCollapsed, hasQuery, compact, statusCollapsedMap],
   );
 
   const effectiveViewportHeight = viewportHeight > 0 ? viewportHeight : DEFAULT_SIDEBAR_VIEWPORT_HEIGHT;
@@ -274,6 +401,13 @@ export function EnvironmentSidebar({
         }
         // 保留待滚动目标：分组展开并重建 logicalRows 后由 effect 完成滚入视口与聚焦
         pendingScrollTargetRef.current = { envId, focusAfter };
+        if (groupMode === 'status') {
+          setStatusCollapsedMap((prev) => {
+            if (Object.values(prev).every((v) => !v)) return prev;
+            return {};
+          });
+          return;
+        }
         const knownGroup = env.groupId ? groups.find((group) => group.id === env.groupId) : undefined;
         if (knownGroup) {
           if (knownGroup.collapsed) onToggleGroup(knownGroup.id, false);
@@ -310,6 +444,7 @@ export function EnvironmentSidebar({
       clampedScrollTop,
       effectiveViewportHeight,
       scrollTop,
+      groupMode,
       onToggleGroup,
     ],
   );
@@ -462,12 +597,18 @@ export function EnvironmentSidebar({
         data-slot="sidebar-window-bar"
         className={cn(
           'relative z-[1] flex h-[var(--shell-top-row-height)] w-full shrink-0 items-center',
-          compact ? 'justify-center px-1' : 'justify-end gap-0.5 px-2',
+          compact ? 'justify-center px-1' : 'justify-end gap-0.5 pr-1 pl-3',
           DRAG_CLASS,
         )}
       >
-        {!compact && (onToggleFleetWall || onToggleCompact) && (
+        {!compact && (
           <div className={cn('flex items-center gap-0.5', NO_DRAG_CLASS)}>
+            <SidebarOrganizeMenu
+              groupMode={groupMode}
+              sortMode={sortMode}
+              onGroupModeChange={setGroupMode}
+              onSortModeChange={setSortMode}
+            />
             {onToggleFleetWall && (
               <ActionTooltip label="实时巡检墙" shortcut="⌘E" side="bottom">
                 <IconButton
@@ -509,7 +650,6 @@ export function EnvironmentSidebar({
         onToggleFleetWall={onToggleFleetWall}
         onExpandFromCompact={onExpandFromCompact}
         onToggleCompact={onToggleCompact}
-        onOpenCommandBar={onOpenCommandBar}
       />
 
       <SidebarContent
@@ -550,16 +690,9 @@ export function EnvironmentSidebar({
         {environments.length > 0 && matchedCount === 0 && !compact && (
           <div className="flex flex-col items-center gap-2 px-3 py-6 text-center text-xs text-muted-foreground">
             <span>没有匹配「{query}」的环境。</span>
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className={cn(
-                controlRingFocusClass,
-                'rounded-[var(--control-radius)] border border-border bg-control px-2.5 py-1 text-foreground hover:bg-control-hover',
-              )}
-            >
+            <Button size="xs" variant="outline" onClick={() => setQuery('')}>
               清空搜索
-            </button>
+            </Button>
           </div>
         )}
 
@@ -574,9 +707,19 @@ export function EnvironmentSidebar({
               const row = logicalRows[rowIndex]!;
               if (row.kind === 'group-header') {
                 const group = row.group;
-                const toggle = () =>
-                  group ? onToggleGroup(group.id, !row.collapsed) : setUngroupedCollapsed(!row.collapsed);
-                const isDropTarget = dropTargetKey === row.bucketKey;
+                const isStatusBucket = row.bucketKey.startsWith('status:');
+                const toggle = () => {
+                  if (group) {
+                    onToggleGroup(group.id, !row.collapsed);
+                    return;
+                  }
+                  if (isStatusBucket) {
+                    setStatusCollapsedMap((prev) => ({ ...prev, [row.bucketKey]: !row.collapsed }));
+                    return;
+                  }
+                  setUngroupedCollapsed(!row.collapsed);
+                };
+                const isDropTarget = groupMode === 'group' && dropTargetKey === row.bucketKey;
                 return (
                   <div
                     key={row.key}
@@ -585,14 +728,20 @@ export function EnvironmentSidebar({
                     data-group-key={row.bucketKey}
                     style={{ position: 'absolute', top: row.top, left: 0, right: 0, height: row.height }}
                     className={cn(
-                      'flex items-center px-2',
+                      'flex items-center pr-1 pl-3',
                       isDropTarget && 'rounded-[var(--control-radius)] bg-surface-selected/70',
                     )}
-                    onDragOver={(event) => handleBucketDragOver(event, row.bucketKey)}
-                    onDragLeave={() => {
-                      if (dropTargetKey === row.bucketKey) setDropTargetKey(null);
-                    }}
-                    onDrop={(event) => handleBucketDrop(event, group?.id)}
+                    onDragOver={
+                      groupMode === 'group' ? (event) => handleBucketDragOver(event, row.bucketKey) : undefined
+                    }
+                    onDragLeave={
+                      groupMode === 'group'
+                        ? () => {
+                            if (dropTargetKey === row.bucketKey) setDropTargetKey(null);
+                          }
+                        : undefined
+                    }
+                    onDrop={groupMode === 'group' ? (event) => handleBucketDrop(event, group?.id) : undefined}
                     onContextMenu={
                       group
                         ? (event) =>
@@ -644,16 +793,20 @@ export function EnvironmentSidebar({
                   role="none"
                   data-slot="sidebar-virtual-row"
                   data-row-kind="env"
-                  draggable
-                  onDragStart={(event) => handleRowDragStart(event, env.id)}
-                  onDragEnd={() => {
-                    setDragEnvId(null);
-                    setDropTargetKey(null);
-                  }}
-                  onDragOver={(event) => handleBucketDragOver(event, row.bucketKey)}
-                  onDrop={(event) => handleBucketDrop(event, row.groupId)}
+                  draggable={groupMode === 'group'}
+                  onDragStart={groupMode === 'group' ? (event) => handleRowDragStart(event, env.id) : undefined}
+                  onDragEnd={
+                    groupMode === 'group'
+                      ? () => {
+                          setDragEnvId(null);
+                          setDropTargetKey(null);
+                        }
+                      : undefined
+                  }
+                  onDragOver={groupMode === 'group' ? (event) => handleBucketDragOver(event, row.bucketKey) : undefined}
+                  onDrop={groupMode === 'group' ? (event) => handleBucketDrop(event, row.groupId) : undefined}
                   style={{ position: 'absolute', top: row.top, left: 0, right: 0, height: row.height }}
-                  className={cn(compact ? 'flex items-center justify-center' : 'px-2')}
+                  className={cn(compact ? 'flex items-center justify-center' : 'pr-1 pl-3')}
                 >
                   <ul className="m-0 w-full list-none p-0">
                     <SidebarEnvRow
@@ -699,7 +852,6 @@ export function EnvironmentSidebar({
         onOpenMemoryQuick={openMemoryQuickPopover}
         onOpenPluginPage={onOpenPluginPage}
         onOpenSettings={onOpenSettings}
-        onToggleCompact={onToggleCompact}
       />
     </Sidebar>
   );

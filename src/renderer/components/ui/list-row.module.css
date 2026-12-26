@@ -124,45 +124,35 @@
 }
 
 .actions {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 0;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  padding-inline: 18px var(--control-pad-x-compact);
-  background: linear-gradient(to right, transparent 0%, var(--list-row-actions-bg, var(--surface-hover)) 36%);
+  max-width: 0;
+  padding-inline: 0;
+  overflow: hidden;
+  background: transparent;
   opacity: 0;
   pointer-events: none;
   transition: opacity 100ms ease;
 }
 
-.row[data-selected] .actions {
-  --list-row-actions-bg: var(--surface-selected);
-}
-
-.actions[data-always-visible] {
-  position: static;
-  flex: 0 0 auto;
-  padding-inline: 0 var(--control-pad-x-compact);
-  background: transparent;
-  opacity: 1;
-  pointer-events: auto;
-}
-
+.actions[data-always-visible],
 .row:hover .actions,
 .row:has([data-popup-open]) .actions,
 .actions:focus-within {
+  max-width: 96px;
+  padding-inline: 0 var(--control-pad-x-compact);
+  overflow: visible;
   opacity: 1;
   pointer-events: auto;
 }
 
 @media (hover: none) {
   .actions {
-    position: static;
-    flex: 0 0 auto;
+    max-width: 96px;
     padding-inline: 0 var(--control-pad-x-compact);
-    background: transparent;
+    overflow: visible;
     opacity: 1;
     pointer-events: auto;
   }
@@ -198,7 +188,8 @@
 }
 
 .actionButton[data-tone="success"] {
-  color: var(--muted-foreground);
+  color: var(--success-text);
+  background: color-mix(in srgb, var(--success) 10%, transparent) !important;
 }
 
 .actionButton[data-tone="success"]:hover,
@@ -208,13 +199,14 @@
 }
 
 .actionButton[data-tone="destructive"] {
-  color: var(--muted-foreground);
+  color: var(--danger-text);
+  background: var(--danger-soft) !important;
 }
 
 .actionButton[data-tone="destructive"]:hover,
 .actionButton[data-tone="destructive"]:focus-visible {
   color: var(--danger-text);
-  background: var(--danger-soft) !important;
+  background: var(--danger-soft-hover) !important;
 }
 
 .nested {

@@ -863,8 +863,10 @@ export async function describeAxBlocker(ctx: PageContext, backendNodeId: number,
   return `<${domDesc}>`;
 }
 
-/** 高亮配色：清爽品牌蓝描边+柔和填充，与表单校验红明确区分。 */
-const HIGHLIGHT = { r: 59, g: 130, b: 246, a: 0.24 };
+/** 高亮配色：与护盾层 `#target-box` 统一（清爽品牌蓝精准边框 + 极轻柔内填充，与表单校验红明确区分）。 */
+const HIGHLIGHT_FILL = { r: 59, g: 130, b: 246, a: 0.1 };
+const HIGHLIGHT_PADDING = { r: 59, g: 130, b: 246, a: 0.05 };
+const HIGHLIGHT_BORDER = { r: 59, g: 130, b: 246, a: 0.92 };
 
 export async function highlightElement(
   ctx: PageContext,
@@ -879,16 +881,20 @@ export async function highlightElement(
     );
   if (sessionId) {
     await ctx.send('Overlay.highlightRect', {
-      ...rect,
-      color: HIGHLIGHT,
-      outlineColor: { ...HIGHLIGHT, a: 1 },
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      color: HIGHLIGHT_FILL,
+      outlineColor: HIGHLIGHT_BORDER,
     });
   } else {
     await ctx.send('Overlay.highlightNode', {
       backendNodeId,
       highlightConfig: {
-        contentColor: HIGHLIGHT,
-        borderColor: { ...HIGHLIGHT, a: 1 },
+        contentColor: HIGHLIGHT_FILL,
+        paddingColor: HIGHLIGHT_PADDING,
+        borderColor: HIGHLIGHT_BORDER,
         showInfo: false,
       },
     });

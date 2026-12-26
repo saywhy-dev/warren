@@ -17,6 +17,7 @@ import { EnvironmentFleetWall } from '@/features/environments/environment-fleet-
 import { SimulatedViewportBackdrop } from '@/features/environments/stage-overlays';
 import { computeSimulatedPageBounds } from '@shared/viewport-presets';
 import { EnvironmentSidebar } from '@/features/environments/environment-sidebar';
+import { buildBucketsSinglePass } from '@/features/environments/sidebar-model';
 import { EnvironmentSpaceSwitcher } from '@/features/environments/environment-space-switcher';
 import { SidebarEnvRow } from '@/features/environments/sidebar-env-row';
 import { refreshEnvironments } from '@/state/environment-store';
@@ -171,6 +172,7 @@ describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨�
     expect(document.querySelector('[data-slot="control-pill"]')).toBeNull();
     expect(document.querySelectorAll('[data-slot="surface-tab"]').length).toBe(6);
 
+    const onOpenCommandBar = vi.fn();
     rerender(
       <TooltipProvider>
         <AppTitlebar
@@ -192,10 +194,13 @@ describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨�
           onTabCloseRight={vi.fn()}
           onTabReorder={vi.fn()}
           onTabToggleMute={vi.fn()}
+          onOpenCommandBar={onOpenCommandBar}
         />
       </TooltipProvider>,
     );
     expect(document.querySelector<HTMLElement>('[data-slot="app-header"]')?.className).toContain('pl-[18px]');
+    fireEvent.click(document.querySelector('[data-slot="command-bar-trigger"]')!);
+    expect(onOpenCommandBar).toHaveBeenCalledTimes(1);
   });
 
   it('App.tsx 外层壳将常驻左环境轨置于 workbench-card 之外，右侧仅用 14px 圆角卡片承载舞台与全屏页', () => {
@@ -212,8 +217,7 @@ describe('图二：宽敞真 Tab 融合顶栏、防溢出约束与常驻左轨�
 });
 
 describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）与隐形分割条', () => {
-  it('地址栏、侧栏头部搜索+⌘K/窗口区、底部 Dock 与分隔条符合扁平缎面契约', () => {
-    const onOpenCommandBar = vi.fn();
+  it('地址栏、侧栏头部搜索/窗口区、底部 Dock 与分隔条符合扁平缎面契约', () => {
     const onOpenSettings = vi.fn();
     const onToggleCompact = vi.fn();
     render(
@@ -232,7 +236,6 @@ describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）�
             onRemove={vi.fn()}
             onTakeover={vi.fn()}
             onRelease={vi.fn()}
-            onOpenCommandBar={onOpenCommandBar}
             onOpenSettings={onOpenSettings}
             onToggleCompact={onToggleCompact}
             onRenameGroup={vi.fn()}
@@ -299,9 +302,7 @@ describe('图三：壳层扁平层次（bg-canvas / bg-sidebar / bg-control）�
     expect(sidebarInput?.className).toContain('bg-control');
     expect(sidebarInput?.className).toContain('h-[var(--control-size-md)]');
     expect(sidebarInput?.className).toContain('rounded-full');
-
-    fireEvent.click(document.querySelector('[data-slot="command-bar-trigger"]')!);
-    expect(onOpenCommandBar).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-slot="sidebar-header"] [data-slot="command-bar-trigger"]')).toBeNull();
 
     fireEvent.click(document.querySelector('[data-slot="sidebar-toggle"]')!);
     expect(onToggleCompact).toHaveBeenCalledTimes(1);
@@ -492,7 +493,7 @@ describe('图五：侧栏环境行比例与 ListRowBody 紧凑排版', () => {
     expect(chip?.className).toContain('size-7');
     expect(row?.style.getPropertyValue('--list-row-body-gap')).toBe('1px');
     expect(row?.style.getPropertyValue('--list-row-gap')).toBe('0.625rem');
-    // 选中行保持启停动作静息可见，未选中行默认收起仅 hover / focus-within 时显露 (A-26)
+    // 无论选中与否，启停动作均保持常驻可见，避免鼠标移走后按钮闪烁消失
     expect(actions?.hasAttribute('data-always-visible')).toBe(true);
 
     rerender(
@@ -508,7 +509,7 @@ describe('图五：侧栏环境行比例与 ListRowBody 紧凑排版', () => {
         />
       </ul>,
     );
-    expect(document.querySelector('[data-slot="list-row-actions"]')?.hasAttribute('data-always-visible')).toBe(false);
+    expect(document.querySelector('[data-slot="list-row-actions"]')?.hasAttribute('data-always-visible')).toBe(true);
 
     fireEvent.click(document.querySelector('[data-slot="list-row-main"]')!);
     expect(onSelect).toHaveBeenCalledWith('cap');
@@ -832,5 +833,63 @@ describe('Wave 3：全屏页拖窗热区、全局 IME 守护与 1024px 三栏水
 
     fireEvent.click(document.querySelector('[data-slot="fleet-empty-return"]')!);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('侧栏组织方式（按分组 / 按状态 / 平铺）与排序方式（默认 / 运行优先 / 最近 / 名称）解耦生效', () => {
+    const envs = [
+      makeEnv({
+        id: 'e-stop',
+        name: 'beta-10',
+        status: 'stopped',
+        groupId: 'g1',
+        order: 0,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+      makeEnv({
+        id: 'e-run',
+        name: 'beta-2',
+        status: 'running',
+        groupId: 'g1',
+        order: 1,
+        updatedAt: '2026-01-03T00:00:00.000Z',
+      }),
+      makeEnv({
+        id: 'e-dormant',
+        name: 'alpha-1',
+        status: 'dormant',
+        groupId: undefined,
+        order: 2,
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      }),
+    ];
+    const groups = [
+      {
+        id: 'g1',
+        name: '主力组',
+        order: 0,
+        collapsed: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    // 1. 按状态组织（与自定义分组独立）
+    const byStatus = buildBucketsSinglePass(envs, groups, '', 'status', 'manual');
+    expect(byStatus.buckets.map((b) => b.title)).toEqual(['运行中', '已休眠', '已停止']);
+    expect(byStatus.buckets[0]?.environments.map((e) => e.id)).toEqual(['e-run']);
+
+    // 2. 按分组组织 + 运行中优先（组内运行中的环境自动置顶）
+    const groupWithRunningFirst = buildBucketsSinglePass(envs, groups, '', 'group', 'status');
+    expect(groupWithRunningFirst.buckets[0]?.environments.map((e) => e.id)).toEqual(['e-run', 'e-stop']);
+
+    // 3. 不分组平铺 + 名称自然序（alpha-1 → beta-2 → beta-10）
+    const flatByName = buildBucketsSinglePass(envs, groups, '', 'flat', 'name');
+    expect(flatByName.buckets).toHaveLength(1);
+    expect(flatByName.buckets[0]?.hideHeader).toBe(true);
+    expect(flatByName.buckets[0]?.environments.map((e) => e.name)).toEqual(['alpha-1', 'beta-2', 'beta-10']);
+
+    // 4. 不分组平铺 + 最近活跃
+    const flatByRecent = buildBucketsSinglePass(envs, groups, '', 'flat', 'recent');
+    expect(flatByRecent.buckets[0]?.environments.map((e) => e.id)).toEqual(['e-run', 'e-dormant', 'e-stop']);
   });
 });

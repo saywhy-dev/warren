@@ -12,14 +12,12 @@ export function buildDevToolsSplitterHtml(): string {
 <html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; }
   :root {
-    --splitter-divider: rgba(17, 22, 33, 0.085);
-    --splitter-hover: rgba(17, 22, 33, 0.24);
-    --splitter-focus: color-mix(in oklab, #3b5bdb 82%, transparent);
+    --splitter-hover: rgba(28, 27, 25, 0.28);
+    --splitter-focus: rgba(28, 27, 25, 0.48);
   }
   body[data-theme="dark"] {
-    --splitter-divider: rgba(244, 246, 250, 0.08);
-    --splitter-hover: rgba(244, 246, 250, 0.24);
-    --splitter-focus: color-mix(in oklab, #5b8cff 82%, transparent);
+    --splitter-hover: rgba(243, 243, 245, 0.28);
+    --splitter-focus: rgba(243, 243, 245, 0.48);
   }
   html, body {
     margin: 0; width: 100%; height: 100%;
@@ -34,28 +32,32 @@ export function buildDevToolsSplitterHtml(): string {
   body[data-dock="bottom"] #hit { cursor: row-resize; }
   #line {
     position: fixed; pointer-events: none;
-    background-color: var(--splitter-divider);
-    transition: background-color 0.12s ease, width 0.12s ease, height 0.12s ease;
+    border-radius: 999px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
   }
   body[data-dock="right"] #line {
-    top: 0; bottom: 0; left: 50%; width: 1px;
+    top: 0; bottom: 0; left: 50%; width: 2px;
     transform: translateX(-50%);
+    background: linear-gradient(to bottom, transparent 0%, var(--splitter-hover) 10%, var(--splitter-hover) 90%, transparent 100%);
   }
   body[data-dock="bottom"] #line {
-    left: 0; right: 0; top: 50%; height: 1px;
+    left: 0; right: 0; top: 50%; height: 2px;
     transform: translateY(-50%);
+    background: linear-gradient(to right, transparent 0%, var(--splitter-hover) 10%, var(--splitter-hover) 90%, transparent 100%);
   }
-  body[data-hover="true"] #line {
-    background-color: var(--splitter-hover);
-  }
-  body[data-dock="right"][data-hover="true"] #line { width: 2px; }
-  body[data-dock="bottom"][data-hover="true"] #line { height: 2px; }
+  body[data-hover="true"] #line,
   body[data-dragging="true"] #line {
-    background-color: var(--splitter-focus);
-    transition: none;
+    opacity: 1;
   }
-  body[data-dock="right"][data-dragging="true"] #line { width: 2px; }
-  body[data-dock="bottom"][data-dragging="true"] #line { height: 2px; }
+  body[data-dock="right"][data-dragging="true"] #line {
+    transition: none;
+    background: linear-gradient(to bottom, transparent 0%, var(--splitter-focus) 10%, var(--splitter-focus) 90%, transparent 100%);
+  }
+  body[data-dock="bottom"][data-dragging="true"] #line {
+    transition: none;
+    background: linear-gradient(to right, transparent 0%, var(--splitter-focus) 10%, var(--splitter-focus) 90%, transparent 100%);
+  }
 </style></head>
 <body data-dock="right" data-theme="dark" data-hover="false" data-dragging="false">
   <div id="hit" tabindex="-1"><div id="line"></div></div>

@@ -18,6 +18,9 @@ const DEFAULT_START_URL = '';
 const START_URL_PLACEHOLDER = '留空默认打开内置协作起始页 warren://newtab';
 const UNGROUPED_VALUE = '__ungrouped__';
 
+let cachedCreateGroups: Group[] = [];
+let cachedCreateEnvIds: string[] = [];
+
 function createOperationId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -159,10 +162,11 @@ export function CreateEnvCard({
   const [startUrl, setStartUrl] = useState(DEFAULT_START_URL);
   const [headed, setHeaded] = useState(true);
   const [targetGroupId, setTargetGroupId] = useState(initialGroupId ?? '');
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [existingIds, setExistingIds] = useState<Set<string>>(
-    () => new Set(getEnvironmentSnapshot().environments.map((item) => item.id.toLowerCase())),
-  );
+  const [groups, setGroups] = useState<Group[]>(() => cachedCreateGroups);
+  const [existingIds, setExistingIds] = useState<Set<string>>(() => {
+    const storeIds = getEnvironmentSnapshot().environments.map((item) => item.id.toLowerCase());
+    return new Set(storeIds.length > 0 ? storeIds : cachedCreateEnvIds);
+  });
   const [staleGroupId, setStaleGroupId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -186,14 +190,19 @@ export function CreateEnvCard({
     void hostEnvApi
       .groups()
       .then((list) => {
-        if (!cancelled && Array.isArray(list)) setGroups(list);
+        if (!cancelled && Array.isArray(list)) {
+          cachedCreateGroups = list;
+          setGroups(list);
+        }
       })
       .catch((err) => console.warn('[create-env] 加载分组列表失败:', formatUiError(err)));
     void hostEnvApi
       .list()
       .then((envs) => {
         if (!cancelled && Array.isArray(envs)) {
-          setExistingIds(new Set(envs.map((item) => item.id.toLowerCase())));
+          const ids = envs.map((item) => item.id.toLowerCase());
+          cachedCreateEnvIds = ids;
+          setExistingIds(new Set(ids));
         }
       })
       .catch((err) => console.warn('[create-env] 加载环境列表失败:', formatUiError(err)));

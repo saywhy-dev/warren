@@ -16,7 +16,7 @@
 
 ## 3. `com.warren.accounts` 明文存储例外
 
-- 仅 `com.warren.accounts` 允许将账号、密码、备注明文写入插件自身独立 `data.db`（不接 Vault），界面必须持续显示明文警告；**严禁扩散至 Vault、代理凭据或其他插件**。
+- 仅 `com.warren.accounts` 允许将账号、密码、备注明文写入插件自身独立 `data.db`（不接 Vault）；按产品决策界面已隐藏常驻明文警告条与编辑器明文徽标（仅限测试 / 可丢弃开发账号的边界保留在目录说明与文档中）；**严禁扩散至 Vault、代理凭据或其他插件**。
 - `caller !== 'ui'`（agent 通道）永不返回明文：`list` / `get` 仅给 `hasPassword` 与打码用户名，登录走 `fill`；`reveal` 仅对 `caller === 'ui'` 开放；`export` 需显式 `{"confirm":"plaintext"}`。
 
 ## 4. 官方插件构建约束

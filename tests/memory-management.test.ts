@@ -454,15 +454,15 @@ test('EnvLifecycle：惰性恢复非激活标签、LRU 优先休眠、Pin 保护
     waitForInitialLoad: async () => {},
   });
 
-  // 1. 启动 a：person 激活标签实化，person 非激活标签 + agent 标签保持休眠占位
+  // 1. 启动 a：默认激活空间 agent 的激活标签实化，person 全部标签保持休眠占位
   await lifecycle.start('a');
   assert.deepEqual(
     createdLive.map((x) => `${x.space}:${x.url}`),
-    ['person:https://a.test/1'],
+    ['agent:https://a.test/agent'],
   );
   assert.deepEqual(
     createdSleeping.map((x) => `${x.space}:${x.url}`),
-    ['person:https://a.test/2', 'agent:https://a.test/agent'],
+    ['person:https://a.test/1', 'person:https://a.test/2'],
   );
 
   // 2. 启动 b（在 pinnedEnvIds 中）与 c：因为 b 被 Pin，LRU 达到上限 2 时优先休眠 a（进入 dormant 而非 stopped）
