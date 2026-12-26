@@ -16,6 +16,10 @@ function createFakeWindow(opts: { bounds?: { x: number; y: number; width: number
   let focused = false;
   let bounds = opts.bounds ?? { x: 0, y: 0, width: 1200, height: 800 };
   const sent: Array<{ ch: string; payload: unknown }> = [];
+  const inputEvents: Array<{ type: string; x: number; y: number }> = [];
+  const setBoundsCalls: Array<{ x: number; y: number; width: number; height: number }> = [];
+  let reloadCount = 0;
+  let showInactiveCount = 0;
   const wc = Object.assign(new EventEmitter(), {
     id: Math.floor(Math.random() * 10000) + 10,
     isDestroyed: () => destroyed,
@@ -23,14 +27,21 @@ function createFakeWindow(opts: { bounds?: { x: number; y: number; width: number
     loadURL: async () => undefined,
     loadFile: async () => undefined,
     send: (ch: string, payload: unknown) => sent.push({ ch, payload }),
-    sendInputEvent: () => undefined,
+    sendInputEvent: (event: { type: string; x: number; y: number }) => {
+      inputEvents.push(event);
+    },
     focus: () => {
       focused = true;
     },
     close: () => {
       destroyed = true;
     },
-    reload: () => undefined,
+    reload: () => {
+      reloadCount += 1;
+      queueMicrotask(() => {
+        if (!destroyed) wc.emit('did-finish-load');
+      });
+    },
     executeJavaScript: async () => undefined,
   });
   const childViews: unknown[] = [];
@@ -57,6 +68,7 @@ function createFakeWindow(opts: { bounds?: { x: number; y: number; width: number
     getContentSize: () => [bounds.width, bounds.height] as [number, number],
     setBounds: (next: typeof bounds) => {
       bounds = { ...next };
+      setBoundsCalls.push({ ...next });
     },
     setIgnoreMouseEvents: () => undefined,
     show: () => {
@@ -64,6 +76,7 @@ function createFakeWindow(opts: { bounds?: { x: number; y: number; width: number
     },
     showInactive: () => {
       visible = true;
+      showInactiveCount += 1;
     },
     hide: () => {
       visible = false;
@@ -82,6 +95,10 @@ function createFakeWindow(opts: { bounds?: { x: number; y: number; width: number
     win: win as unknown as BrowserWindow,
     wc,
     sent,
+    inputEvents,
+    setBoundsCalls,
+    getReloadCount: () => reloadCount,
+    getShowInactiveCount: () => showInactiveCount,
     isVisible: () => visible,
     isFocused: () => focused,
     isDestroyed: () => destroyed,
@@ -296,4 +313,172 @@ void test('InputShield + devtools-splitter: 注入 viewFactory 控制态切换�
   const html = buildDevToolsSplitterHtml();
   assert.match(html, /splitterBridge/);
   assert.match(html, /data-dock="right"/);
+});
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 1_500): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+}
+
+void test('PopoverHost: 跨平台模拟 darwin 覆盖 warmup、hover bridge、update、窗口事件与 plugin-popover Realm 重置', async () => {
+  const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+
+  const main = createFakeWindow({ bounds: { x: 10, y: 20, width: 1200, height: 800 } });
+  main.win.show();
+  main.win.focus();
+
+  const createdWindows: ReturnType<typeof createFakeWindow>[] = [];
+  const actions: unknown[] = [];
+  const dismissed: Array<{ id: string; reason: string }> = [];
+  const beforeReloadIds: number[] = [];
+  let cursor = { x: -5000, y: -5000 };
+
+  class FakeBrowserWindow {
+    constructor() {
+      const w = createFakeWindow();
+      createdWindows.push(w);
+      return w.win;
+    }
+  }
+
+  const host = new PopoverHost({
+    mainWindow: main.win,
+    preloadPath: '/tmp/preload.cjs',
+    loadUrl: () => ({ devUrl: 'http://127.0.0.1:1/popover' }),
+    onAction: (event) => actions.push(event),
+    onDismissed: (payload) => dismissed.push(payload),
+    onBeforeReload: (wcId) => beforeReloadIds.push(wcId),
+    windowCtor: FakeBrowserWindow as never,
+    screen: {
+      getCursorScreenPoint: () => ({ ...cursor }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) as never,
+    },
+  });
+
+  try {
+    // 1. warmup() + processInfos() + isOwnedWebContents() + reclaimIdle(idleMs>0)
+    host.warmup();
+    assert.equal(createdWindows.length, 2);
+    const [nonFocusableWin, focusableWin] = createdWindows as [
+      ReturnType<typeof createFakeWindow>,
+      ReturnType<typeof createFakeWindow>,
+    ];
+    assert.equal(host.processInfos().length, 2);
+    assert.equal(host.isOwnedWebContents(nonFocusableWin.wc as never), true);
+    assert.equal(host.isOwnedWebContents(focusableWin.wc as never), true);
+    assert.equal(host.isOwnedWebContents(main.wc as never), false);
+    assert.equal(host.reclaimIdle(60_000), 0);
+
+    // 2. focusable: false 打开触发 #startHoverBridge（窗内 mouseMove + 移出 mouseLeave）
+    await host.open({
+      id: 'address-suggest',
+      anchorRect: { x: 120, y: 40, width: 320, height: 32 },
+      size: { width: 320, height: 180 },
+      focusable: false,
+      props: { query: 'wa', entries: [], highlighted: 0, width: 320 },
+    });
+    assert.equal(nonFocusableWin.getShowInactiveCount(), 1);
+    assert.equal(host.reclaimIdle(0), 0, '活跃浮卡不可被 reclaimIdle 回收');
+
+    const popBounds = nonFocusableWin.win.getBounds();
+    cursor = { x: popBounds.x + 24, y: popBounds.y + 24 };
+    await waitUntil(() => nonFocusableWin.inputEvents.some((e) => e.type === 'mouseMove'));
+    cursor = { x: popBounds.x + 40, y: popBounds.y + 36 };
+    await waitUntil(() => nonFocusableWin.inputEvents.filter((e) => e.type === 'mouseMove').length >= 2);
+    cursor = { x: -5000, y: -5000 };
+    await waitUntil(() => nonFocusableWin.inputEvents.some((e) => e.type === 'mouseLeave'));
+
+    // 3. update()（更新 anchorRect/size 与 props）、emitAction()、broadcast()
+    const setBoundsBeforeUpdate = nonFocusableWin.setBoundsCalls.length;
+    await host.update('address-suggest', {
+      anchorRect: { x: 160, y: 50, width: 360, height: 32 },
+      size: { width: 360, height: 220 },
+      props: { query: 'warren', highlighted: 1 },
+    });
+    assert.ok(nonFocusableWin.setBoundsCalls.length > setBoundsBeforeUpdate);
+    assert.deepEqual(host.currentState(), {
+      id: 'address-suggest',
+      props: { query: 'warren', entries: [], highlighted: 1, width: 320 },
+    });
+    // 不匹配 id 的 update 与 close 应安全忽略
+    await host.update('find-in-page', { props: { envId: 'ignored', space: 'person' } });
+    host.close('find-in-page', 'programmatic');
+    assert.equal(host.currentState()?.id, 'address-suggest');
+
+    host.emitAction({ id: 'address-suggest', action: 'pick', payload: 'https://example.test' });
+    assert.equal(actions.length, 1);
+
+    host.broadcast('popover:theme', 'dark');
+    assert.ok(nonFocusableWin.sent.some((m) => m.ch === 'popover:theme' && m.payload === 'dark'));
+    assert.ok(focusableWin.sent.some((m) => m.ch === 'popover:theme' && m.payload === 'dark'));
+
+    // 4. 主窗口 move（重定位）/ resize（关闭）/ hide（关闭）
+    const setBoundsBeforeMove = nonFocusableWin.setBoundsCalls.length;
+    main.win.setBounds({ x: 80, y: 90, width: 1200, height: 800 });
+    main.win.emit('move');
+    assert.ok(nonFocusableWin.setBoundsCalls.length > setBoundsBeforeMove);
+
+    main.win.emit('resize');
+    assert.equal(host.currentState(), null);
+    assert.equal(dismissed.at(-1)?.reason, 'resize');
+
+    await host.open({
+      id: 'downloads',
+      anchorRect: { x: 800, y: 40, width: 40, height: 32 },
+      size: { width: 300, height: 200 },
+      focusable: false,
+      props: { envId: 'env-1' },
+    });
+    main.win.emit('hide');
+    assert.equal(host.currentState(), null);
+    assert.equal(dismissed.at(-1)?.reason, 'host');
+    main.win.show();
+
+    // 5. plugin-popover 跨 pluginId 切换触发 onBeforeReload + reload()（did-finish-load 重置 Realm）
+    await host.open({
+      id: 'plugin-popover',
+      anchorRect: { x: 200, y: 40, width: 40, height: 32 },
+      size: { width: 320, height: 240 },
+      focusable: false,
+      props: { pluginId: 'com.test.alpha', surfaceId: 'main', space: 'person', url: 'https://a.test' },
+    });
+    assert.equal(nonFocusableWin.getReloadCount(), 0);
+    assert.equal(beforeReloadIds.length, 0);
+
+    await host.open({
+      id: 'plugin-popover',
+      anchorRect: { x: 200, y: 40, width: 40, height: 32 },
+      size: { width: 320, height: 240 },
+      focusable: false,
+      props: { pluginId: 'com.test.beta', surfaceId: 'main', space: 'person', url: 'https://b.test' },
+    });
+    assert.equal(nonFocusableWin.getReloadCount(), 1);
+    assert.deepEqual(beforeReloadIds, [nonFocusableWin.wc.id]);
+    assert.equal(host.currentState()?.id, 'plugin-popover');
+
+    // 切槽到可聚焦窗应先隐藏非聚焦窗，并在 suppressBlur 窗口过期后响应 blur
+    await host.open({
+      id: 'find-in-page',
+      anchorRect: { x: 100, y: 40, width: 200, height: 32 },
+      size: { width: 280, height: 48 },
+      focusable: true,
+      props: { envId: 'env-1', space: 'person' },
+    });
+    assert.equal(nonFocusableWin.isVisible(), false);
+    assert.equal(focusableWin.isVisible(), true);
+    await new Promise((r) => setTimeout(r, 100));
+    focusableWin.win.emit('blur');
+    assert.equal(host.currentState(), null);
+    assert.equal(dismissed.at(-1)?.reason, 'blur');
+  } finally {
+    host.destroy();
+    if (originalPlatformDescriptor) {
+      Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+    }
+  }
 });
