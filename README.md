@@ -165,14 +165,14 @@ Monitor all environments grouped by state—needs human action, active agent ses
       <br />
       <strong>Bottom DevTools &amp; 3-pane coexist</strong>
       <br />
-      <sub>Native Chrome DevTools docks on the bottom with a draggable splitter while the right 360 px Network Inspector stays open and reports the per-environment telemetry budget (<code>24 rows · 5.3 KB</code>).</sub>
+      <sub>Native Chrome DevTools docks on the bottom with a draggable splitter while the right 360 px Network Inspector stays open and reports the live per-environment telemetry budget.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/simulated-viewport-mobile.png"><img src="./docs/screenshots/simulated-viewport-mobile.png" width="100%" alt="Centered 390x844 mobile simulated viewport on recessed dotted canvas" /></a>
       <br />
       <strong>Centered simulated viewport</strong>
       <br />
-      <sub>Presets (<code>390×844</code>, <code>1280×800</code>, <code>1440×900</code>) center on a dotted canvas with real-time CDP scale fit (<code>85%</code>) and a one-click reset pill.</sub>
+      <sub>Presets (<code>390×844</code>, <code>1280×800</code>, <code>1440×900</code>) center on a dotted canvas with real-time CDP scale fit and a one-click reset pill.</sub>
     </td>
   </tr>
   <tr>
@@ -181,7 +181,7 @@ Monitor all environments grouped by state—needs human action, active agent ses
       <br />
       <strong>Global command palette (<code>⌘K</code>)</strong>
       <br />
-      <sub>Pre-warmed transparent <code>OverlayHost</code> floats above live pages for switching environments, groups, settings, and plugin command-bar actions.</sub>
+      <sub>Launch via <code>⌘K</code> or the top-right titlebar trigger; pre-warmed transparent <code>OverlayHost</code> floats above live pages for switching environments, groups, settings, and plugin actions.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/settings-appearance.png"><img src="./docs/screenshots/settings-appearance.png" width="100%" alt="Settings center appearance modes and 4 built-in 12-color skins" /></a>
@@ -208,7 +208,7 @@ Track PID-deduplicated memory across page renderers, plugins, shell views, and G
       <br />
       <strong><code>com.warren.accounts@0.2.0</code> · OD-2 approval</strong>
       <br />
-      <sub>Filling an unbound (<code>unrestricted</code>) test account triggers the host-owned <code>OverlayHost</code> confirmation card with full origin, frame ID, space, tab ID, and fields—even under <code>auto</code> policy. Persistent plaintext warning sits beside the inspector tab.</sub>
+      <sub>Filling an unbound (<code>unrestricted</code>) test account triggers the host-owned <code>OverlayHost</code> confirmation card with full origin, frame ID, space, tab ID, and fields—even under <code>auto</code> policy. The inspector manages test accounts and live TOTP codes without returning plaintext secrets to agents.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/whistle-proxy-workbench.png"><img src="./docs/screenshots/whistle-proxy-workbench.png" width="100%" alt="Whistle proxy workbench bound to loopback 127.0.0.1:8900 with isolated warren-mock rule group" /></a>
@@ -231,14 +231,14 @@ Track PID-deduplicated memory across page renderers, plugins, shell views, and G
 | Group | Subcommands | Purpose |
 | :--- | :--- | :--- |
 | `env` | `list`, `status`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | Lifecycle, proxy/CA updates, leases, hibernate guards, protocol check |
-| `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | Sidebar grouping and per-space tab control |
+| `group` / `tab` | `group`: `list`, `create`, `rename`, `remove`, `collapse` · `tab`: `list`, `new`, `select`, `close`, `reopen` | Sidebar grouping and per-space tab control |
 | `browser` | `open`, `back`, `forward`, `reload`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `dblclick`, `fill`, `type`, `press`, `hover`, `focus`, `check`, `uncheck`, `select`, `drag`, `drop`, `scroll`, `scrollintoview`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `info`, `events`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | Isolated-world CDP actions, AXTree snapshots, diagnostics, PDF/screenshot capture |
-| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | Non-atomic sequential batch with step-range receipts; restricted `node:vm` scripts |
+| `batch` / `exec` | `batch <env>` (`--bail`, `--no-changes`) · `exec <env>` (`--capabilities`) | Non-atomic sequential batch with step-range receipts; restricted `node:vm` scripts |
 | `net` | `rules`, `rule`, `hits`, `body`, `passthrough`, `record`, `replay` | Per-environment mocks, blocks, redirects, HAR record/replay |
-| `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | Per-domain notes injected into snapshots and read-only GET flows |
-| `extension` / `shot` | `extension list\|add\|remove` · `shot diff` | Unpacked extension management and pixel-level image diff |
-| `plugin` / `skills` | `plugin list\|install\|create\|dev\|doctor\|pack\|safe-mode\|update\|enable\|disable\|uninstall\|grant\|revoke\|reload\|status\|logs\|commands\|config\|skill\|skill-exposure\|rpc\|run` · `skills install\|status\|refresh\|plugin` | Plugin 3.0 lifecycle, diagnostics, packing, safe mode, skill sync |
-| `system` / meta | `system memory\|reclaim` · `events`, `evidence`, `methods`, `call`, `help`, `warren --skill`, `warren --version` | Memory attribution, shell reclaim, live RPC introspection |
+| `notes` / `flow` | `notes`: `get`, `set`, `append`, `list`, `rm` · `flow`: `steps`, `save`, `run`, `list`, `show`, `rm` | Per-domain notes injected into snapshots and read-only GET flows |
+| `extension` / `shot` | `extension`: `list`, `add`, `remove` · `shot diff` | Unpacked extension management and pixel-level image diff |
+| `plugin` / `skills` | `plugin`: `list`, `install`, `create`, `dev`, `doctor`, `pack`, `safe-mode`, `update`, `enable`, `disable`, `uninstall`, `grant`, `revoke`, `reload`, `status`, `logs`, `commands`, `config`, `skill`, `skill-exposure`, `rpc`, `run` · `skills`: `install`, `status`, `refresh`, `plugin` | Plugin 3.0 lifecycle, diagnostics, packing, safe mode, skill sync |
+| `system` / meta | `system`: `memory`, `reclaim` · `events`, `evidence`, `methods`, `call`, `help`, `--skill`, `--version` | Memory attribution, shell reclaim, live RPC introspection |
 
 <details>
 <summary>Restricted <code>warren exec</code> and skill synchronization examples</summary>

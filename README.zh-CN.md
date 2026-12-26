@@ -165,14 +165,14 @@ Agent 操控 `Agent Space` 时，Warren 在真实网页上方挂载透明原生 
       <br />
       <strong>底部 DevTools 与三区并行</strong>
       <br />
-      <sub>原生 Chrome DevTools 支持底部拖拽调高，与右侧 360 px 网络检查器共存不遮挡，并实时展示当前环境遥测预算（<code>24 条 · 5.3 KB</code>）。</sub>
+      <sub>原生 Chrome DevTools 支持底部拖拽调高，与右侧 360 px 网络检查器共存不遮挡，并实时展示当前环境遥测预算。</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/simulated-viewport-mobile.png"><img src="./docs/screenshots/simulated-viewport-mobile.png" width="100%" alt="点阵下沉画布中居中显示的 390×844 移动端模拟视口" /></a>
       <br />
       <strong>居中模拟视口画布</strong>
       <br />
-      <sub>预设尺寸（<code>390×844</code>、<code>1280×800</code>、<code>1440×900</code>）在点阵画布居中展示，联动 CDP 等比缩放（<code>85%</code>）并支持一键还原。</sub>
+      <sub>预设尺寸（<code>390×844</code>、<code>1280×800</code>、<code>1440×900</code>）在点阵画布居中展示，联动 CDP 等比缩放并支持一键还原。</sub>
     </td>
   </tr>
   <tr>
@@ -181,7 +181,7 @@ Agent 操控 `Agent Space` 时，Warren 在真实网页上方挂载透明原生 
       <br />
       <strong>全局命令面板（<code>⌘K</code>）</strong>
       <br />
-      <sub>预热透明 <code>OverlayHost</code> 直接浮于原生网页之上，快速检索环境、分组、设置与插件命令栏动作。</sub>
+      <sub>通过 <code>⌘K</code> 或顶栏右上角常驻入口唤起；预热透明 <code>OverlayHost</code> 直接浮于原生网页之上，快速检索环境、分组、设置与插件动作。</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/settings-appearance.png"><img src="./docs/screenshots/settings-appearance.png" width="100%" alt="设置中心通用外观与 4 套内置 12 色皮肤" /></a>
@@ -208,7 +208,7 @@ Agent 操控 `Agent Space` 时，Warren 在真实网页上方挂载透明原生 
       <br />
       <strong><code>com.warren.accounts@0.2.0</code> · OD-2 审批</strong>
       <br />
-      <sub>填充未绑定域名（<code>unrestricted</code>）测试账号时，宿主在独立 <code>OverlayHost</code> 强制弹出含完整 Origin、帧 ID、空间、标签与字段明细的审批卡（无视 <code>auto</code> 策略）；右侧检查器常驻明文警示。</sub>
+      <sub>填充未绑定域名（<code>unrestricted</code>）测试账号时，宿主在独立 <code>OverlayHost</code> 强制弹出含完整 Origin、帧 ID、空间、标签与字段明细的审批卡（无视 <code>auto</code> 策略）；右侧检查器统一管理测试账号与实时 TOTP 验证码，绝不向 Agent 返回明文秘密。</sub>
     </td>
     <td width="50%" valign="top">
       <a href="./docs/screenshots/whistle-proxy-workbench.png"><img src="./docs/screenshots/whistle-proxy-workbench.png" width="100%" alt="绑定 127.0.0.1:8900 回环地址的 Whistle 代理工作台与受控 warren-mock 规则组" /></a>
@@ -231,14 +231,14 @@ Agent 操控 `Agent Space` 时，Warren 在真实网页上方挂载透明原生 
 | 命令组 | 子命令 | 用途 |
 | :--- | :--- | :--- |
 | `env` | `list`, `status`, `create`, `start`, `stop`, `hibernate`, `wake`, `remove`, `update`, `select`, `acquire`, `renew`, `release`, `finish`, `takeover`, `egress`, `doctor`, `move`, `reorder`, `clear-cache` | 生命周期、代理/CA 更新、租约、休眠守卫与协议握手 |
-| `group` / `tab` | `group list\|create\|rename\|remove\|collapse` · `tab list\|new\|select\|close\|reopen` | 侧栏分组与双空间标签管理 |
+| `group` / `tab` | `group`: `list`, `create`, `rename`, `remove`, `collapse` · `tab`: `list`, `new`, `select`, `close`, `reopen` | 侧栏分组与双空间标签管理 |
 | `browser` | `open`, `back`, `forward`, `reload`, `snapshot`, `read`, `find`, `get`, `is`, `diff`, `click`, `dblclick`, `fill`, `type`, `press`, `hover`, `focus`, `check`, `uncheck`, `select`, `drag`, `drop`, `scroll`, `scrollintoview`, `upload`, `download`, `wait`, `dialog`, `eval`, `frame`, `pdf`, `set`, `webmcp`, `vitals`, `a11y`, `react`, `info`, `events`, `console`, `network`, `screenshot`, `highlight`, `detect-login` | 隔离世界 CDP 操控、AXTree 快照、诊断与截图/PDF |
-| `batch` / `exec` | `batch <env> [--bail] [--no-changes]` · `exec <env>` (`--capabilities`) | 非原子顺序批处理（附逐步区间回执）；受限 `node:vm` 脚本 |
+| `batch` / `exec` | `batch <env>` (`--bail`, `--no-changes`) · `exec <env>` (`--capabilities`) | 非原子顺序批处理（附逐步区间回执）；受限 `node:vm` 脚本 |
 | `net` | `rules`, `rule`, `hits`, `body`, `passthrough`, `record`, `replay` | 环境级 Mock、拦截、重定向与 HAR 录放 |
-| `notes` / `flow` | `notes get\|set\|append\|list\|rm` · `flow steps\|save\|run\|list\|show\|rm` | 快照自动注入的域名笔记与只读 GET 复用流 |
-| `extension` / `shot` | `extension list\|add\|remove` · `shot diff` | 解包扩展管理与像素差分对比 |
-| `plugin` / `skills` | `plugin list\|install\|create\|dev\|doctor\|pack\|safe-mode\|update\|enable\|disable\|uninstall\|grant\|revoke\|reload\|status\|logs\|commands\|config\|skill\|skill-exposure\|rpc\|run` · `skills install\|status\|refresh\|plugin` | 插件 3.0 生命周期、体检打包、安全模式与 Skill 同步 |
-| `system` / 元命令 | `system memory\|reclaim` · `events`, `evidence`, `methods`, `call`, `help`, `warren --skill`, `warren --version` | 内存归因、浮层回收与在线 RPC 目录查询 |
+| `notes` / `flow` | `notes`: `get`, `set`, `append`, `list`, `rm` · `flow`: `steps`, `save`, `run`, `list`, `show`, `rm` | 快照自动注入的域名笔记与只读 GET 复用流 |
+| `extension` / `shot` | `extension`: `list`, `add`, `remove` · `shot diff` | 解包扩展管理与像素差分对比 |
+| `plugin` / `skills` | `plugin`: `list`, `install`, `create`, `dev`, `doctor`, `pack`, `safe-mode`, `update`, `enable`, `disable`, `uninstall`, `grant`, `revoke`, `reload`, `status`, `logs`, `commands`, `config`, `skill`, `skill-exposure`, `rpc`, `run` · `skills`: `install`, `status`, `refresh`, `plugin` | 插件 3.0 生命周期、体检打包、安全模式与 Skill 同步 |
+| `system` / 元命令 | `system`: `memory`, `reclaim` · `events`, `evidence`, `methods`, `call`, `help`, `--skill`, `--version` | 内存归因、浮层回收与在线 RPC 目录查询 |
 
 <details>
 <summary>受限 <code>warren exec</code> 与 Skill 同步示例</summary>
