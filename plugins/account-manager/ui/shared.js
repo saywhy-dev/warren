@@ -315,6 +315,16 @@ export function createAccountUiContext(app) {
     return Boolean(e?.nativeEvent?.isComposing || e?.isComposing || e?.keyCode === 229 || e?.key === 'Process');
   }
 
+  /** 中文/日文 IME 组合态下拦截 Enter/Escape，避免候选确认误提交或误关闭表单。 */
+  function guardImeFormKeyDown(event) {
+    if (!isImeEvent(event)) return false;
+    if (event?.key === 'Enter' || event?.key === 'Escape') {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+    }
+    return true;
+  }
+
   /** 未保存草稿拦截守卫：切账号/切标签/关编辑前拦截确认，避免静默丢草稿。 */
   function createDirtyGuard(defaultMessage = '当前存在未保存的修改，继续将丢弃草稿，确定离开吗？') {
     let dirty = false;
@@ -963,6 +973,7 @@ export function createAccountUiContext(app) {
     formatTime,
     formatTotpCode,
     isImeEvent,
+    guardImeFormKeyDown,
     createDirtyGuard,
     DirtyGuardDialog,
     isCrossOriginError,

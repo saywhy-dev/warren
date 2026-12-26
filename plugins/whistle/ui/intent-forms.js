@@ -338,30 +338,56 @@ export function createIntentForms(ctx) {
     const [disableEncoding, setDisableEncoding] = useState(false);
     const [submitting, setSubmitting] = useState(false);
 
+    const parseStrictNonNegInt = (raw, label) => {
+      const trimmed = String(raw ?? '').trim();
+      if (!/^\d+$/.test(trimmed)) throw new Error(`${label}必须是非负整数`);
+      const num = Number(trimmed);
+      if (!Number.isSafeInteger(num) || num < 0) throw new Error(`${label}必须是非负整数`);
+      return num;
+    };
+    const parseStrictPositiveNum = (raw, label) => {
+      const trimmed = String(raw ?? '').trim();
+      if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) throw new Error(`${label}必须是正数`);
+      const num = Number(trimmed);
+      if (!Number.isFinite(num) || num <= 0) throw new Error(`${label}必须是正数`);
+      return num;
+    };
+    const parseStrictStatusCode = (raw, label) => {
+      const code = parseStrictNonNegInt(raw, label);
+      if (code < 100 || code > 599) throw new Error(`${label}必须是 100..599 的整数`);
+      return code;
+    };
+
     const submitWith = async (overrides = null) => {
       if (!storage || submitting) return;
       setSubmitting(true);
       try {
         const useProfile = overrides?.profile ?? profile;
-        const payload = overrides
-          ? {
-              storage,
-              pattern: pattern.trim(),
-              profile: useProfile,
-              disableCache,
-              disableEncoding,
-            }
-          : {
-              storage,
-              pattern: pattern.trim(),
-              ...(useProfile ? { profile: useProfile } : {}),
-              ...(delayMs.trim() ? { delayMs: Number(delayMs) } : {}),
-              ...(speedKbps.trim() ? { speedKbps: Number(speedKbps) } : {}),
-              ...(statusCode.trim() ? { statusCode: Number(statusCode) } : {}),
-              ...(abortEnabled ? { abort: true, ...(abortPhase ? { abortPhase } : {}) } : {}),
-              disableCache,
-              disableEncoding,
-            };
+        let payload;
+        if (overrides) {
+          payload = {
+            storage,
+            pattern: pattern.trim(),
+            profile: useProfile,
+            disableCache,
+            disableEncoding,
+          };
+        } else {
+          const parsedDelay = delayMs.trim() ? parseStrictNonNegInt(delayMs, '延迟 (ms)') : undefined;
+          const parsedSpeed = speedKbps.trim() ? parseStrictPositiveNum(speedKbps, '限速 (KB/s)') : undefined;
+          const parsedStatus = statusCode.trim() ? parseStrictStatusCode(statusCode, '状态码') : undefined;
+          payload = {
+            storage,
+            pattern: pattern.trim(),
+            ...(useProfile ? { profile: useProfile } : {}),
+            ...(parsedDelay !== undefined ? { delayMs: parsedDelay } : {}),
+            ...(parsedSpeed !== undefined ? { speedKbps: parsedSpeed } : {}),
+            ...(parsedStatus !== undefined ? { statusCode: parsedStatus } : {}),
+            ...(abortEnabled ? { abort: true, ...(abortPhase ? { abortPhase } : {}) } : {}),
+            disableCache,
+            disableEncoding,
+          };
+        }
         const res = await rpc.call('injectFault', payload);
         notifySuccess('已注入故障/弱网规则', res.ruleLine);
         onDone?.(res);
@@ -602,10 +628,18 @@ export function createIntentForms(ctx) {
             console.warn('[whistle] CaptureActionsBar body JSON parse fallback to text', err);
           }
         }
+        const statusText = mockStatus.trim();
+        if (!/^\d+$/.test(statusText)) {
+          throw new Error('状态码必须是 100..599 的整数');
+        }
+        const parsedMockStatus = Number(statusText);
+        if (!Number.isInteger(parsedMockStatus) || parsedMockStatus < 100 || parsedMockStatus > 599) {
+          throw new Error('状态码必须是 100..599 的整数');
+        }
         const res = await rpc.call('quickMock', {
           storage,
           pattern: mockPattern.trim(),
-          statusCode: Number(mockStatus) || 200,
+          statusCode: parsedMockStatus,
           body: bodyPayload,
           cors: true,
         });

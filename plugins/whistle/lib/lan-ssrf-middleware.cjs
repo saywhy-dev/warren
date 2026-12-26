@@ -16,6 +16,7 @@ const dns = require('node:dns');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
+const { isBlockedIp, normalizeNonStandardIpv4, stripHostFormatting } = require('./ip-cidr-guard.cjs');
 
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const BLOCKED_HOST_EXACT = new Set([
@@ -45,21 +46,6 @@ function isLoopbackRemoteAddress(remoteAddress) {
   return LOOPBACK_ADDRS.has(remoteAddress.trim().toLowerCase());
 }
 
-function stripHostFormatting(raw) {
-  let host = String(raw || '')
-    .trim()
-    .toLowerCase();
-  if (host.startsWith('[') && host.endsWith(']')) {
-    host = host.slice(1, -1);
-  }
-  while (host.endsWith('.')) {
-    host = host.slice(0, -1);
-  }
-  const zoneIdx = host.indexOf('%');
-  if (zoneIdx >= 0) host = host.slice(0, zoneIdx);
-  return host;
-}
-
 function collectHostLanIps() {
   const ips = new Set();
   const ifaces = os.networkInterfaces();
@@ -72,94 +58,6 @@ function collectHostLanIps() {
     }
   }
   return ips;
-}
-
-function parseIpv4Octets(ip) {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return null;
-  const nums = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const n = Number(part);
-    if (n < 0 || n > 255) return null;
-    nums.push(n);
-  }
-  return nums;
-}
-
-function extractMappedIpv4(lowerIp) {
-  if (lowerIp.startsWith('::ffff:')) {
-    const tail = lowerIp.slice(7);
-    if (net.isIPv4(tail)) return tail;
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(tail);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1], 16);
-      const lo = parseInt(hexMatch[2], 16);
-      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    }
-  }
-  return null;
-}
-
-function isBlockedIpv4(ip) {
-  const octets = parseIpv4Octets(ip);
-  if (!octets) return false;
-  const [a, b, c, d] = octets;
-  if (a === 127) return true; // 127.0.0.0/8 loopback
-  if (a === 0) return true; // 0.0.0.0/8 unspecified
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & AWS/GCP/Azure IMDS
-  if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
-  return false;
-}
-
-function expandIpv6(rawIp) {
-  const ip = stripHostFormatting(rawIp);
-  if (!net.isIPv6(ip)) return null;
-  const mapped = extractMappedIpv4(ip);
-  if (mapped) return { mappedIpv4: mapped, groups: null };
-  const halves = ip.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
-  const missing = 8 - (left.length + right.length);
-  if (missing < 0) return null;
-  const full = [...left, ...Array(halves.length === 2 ? missing : 0).fill('0'), ...right];
-  if (full.length !== 8) return null;
-  return { mappedIpv4: null, groups: full.map((g) => parseInt(g, 16)) };
-}
-
-function isBlockedIp(rawIp, ownLanIps) {
-  const ip = stripHostFormatting(rawIp);
-  if (!ip) return false;
-  if (ownLanIps && ownLanIps.has(ip)) return true;
-
-  if (net.isIPv4(ip)) {
-    return isBlockedIpv4(ip);
-  }
-  const expanded = expandIpv6(ip);
-  if (!expanded) return false;
-  if (expanded.mappedIpv4) {
-    if (ownLanIps && ownLanIps.has(expanded.mappedIpv4)) return true;
-    return isBlockedIpv4(expanded.mappedIpv4);
-  }
-  const g = expanded.groups;
-  if (!g) return false;
-  const isZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0;
-  if (isZeroPrefix && (g[7] === 0 || g[7] === 1)) return true; // :: and ::1
-  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if (
-    g[0] === 0xfd00 &&
-    g[1] === 0x0ec2 &&
-    g[2] === 0 &&
-    g[3] === 0 &&
-    g[4] === 0 &&
-    g[5] === 0 &&
-    g[6] === 0 &&
-    g[7] === 0x0254
-  ) {
-    return true; // fd00:ec2::254 AWS IPv6 IMDS
-  }
-  return false;
 }
 
 function isBlockedHostname(rawHost) {
@@ -190,19 +88,6 @@ function extractHostAndPortFromTarget(rawTarget) {
   return { host: stripHostFormatting(str), port: '' };
 }
 
-function normalizeNonStandardIpv4(host) {
-  if (!host || host.includes(':')) return null;
-  if (/^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}$/i.test(host)) {
-    const candidate = `http://${host}/`;
-    if (typeof URL.canParse === 'function' && URL.canParse(candidate)) {
-      const parsed = new URL(candidate);
-      const normalized = stripHostFormatting(parsed.hostname);
-      if (net.isIPv4(normalized)) return normalized;
-    }
-  }
-  return null;
-}
-
 function checkBlockedTargetSync(rawTarget, ownLanIps) {
   const { host } = extractHostAndPortFromTarget(rawTarget);
   if (!host) return { blocked: false, host: '', reason: '' };
@@ -217,20 +102,31 @@ function checkBlockedTargetSync(rawTarget, ownLanIps) {
   return { blocked: false, host: ipCandidate, reason: '' };
 }
 
+function normalizeLookupEntries(results, family) {
+  if (Array.isArray(results)) return results;
+  if (!results) return [];
+  return [{ address: results, family: family || net.isIP(results) || 0 }];
+}
+
 function checkBlockedTargetWithDns(rawTarget, ownLanIps) {
   const syncRes = checkBlockedTargetSync(rawTarget, ownLanIps);
   if (syncRes.blocked) return Promise.resolve(syncRes);
   const host = syncRes.host;
   if (!host || net.isIP(host)) return Promise.resolve(syncRes);
   return new Promise((resolve) => {
-    dns.lookup(host, { all: true }, (err, addresses) => {
-      if (err || !Array.isArray(addresses)) {
-        resolve({ blocked: false, host, reason: '' });
+    dns.lookup(host, { all: true }, (err, results, family) => {
+      if (err) {
+        resolve({ blocked: true, host, reason: 'dns-lookup-failed' });
         return;
       }
-      for (const entry of addresses) {
-        if (entry && entry.address && isBlockedIp(entry.address, ownLanIps)) {
-          resolve({ blocked: true, host: entry.address, reason: 'blocked-dns-ip' });
+      const entries = normalizeLookupEntries(results, family);
+      if (!entries.length) {
+        resolve({ blocked: true, host, reason: 'dns-lookup-empty' });
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry || !entry.address || isBlockedIp(entry.address, ownLanIps)) {
+          resolve({ blocked: true, host: entry?.address || host, reason: 'blocked-dns-ip' });
           return;
         }
       }
@@ -280,6 +176,52 @@ function isAuthorizedWebUiRequest(req, creds) {
   return false;
 }
 
+/** 正向代理鉴权：仅认 proxy-authorization 与 x-whistle-special-auth，严禁读取上游 authorization。 */
+function isAuthorizedProxyRequest(req, creds) {
+  if (!creds) return true;
+  const specialHeader = req.headers?.['x-whistle-special-auth'];
+  if (creds.specialAuth && typeof specialHeader === 'string' && timingSafeEquals(specialHeader, creds.specialAuth)) {
+    return true;
+  }
+  const auth = parseBasicAuthHeader(req.headers?.['proxy-authorization']);
+  if (
+    auth &&
+    creds.username &&
+    creds.password &&
+    timingSafeEquals(auth.username, creds.username) &&
+    timingSafeEquals(auth.password, creds.password)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function sendProxyAuthRequiredHttp(res) {
+  if (res.headersSent || res.writableEnded) {
+    res.destroy?.();
+    return;
+  }
+  const body = 'Proxy Authentication Required';
+  res.writeHead(407, {
+    'proxy-authenticate': 'Basic realm="Warren Whistle Proxy"',
+    'content-type': 'text/plain; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    connection: 'close',
+  });
+  res.end(body);
+}
+
+function sendProxyAuthRequiredSocket(socket) {
+  if (!socket || socket.destroyed) return;
+  try {
+    socket.write(
+      'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="Warren Whistle Proxy"\r\nConnection: close\r\n\r\n',
+    );
+  } finally {
+    socket.destroy();
+  }
+}
+
 function sendForbiddenHttp(res, reason) {
   if (res.headersSent || res.writableEnded) {
     res.destroy?.();
@@ -323,24 +265,91 @@ function sendUnauthorizedHttp(res) {
   res.end(body);
 }
 
+function normalizeSocketConnectArgs(args) {
+  const first = args[0];
+  if (Array.isArray(first)) {
+    if (!first[0] || typeof first[0] !== 'object') return { isIpc: false, opts: null, cb: undefined, isArray: true };
+    return { isIpc: Boolean(first[0].path), opts: { ...first[0] }, cb: first[1], isArray: true };
+  }
+  if (first && typeof first === 'object') {
+    return { isIpc: Boolean(first.path), opts: { ...first }, cb: args[1], isArray: false };
+  }
+  if (typeof first === 'string' && !/^\d+$/.test(first)) {
+    return { isIpc: true, opts: null, cb: undefined, isArray: false };
+  }
+  const port = Number(first);
+  if (!Number.isFinite(port)) return { isIpc: false, opts: null, cb: undefined, isArray: false };
+  const second = args[1];
+  const cb = typeof second === 'function' ? second : typeof args[2] === 'function' ? args[2] : undefined;
+  const host = typeof second === 'string' && second.trim() ? second : '127.0.0.1';
+  return { isIpc: false, opts: { port, host }, cb, isArray: false };
+}
+
+function createGuardedLookup(origLookup) {
+  return function guardedLookup(hostname, lookupOpts, cb) {
+    let normOpts = lookupOpts;
+    let callback = cb;
+    if (typeof normOpts === 'function') {
+      callback = normOpts;
+      normOpts = {};
+    }
+    const wantAll = Boolean(normOpts && typeof normOpts === 'object' && normOpts.all);
+    const safeOpts = normOpts && typeof normOpts === 'object' ? { ...normOpts, all: true } : { all: true };
+    // 动态读取 dns.lookup，确保运行期替换（DNS 重绑定测试或代理层 hook）实时生效
+    const baseLookup = typeof origLookup === 'function' ? origLookup : dns.lookup;
+    const currentOwnIps = collectHostLanIps();
+    return baseLookup.call(dns, hostname, safeOpts, (err, results, family) => {
+      if (err) {
+        callback(err);
+        return;
+      }
+      const entries = normalizeLookupEntries(results, family);
+      if (!entries.length) {
+        callback(
+          Object.assign(new Error('WARREN_LAN_SSRF_BLOCKED: outbound DNS resolved no addresses'), {
+            code: 'WARREN_LAN_SSRF_BLOCKED',
+          }),
+        );
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry || !entry.address || isBlockedIp(entry.address, currentOwnIps)) {
+          callback(
+            Object.assign(
+              new Error(`WARREN_LAN_SSRF_BLOCKED: outbound DNS resolved blocked IP (${entry?.address || 'empty'})`),
+              { code: 'WARREN_LAN_SSRF_BLOCKED' },
+            ),
+          );
+          return;
+        }
+      }
+      if (wantAll) {
+        callback(null, entries);
+        return;
+      }
+      callback(null, entries[0].address, entries[0].family);
+    });
+  };
+}
+
 function installOutboundSocketPatch() {
   if (net.Socket.prototype[SOCKET_PATCH_SYMBOL]) return;
   const origConnect = net.Socket.prototype.connect;
   function guardedConnect(...args) {
     const store = guardAls.getStore();
     if (store && store.nonLoopback === true) {
-      let host = '';
-      const first = args[0];
-      if (first && typeof first === 'object' && !Array.isArray(first)) {
-        host = first.host || first.hostname || '';
-      } else if (Array.isArray(first) && first[0] && typeof first[0] === 'object') {
-        host = first[0].host || first[0].hostname || '';
-      } else if (typeof args[1] === 'string') {
-        host = args[1];
-      }
-      if (host) {
+      const normalized = normalizeSocketConnectArgs(args);
+      if (!normalized.isIpc && normalized.opts) {
+        const opts = normalized.opts;
+        const effectiveHost =
+          typeof opts.host === 'string' && opts.host.trim()
+            ? opts.host
+            : typeof opts.hostname === 'string' && opts.hostname.trim()
+              ? opts.hostname
+              : '127.0.0.1';
+        opts.host = effectiveHost;
         const ownLanIps = collectHostLanIps();
-        const check = checkBlockedTargetSync(host, ownLanIps);
+        const check = checkBlockedTargetSync(effectiveHost, ownLanIps);
         if (check.blocked) {
           const err = Object.assign(new Error(`WARREN_LAN_SSRF_BLOCKED: outbound connect blocked (${check.reason})`), {
             code: 'WARREN_LAN_SSRF_BLOCKED',
@@ -348,12 +357,49 @@ function installOutboundSocketPatch() {
           process.nextTick(() => this.destroy(err));
           return this;
         }
+        if (!net.isIP(stripHostFormatting(effectiveHost))) {
+          opts.lookup = createGuardedLookup(opts.lookup);
+        }
+        const nextArgs = normalized.isArray
+          ? [normalized.cb ? [opts, normalized.cb] : [opts]]
+          : normalized.cb
+            ? [opts, normalized.cb]
+            : [opts];
+        return origConnect.apply(this, nextArgs);
       }
     }
     return origConnect.apply(this, args);
   }
   net.Socket.prototype.connect = guardedConnect;
   net.Socket.prototype[SOCKET_PATCH_SYMBOL] = true;
+}
+
+function runNonLoopbackGuarded({ server, listeners, args, req, res, socket, target, creds, isSocket }) {
+  const ownLanIps = collectHostLanIps();
+  const syncCheck = checkBlockedTargetSync(target, ownLanIps);
+  if (syncCheck.blocked) {
+    if (isSocket) sendForbiddenSocket(socket);
+    else sendForbiddenHttp(res, syncCheck.reason);
+    return;
+  }
+  if (!isAuthorizedProxyRequest(req, creds)) {
+    if (isSocket) sendProxyAuthRequiredSocket(socket);
+    else sendProxyAuthRequiredHttp(res);
+    return;
+  }
+  const pausable = isSocket ? socket : req;
+  if (pausable && typeof pausable.pause === 'function') pausable.pause();
+  checkBlockedTargetWithDns(target, ownLanIps).then((dnsCheck) => {
+    if (dnsCheck.blocked) {
+      if (isSocket) sendForbiddenSocket(socket);
+      else sendForbiddenHttp(res, dnsCheck.reason);
+      return;
+    }
+    guardAls.run({ nonLoopback: true }, () => {
+      for (const fn of listeners) fn.apply(server, args);
+      if (pausable && typeof pausable.resume === 'function') pausable.resume();
+    });
+  });
 }
 
 function wrapServerEvents(server, whistlePort, creds) {
@@ -380,23 +426,16 @@ function wrapServerEvents(server, whistlePort, creds) {
       });
       return;
     }
-    const ownLanIps = collectHostLanIps();
-    const target = String(req.url || '');
-    const syncCheck = checkBlockedTargetSync(target, ownLanIps);
-    if (syncCheck.blocked) {
-      sendForbiddenHttp(res, syncCheck.reason);
-      return;
-    }
-    req.pause();
-    checkBlockedTargetWithDns(target, ownLanIps).then((dnsCheck) => {
-      if (dnsCheck.blocked) {
-        sendForbiddenHttp(res, dnsCheck.reason);
-        return;
-      }
-      guardAls.run({ nonLoopback: true }, () => {
-        for (const fn of origReqListeners) fn.call(server, req, res);
-        req.resume();
-      });
+    runNonLoopbackGuarded({
+      server,
+      listeners: origReqListeners,
+      args: [req, res],
+      req,
+      res,
+      socket: null,
+      target: String(req.url || ''),
+      creds,
+      isSocket: false,
     });
   });
 
@@ -409,23 +448,16 @@ function wrapServerEvents(server, whistlePort, creds) {
       });
       return;
     }
-    const ownLanIps = collectHostLanIps();
-    const target = String(req.url || req.headers?.host || '');
-    const syncCheck = checkBlockedTargetSync(target, ownLanIps);
-    if (syncCheck.blocked) {
-      sendForbiddenSocket(socket);
-      return;
-    }
-    socket.pause();
-    checkBlockedTargetWithDns(target, ownLanIps).then((dnsCheck) => {
-      if (dnsCheck.blocked) {
-        sendForbiddenSocket(socket);
-        return;
-      }
-      guardAls.run({ nonLoopback: true }, () => {
-        for (const fn of origConnectListeners) fn.call(server, req, socket, head);
-        socket.resume();
-      });
+    runNonLoopbackGuarded({
+      server,
+      listeners: origConnectListeners,
+      args: [req, socket, head],
+      req,
+      res: null,
+      socket,
+      target: String(req.url || req.headers?.host || ''),
+      creds,
+      isSocket: true,
     });
   });
 
@@ -449,21 +481,16 @@ function wrapServerEvents(server, whistlePort, creds) {
       });
       return;
     }
-    const ownLanIps = collectHostLanIps();
-    const target = String(req.url || req.headers?.host || '');
-    const syncCheck = checkBlockedTargetSync(target, ownLanIps);
-    if (syncCheck.blocked) {
-      sendForbiddenSocket(socket);
-      return;
-    }
-    checkBlockedTargetWithDns(target, ownLanIps).then((dnsCheck) => {
-      if (dnsCheck.blocked) {
-        sendForbiddenSocket(socket);
-        return;
-      }
-      guardAls.run({ nonLoopback: true }, () => {
-        for (const fn of origUpgradeListeners) fn.call(server, req, socket, head);
-      });
+    runNonLoopbackGuarded({
+      server,
+      listeners: origUpgradeListeners,
+      args: [req, socket, head],
+      req,
+      res: null,
+      socket,
+      target: String(req.url || req.headers?.host || ''),
+      creds,
+      isSocket: true,
     });
   });
 }
@@ -535,6 +562,7 @@ Object.assign(lanExpressMiddleware, {
   checkBlockedTargetSync,
   checkBlockedTargetWithDns,
   isDirectWebUiRequest,
+  isAuthorizedProxyRequest,
   collectHostLanIps,
   wrapServerEvents,
 });

@@ -4,17 +4,33 @@
 import { agentApiFor, isAgentApiVersion } from '../agent-api.mjs';
 import { computeTimings, extractMatchedRules } from '../intents.mjs';
 import { redactHeaderMap, redactJson, redactStringSecrets, redactUrl } from './redact.mjs';
+import { decodeBase64MaybeCompressed } from './redact-formats.mjs';
 import { fail, requireInstance } from './shared.mjs';
 import { callJson, instancePid, resolveW2, statusOf } from './w2-client.mjs';
 
 export { redactHeaderMap };
 
-export function decodeBody(part, limit = 128 * 1024) {
+function headerValueOf(headers, targetName) {
+  if (!headers || typeof headers !== 'object') return '';
+  const target = targetName.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === target) return Array.isArray(v) ? v.join('; ') : String(v ?? '');
+  }
+  return '';
+}
+
+export function decodeBody(part, limit = 128 * 1024, options = {}) {
   if (!part || typeof part !== 'object') return { body: '', encoding: null };
   const raw = typeof part.base64 === 'string' ? part.base64 : '';
+  const contentEncoding = headerValueOf(part.headers, 'content-encoding');
   let text = '';
-  if (raw) text = Buffer.from(raw, 'base64').toString('utf8');
+  if (raw) text = decodeBase64MaybeCompressed(raw, contentEncoding);
   else if (typeof part.body === 'string') text = part.body;
+  // 脱敏必须先于按 payloadLimit 截断，防止截断 JSON 导致敏感字段绕过解析漏脱敏
+  if (options.redact === true && text) {
+    const ct = headerValueOf(part.headers, 'content-type');
+    text = redactStringSecrets(text, ct);
+  }
   const truncated = Boolean(limit && text.length > limit);
   const body = truncated ? text.slice(0, limit) : text;
   let parsed;
@@ -100,8 +116,8 @@ export function normalizeTrafficEntry(id, item, input = {}) {
   const { req, res } = pickReqRes(item);
   const redact = input.includeSensitive !== true;
   const payloadLimit = resolvePayloadLimit(input, redact);
-  const reqDecoded = decodeBody(req, payloadLimit);
-  const resDecoded = decodeBody(res, payloadLimit);
+  const reqDecoded = decodeBody(req, payloadLimit, { redact });
+  const resDecoded = decodeBody(res, payloadLimit, { redact });
   const includeRawRules = input.includeRawRules === true || !redact;
   return {
     source: 'whistle-live',

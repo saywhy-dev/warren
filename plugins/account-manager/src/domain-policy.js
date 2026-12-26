@@ -312,7 +312,8 @@ function dpParseRawDomainArray(rawValue) {
     const parsed = JSON.parse(str);
     if (!Array.isArray(parsed)) return { ok: false, items: [] };
     return { ok: true, items: parsed };
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager:domain-policy] domain array JSON parse failed:', err);
     return { ok: false, items: [] };
   }
 }

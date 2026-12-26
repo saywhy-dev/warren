@@ -78,12 +78,22 @@ function parseUrlSafely(raw: string): URL | null {
   return URL.canParse(raw) ? new URL(raw) : null;
 }
 
+function normalizeFqdnOrigin(raw: string): string {
+  const parsed = parseUrlSafely(raw);
+  if (!parsed || parsed.origin === 'null') return '';
+  if (parsed.hostname.endsWith('.') && !parsed.hostname.endsWith('..')) {
+    const normalized = new URL(parsed.href);
+    normalized.hostname = normalized.hostname.slice(0, -1);
+    return normalized.origin === 'null' ? '' : normalized.origin;
+  }
+  return parsed.origin;
+}
+
 function parseExpectedOrigin(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const parsed = parseUrlSafely(trimmed);
-  if (!parsed || parsed.origin === 'null') return null;
-  return parsed.origin;
+  const normalized = normalizeFqdnOrigin(trimmed);
+  return normalized || null;
 }
 
 function denySecretFill(onDenied: SecretFillOptions['onDenied'], host: string, message: string): never {
@@ -108,7 +118,7 @@ export function assertSecretDomain(context: SecretFillContext, options: SecretFi
   const rawUrl = context.controller.currentUrl();
   const current = parseUrlSafely(rawUrl);
   const host = current?.hostname ?? '';
-  const currentOrigin = current?.origin ?? '';
+  const currentOrigin = current ? normalizeFqdnOrigin(current.href) : '';
   const allowPageOverride = Boolean(options.allowCrossOriginPage ?? options.allowCrossOrigin);
 
   if (options.expectedOrigin !== undefined) {

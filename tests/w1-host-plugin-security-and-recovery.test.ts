@@ -740,7 +740,11 @@ void test('api/browser.ts：OD-2 预解析权威帧、等待期子帧导航 TOCT
       require: () => undefined,
       approvalGate: gate,
       manager: {
-        get: () => ({ id: 'env-od2', activeSpaceId: caller === 'ui' ? 'person' : 'agent' }),
+        get: () => ({
+          id: 'env-od2',
+          activeSpaceId: caller === 'ui' ? 'person' : 'agent',
+          runtime: { runId: 'run-od2' },
+        }),
         assertWritable: () => ({ leaseId: 'lease-1' }),
         controllerFor: () => ({
           currentUrl: () => 'https://portal.test/login',
@@ -819,7 +823,7 @@ void test('api/browser.ts：OD-2 预解析权威帧、等待期子帧导航 TOCT
     'env-od2',
     '#u',
     'user',
-    { accountId: '9', unrestrictedBatchId: batchId, secretFieldKind: 'username' },
+    { accountId: '9', unrestrictedBatchId: batchId, secretFieldKind: 'username', fieldKinds: ['username', 'password'] },
   ]);
   await dispatchHostCall(agentHandlers, 'browser.fillSecret', [
     'env-od2',

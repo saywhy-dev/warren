@@ -283,7 +283,8 @@ export async function listInstances(host, ctx) {
       if (!statuses.get(instance.port)) return { rules: [], allowMultipleChoice: false, selected: [] };
       try {
         return await readRulesView(instance.port);
-      } catch {
+      } catch (err) {
+        console.warn('[whistle:instances] readRulesView failed:', err);
         return { rules: [], allowMultipleChoice: false, selected: [] };
       }
     }),

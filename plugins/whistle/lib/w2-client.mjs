@@ -504,7 +504,8 @@ export async function reportWhistleExternalPids(host, instances, settings) {
   }
   try {
     return await host.process.reportExternalPids([...pids]);
-  } catch {
+  } catch (err) {
+    console.warn('[whistle:w2-client] reportExternalPids failed:', err);
     return { accepted: [], rejected: [] };
   }
 }

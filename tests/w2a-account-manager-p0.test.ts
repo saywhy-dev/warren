@@ -85,7 +85,7 @@ async function withW2aPlugin(
       require: () => undefined,
       approvalGate,
       manager: {
-        get: () => ({ id: ENV, activeSpaceId: 'agent' }),
+        get: () => ({ id: ENV, activeSpaceId: 'agent', runtime: { runId: 'run-w2a' } }),
         assertWritable: () => ({ leaseId: 'lease-w2a' }),
         controllerFor: () => ({
           currentUrl: currentUrlFn,

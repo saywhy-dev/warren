@@ -262,6 +262,46 @@ test('Agent API 端到端通过 traffic.mjs 调用内置 Whistle（别名解析�
     const summary = await agentStatus(fakeHost, { storage: 'live-e2e' });
     assert.equal(summary.https, true);
     assert.equal((summary.status as { storage: string }).storage, 'live-e2e');
+
+    // CF-P0-08: Agent 通道禁止调用写/发包方法，UI 通道 LAN 模式写规则受 assertSafeRulesWrite 保护
+    for (const forbidden of ['rules.add', 'rules.select', 'network.request', 'values.add', 'setEnableHTTPS']) {
+      await assert.rejects(
+        () =>
+          agent(
+            fakeHost,
+            { storage: 'live-e2e', method: forbidden, args: [{ name: 'x', value: '* disable://abort' }] },
+            { caller: 'agent' },
+          ),
+        (err: Error & { code?: string }) => err.code === 'WHISTLE_AGENT_METHOD_FORBIDDEN',
+        `Agent 必须禁止调用 ${forbidden}`,
+      );
+    }
+    const lanHost = {
+      ...fakeHost,
+      settings: { get: async () => ({ whistlePath: whistleDir, allowLanListen: true }) },
+    };
+    await assert.rejects(
+      () =>
+        agent(
+          lanHost,
+          { storage: 'live-e2e', method: 'rules.add', args: [{ name: 'bad', value: '* disable://abort' }] },
+          { caller: 'ui' },
+        ),
+      (err: Error & { code?: string }) => err.code === 'WHISTLE_RULE_FORBIDDEN',
+    );
+    await assert.rejects(
+      () =>
+        agent(
+          lanHost,
+          {
+            storage: 'live-e2e',
+            method: 'network.request',
+            args: [{ url: 'http://169.254.169.254/latest/meta-data/' }],
+          },
+          { caller: 'ui' },
+        ),
+      (err: Error & { code?: string }) => err.code === 'WHISTLE_SSRF_DENIED',
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(isolatedHome, { recursive: true, force: true });

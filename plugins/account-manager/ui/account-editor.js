@@ -36,7 +36,7 @@ export function createAccountEditorView(ctx) {
     splitListText,
     formatSelectorTarget,
     parseSelectorInput,
-    isImeEvent,
+    guardImeFormKeyDown,
     PasswordGeneratorPanel,
   } = ctx;
   const { useCallback, useEffect, useRef, useState } = React;
@@ -340,7 +340,7 @@ export function createAccountEditorView(ctx) {
     };
 
     const handleFormKeyDown = (event) => {
-      if (isImeEvent(event)) return;
+      if (guardImeFormKeyDown(event)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onCancel?.();

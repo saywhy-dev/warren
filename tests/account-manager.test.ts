@@ -192,9 +192,22 @@ async function createFixture(runtime: SandboxRuntime, overrides: Record<string, 
   return list.accounts[0]!;
 }
 
-test('Agent-first：agent 通道可直接维护 url / urls / allowedHosts', async () => {
+test('OD-4 域名锁死：agent 通道禁止修改 url / urls / allowedHosts，ui 通道可维护', async () => {
   await withPlugin(async (runtime) => {
     const account = await createFixture(runtime);
+    await assert.rejects(
+      () =>
+        runtime.command('update', {
+          input: {
+            id: account.id,
+            url: 'https://cloud.tencent.com/login',
+            urls: ['https://console.cloud.tencent.com'],
+            allowedHosts: ['cloud.tencent.com'],
+          },
+          caller: 'agent',
+        }),
+      (err: Error & { code?: string }) => err.code === 'ACCOUNT_UI_ONLY',
+    );
     await runtime.command('update', {
       input: {
         id: account.id,
@@ -202,7 +215,7 @@ test('Agent-first：agent 通道可直接维护 url / urls / allowedHosts', asyn
         urls: ['https://console.cloud.tencent.com'],
         allowedHosts: ['cloud.tencent.com'],
       },
-      caller: 'agent',
+      caller: 'ui',
     });
     const list = (await runtime.rpc('list', {}, { caller: 'agent' })) as { accounts: PublicAccount[] };
     const item = list.accounts.find((a) => a.id === account.id)!;

@@ -31,6 +31,67 @@ export interface FillOutcome {
   maxLength?: number;
 }
 
+interface PreFocusInputMeta {
+  tagName: string;
+  type: string;
+}
+
+/** 页内统一焦点判定（兼容 open DOM 与 closed ShadowRoot 宿主链上溯）。 */
+const IS_TARGET_ACTUALLY_FOCUSED_FN = `
+  const isTargetActuallyFocused = (el) => {
+    const doc = el.ownerDocument || document;
+    const target = el.tagName?.toLowerCase() === 'label' && el.control ? el.control : el;
+    const docFocused = typeof doc.hasFocus === 'function' ? Boolean(doc.hasFocus()) : true;
+    const hasActive = Boolean('activeElement' in doc && doc.activeElement);
+    if (!hasActive) return { docFocused, hasActive: false, targetFocused: true };
+    let active = doc.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    if (active === target) return { docFocused, hasActive: true, targetFocused: true };
+    const root = target.getRootNode ? target.getRootNode() : null;
+    if (root && root.host && !root.host.shadowRoot) {
+      let matchesFocus = false;
+      try {
+        matchesFocus = typeof target.matches === 'function' && Boolean(target.matches(':focus'));
+      } catch {
+        matchesFocus = false;
+      }
+      if (matchesFocus) {
+        let cur = root.host;
+        while (cur) {
+          if (cur === active) return { docFocused, hasActive: true, targetFocused: true };
+          cur = cur.getRootNode ? cur.getRootNode().host || null : null;
+        }
+      }
+    }
+    return { docFocused, hasActive: true, targetFocused: false };
+  };
+`;
+
+/** 在 `DOM.focus` 之前快照元素真实标签与 type，防止 `onfocus` 把 `password` 篡改为 `text` 后漏过秘密守卫。 */
+export async function snapshotPreFocusInputMeta(
+  ctx: PageContext,
+  nodeId: number,
+  sessionId?: string,
+): Promise<PreFocusInputMeta> {
+  const meta = (await evalOnNode(
+    ctx,
+    nodeId,
+    `(el) => {
+      const target = el && el.tagName?.toLowerCase() === 'label' && el.control ? el.control : el;
+      const tagName = target && typeof target.tagName === 'string' ? target.tagName.toLowerCase() : '';
+      const type = tagName === 'input' && typeof target.type === 'string' ? target.type.toLowerCase() : '';
+      return { tagName, type };
+    }`,
+    sessionId,
+  ).catch((err: unknown) => {
+    console.warn('[browser:fill:preFocusMeta] probe failed:', err instanceof Error ? err.message : String(err));
+    return null;
+  })) as PreFocusInputMeta | null;
+  return meta && typeof meta.tagName === 'string' ? meta : { tagName: '', type: '' };
+}
+
 /** 解析 `<label>` 或单控件容器内部真实的 fillable 元素；命中 `<label>`/包装器时返回其 `backendNodeId`。 */
 export async function resolveFillControl(ctx: PageContext, backendNodeId: number, sessionId?: string): Promise<number> {
   const nodeId = await nodeIdFor(ctx, backendNodeId, sessionId).catch((err: unknown) => {
@@ -273,13 +334,13 @@ export async function ensureFillCenterVisible(
   }
 }
 
-export async function dispatchFillKeyInput(
+async function dispatchFillKeyInput(
   ctx: PageContext,
   value: string,
   clearFirst: boolean,
   isSecretFill: boolean,
   outcome: FillOutcome | null,
-  options?: { skipBackspace?: boolean },
+  options?: { skipBackspace?: boolean; onBeforeInsert?: () => Promise<void> },
 ): Promise<void> {
   if (clearFirst) {
     // 对富文本编辑器或未选中成功的控件，走 Chromium 原生 editing command `selectAll`
@@ -307,6 +368,9 @@ export async function dispatchFillKeyInput(
       await ctx.sendInput('Input.dispatchKeyEvent', bsDown!);
       await ctx.sendInput('Input.dispatchKeyEvent', bsUp!);
     }
+  }
+  if (options?.onBeforeInsert) {
+    await options.onBeforeInsert();
   }
   if (value.length === 0) return;
   // 混合输入：前 n-1 字符高速 insertText，最后一个 ASCII 可打印字符走真实 keyDown/keyUp，
@@ -384,7 +448,7 @@ export async function verifyFillReadback(
  * 2. 在目标节点上校验 `document.hasFocus()` 与最深活动元素 `activeLeaf === target`。
  * 任一异常或失配立即在零字节发送 `Input.insertText` 之前中止。
  */
-export async function assertPreInputFocusAndFrame(
+async function assertPreInputFocusAndFrame(
   ctx: PageContext,
   nodeId: number,
   sessionId: string | undefined,
@@ -421,19 +485,8 @@ export async function assertPreInputFocusAndFrame(
       ctx,
       nodeId,
       `(el) => {
-        const doc = el.ownerDocument || document;
-        const docFocused = typeof doc.hasFocus === 'function' ? Boolean(doc.hasFocus()) : true;
-        let active = doc.activeElement;
-        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-          active = active.shadowRoot.activeElement;
-        }
-        const target = el.tagName?.toLowerCase() === 'label' && el.control ? el.control : el;
-        const hasActive = Boolean('activeElement' in doc && doc.activeElement);
-        return {
-          docFocused,
-          hasActive,
-          targetFocused: hasActive ? active === target : true,
-        };
+        ${IS_TARGET_ACTUALLY_FOCUSED_FN}
+        return isTargetActuallyFocused(el);
       }`,
       sessionId,
     )) as { docFocused?: boolean; hasActive?: boolean; targetFocused?: boolean } | null;
@@ -458,6 +511,97 @@ export async function assertPreInputFocusAndFrame(
 }
 
 /**
+ * 清空完成后、`Input.insertText` 发出之前二次复核秘密输入框：
+ * 1. 复跑权威帧与焦点检查（拦截 `keydown`/`beforeinput` 抢焦至非目标输入框）；
+ * 2. 若聚焦前为 `<input type="password">`，复核实时 `type` 仍为 `'password'`（拦截 `onfocus` 降级篡改为 `'text'`）。
+ */
+async function reverifySecretTargetBeforeInsert(
+  ctx: PageContext,
+  nodeId: number,
+  sessionId: string | undefined,
+  baselineFrame: AuthoritativeFrameInfo | null,
+  preFocusMeta: PreFocusInputMeta,
+  expected?: { frameId?: string; frameOrigin?: string; loaderId?: string },
+): Promise<void> {
+  await assertPreInputFocusAndFrame(ctx, nodeId, sessionId, baselineFrame, expected);
+  if (preFocusMeta.tagName === 'input' && preFocusMeta.type === 'password') {
+    const currentType = (await evalOnNode(
+      ctx,
+      nodeId,
+      `(el) => {
+        const target = el && el.tagName?.toLowerCase() === 'label' && el.control ? el.control : el;
+        return target && typeof target.type === 'string' ? target.type.toLowerCase() : '';
+      }`,
+      sessionId,
+    ).catch((err: unknown) => {
+      console.warn('[browser:preInsertType] check failed:', err instanceof Error ? err.message : String(err));
+      return '';
+    })) as string;
+    if (currentType !== 'password') {
+      throw richErr('PATH_DENIED', '密码输入框在输入前被篡改 type 属性，已零字节中止输入');
+    }
+  }
+}
+
+/** 统一编排秘密/普通填值的输入前校验、按键派发与 `change` 触发，避免 `form-actions.ts` 圈复杂度超限。 */
+export async function executeGuardedFillInput(params: {
+  ctx: PageContext;
+  nodeId: number;
+  backendNodeId: number;
+  sessionId: string | undefined;
+  value: string;
+  clearFirst: boolean;
+  isRequestedSecret: boolean;
+  preFocusMeta: PreFocusInputMeta;
+  outcome: FillOutcome | null;
+  baselineFrame: AuthoritativeFrameInfo | null;
+  expected?: { frameId?: string; frameOrigin?: string; loaderId?: string };
+  resolveFallbackBaseline: () => Promise<AuthoritativeFrameInfo | null>;
+}): Promise<{ isSecretFill: boolean }> {
+  const {
+    ctx,
+    nodeId,
+    sessionId,
+    value,
+    clearFirst,
+    isRequestedSecret,
+    preFocusMeta,
+    outcome,
+    baselineFrame,
+    expected,
+    resolveFallbackBaseline,
+  } = params;
+  const requiresSecretGuard = Boolean(isRequestedSecret || preFocusMeta.type === 'password' || outcome?.isPassword);
+  if (outcome?.status === 'done') {
+    return { isSecretFill: requiresSecretGuard };
+  }
+  if (requiresSecretGuard) {
+    const guardBaseline = baselineFrame ?? (await resolveFallbackBaseline());
+    const effectiveExpected = {
+      frameId: expected?.frameId ?? guardBaseline?.frameId,
+      frameOrigin: expected?.frameOrigin ?? guardBaseline?.securityOrigin,
+      loaderId: expected?.loaderId ?? guardBaseline?.loaderId,
+    };
+    await reverifySecretTargetBeforeInsert(ctx, nodeId, sessionId, guardBaseline, preFocusMeta, effectiveExpected);
+    await dispatchFillKeyInput(ctx, value, clearFirst, true, outcome, {
+      onBeforeInsert: () =>
+        reverifySecretTargetBeforeInsert(ctx, nodeId, sessionId, guardBaseline, preFocusMeta, effectiveExpected),
+    });
+    await evalOnNode(
+      ctx,
+      nodeId,
+      `(el) => { el.dispatchEvent(new Event('change', { bubbles: true })); }`,
+      sessionId,
+    ).catch((err: unknown) => {
+      console.warn('[browser:fill:change] dispatch skipped:', err instanceof Error ? err.message : String(err));
+    });
+    return { isSecretFill: true };
+  }
+  await dispatchFillKeyInput(ctx, value, clearFirst, false, outcome);
+  return { isSecretFill: false };
+}
+
+/**
  * 秘密/密码零明文仅长度回读校验（A-05）：
  * 页面内脚本严格只返回 `{ length, moved }`，绝不读取/回传 `el.value` 或任何字符片段。
  */
@@ -472,19 +616,16 @@ export async function verifySecretLength(
     ctx,
     nodeId,
     `(el) => {
-      const doc = el.ownerDocument || document;
+      ${IS_TARGET_ACTUALLY_FOCUSED_FN}
       const target = el.tagName?.toLowerCase() === 'label' && el.control ? el.control : el;
-      let active = doc.activeElement;
-      while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-        active = active.shadowRoot.activeElement;
-      }
+      const focus = isTargetActuallyFocused(target);
       const length =
         target && typeof target.value === 'string'
           ? target.value.length
           : target?.isContentEditable && typeof target.textContent === 'string'
             ? target.textContent.length
             : -1;
-      const moved = Boolean(active && active !== target);
+      const moved = Boolean(focus.hasActive && !focus.targetFocused);
       return { length, moved };
     }`,
     sessionId,
@@ -571,12 +712,9 @@ export async function fillSegmentedSecretCells(
       ctx,
       nodeId,
       `(el) => {
-        const doc = el.ownerDocument || document;
-        let active = doc.activeElement;
-        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-          active = active.shadowRoot.activeElement;
-        }
-        return active === el;
+        ${IS_TARGET_ACTUALLY_FOCUSED_FN}
+        const focus = isTargetActuallyFocused(el);
+        return Boolean(focus.hasActive && focus.targetFocused);
       }`,
       sessionId,
     ).catch((err: unknown) => {

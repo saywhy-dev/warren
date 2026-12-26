@@ -190,4 +190,37 @@ describe('W3B whistle ui/intent-forms.js 行为单测', () => {
     );
     expect(onMockApplied).toHaveBeenCalledTimes(1);
   });
+
+  it('CF-P2-29: ChaosFaultForm 与 CaptureActionsBar 阻断非法数值输入并提示错误', async () => {
+    const { forms, rpcCall, notify } = createMockCtx(async () => ({}));
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(forms.ChaosFaultForm, {
+          storage: 'dev',
+          defaultUrl: 'https://api.example.com/list',
+          onDone: () => {},
+        }),
+        React.createElement(forms.CaptureActionsBar, {
+          storage: 'dev',
+          entry: { entryId: 'req-1', url: 'https://api.example.com/v1', status: 200, responseBody: { ok: true } },
+          onMockApplied: () => {},
+        }),
+      ),
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('300'), { target: { value: 'abc' } });
+    fireEvent.click(screen.getByRole('button', { name: '注入故障' }));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(rpcCall).not.toHaveBeenCalled();
+
+    notify.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '固化为 Mock' }));
+    const statusInput = await screen.findByDisplayValue('200');
+    fireEvent.change(statusInput, { target: { value: 'abc' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用 Mock' }));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(rpcCall).not.toHaveBeenCalled();
+  });
 });

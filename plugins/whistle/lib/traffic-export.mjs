@@ -46,6 +46,9 @@ function resolveRealExportPath(target) {
     const next = path.join(current, seg);
     const stat = lstatSync(next, { throwIfNoEntry: false });
     if (!stat) {
+      if (queue.includes('..')) {
+        fail('PATH_DENIED', `导出路径含不存在目录后的 .. 回跳: ${target}`);
+      }
       return queue.length > 0 ? path.resolve(next, ...queue) : next;
     }
     if (stat.isSymbolicLink()) {
@@ -252,10 +255,22 @@ function parseSessionsInput(input) {
   }
 }
 
+const EXPORT_TYPES = new Set(['har', 'saz', 'fiddler', 'sessions', 'rules', 'values']);
+
 async function buildSessionsExportSpec(host, input, type, filename, includeSensitive) {
   const fileType = type === 'sessions' ? 'whistle' : type;
   let sessions = parseSessionsInput(input);
-  if (!sessions.length) sessions = await trafficSessionObjects(host, input);
+  if (!sessions.length) {
+    // 剥离导出格式字段 type/format，避免误当作 Whistle getSessions 的会话类型过滤条件导致返回 0 条
+    const queryInput = input && typeof input === 'object' ? { ...input } : {};
+    if (typeof queryInput.type === 'string' && EXPORT_TYPES.has(queryInput.type.toLowerCase())) {
+      delete queryInput.type;
+    }
+    if (typeof queryInput.format === 'string' && EXPORT_TYPES.has(queryInput.format.toLowerCase())) {
+      delete queryInput.format;
+    }
+    sessions = await trafficSessionObjects(host, queryInput);
+  }
   const filters = trafficFilters(input);
   sessions = sessions.filter((session) => matchesSessionFilters(session, filters));
   if (!includeSensitive) {
@@ -336,12 +351,12 @@ export function resolveSafeExportFile(directory, filename, instanceStorage, type
   if (
     requestedFile.includes('/') ||
     requestedFile.includes('\\') ||
+    requestedFile.includes('\0') ||
     requestedFile === '.' ||
     requestedFile === '..' ||
-    requestedFile.includes('..') ||
     path.basename(requestedFile) !== requestedFile
   ) {
-    fail('PATH_DENIED', `导出文件名必须是单层纯文件名，禁止路径分隔符或 ..: ${requestedFile}`);
+    fail('PATH_DENIED', `导出文件名必须是单层纯文件名，禁止路径分隔符、. 或 ..: ${requestedFile}`);
   }
   const realDir = resolveRealExportPath(directory);
   const baseDir = realpathSync(realDir);

@@ -2,10 +2,22 @@
  * Whistle 插件统一全链路脱敏引擎（W-02 / OD-5）。
  *
  * 零宿主依赖、纯函数：覆盖 URL、Headers、JSON、urlencoded 表单、Bearer/Basic/JWT、
- * Cookie、Base64 请求/响应体、WebSocket/SSE Frames、Rules/Values 文本与错误消息。
+ * Cookie、Base64/压缩请求响应体、multipart、GraphQL、SSE、Socket.IO、WebSocket Frames、Rules/Values 与错误消息。
  */
+import {
+  redactCompressedBase64,
+  redactFormEncodedDeep,
+  redactGraphqlInlineArgs,
+  redactMatrixParams,
+  redactMultipartFormData,
+  redactPotentiallyEncodedValue,
+  redactSocketIoFrame,
+  redactSseText,
+  redactTruncatedJsonKv,
+} from './redact-formats.mjs';
 
 const REDACTED = '[REDACTED]';
+const REDACTED_DEPTH = '[REDACTED_DEPTH]';
 
 const SAFE_KEYS_ALLOWLIST = new Set([
   'token_type',
@@ -186,11 +198,14 @@ export function redactUrl(rawUrl) {
   const input = String(rawUrl ?? '');
   if (!input) return '';
   if (!isValidUrl(input)) {
-    return input
+    return redactMatrixParams(input, isSensitiveUrlParam)
       .replace(/(\/\/[^:/?#\s]+:)[^@/?#\s]+(@)/g, `$1${REDACTED}$2`)
-      .replace(/([?&#])([^=&#\s]+)=([^&#\s]+)/g, (match, sep, key, val) =>
-        isSensitiveUrlParam(key) && val ? `${sep}${key}=${REDACTED}` : match,
-      )
+      .replace(/([?&#])([^=&#\s]+)=([^&#\s]+)/g, (match, sep, key, val) => {
+        if (!val) return match;
+        if (isSensitiveUrlParam(key)) return `${sep}${key}=${REDACTED}`;
+        const nested = redactPotentiallyEncodedValue(val, redactStringSecrets, redactUrl);
+        return nested.changed ? `${sep}${key}=${nested.value}` : match;
+      })
       .replace(JWT_RE, REDACTED);
   }
   const parsed = new URL(input);
@@ -203,9 +218,21 @@ export function redactUrl(rawUrl) {
     parsed.password = REDACTED;
     mutated = true;
   }
+  const cleanPathname = redactMatrixParams(parsed.pathname, isSensitiveUrlParam);
+  if (cleanPathname !== parsed.pathname) {
+    parsed.pathname = cleanPathname;
+    mutated = true;
+  }
   for (const [key, val] of [...parsed.searchParams.entries()]) {
-    if (isSensitiveUrlParam(key) && val) {
+    if (!val) continue;
+    if (isSensitiveUrlParam(key)) {
       parsed.searchParams.set(key, REDACTED);
+      mutated = true;
+      continue;
+    }
+    const nested = redactPotentiallyEncodedValue(val, redactStringSecrets, redactUrl);
+    if (nested.changed) {
+      parsed.searchParams.set(key, nested.value);
       mutated = true;
     }
   }
@@ -279,22 +306,12 @@ function tryParseJsonObject(text) {
   }
 }
 
+function isSensitiveKeyOrHeader(key) {
+  return isSensitiveJsonKey(key) || isSensitiveHeader(key);
+}
+
 function redactFormEncoded(text) {
-  if (!text || !text.includes('=')) return null;
-  // Exclude JSON / XML / multi-line HTTP header blocks
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('<')) return null;
-  const params = new URLSearchParams(text);
-  const entries = [...params.entries()];
-  if (entries.length === 0) return null;
-  let mutated = false;
-  for (const [key, val] of entries) {
-    if ((isSensitiveJsonKey(key) || isSensitiveHeader(key)) && val && val !== REDACTED) {
-      params.set(key, REDACTED);
-      mutated = true;
-    }
-  }
-  return mutated ? params.toString() : null;
+  return redactFormEncodedDeep(text, isSensitiveKeyOrHeader, redactStringSecrets, redactUrl);
 }
 
 function redactHeaderLines(text) {
@@ -341,10 +358,21 @@ function redactRelativeUrl(relUrl) {
 }
 
 export function redactStringSecrets(str, contentType = '') {
-  if (typeof str !== 'string') return str;
-  if (!str) return str;
+  if (typeof str !== 'string' || !str) return str;
   const ct = String(contentType || '').toLowerCase();
   const trimmed = str.trim();
+
+  if (ct.includes('multipart/form-data')) {
+    const mp = redactMultipartFormData(str, contentType, isSensitiveKeyOrHeader, redactStringSecrets);
+    if (mp !== null) return mp;
+  }
+
+  if (ct.includes('text/event-stream') || /^data:[ \t]*/m.test(str)) {
+    return redactSseText(str, (payload) => redactStringSecrets(payload, ''));
+  }
+
+  const socketIo = redactSocketIoFrame(str, redactJson, isSensitiveKeyOrHeader);
+  if (socketIo !== null) return socketIo;
 
   if (ct.includes('json') || ((trimmed.startsWith('{') || trimmed.startsWith('[')) && trimmed.length >= 2)) {
     const parsed = tryParseJsonObject(str);
@@ -369,6 +397,8 @@ export function redactStringSecrets(str, contentType = '') {
     const formRedacted = redactFormEncoded(out);
     if (formRedacted !== null) out = formRedacted;
   }
+  out = redactTruncatedJsonKv(out, isSensitiveKeyOrHeader);
+  out = redactGraphqlInlineArgs(out, isSensitiveKeyOrHeader);
   out = redactHeaderLines(out);
   out = redactInlineKv(out);
   out = out.replace(URL_IN_TEXT_RE, (u) => redactUrl(u));
@@ -377,7 +407,7 @@ export function redactStringSecrets(str, contentType = '') {
 }
 
 export function redactJson(value, depth = 0) {
-  if (depth > 16) return value;
+  if (depth > 16) return REDACTED_DEPTH;
   if (typeof value === 'string') return redactStringSecrets(value);
   if (Array.isArray(value)) return value.map((item) => redactJson(item, depth + 1));
   if (!value || typeof value !== 'object') return value;
@@ -445,6 +475,7 @@ function redactPayloadPart(part) {
   if (!part || typeof part !== 'object') return part;
   const next = { ...part };
   const contentType = getHeaderValue(part.headers, 'content-type');
+  const contentEncoding = getHeaderValue(part.headers, 'content-encoding');
   if (part.headers && typeof part.headers === 'object') {
     next.headers = redactHeaderMap(part.headers, true);
   }
@@ -457,15 +488,16 @@ function redactPayloadPart(part) {
     next.body = redactJson(part.body);
   }
   if (typeof part.base64 === 'string' && part.base64) {
-    const buf = Buffer.from(part.base64, 'base64');
-    if (isProbablyUtf8Text(buf, contentType)) {
-      const text = buf.toString('utf8');
-      const cleaned = redactStringSecrets(text, contentType);
-      if (cleaned !== text) {
-        const encoded = Buffer.from(cleaned, 'utf8');
-        next.base64 = encoded.toString('base64');
-        next.size = encoded.length;
-      }
+    const updated = redactCompressedBase64(
+      part.base64,
+      contentEncoding,
+      contentType,
+      redactStringSecrets,
+      isProbablyUtf8Text,
+    );
+    if (updated) {
+      next.base64 = updated.base64;
+      next.size = updated.size;
     }
   }
   if (typeof part.rawHeaderNames === 'object' && part.rawHeaderNames !== null) {
@@ -511,11 +543,8 @@ export function redactSessionObject(session) {
 
 function redactBase64TextField(value) {
   if (typeof value !== 'string' || !value) return value;
-  const buf = Buffer.from(value, 'base64');
-  if (!isProbablyUtf8Text(buf, 'text/plain')) return value;
-  const text = buf.toString('utf8');
-  const cleaned = redactStringSecrets(text);
-  return cleaned !== text ? Buffer.from(cleaned, 'utf8').toString('base64') : value;
+  const updated = redactCompressedBase64(value, '', 'text/plain', redactStringSecrets, isProbablyUtf8Text);
+  return updated ? updated.base64 : value;
 }
 
 export function redactFrameItem(frame) {
@@ -535,7 +564,7 @@ export function redactFrameItem(frame) {
 }
 
 export function redactAgentResult(value, depth = 0) {
-  if (depth > 16) return value;
+  if (depth > 16) return REDACTED_DEPTH;
   if (typeof value === 'string') return redactStringSecrets(value);
   if (Array.isArray(value)) return value.map((item) => redactAgentResult(item, depth + 1));
   if (!value || typeof value !== 'object') return value;

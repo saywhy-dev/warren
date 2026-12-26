@@ -293,9 +293,22 @@ test('F21 域名三态与非法域名防静默退化：create / update / importA
     ]);
     assertNoSecretLeak(JSON.stringify(afterBadUpdate), 'agent get');
 
-    // 5. Agent 调用 update 修改合法绑定域名：写入无秘密变更前后审计摘要
+    // 5. OD-4 域名锁死：Agent 调用 update 修改/清空/放宽绑定域名一律硬拒 ACCOUNT_UI_ONLY；UI 通道可正常修改
     events.length = 0;
     logs.length = 0;
+    await assert.rejects(
+      () =>
+        runtime.rpc(
+          'update',
+          {
+            id: restricted.id,
+            url: `https://next.example.test/login?secret=${URL_QUERY_TOKEN}`,
+            allowedHosts: ['next.example.test'],
+          },
+          { caller: 'agent' },
+        ),
+      (err: Error & { code?: string }) => err.code === 'ACCOUNT_UI_ONLY',
+    );
     await runtime.rpc(
       'update',
       {
@@ -303,25 +316,13 @@ test('F21 域名三态与非法域名防静默退化：create / update / importA
         url: `https://next.example.test/login?secret=${URL_QUERY_TOKEN}`,
         allowedHosts: ['next.example.test'],
       },
-      { caller: 'agent' },
+      { caller: 'ui' },
     );
-    const domainEvent = events.find((ev) => ev.type === 'plugin.com.warren.accounts.account.domainUpdated');
-    assert.ok(domainEvent, 'Agent 修改绑定域名必须发出 plugin.com.warren.accounts.account.domainUpdated 审计事件');
-    assert.equal(domainEvent.actor, 'agent', 'Agent 触发的 events.emit 必须真实透传 actor=agent');
-    const summary = JSON.parse(domainEvent.message) as {
-      id: number;
-      caller: string;
-      beforeRestriction: string;
-      afterRestriction: string;
-      beforeAllowedDomains: string[];
-      afterAllowedDomains: string[];
+    const uiUpdated = (await runtime.rpc('get', { id: restricted.id }, { caller: 'agent' })) as {
+      account: PublicAccount;
     };
-    assert.equal(summary.id, restricted.id);
-    assert.equal(summary.caller, 'agent');
-    assert.equal(summary.beforeRestriction, 'restricted');
-    assert.equal(summary.afterRestriction, 'restricted');
-    assert.deepEqual(summary.beforeAllowedDomains, ['allowed.example.test', 'sso.example.test', 'sub.example.test']);
-    assert.deepEqual(summary.afterAllowedDomains, ['next.example.test', 'sso.example.test']);
+    assert.equal(uiUpdated.account.domainRestriction, 'restricted');
+    assert.deepEqual(uiUpdated.account.allowedDomains, ['next.example.test', 'sso.example.test']);
     assertNoSecretLeak(JSON.stringify(events), 'domainUpdated 审计事件', true);
     assertNoSecretLeak(JSON.stringify(logs), 'domainUpdated 日志', true);
 

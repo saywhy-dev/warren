@@ -29,7 +29,7 @@ export function createPopoverViews(ctx) {
     tagsOf,
     spaceLabel,
     copyText,
-    isImeEvent,
+    guardImeFormKeyDown,
     createDirtyGuard,
     DirtyGuardDialog,
     TotpLiveBar,
@@ -167,7 +167,7 @@ export function createPopoverViews(ctx) {
     };
 
     const handleFormKeyDown = (event) => {
-      if (isImeEvent(event)) return;
+      if (guardImeFormKeyDown(event)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         requestCancel();
@@ -376,7 +376,7 @@ export function createPopoverViews(ctx) {
     const isPlainHttp = isPlainHttpOrigin(resolvedUrl);
 
     const onSearchKeyDown = (event) => {
-      if (isImeEvent(event)) return;
+      if (guardImeFormKeyDown(event)) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         if (matches.length > 0) setActiveIndex((idx) => (idx + 1) % matches.length);

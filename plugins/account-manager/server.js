@@ -1448,7 +1448,8 @@ function dpParseRawDomainArray(rawValue) {
     const parsed = JSON.parse(str);
     if (!Array.isArray(parsed)) return { ok: false, items: [] };
     return { ok: true, items: parsed };
-  } catch {
+  } catch (err) {
+    console.warn('[account-manager:domain-policy] domain array JSON parse failed:', err);
     return { ok: false, items: [] };
   }
 }
@@ -5080,20 +5081,41 @@ async function create(ctx, input) {
   };
 }
 
-const STRICT_MATCH_MODES = new Set(['never', 'exact', 'startsWith', 'host']);
-const RELAXED_MATCH_MODES = new Set(['baseDomain', 'auto']);
 const MAX_IMPORT_ITEMS = 5000;
 
-function assertAgentMatchModeAllowed(caller, beforeRestriction, prevMatchMode, nextMatchMode) {
-  if (
-    caller !== 'ui' &&
-    nextMatchMode !== undefined &&
-    beforeRestriction === 'restricted' &&
-    STRICT_MATCH_MODES.has(prevMatchMode) &&
-    RELAXED_MATCH_MODES.has(nextMatchMode)
-  ) {
-    throw accountError('ACCOUNT_UI_ONLY', 'Agent 通道禁止放宽账号域名匹配策略');
+function canonicalJsonList(rawValue) {
+  if (rawValue === undefined || rawValue === null) return '[]';
+  const str = String(rawValue).trim();
+  if (!str) return '[]';
+  return str;
+}
+
+function assertAgentDomainMutationAllowed(caller, existingRow, patch) {
+  if (caller === 'ui') return;
+  const urlChanged = patch.url !== undefined && patch.url !== String(existingRow.url || '');
+  const urlsChanged = patch.urls !== undefined && patch.urls !== canonicalJsonList(existingRow.urls);
+  const hostsChanged =
+    patch.allowedHosts !== undefined && patch.allowedHosts !== canonicalJsonList(existingRow.allowed_hosts);
+  const matchModeChanged =
+    patch.matchMode !== undefined && patch.matchMode !== String(existingRow.match_mode || 'auto');
+  if (urlChanged || urlsChanged || hostsChanged || matchModeChanged) {
+    throw accountError('ACCOUNT_UI_ONLY', 'Agent 通道禁止修改、清空或放宽账号绑定域名及匹配策略');
   }
+}
+
+function prepareDomainPatch(caller, existingRow, input) {
+  const validatedUrl =
+    input && input.url !== undefined ? validateDomainFieldValue(input, 'url', 2000, 'url') : undefined;
+  const validatedUrls = validateDomainArrayInput(input, 'urls', 50, 2000, 'url');
+  const validatedAllowedHosts = validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host');
+  const validatedMatchMode = input && input.matchMode !== undefined ? validateMatchMode(input.matchMode) : undefined;
+  assertAgentDomainMutationAllowed(caller, existingRow, {
+    url: validatedUrl,
+    urls: validatedUrls,
+    allowedHosts: validatedAllowedHosts,
+    matchMode: validatedMatchMode,
+  });
+  return { validatedUrl, validatedUrls, validatedAllowedHosts, validatedMatchMode };
 }
 
 function buildUpdatedDomainAudit({ id, caller, beforeDomainState, nextDomainState, beforeMatchMode, nextMatchMode }) {
@@ -5116,46 +5138,37 @@ async function update(ctx, input) {
   const existingRow = await rowOf(host, id);
   const beforeDomainState = evaluateDomainRestriction(existingRow);
   const beforeMatchMode = String(existingRow.match_mode || 'auto');
-  const validatedMatchMode = input && input.matchMode !== undefined ? validateMatchMode(input.matchMode) : undefined;
-  assertAgentMatchModeAllowed(caller, beforeDomainState.domainRestriction, beforeMatchMode, validatedMatchMode);
+  const { validatedUrl, validatedUrls, validatedAllowedHosts, validatedMatchMode } = prepareDomainPatch(
+    caller,
+    existingRow,
+    input,
+  );
   const domainFieldTouched = Boolean(
-    input &&
-    (input.url !== undefined ||
-      input.urls !== undefined ||
-      input.allowedHosts !== undefined ||
-      input.matchMode !== undefined),
+    validatedUrl !== undefined ||
+    validatedUrls !== undefined ||
+    validatedAllowedHosts !== undefined ||
+    validatedMatchMode !== undefined,
   );
   const columnValues = {};
-  let validatedUrl;
   for (const [key, max] of [
     ['name', 200],
-    ['url', 2000],
     ['username', 500],
     ['password', 4096],
     ['note', 20000],
     ['tags', 500],
   ]) {
     if (!input || input[key] === undefined) continue;
-    let value;
-    if (key === 'name') {
-      value = required(input, key, max);
-    } else if (key === 'password') {
-      value = raw(input, key, max);
-    } else if (key === 'url') {
-      validatedUrl = validateDomainFieldValue(input, key, max, 'url');
-      value = validatedUrl;
-    } else {
-      value = text(input, key, max);
-    }
-    columnValues[key] = value;
+    columnValues[key] =
+      key === 'name' ? required(input, key, max) : key === 'password' ? raw(input, key, max) : text(input, key, max);
+  }
+  if (validatedUrl !== undefined) {
+    columnValues.url = validatedUrl;
   }
   if (input && input.totpSecret !== undefined) {
     const totpSecret = text(input, 'totpSecret', 1000);
     if (totpSecret) parseTotpConfig(totpSecret);
     columnValues.totp_secret = totpSecret;
   }
-  const validatedUrls = validateDomainArrayInput(input, 'urls', 50, 2000, 'url');
-  const validatedAllowedHosts = validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host');
   const columnFor = {
     urls: ['urls', validatedUrls],
     extraFields: ['extra_fields', normalizeExtraFieldsInput(input && input.extraFields)],

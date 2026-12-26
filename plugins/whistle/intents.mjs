@@ -160,16 +160,12 @@ export function buildQuickMockPlan(input = {}) {
     if (/[\s]/.test(contentType)) fail('BAD_REQUEST', 'contentType 不能包含空白');
     operators.push(`resType://${contentType}`);
   }
-  if (input.statusCode !== undefined && input.statusCode !== null && input.statusCode !== '') {
-    const code = Number(input.statusCode);
-    if (!Number.isInteger(code) || code < 100 || code > 599) {
-      fail('BAD_REQUEST', 'statusCode 必须是 100..599 的整数');
-    }
+  if (input.statusCode !== undefined && input.statusCode !== '') {
+    const code = parseStrictStatusCode(input.statusCode, 'statusCode');
     operators.push(`statusCode://${code}`);
   }
-  if (input.delayMs !== undefined && input.delayMs !== null && input.delayMs !== '') {
-    const delay = Math.round(Number(input.delayMs));
-    if (!Number.isFinite(delay) || delay < 0) fail('BAD_REQUEST', 'delayMs 必须是非负整数');
+  if (input.delayMs !== undefined && input.delayMs !== '') {
+    const delay = parseStrictNonNegInt(input.delayMs, 'delayMs');
     if (delay > 0) operators.push(`resDelay://${delay}`);
   }
   if (input.cors === true) {
@@ -212,33 +208,67 @@ function resolveChaosProfile(rawProfile) {
   return { profileKey: key, profile };
 }
 
-function hasValue(val) {
-  return val !== undefined && val !== null && val !== '';
+function isExplicitlyProvided(val) {
+  return val !== undefined && val !== '';
+}
+
+function parseStrictNonNegInt(raw, fieldName) {
+  if (typeof raw === 'boolean' || raw === null) {
+    fail('BAD_REQUEST', `${fieldName} 必须是非负整数`);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) fail('BAD_REQUEST', `${fieldName} 必须是非负整数`);
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) fail('BAD_REQUEST', `${fieldName} 必须是非负整数`);
+    return parsed;
+  }
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
+    fail('BAD_REQUEST', `${fieldName} 必须是非负整数`);
+  }
+  return raw;
+}
+
+function parseStrictPositiveNumber(raw, fieldName) {
+  if (typeof raw === 'boolean' || raw === null) {
+    fail('BAD_REQUEST', `${fieldName} 必须是正数`);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) fail('BAD_REQUEST', `${fieldName} 必须是正数`);
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) fail('BAD_REQUEST', `${fieldName} 必须是正数`);
+    return parsed;
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    fail('BAD_REQUEST', `${fieldName} 必须是正数`);
+  }
+  return raw;
+}
+
+function parseStrictStatusCode(raw, fieldName) {
+  const code = parseStrictNonNegInt(raw, fieldName);
+  if (code < 100 || code > 599) fail('BAD_REQUEST', `${fieldName} 必须是 100..599 的整数`);
+  return code;
 }
 
 function pushFaultTimingAndStatus(operators, input, profile) {
-  const effectiveDelay = hasValue(input.delayMs) ? input.delayMs : profile?.delayMs;
-  if (hasValue(effectiveDelay)) {
-    const delay = Math.round(Number(effectiveDelay));
-    if (!Number.isFinite(delay) || delay < 0) fail('BAD_REQUEST', 'delayMs 必须是非负整数');
+  const effectiveDelay = isExplicitlyProvided(input.delayMs) ? input.delayMs : profile?.delayMs;
+  if (effectiveDelay !== undefined && effectiveDelay !== '') {
+    const delay = parseStrictNonNegInt(effectiveDelay, 'delayMs');
     if (delay > 0) operators.push(`resDelay://${delay}`);
   }
-  if (hasValue(input.reqDelayMs)) {
-    const reqDelay = Math.round(Number(input.reqDelayMs));
-    if (!Number.isFinite(reqDelay) || reqDelay < 0) fail('BAD_REQUEST', 'reqDelayMs 必须是非负整数');
+  if (isExplicitlyProvided(input.reqDelayMs)) {
+    const reqDelay = parseStrictNonNegInt(input.reqDelayMs, 'reqDelayMs');
     if (reqDelay > 0) operators.push(`reqDelay://${reqDelay}`);
   }
-  const effectiveSpeed = hasValue(input.speedKbps) ? input.speedKbps : profile?.speedKbps;
-  if (hasValue(effectiveSpeed)) {
-    const speed = Number(effectiveSpeed);
-    if (!Number.isFinite(speed) || speed <= 0) fail('BAD_REQUEST', 'speedKbps 必须是正数');
+  const effectiveSpeed = isExplicitlyProvided(input.speedKbps) ? input.speedKbps : profile?.speedKbps;
+  if (effectiveSpeed !== undefined && effectiveSpeed !== '') {
+    const speed = parseStrictPositiveNumber(effectiveSpeed, 'speedKbps');
     operators.push(`resSpeed://${speed}`);
   }
-  if (hasValue(input.statusCode)) {
-    const code = Number(input.statusCode);
-    if (!Number.isInteger(code) || code < 100 || code > 599) {
-      fail('BAD_REQUEST', 'statusCode 必须是 100..599 的整数');
-    }
+  if (isExplicitlyProvided(input.statusCode)) {
+    const code = parseStrictStatusCode(input.statusCode, 'statusCode');
     operators.push(`statusCode://${code}`);
   }
 }

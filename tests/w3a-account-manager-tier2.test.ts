@@ -1002,17 +1002,16 @@ void test('W3-R1 回归：等价域仅限 UI+审计、strictOriginOnly、无 URL
         (err: Error & { code?: string }) => err.code === 'PATH_DENIED',
       );
 
-      // Agent 禁放宽 matchMode，但收紧 matchMode 须记 account.domainUpdated
+      // OD-4：Agent 禁止修改任何 matchMode，UI 修改须正常运行
       await assert.rejects(
         () => runtime.rpc('update', { id: hostAcc.id, matchMode: 'baseDomain' }, { caller: 'agent' }),
         (err: Error & { code?: string }) => err.code === 'ACCOUNT_UI_ONLY',
       );
-      await runtime.rpc('update', { id: hostAcc.id, matchMode: 'exact' }, { caller: 'agent' });
-      assert.ok(
-        events.some(
-          (e) => e.type === 'plugin.com.warren.accounts.account.domainUpdated' && e.message.includes('afterMatchMode'),
-        ),
+      await assert.rejects(
+        () => runtime.rpc('update', { id: hostAcc.id, matchMode: 'exact' }, { caller: 'agent' }),
+        (err: Error & { code?: string }) => err.code === 'ACCOUNT_UI_ONLY',
       );
+      await runtime.rpc('update', { id: hostAcc.id, matchMode: 'exact' }, { caller: 'ui' });
 
       // autoLogin 入口立即拦截 Agent 跨源豁免参数
       await assert.rejects(

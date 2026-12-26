@@ -2,8 +2,10 @@
  * Whistle 抓包浏览、排障链接、健康检查与官方 Agent API 门面模块。
  */
 import { agentApiFor, agentApiRequirements, resolveAgentMethod } from '../agent-api.mjs';
-import { inspectBinding, rememberWhistleRoot } from './lan-guard.mjs';
+import { inspectBinding, isLanListenEnabled, rememberWhistleRoot } from './lan-guard.mjs';
+import { assertComposeTargetSafe } from './net-safety.mjs';
 import { redactAgentResult, redactSessionObject } from './redact.mjs';
+import { assertSafeRulesWrite } from './rules-presets.mjs';
 import { PROBE_TIMEOUT_MS, envBoundTo, fail, requireInstance } from './shared.mjs';
 import {
   liveAgentInstance,
@@ -159,6 +161,64 @@ export async function doctor(host, input) {
   };
 }
 
+const AGENT_READONLY_METHODS = new Set([
+  'network.getStatus',
+  'network.getSessions',
+  'network.getFrames',
+  'network.getSavedSessions',
+  'rules.getStatus',
+  'rules.getList',
+  'rules.get',
+  'rules.isMultiSelect',
+  'values.getList',
+  'values.get',
+  'plugins.getStatus',
+  'plugins.getList',
+  'plugins.get',
+  'isEnabledHTTPS',
+  'getRootCA',
+]);
+
+async function assertUiAgentMethodSafe(host, instance, api, resolved, args) {
+  if (resolved.canonical === 'network.request') {
+    const reqArg = args[0] && typeof args[0] === 'object' ? args[0] : {};
+    assertComposeTargetSafe({
+      url: String(reqArg.url || ''),
+      headers: reqArg.headers && typeof reqArg.headers === 'object' ? reqArg.headers : undefined,
+      instance,
+      caller: 'ui',
+    });
+    return;
+  }
+  if (resolved.group !== 'rules' || AGENT_READONLY_METHODS.has(resolved.canonical)) return;
+  const settings = (await host?.settings?.get?.()) || {};
+  const allowLan = isLanListenEnabled(settings);
+  if (!allowLan) return;
+  const first = args[0];
+  if (first && typeof first === 'object') {
+    const inlineText = String(first.value ?? first.data ?? first.rules ?? '');
+    if (inlineText) assertSafeRulesWrite(inlineText, { caller: 'ui', allowLan });
+  }
+  if (resolved.canonical === 'rules.select' || resolved.canonical === 'rules.moveToTop') {
+    const ruleName = typeof first === 'string' ? first : String(first?.name || '');
+    if (ruleName) {
+      const ruleVal = await api.rules.get(ruleName);
+      if (typeof ruleVal === 'string' && ruleVal) {
+        assertSafeRulesWrite(ruleVal, { caller: 'ui', allowLan });
+      }
+    }
+    return;
+  }
+  if (resolved.canonical === 'rules.turnOn') {
+    const list = await api.rules.getList();
+    for (const item of Array.isArray(list) ? list : []) {
+      if (item && typeof item.value === 'string' && item.value) {
+        assertSafeRulesWrite(item.value, { caller: 'ui', allowLan });
+      }
+    }
+  }
+}
+
 export async function agent(host, input, ctx) {
   const registered = await requireInstance(host, input && input.storage);
   const instance = await liveAgentInstance(host, registered);
@@ -178,6 +238,13 @@ export async function agent(host, input, ctx) {
   const resolved = resolveAgentMethod(method);
   if (!resolved || !api[resolved.group] || typeof api[resolved.group][resolved.action] !== 'function') {
     fail('WHISTLE_AGENT_METHOD_UNKNOWN', `未知官方 Agent API 方法 ${method}`);
+  }
+  if (ctx?.caller !== 'ui') {
+    if (!AGENT_READONLY_METHODS.has(resolved.canonical)) {
+      fail('WHISTLE_AGENT_METHOD_FORBIDDEN', `Agent 通道禁止调用写或发包方法: ${resolved.canonical}`);
+    }
+  } else {
+    await assertUiAgentMethodSafe(host, instance, api, resolved, args);
   }
   const result = await api[resolved.group][resolved.action](...args);
   const includeValues = input && input.includeValues === true;

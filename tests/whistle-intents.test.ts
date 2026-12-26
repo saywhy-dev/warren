@@ -284,3 +284,38 @@ test('computeTimings 与 extractMatchedRules 正确解析 Whistle session 元数
     { protocol: 'resDelay', matcher: 'resDelay://200', raw: 'api.example.com resDelay://200' },
   ]);
 });
+
+void test('CF-P2-29: buildFaultRuleLine 与 buildQuickMockPlan 严拒非法数值与 null', () => {
+  for (const badDelay of [null, 'abc', '   ', -1, 12.5, Number.NaN, true]) {
+    assert.throws(
+      () => buildFaultRuleLine({ pattern: 'https://a.test/', delayMs: badDelay as unknown as number }),
+      (err: Error & { code?: string }) => err.code === 'BAD_REQUEST',
+    );
+    assert.throws(
+      () =>
+        buildQuickMockPlan({ pattern: 'https://a.test/', body: { ok: true }, delayMs: badDelay as unknown as number }),
+      (err: Error & { code?: string }) => err.code === 'BAD_REQUEST',
+    );
+  }
+  for (const badSpeed of [null, 'abc', '   ', 0, -5, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => buildFaultRuleLine({ pattern: 'https://a.test/', speedKbps: badSpeed as unknown as number }),
+      (err: Error & { code?: string }) => err.code === 'BAD_REQUEST',
+    );
+  }
+  for (const badStatus of [null, 'abc', '   ', 99, 600, 200.5]) {
+    assert.throws(
+      () =>
+        buildQuickMockPlan({
+          pattern: 'https://a.test/',
+          body: { ok: true },
+          statusCode: badStatus as unknown as number,
+        }),
+      (err: Error & { code?: string }) => err.code === 'BAD_REQUEST',
+    );
+    assert.throws(
+      () => buildFaultRuleLine({ pattern: 'https://a.test/', statusCode: badStatus as unknown as number }),
+      (err: Error & { code?: string }) => err.code === 'BAD_REQUEST',
+    );
+  }
+});

@@ -15,11 +15,11 @@ import { checkActionable, requiredStates, runAction } from './actionability.ts';
 import { dispatchMouseClick, emitVisualAction, tname } from './actions.ts';
 import { FILL_ASSIGN_JS, FILL_PREPARE_JS } from './dom-scripts.ts';
 import {
-  assertPreInputFocusAndFrame,
-  dispatchFillKeyInput,
   ensureFillCenterVisible,
+  executeGuardedFillInput,
   fillSegmentedSecretCells,
   resolveFillControl,
+  snapshotPreFocusInputMeta,
   tryFillGridCell,
   verifyFillReadback,
   verifySecretLength,
@@ -233,6 +233,7 @@ export async function fill(
       if (isRequestedSecret || opts.forbidSandboxFrame) {
         await assertNodeSandboxBeforeFocus(ctx, nodeId, sessionId, baselineFrame);
       }
+      const preFocusMeta = await snapshotPreFocusInputMeta(ctx, nodeId, sessionId);
       await ctx
         .sendOn(sessionId, 'DOM.focus', { nodeId })
         .catch((err: unknown) => ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:fill:focus' }));
@@ -257,28 +258,25 @@ export async function fill(
         if (assigned?.status === 'error') throw richErr('TARGET_NOT_FILLABLE', assigned.message ?? 'fill 失败');
         outcome.status = 'done';
       }
-      const isSecretFill = Boolean(isRequestedSecret || outcome?.isPassword);
-      if (isSecretFill && outcome?.status !== 'done') {
-        const guardBaseline =
-          baselineFrame ??
-          (await assertFillBaselineFrame(ctx, backendNodeId, sessionId, { ...opts, forbidSandboxFrame: true }, true));
-        await assertPreInputFocusAndFrame(ctx, nodeId, sessionId, guardBaseline, {
-          frameId: opts.expectedFrameId ?? guardBaseline?.frameId,
-          frameOrigin: opts.expectedFrameOrigin ?? guardBaseline?.securityOrigin,
-          loaderId: opts.expectedLoaderId ?? guardBaseline?.loaderId,
-        });
-      }
-      if (outcome?.status !== 'done') await dispatchFillKeyInput(ctx, value, clearFirst, isSecretFill, outcome);
-      if (isSecretFill && outcome?.status !== 'done') {
-        await evalOnNode(
-          ctx,
-          nodeId,
-          `(el) => { el.dispatchEvent(new Event('change', { bubbles: true })); }`,
-          sessionId,
-        ).catch((err: unknown) => {
-          console.warn('[browser:fill:change] dispatch skipped:', err instanceof Error ? err.message : String(err));
-        });
-      }
+      const { isSecretFill } = await executeGuardedFillInput({
+        ctx,
+        nodeId,
+        backendNodeId,
+        sessionId,
+        value,
+        clearFirst,
+        isRequestedSecret,
+        preFocusMeta,
+        outcome,
+        baselineFrame,
+        expected: {
+          frameId: opts.expectedFrameId,
+          frameOrigin: opts.expectedFrameOrigin,
+          loaderId: opts.expectedLoaderId,
+        },
+        resolveFallbackBaseline: () =>
+          assertFillBaselineFrame(ctx, backendNodeId, sessionId, { ...opts, forbidSandboxFrame: true }, true),
+      });
 
       const readback =
         outcome?.status === 'done'
