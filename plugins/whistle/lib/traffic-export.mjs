@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readlinkSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
@@ -22,20 +23,56 @@ import { decodeBody, matchesSessionFilters, trafficFilters, trafficSessionObject
 import { findSessionByReqId } from './traffic-replay.mjs';
 import { readRule, requireRunningInstance, statusOf } from './w2-client.mjs';
 
+const MAX_SYMLINK_HOPS = 40;
+
+function splitPathSegments(rawPath) {
+  return rawPath.split(/[\\/]+/).filter(Boolean);
+}
+
 function resolveRealExportPath(target) {
-  const suffixes = [];
-  let cursor = path.resolve(target);
-  while (true) {
-    try {
-      const real = realpathSync(cursor);
-      return suffixes.length > 0 ? path.join(real, ...suffixes.reverse()) : real;
-    } catch {
-      const parent = path.dirname(cursor);
-      if (parent === cursor) return path.resolve(target);
-      suffixes.push(path.basename(cursor));
-      cursor = parent;
+  const initial = path.resolve(target);
+  const parsed = path.parse(initial);
+  let current = parsed.root;
+  const queue = splitPathSegments(initial.slice(parsed.root.length));
+  let hops = 0;
+
+  while (queue.length > 0) {
+    const seg = queue.shift();
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      current = path.dirname(current);
+      continue;
     }
+    const next = path.join(current, seg);
+    const stat = lstatSync(next, { throwIfNoEntry: false });
+    if (!stat) {
+      return queue.length > 0 ? path.resolve(next, ...queue) : next;
+    }
+    if (stat.isSymbolicLink()) {
+      hops += 1;
+      if (hops > MAX_SYMLINK_HOPS) {
+        fail('PATH_DENIED', `导出路径符号链接嵌套过深或存在循环: ${target}`);
+      }
+      const linkVal = readlinkSync(next);
+      if (path.isAbsolute(linkVal)) {
+        const linkParsed = path.parse(linkVal);
+        current = linkParsed.root;
+        queue.unshift(...splitPathSegments(linkVal.slice(linkParsed.root.length)));
+      } else {
+        queue.unshift(...splitPathSegments(linkVal));
+      }
+      continue;
+    }
+    if (stat.isDirectory()) {
+      current = next;
+      continue;
+    }
+    if (queue.length > 0) {
+      fail('PATH_DENIED', `导出路径中间段不是目录: ${target}`);
+    }
+    current = next;
   }
+  return current;
 }
 
 function isWithinDir(candidate, root) {
@@ -306,13 +343,14 @@ export function resolveSafeExportFile(directory, filename, instanceStorage, type
   ) {
     fail('PATH_DENIED', `导出文件名必须是单层纯文件名，禁止路径分隔符或 ..: ${requestedFile}`);
   }
-  const baseDir = realpathSync(path.resolve(directory));
+  const realDir = resolveRealExportPath(directory);
+  const baseDir = realpathSync(realDir);
   const targetName = path.extname(requestedFile) ? requestedFile : `${requestedFile}.${suffix}`;
   const file = path.resolve(baseDir, targetName);
   if (path.basename(file) !== targetName || realpathSync(path.dirname(file)) !== baseDir) {
     fail('PATH_DENIED', `导出文件名不能逃逸目标目录 ${directory}: ${requestedFile}`);
   }
-  if (existsSync(file) && lstatSync(file).isSymbolicLink()) {
+  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
     fail('PATH_DENIED', `禁止覆盖符号链接目标文件: ${file}`);
   }
   return file;

@@ -454,6 +454,112 @@ void test('W-02 OD-5: guardExportDirectory 双轨物理隔离与软链 TOCTOU �
       (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
     );
 
+    // 悬空软链逃逸：目标必然不存在的 ~/.ssh/nonexistent-dangling-sub（含不存在子目录后缀）
+    const danglingLink = path.join(tmpSub, 'dangling-link');
+    await symlink(path.join(os.homedir(), '.ssh', 'nonexistent-dangling-sub'), danglingLink);
+    assert.throws(
+      () => guardExportDirectory(danglingLink, 'agent'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+    assert.throws(
+      () => guardExportDirectory(danglingLink, 'ui'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+    assert.throws(
+      () => guardExportDirectory(path.join(danglingLink, 'nested'), 'agent'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+    assert.throws(
+      () => guardExportDirectory(path.join(danglingLink, 'nested'), 'ui'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+
+    // 多级嵌套悬空软链：link1 -> link2 -> ~/.ssh/nonexist
+    const nestedDangling2 = path.join(tmpSub, 'nested-dangling-2');
+    const nestedDangling1 = path.join(tmpSub, 'nested-dangling-1');
+    await symlink(path.join(os.homedir(), '.ssh', 'nonexist'), nestedDangling2);
+    await symlink(nestedDangling2, nestedDangling1);
+    assert.throws(
+      () => guardExportDirectory(nestedDangling1, 'agent'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+    assert.throws(
+      () => guardExportDirectory(nestedDangling1, 'ui'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+
+    // 经符号链接父目录访问相对悬空软链与相对自循环软链（P1-1）
+    const safeDir = path.join(tmpSub, 'safe');
+    const whSubDir = path.join(fakeWarrenHome, 'sub');
+    await mkdir(safeDir, { recursive: true });
+    await mkdir(whSubDir, { recursive: true });
+    const aliasLink = path.join(safeDir, 'alias');
+    await symlink(whSubDir, aliasLink);
+    await symlink('../core/nonexist', path.join(whSubDir, 'rel-dangling'));
+    await symlink('../sub/rel-self', path.join(whSubDir, 'rel-self'));
+    for (const relTarget of [
+      path.join(aliasLink, 'rel-dangling'),
+      path.join(aliasLink, 'rel-dangling', 'child'),
+      path.join(aliasLink, 'rel-self'),
+    ]) {
+      assert.throws(
+        () => guardExportDirectory(relTarget, 'agent'),
+        (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+      );
+      assert.throws(
+        () => guardExportDirectory(relTarget, 'ui'),
+        (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+      );
+    }
+
+    // 循环软链防护：loopA <-> loopB 及 self -> self（含中间路径段，P1-2）
+    const loopA = path.join(tmpSub, 'loop-a');
+    const loopB = path.join(tmpSub, 'loop-b');
+    const selfLoop = path.join(tmpSub, 'self-loop');
+    await symlink(loopB, loopA);
+    await symlink(loopA, loopB);
+    await symlink(selfLoop, selfLoop);
+    for (const loopTarget of [loopA, path.join(loopA, 'child'), selfLoop, path.join(selfLoop, 'child')]) {
+      assert.throws(
+        () => guardExportDirectory(loopTarget, 'agent'),
+        (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+      );
+      assert.throws(
+        () => guardExportDirectory(loopTarget, 'ui'),
+        (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+      );
+    }
+
+    // 中间路径段为普通文件（P2-1）：抛 PATH_DENIED 而非原生 ENOTDIR
+    const regularFile = path.join(tmpSub, 'regular-file');
+    await writeFile(regularFile, 'not a dir');
+    assert.throws(
+      () => guardExportDirectory(path.join(regularFile, 'child'), 'agent'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+    assert.throws(
+      () => guardExportDirectory(path.join(regularFile, 'child'), 'ui'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+
+    // resolveSafeExportFile 拒绝悬空符号链接目标文件、循环软链目录与无扩展名自动补 .har 命中悬空软链
+    const danglingFile = path.join(tmpSub, 'dangling-export.har');
+    const danglingNoExtFile = path.join(tmpSub, 'dangling-no-ext.har');
+    await symlink(path.join(os.homedir(), '.ssh', 'nonexistent-target.har'), danglingFile);
+    await symlink(path.join(os.homedir(), '.ssh', 'nonexistent-no-ext.har'), danglingNoExtFile);
+    assert.throws(
+      () => resolveSafeExportFile(tmpSub, 'dangling-export.har', 'st', 'har', 'har'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+    assert.throws(
+      () => resolveSafeExportFile(tmpSub, 'dangling-no-ext', 'st', 'har', 'har'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+    assert.throws(
+      () => resolveSafeExportFile(loopA, 'out.har', 'st', 'har', 'har'),
+      (e: Error & { code?: string }) => e.code === 'PATH_DENIED',
+    );
+
     // UI 黑名单：硬拒 artifacts/whistle、core、当前代码仓、.ssh
     assert.throws(
       () => guardExportDirectory(artifactsWhistle, 'ui'),
