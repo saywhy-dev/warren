@@ -158,7 +158,7 @@ export function buildToolEnv(executable: string, baseEnv: NodeJS.ProcessEnv = pr
   }
   const sanitizedEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (/^npm_config_/i.test(key)) continue;
+    if (/^npm_config_/i.test(key) || /^yarn_/i.test(key)) continue;
     sanitizedEnv[key] = value;
   }
   const emptyUserConfig = resolveEmptyNpmUserConfig();

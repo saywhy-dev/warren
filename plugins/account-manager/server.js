@@ -5399,8 +5399,12 @@ async function setEquivalentDomains(ctx, input) {
 
 async function importAccounts(ctx, input) {
   const host = ctx.host;
+  const caller = trustedCallerOf(ctx);
   const format = String((input && input.format) || 'auto');
   const strategy = String((input && input.strategy) || 'skip');
+  if (caller !== 'ui' && strategy === 'overwrite') {
+    throw accountError('ACCOUNT_UI_ONLY', 'Agent 通道禁止在导入账号时使用 overwrite 覆写既有账号或篡改域名绑定');
+  }
   if (!IMPORT_FORMATS.includes(format)) {
     throw accountError('ACCOUNT_FIELD_INVALID', `不支持的导入格式: ${format}`);
   }
@@ -5461,7 +5465,7 @@ async function importAccounts(ctx, input) {
       }
       const key = dedupeKeyFor(item);
       const existingId = existingMap.get(key);
-      if (existingId && strategy === 'skip') {
+      if (existingId && (strategy === 'skip' || (strategy === 'overwrite' && caller !== 'ui'))) {
         skipped += 1;
         continue;
       }
@@ -5470,7 +5474,7 @@ async function importAccounts(ctx, input) {
       const outcome = await withSavepoint(savepoint, async () => {
         const now = new Date().toISOString();
         const record = buildValidatedRecord(item);
-        if (existingId && strategy === 'overwrite') {
+        if (existingId && strategy === 'overwrite' && caller === 'ui') {
           await overwriteAccountRow(host, existingId, record, now);
           return { action: 'overwrite' };
         }

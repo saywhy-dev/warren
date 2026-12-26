@@ -295,6 +295,19 @@ test('Agent API 端到端通过 traffic.mjs 调用内置 Whistle（别名解析�
           lanHost,
           {
             storage: 'live-e2e',
+            method: 'rules.add',
+            args: [{ name: 'bad-empty-value', value: '', data: '* disable://abort' }],
+          },
+          { caller: 'ui' },
+        ),
+      (err: Error & { code?: string }) => err.code === 'WHISTLE_RULE_FORBIDDEN',
+    );
+    await assert.rejects(
+      () =>
+        agent(
+          lanHost,
+          {
+            storage: 'live-e2e',
             method: 'network.request',
             args: [{ url: 'http://169.254.169.254/latest/meta-data/' }],
           },

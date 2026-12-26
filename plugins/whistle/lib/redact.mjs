@@ -5,6 +5,7 @@
  * Cookie、Base64/压缩请求响应体、multipart、GraphQL、SSE、Socket.IO、WebSocket Frames、Rules/Values 与错误消息。
  */
 import {
+  isProbablyUtf8Text,
   redactCompressedBase64,
   redactFormEncodedDeep,
   redactGraphqlInlineArgs,
@@ -456,19 +457,6 @@ function getHeaderValue(headers, targetName) {
     }
   }
   return '';
-}
-
-function isProbablyUtf8Text(buf, contentType) {
-  if (!buf.length) return true;
-  const ct = String(contentType || '').toLowerCase();
-  if (/^(?:image|audio|video|font|application\/(?:octet-stream|zip|gzip|pdf|wasm))/.test(ct)) {
-    return false;
-  }
-  const sample = buf.subarray(0, Math.min(buf.length, 4096));
-  for (let i = 0; i < sample.length; i += 1) {
-    if (sample[i] === 0) return false;
-  }
-  return true;
 }
 
 function redactPayloadPart(part) {

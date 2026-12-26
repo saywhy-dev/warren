@@ -146,6 +146,10 @@ export function createPluginProtocolHandler(
         if (!realTarget.startsWith(realRoot + path.sep)) {
           return new Response('forbidden', { status: 403, headers: { 'cache-control': 'no-store' } });
         }
+        const realRelative = path.relative(realRoot, realTarget);
+        if (isBlockedPluginAssetPath(realRelative, plugin)) {
+          return new Response('forbidden', { status: 403, headers: { 'cache-control': 'no-store' } });
+        }
         const info = await stat(realTarget);
         if (!info.isFile()) {
           return new Response('forbidden', { status: 403, headers: { 'cache-control': 'no-store' } });

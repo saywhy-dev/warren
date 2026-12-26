@@ -4,9 +4,11 @@
  * 这三个都**改页面状态**，所以走写门控（要 lease），但允许落在后台标签上
  * （后台标签的读与算不受 Chromium 输入限制）。
  */
+import vm from 'node:vm';
 import type { FetchOptions, FetchResult } from '../../shared/types.ts';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import { redactSecrets } from '../../shared/redact.ts';
+import { writeArtifact } from '../artifacts.ts';
 import type { PageContext } from './ctx.ts';
 import { richErr } from './errors.ts';
 import { assertNoDialog, pageError } from './page-helpers.ts';
@@ -109,6 +111,179 @@ export async function evaluate(
   return redactSecrets(value).value;
 }
 
+function stripLeadingUseStrict(source: string): string {
+  let rest = source;
+  while (true) {
+    const match = /^(?:\s+|\/\/[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/)*(['"]use strict['"])(?:\s*;|\s*(?=\r?\n|$))/.exec(
+      rest,
+    );
+    if (!match) break;
+    rest = rest.slice(match[0].length);
+  }
+  return rest;
+}
+
+function skipQuotedOrComment(source: string, idx: number): number {
+  const ch = source[idx];
+  const next = source[idx + 1];
+  if (ch === '/' && next === '/') {
+    const end = source.indexOf('\n', idx + 2);
+    return end < 0 ? source.length : end;
+  }
+  if (ch === '/' && next === '*') {
+    const end = source.indexOf('*/', idx + 2);
+    return end < 0 ? source.length : end + 2;
+  }
+  if (ch === "'" || ch === '"') {
+    let i = idx + 1;
+    while (i < source.length) {
+      if (source[i] === '\\') i += 2;
+      else if (source[i] === ch) return i + 1;
+      else i += 1;
+    }
+    return source.length;
+  }
+  return idx;
+}
+
+function isCommentOrWhitespaceOnly(segment: string): boolean {
+  let i = 0;
+  while (i < segment.length) {
+    const ch = segment[i]!;
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && (segment[i + 1] === '/' || segment[i + 1] === '*')) {
+      i = skipQuotedOrComment(segment, i);
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function stripLastTopLevelSemicolon(segment: string): string {
+  let lastSemi = -1;
+  let i = 0;
+  while (i < segment.length) {
+    const ch = segment[i]!;
+    if (ch === "'" || ch === '"' || (ch === '/' && (segment[i + 1] === '/' || segment[i + 1] === '*'))) {
+      i = skipQuotedOrComment(segment, i);
+      continue;
+    }
+    if (ch === ';') lastSemi = i;
+    i += 1;
+  }
+  if (lastSemi < 0) return segment;
+  return isCommentOrWhitespaceOnly(segment.slice(lastSemi + 1))
+    ? `${segment.slice(0, lastSemi)}${segment.slice(lastSemi + 1)}`
+    : segment;
+}
+
+function collectTopLevelSplitPoints(source: string): number[] {
+  const splits = [0];
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  const tplBraces: number[] = [];
+  let inTemplate = false;
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (inTemplate) {
+      if (ch === '\\') i += 2;
+      else if (ch === '`') {
+        inTemplate = false;
+        i += 1;
+      } else if (ch === '$' && source[i + 1] === '{') {
+        tplBraces.push(brace);
+        brace += 1;
+        inTemplate = false;
+        i += 2;
+      } else i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      i += 1;
+      continue;
+    }
+    const skipped = skipQuotedOrComment(source, i);
+    if (skipped !== i) {
+      i = skipped;
+      continue;
+    }
+    if (ch === '(') paren += 1;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '{') brace += 1;
+    else if (ch === '}') {
+      brace = Math.max(0, brace - 1);
+      if (tplBraces.length > 0 && tplBraces[tplBraces.length - 1] === brace) {
+        tplBraces.pop();
+        inTemplate = true;
+      }
+    } else if (paren === 0 && bracket === 0 && brace === 0 && (ch === ';' || ch === '\n')) {
+      splits.push(i + 1);
+    }
+    i += 1;
+  }
+  return splits;
+}
+
+function canParseScript(code: string): boolean {
+  try {
+    new vm.Script(code);
+    return true;
+  } catch (err) {
+    if (err instanceof SyntaxError) return false;
+    throw err;
+  }
+}
+
+function wrapSameOriginBody(body: string): string {
+  // 在 with (this) 外部读取参数与结果，彻底避免 window.__warrenArg / __arg / __res 遮蔽。
+  return `async function () {
+  const __arg = arguments[0];
+  const __res = await (async function () {
+    with (this) {
+${body}
+    }
+  }).call(this);
+  return typeof __res === 'function' ? await __res(__arg) : await __res;
+}`;
+}
+
+function buildSameOriginEvalDeclaration(exprRaw: string): string {
+  const trimmedNoSemi = exprRaw.replace(/;+\s*$/, '');
+  for (const expr of exprRaw === trimmedNoSemi ? [exprRaw] : [exprRaw, trimmedNoSemi]) {
+    if (canParseScript(`(\n${expr}\n)`)) {
+      return wrapSameOriginBody(`return (\n${expr}\n);`);
+    }
+  }
+  const stripped = stripLeadingUseStrict(exprRaw);
+  const splits = collectTopLevelSplitPoints(stripped);
+  for (let i = splits.length - 1; i >= 0; i -= 1) {
+    const pos = splits[i]!;
+    const rawTail = stripped.slice(pos);
+    if (isCommentOrWhitespaceOnly(rawTail)) continue;
+    const prefix = stripped.slice(0, pos);
+    const tailExpr = stripLastTopLevelSemicolon(rawTail);
+    const candidate = `${prefix}\n;return (\n${tailExpr}\n);`;
+    if (canParseScript(`(async function () { with (this) {\n${candidate}\n} })`)) {
+      return wrapSameOriginBody(candidate);
+    }
+  }
+  if (canParseScript(`(async function () { with (this) {\n${stripped}\n} })`)) {
+    return wrapSameOriginBody(`${stripped}\n`);
+  }
+  // 原脚本自身语法非法：触发原生 V8 SyntaxError
+  new vm.Script(exprRaw);
+  return wrapSameOriginBody(`${stripped}\n`);
+}
+
 async function evaluateInSameOriginFrame(
   ctx: PageContext,
   ownerBackendNodeId: number,
@@ -145,11 +320,11 @@ async function evaluateInSameOriginFrame(
     if (!winObjId) {
       throw richErr('TARGET_NOT_FOUND', '活动同源子 frame 的 contentWindow 不可用');
     }
-    const expr = exprRaw.replace(/;+\s*$/, '');
+    const functionDeclaration = buildSameOriginEvalDeclaration(exprRaw);
     const called = await withTimeout(
       ctx.sendOn<EvalResult>(undefined, 'Runtime.callFunctionOn', {
         objectId: winObjId,
-        functionDeclaration: `async function (__warrenArg) { with (this) { const __warrenRes = (${expr}); return typeof __warrenRes === 'function' ? await __warrenRes(__warrenArg) : await __warrenRes; } }`,
+        functionDeclaration,
         arguments: [{ value: arg }],
         returnByValue: true,
         awaitPromise: true,
@@ -214,10 +389,7 @@ export async function fetchPage(ctx: PageContext, url: string, opts: FetchOption
   const text = bytes.toString('utf8');
   if (opts.saveAs) {
     const target = guardSavePath(opts.saveAs);
-    const { mkdir, writeFile } = await import('node:fs/promises');
-    const { dirname } = await import('node:path');
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, bytes);
+    await writeArtifact(target, bytes);
     return {
       ok: result.ok,
       status: result.status,

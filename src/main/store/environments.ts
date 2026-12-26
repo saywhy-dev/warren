@@ -1,6 +1,8 @@
 /**
  * 环境、分组、运行态与标签快照仓储（全同步 SQLite 事务操作，无伪 async）。
  */
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Creator, Environment, EnvironmentConfig, Group } from '../../shared/types';
@@ -130,6 +132,21 @@ export class EnvironmentRepository {
     return this.createWithStatus(input).environment;
   }
 
+  #allocateUniqueStoragePath(id: string): string {
+    const db = this.#db();
+    const existsInDb = db.prepare('SELECT 1 FROM environments WHERE storage_path = ? LIMIT 1');
+    const isTaken = (candidate: string): boolean => Boolean(existsInDb.get(candidate)) || existsSync(candidate);
+    const initial = this.storagePathFor(id);
+    if (!isTaken(initial)) return initial;
+    for (let i = 0; i < 64; i += 1) {
+      const candidate = this.storagePathFor(`${id}-${randomUUID().slice(0, 8)}`);
+      if (!isTaken(candidate)) return candidate;
+    }
+    throw Object.assign(new Error(`ENV_STORAGE_COLLISION: unable to allocate unique storage path for ${id}`), {
+      code: 'ENV_STORAGE_COLLISION',
+    });
+  }
+
   createWithStatus(input: {
     id: string;
     name?: string;
@@ -165,7 +182,7 @@ export class EnvironmentRepository {
       const config = createEnvironmentConfig({
         id: input.id,
         name: input.name,
-        storagePath: this.storagePathFor(input.id),
+        storagePath: this.#allocateUniqueStoragePath(input.id),
         proxy: input.proxy,
         startUrl,
         headed: input.headed,

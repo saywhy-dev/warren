@@ -164,6 +164,11 @@ test('负控：AST 反作弊拦截全部伪处理、块级/export noop 与 ignor
     ],
     ['block noop', `export function f(p: Promise<void>) { const noop = () => {}; p.catch(noop); }`, /local-noop-catch/],
     ['ignore comment', `export function f() { try { g(); } catch { /* ignore */ } } function g() {}`, /ignore-comment/],
+    [
+      'multi-stmt unused alias catch',
+      `export function f() { try { g(); } catch (e) { const _x = e; return null; } } function g() {}`,
+      /silent-catch/,
+    ],
   ];
   for (const [label, code, pattern] of cases) {
     const dir = makeTempRepo();

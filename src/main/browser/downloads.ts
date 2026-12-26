@@ -16,8 +16,20 @@ import type { EnvPending } from './pending.ts';
 
 const DOWNLOAD_HISTORY_LIMIT = 200;
 
-/** 已经挂过 `will-download` 的 session。 */
-const wired = new WeakSet<Session>();
+interface DownloadBinding {
+  environmentId: string;
+  pendingFor: (environmentId: string) => EnvPending | undefined;
+  record: (type: string, message: string) => void;
+  onChanged?: () => void;
+}
+
+/** 按 Session 动态维护下载归属（支持槽位复用与停机/删除解绑，严禁永久固化旧闭包）。 */
+const sessionDownloadBindings = new WeakMap<Session, DownloadBinding | null>();
+const listenerAttached = new WeakSet<Session>();
+
+export function unwireDownloads(ses: Session): void {
+  sessionDownloadBindings.set(ses, null);
+}
 
 /** 最近下载历史（供 UI 下载浮卡展示与 Finder 定位）。 */
 const history: DownloadItemInfo[] = [];
@@ -68,15 +80,22 @@ export function wireDownloads(
   record: (type: string, message: string) => void,
   onChanged?: () => void,
 ): void {
-  if (wired.has(ses)) return;
-  wired.add(ses);
+  sessionDownloadBindings.set(ses, { environmentId, pendingFor, record, onChanged });
+  if (listenerAttached.has(ses)) return;
+  listenerAttached.add(ses);
   ses.on('will-download', (_event, item) => {
     try {
-      const pending = pendingFor(environmentId);
+      const binding = sessionDownloadBindings.get(ses);
+      if (!binding) {
+        item.cancel?.();
+        return;
+      }
+      const { environmentId: currentEnvId, pendingFor: getPending, record: rec, onChanged: notify } = binding;
+      const pending = getPending(currentEnvId);
       if (!pending) return; // 环境已停：临时区随后会被清掉，不登记
       const downloadId = crypto.randomUUID();
       const filename = sanitizeFilename(item.getFilename());
-      const dir = path.join(os.tmpdir(), 'warren-downloads', safeEnvKey(environmentId));
+      const dir = path.join(os.tmpdir(), 'warren-downloads', safeEnvKey(currentEnvId));
       mkdirSync(dir, { recursive: true });
       const target = path.join(dir, `${downloadId}-${filename}`);
       item.setSavePath(target);
@@ -86,7 +105,7 @@ export function wireDownloads(
 
       const info: DownloadItemInfo = {
         downloadId,
-        envId: environmentId,
+        envId: currentEnvId,
         filename,
         url,
         savePath: target,
@@ -96,23 +115,23 @@ export function wireDownloads(
         startedAt: at,
       };
       recordDownloadInfo(info);
-      onChanged?.();
+      notify?.();
 
       let lastNotifyAt = Date.now();
       let notifyTimer: ReturnType<typeof setTimeout> | undefined;
       const emitProgress = () => {
-        if (!onChanged) return;
+        if (!notify) return;
         const elapsed = Date.now() - lastNotifyAt;
         if (elapsed >= 250) {
           lastNotifyAt = Date.now();
-          onChanged();
+          notify();
           return;
         }
         if (notifyTimer) return;
         notifyTimer = setTimeout(() => {
           notifyTimer = undefined;
           lastNotifyAt = Date.now();
-          onChanged();
+          notify();
         }, 250 - elapsed);
         notifyTimer.unref?.();
       };
@@ -138,10 +157,10 @@ export function wireDownloads(
         cur.totalBytes = item.getTotalBytes();
         cur.savePath = item.getSavePath() || cur.savePath;
         cur.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted';
-        onChanged?.();
+        notify?.();
       });
 
-      record('browser.download', `${environmentId} 下载 ${filename}`);
+      rec('browser.download', `${currentEnvId} 下载 ${filename}`);
     } catch {
       // 下载登记失败不能影响页面本身
     }

@@ -147,8 +147,11 @@ function resolveTrustedRootBestEffort(target: string): string {
 }
 
 function isWithinRoot(candidate: string, root: string): boolean {
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
   const cleanRoot = root.endsWith(path.sep) && root.length > 1 ? root.slice(0, -1) : root;
-  return candidate === cleanRoot || candidate.startsWith(cleanRoot + path.sep);
+  const normCandidate = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const normRoot = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
+  return normCandidate === normRoot || normCandidate.startsWith(normRoot + path.sep);
 }
 
 /** 写下载/上传目标路径的护栏。返回净化后的绝对路径。 */

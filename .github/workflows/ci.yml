@@ -146,7 +146,8 @@ jobs:
           sign_info="$(codesign -dv --verbose=2 "$app" 2>&1)"
           printf '%s\n' "$sign_info"
           printf '%s\n' "$sign_info" | grep -F "flags=0x10000(runtime)"
-          printf '%s\n' "$sign_info" | grep -F "TeamIdentifier=${APPLE_TEAM_ID}"
+          trimmed_team_id="$(printf '%s' "${APPLE_TEAM_ID}" | tr -d '[:space:]')"
+          printf '%s\n' "$sign_info" | grep -F "TeamIdentifier=${trimmed_team_id}"
           xcrun stapler validate "$dmg"
           spctl -a -t exec -vv "$app"
 

@@ -196,8 +196,11 @@ async function assertUiAgentMethodSafe(host, instance, api, resolved, args) {
   if (!allowLan) return;
   const first = args[0];
   if (first && typeof first === 'object') {
-    const inlineText = String(first.value ?? first.data ?? first.rules ?? '');
-    if (inlineText) assertSafeRulesWrite(inlineText, { caller: 'ui', allowLan });
+    for (const candidate of [first.value, first.data, first.rules]) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        assertSafeRulesWrite(candidate, { caller: 'ui', allowLan });
+      }
+    }
   }
   if (resolved.canonical === 'rules.select' || resolved.canonical === 'rules.moveToTop') {
     const ruleName = typeof first === 'string' ? first : String(first?.name || '');

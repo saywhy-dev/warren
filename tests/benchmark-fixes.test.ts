@@ -203,7 +203,7 @@ test('evaluate 在选中同源子 frame 时经 DOM.getFrameOwner + contentWindow
         return { result: { type: 'object', objectId: 'win-obj-2' } };
       }
       if (method === 'Runtime.callFunctionOn' && params?.objectId === 'win-obj-2') {
-        assert.match(String(params.functionDeclaration), /\(document\.body\.innerText\)/);
+        assert.match(String(params.functionDeclaration), /\(\s*document\.body\.innerText\s*\)/);
         return { result: { type: 'string', value: 'LEFT' } };
       }
       return {};

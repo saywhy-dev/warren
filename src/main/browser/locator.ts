@@ -270,12 +270,12 @@ async function runSelectorWalk(
   sessionId?: string,
 ): Promise<number[]> {
   const activeFrameId = !sessionId ? ctx.activeFrameId?.() : undefined;
-  const contextId = await isolatedContext(ctx, sessionId);
   let r: {
     result?: { type?: string; value?: unknown; objectId?: string };
     exceptionDetails?: { text?: string; exception?: { description?: string } };
   };
   try {
+    const contextId = await isolatedContext(ctx, sessionId);
     r = await ctx.sendOn(sessionId, 'Runtime.evaluate', {
       contextId,
       expression: selectorWalkScript(selector, filter),
@@ -284,6 +284,15 @@ async function runSelectorWalk(
     });
   } catch (error) {
     const message = String((error as Error)?.message ?? error);
+    if (
+      !sessionId &&
+      activeFrameId &&
+      /no frame|frame.*not found|frame.*does not exist|frame.*detached/i.test(message)
+    ) {
+      invalidateWorldCache(ctx.wc.id, sessionId, activeFrameId);
+      ctx.clearActiveFrame?.(activeFrameId);
+      throw richErr('FRAME_DETACHED', `活动 frame 已卸载或失效（${selector}）：${message}`);
+    }
     if (allowRetry && /context|destroyed|cannot find|target closed|session closed/i.test(message)) {
       invalidateWorldCache(ctx.wc.id, sessionId, activeFrameId);
       return runSelectorWalk(ctx, selector, filter, false, sessionId);

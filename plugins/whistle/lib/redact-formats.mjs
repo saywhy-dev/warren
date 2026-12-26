@@ -106,12 +106,35 @@ export function redactCompressedBase64(base64, contentEncoding, contentType, red
   }
 }
 
-export function decodeBase64MaybeCompressed(base64, contentEncoding = '') {
+export function isProbablyUtf8Text(buf, contentType) {
+  if (!buf.length) return true;
+  const ct = String(contentType || '').toLowerCase();
+  if (/^(?:image|audio|video|font|application\/(?:octet-stream|zip|gzip|pdf|wasm))/.test(ct)) {
+    return false;
+  }
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  for (let i = 0; i < sample.length; i += 1) {
+    const byte = sample[i];
+    if (byte === 0 || byte < 0x09 || (byte >= 0x0e && byte <= 0x1f)) return false;
+  }
+  return true;
+}
+
+export function decodeBase64MaybeCompressed(base64, contentEncoding = '', contentType = '') {
   const buf = Buffer.from(base64, 'base64');
   const kind = detectCompressionKind(buf, contentEncoding);
-  if (!kind) return buf.toString('utf8');
+  if (!kind) {
+    if (!isProbablyUtf8Text(buf, contentType)) {
+      return `[BINARY_REDACTED:${buf.length}B]`;
+    }
+    return buf.toString('utf8');
+  }
   try {
-    return decompressBounded(buf, kind).toString('utf8');
+    const inflated = decompressBounded(buf, kind);
+    if (!isProbablyUtf8Text(inflated, contentType)) {
+      return `[BINARY_REDACTED:${buf.length}B]`;
+    }
+    return inflated.toString('utf8');
   } catch (err) {
     console.warn(`[whistle:traffic-normalize] ${kind} decompress failed:`, err?.message || err);
     return `[BINARY_REDACTED:${buf.length}B]`;

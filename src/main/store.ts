@@ -2,6 +2,7 @@
  * 核心持久层门面：委托 `EnvironmentRepository` 与 `SiteMemoryRepository` 操作同一 `warren.db` 连接，
  * 负责存储路径对账、运行期事件审计流水及统一调用入口。
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
@@ -68,13 +69,35 @@ export class Store {
   #reconcileStoragePaths(): void {
     const sessionsRoot = path.resolve(path.dirname(this.#dbFile), 'sessions') + path.sep;
     const rows = this.database.prepare('SELECT id, storage_path, trusted_ca FROM environments').all() as Row[];
+    const claimed = new Set<string>();
+    for (const row of rows) {
+      const currentStoragePath = typeof row.storage_path === 'string' ? row.storage_path : '';
+      if (currentStoragePath.startsWith(sessionsRoot)) claimed.add(currentStoragePath);
+    }
     const updates: Array<{ id: string; storagePath: string; trustedCa: string | null }> = [];
     for (const row of rows) {
       const id = String(row.id);
       const currentStoragePath = typeof row.storage_path === 'string' ? row.storage_path : '';
       // 已位于当前 dataRoot/sessions/ 下（含复用池槽位）时保留原路径，仅跨根搬迁时定向重定位
       if (currentStoragePath.startsWith(sessionsRoot)) continue;
-      const expected = this.storagePathFor(id);
+      const slotName = currentStoragePath ? path.basename(currentStoragePath) : '';
+      const hasSessionsParent =
+        Boolean(currentStoragePath) && path.basename(path.dirname(currentStoragePath)) === 'sessions';
+      const isSafeSlot =
+        hasSessionsParent &&
+        Boolean(slotName) &&
+        slotName !== '.' &&
+        slotName !== '..' &&
+        !slotName.includes('/') &&
+        !slotName.includes('\\');
+      let expected = isSafeSlot ? path.join(sessionsRoot, slotName) : this.storagePathFor(id);
+      if (claimed.has(expected)) {
+        expected = this.storagePathFor(id);
+      }
+      while (claimed.has(expected)) {
+        expected = this.storagePathFor(`${id}-${randomUUID().slice(0, 8)}`);
+      }
+      claimed.add(expected);
       if (currentStoragePath === expected) continue;
       const currentCa = typeof row.trusted_ca === 'string' && row.trusted_ca ? row.trusted_ca : null;
       const nextCa =
@@ -106,6 +129,15 @@ export class Store {
 
   storagePathFor = (id: string): string => this.#envs.storagePathFor(id);
   updateStoragePath = (id: string, storagePath: string): void => {
+    const conflict = this.database
+      .prepare('SELECT id FROM environments WHERE storage_path = ? AND id <> ? LIMIT 1')
+      .get(storagePath, id) as { id?: string } | undefined;
+    if (conflict?.id) {
+      throw Object.assign(
+        new Error(`ENV_STORAGE_COLLISION: storage_path ${storagePath} already used by ${conflict.id}`),
+        { code: 'ENV_STORAGE_COLLISION' },
+      );
+    }
     this.database.prepare('UPDATE environments SET storage_path = ? WHERE id = ?').run(storagePath, id);
   };
   listConfigs = (): EnvironmentConfig[] => this.#envs.listConfigs();

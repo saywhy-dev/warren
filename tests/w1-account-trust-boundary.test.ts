@@ -335,7 +335,35 @@ test('F21 域名三态与非法域名防静默退化：create / update / importA
       '未触碰域名字段时不应记录 plugin.com.warren.accounts.account.domainUpdated',
     );
 
-    // 6. importAccounts（新增 + overwrite）遇到非法域名回滚且保留既有记录
+    // 6. importAccounts（新增 + overwrite，仅 UI 通道）遇到非法域名回滚且保留既有记录；Agent 通道严禁 overwrite
+    await assert.rejects(
+      () =>
+        runtime.rpc(
+          'importAccounts',
+          {
+            format: 'json',
+            strategy: 'overwrite',
+            content: [
+              {
+                name: '受限测试账号',
+                url: 'https://next.example.test/login',
+                username: PLAIN_USER,
+                password: SECRET_PW,
+                allowedHosts: ['attacker.example'],
+                matchMode: 'baseDomain',
+              },
+            ],
+          },
+          { caller: 'agent' },
+        ),
+      (err: Error & { code?: string }) => err.code === 'ACCOUNT_UI_ONLY',
+    );
+    const afterAgentOverwrite = (await runtime.rpc('get', { id: restricted.id }, { caller: 'agent' })) as {
+      account: PublicAccount;
+    };
+    assert.deepEqual(afterAgentOverwrite.account.allowedDomains, ['next.example.test', 'sso.example.test']);
+    assert.equal(afterAgentOverwrite.account.domainRestriction, 'restricted');
+
     const importRes = (await runtime.rpc(
       'importAccounts',
       {
@@ -357,7 +385,7 @@ test('F21 域名三态与非法域名防静默退化：create / update / importA
           },
         ],
       },
-      { caller: 'agent' },
+      { caller: 'ui' },
     )) as { imported: number; updated: number; failed: number; errors: Array<{ code?: string }> };
     assert.equal(importRes.imported, 0);
     assert.equal(importRes.updated, 0);

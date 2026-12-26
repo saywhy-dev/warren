@@ -372,7 +372,7 @@ void test('EnvSessionFactory: pluginFetchInProxySession POST + credentials omit 
   try {
     store.create({ id: 'direct-env', name: 'Direct' });
     store.create({ id: 'proxy-env', name: 'Proxy', proxy: srv.proxyUrl });
-    const fakeSes = createFakeSession({});
+    const fakeSessions = new Map<string, ReturnType<typeof createFakeSession>>();
     const observed: Array<{
       credentials?: string;
       useSessionCookies?: boolean;
@@ -385,7 +385,14 @@ void test('EnvSessionFactory: pluginFetchInProxySession POST + credentials omit 
     const factory = new EnvSessionFactory({
       store,
       onChange: () => undefined,
-      sessionFromPath: () => fakeSes.session,
+      sessionFromPath: (storagePath) => {
+        let fake = fakeSessions.get(storagePath);
+        if (!fake) {
+          fake = createFakeSession({});
+          fakeSessions.set(storagePath, fake);
+        }
+        return fake.session;
+      },
       executeNetRequest: async (opts) => {
         observed.push({
           credentials: opts.credentials,

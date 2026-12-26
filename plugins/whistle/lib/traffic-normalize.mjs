@@ -23,13 +23,13 @@ export function decodeBody(part, limit = 128 * 1024, options = {}) {
   if (!part || typeof part !== 'object') return { body: '', encoding: null };
   const raw = typeof part.base64 === 'string' ? part.base64 : '';
   const contentEncoding = headerValueOf(part.headers, 'content-encoding');
+  const contentType = headerValueOf(part.headers, 'content-type');
   let text = '';
-  if (raw) text = decodeBase64MaybeCompressed(raw, contentEncoding);
+  if (raw) text = decodeBase64MaybeCompressed(raw, contentEncoding, contentType);
   else if (typeof part.body === 'string') text = part.body;
   // 脱敏必须先于按 payloadLimit 截断，防止截断 JSON 导致敏感字段绕过解析漏脱敏
   if (options.redact === true && text) {
-    const ct = headerValueOf(part.headers, 'content-type');
-    text = redactStringSecrets(text, ct);
+    text = redactStringSecrets(text, contentType);
   }
   const truncated = Boolean(limit && text.length > limit);
   const body = truncated ? text.slice(0, limit) : text;

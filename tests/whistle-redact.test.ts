@@ -9,7 +9,7 @@ import {
   redactStringSecrets,
   redactUrl,
 } from '../plugins/whistle/lib/redact.mjs';
-import { normalizeTrafficEntry } from '../plugins/whistle/lib/traffic-normalize.mjs';
+import { decodeBody, normalizeTrafficEntry } from '../plugins/whistle/lib/traffic-normalize.mjs';
 
 const SECRET = 'CanaryRedact_W2_991!';
 
@@ -120,4 +120,17 @@ void test('CF-P0-09: 有界 gzip/deflate/br 解压脱敏重编码及损坏压缩
   const badGz = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xff, 0xee]).toString('base64');
   const badFrame = redactFrameItem({ frameId: 'f', base64: badGz });
   assert.match(String(badFrame.base64), /^\[BINARY_REDACTED:\d+B\]$/);
+
+  // S1-P2-04: 无压缩头的纯二进制 base64 不强转 UTF-8 乱码
+  const binBuf = Buffer.from([0x01, 0x02, 0xff, 0x00, 0xfe]);
+  const binDecoded = decodeBody({
+    headers: { 'content-type': 'application/octet-stream' },
+    base64: binBuf.toString('base64'),
+  });
+  assert.equal(binDecoded.body, `[BINARY_REDACTED:${binBuf.length}B]`);
+  const ctrlDecoded = decodeBody({
+    headers: { 'content-type': 'text/plain' },
+    base64: Buffer.from([0x41, 0x07, 0x42]).toString('base64'),
+  });
+  assert.equal(ctrlDecoded.body, '[BINARY_REDACTED:3B]');
 });

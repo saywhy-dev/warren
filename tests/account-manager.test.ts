@@ -843,8 +843,9 @@ test('generatePassword、importAccounts（JSON + Chrome CSV + 去重）、回收
     assert.equal(skipAgain.imported, 0);
     assert.equal(skipAgain.skipped, 2);
 
-    const jsonUpdate = (await runtime.command('importAccounts', {
-      input: {
+    const jsonUpdate = (await runtime.rpc(
+      'importAccounts',
+      {
         format: 'json',
         strategy: 'overwrite',
         content: JSON.stringify({
@@ -860,7 +861,8 @@ test('generatePassword、importAccounts（JSON + Chrome CSV + 去重）、回收
           ],
         }),
       },
-    })) as { updated: number };
+      { caller: 'ui' },
+    )) as { updated: number };
     assert.equal(jsonUpdate.updated, 1);
 
     const dupImport = (await runtime.command('importAccounts', {

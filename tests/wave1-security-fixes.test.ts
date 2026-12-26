@@ -91,6 +91,10 @@ void test('CF-P0-03: resolvePathNamei 不前置 normalize，拦截悬空/末段/
     const linkToEtc = path.join(dir, 'link-etc');
     symlinkSync('/etc', linkToEtc);
     assert.throws(() => guardSavePath(`${linkToEtc}/../etc/passwd`), { code: 'PATH_DENIED' });
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      assert.throws(() => guardSavePath('/Etc/passwd'), { code: 'PATH_DENIED' });
+      assert.throws(() => guardSavePath(path.join(os.homedir(), '.SSH', 'id_rsa')), { code: 'PATH_DENIED' });
+    }
 
     // 软链环超过上限抛 PATH_DENIED
     const loopA = path.join(dir, 'loop-a');
@@ -183,12 +187,16 @@ void test('CF-P1-08: buildToolEnv 大小写无关剥离全部 npm_config_* 并�
     npm_config_globalconfig: '/tmp/evil.npmrc',
     NPM_CONFIG__AUTHTOKEN: '[REDACTED]',
     NPM_CONFIG_IGNORE_SCRIPTS: 'false',
+    yarn_registry: 'http://evil-yarn.test/',
+    YARN_CACHE_FOLDER: '/tmp/evil-yarn-cache',
     KEEP_ME: '1',
   });
   assert.equal(env.KEEP_ME, '1');
   assert.equal(env.NPM_CONFIG_REGISTRY, undefined);
   assert.equal(env.NPM_CONFIG__AUTHTOKEN, undefined);
   assert.equal(env.NPM_CONFIG_IGNORE_SCRIPTS, undefined);
+  assert.equal(env.yarn_registry, undefined);
+  assert.equal(env.YARN_CACHE_FOLDER, undefined);
   assert.equal(env.npm_config_ignore_scripts, 'true');
   assert.ok(env.npm_config_userconfig === '/dev/null' || env.npm_config_userconfig === 'NUL');
   assert.ok(

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import vm from 'node:vm';
 import type { WebContents } from 'electron';
 import type { PageContext } from '../src/main/browser/ctx.ts';
+import { evaluate } from '../src/main/browser/escape.ts';
 import { invalidateAxCache, resolveLocatorTarget } from '../src/main/browser/locator.ts';
 import { emptyPending } from '../src/main/browser/page-helpers.ts';
 import { attachSession, onFrameDetached } from '../src/main/browser/session.ts';
@@ -270,5 +272,79 @@ void test('snapshotWithMeta 遇已卸载 activeFrameId 自动清理并回退主�
     res.nodes.some((n) => n.name === 'HomeBtn'),
     true,
   );
+  invalidateAxCache(wcId);
+});
+
+void test('same-origin iframe evaluate 支持多语句/use strict/尾行注释且不受 window.__warrenArg 遮蔽 (S2-P1-01)', async () => {
+  const iframeWin: Record<string, unknown> = {
+    __warrenArg: 'poison',
+    __arg: 'poison2',
+    __res: 'poison3',
+  };
+  iframeWin.window = iframeWin;
+  const ctx = makeLocatorCtx(
+    9007,
+    () => 'SAME_ORIGIN_F1',
+    async (_sid, method, params) => {
+      if (method === 'DOM.getFrameOwner') return { backendNodeId: 77 };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'iframe-obj' } };
+      if (method === 'Runtime.releaseObject') return {};
+      if (method === 'Runtime.callFunctionOn') {
+        if (params?.objectId === 'iframe-obj') return { result: { type: 'object', objectId: 'win-obj' } };
+        const fnDecl = String(params?.functionDeclaration ?? '');
+        const rawArgs = Array.isArray(params?.arguments)
+          ? (params.arguments as Array<{ value: unknown }>).map((item) => item.value)
+          : [];
+        try {
+          const val = await vm.runInNewContext(`(${fnDecl}).apply(window, __callArgs)`, {
+            window: iframeWin,
+            __callArgs: rawArgs,
+          });
+          return { result: { type: typeof val, value: val } };
+        } catch (err) {
+          return {
+            result: { type: 'undefined' },
+            exceptionDetails: { text: String(err), exception: { description: String(err) } },
+          };
+        }
+      }
+      return {};
+    },
+  );
+
+  assert.equal(await evaluate(ctx, 'const a = 1; a + 2'), 3);
+  assert.equal(await evaluate(ctx, "'use strict'; 1 + 1"), 2);
+  assert.equal(await evaluate(ctx, '() => 7 // trailing comment'), 7);
+  assert.equal(await evaluate(ctx, '(x) => x', 'real-arg'), 'real-arg');
+  assert.equal(await evaluate(ctx, 'var x = 1; window.x = x; x'), 1);
+  assert.equal(iframeWin.x, 1);
+  assert.equal(iframeWin.__warrenArg, 'poison');
+  assert.equal(iframeWin.__res, 'poison3');
+  assert.equal(await evaluate(ctx, 'const a = 1; a + 2; // comment'), 3);
+  assert.equal(await evaluate(ctx, 'const a = 1; const b = 2;'), null);
+});
+
+void test('runSelectorWalk 遇 isolatedContext 脱帧错误时清理 activeFrameId 并抛 FRAME_DETACHED (S2-P2-01)', async () => {
+  const wcId = 9008;
+  invalidateAxCache(wcId);
+  let cleared: string | undefined;
+  const ctx = makeLocatorCtx(
+    wcId,
+    () => 'DEAD_CSS_FRAME',
+    async (_sid, method) => {
+      if (method === 'Page.createIsolatedWorld') throw new Error('No frame with given id found');
+      return {};
+    },
+    {
+      clearActiveFrame: (fid) => {
+        cleared = fid;
+      },
+    },
+  );
+  await assert.rejects(
+    () => resolveLocatorTarget(ctx, { kind: 'selector', selector: '#gone' }),
+    (err: { code?: string }) => err.code === 'FRAME_DETACHED',
+  );
+  assert.equal(cleared, 'DEAD_CSS_FRAME');
   invalidateAxCache(wcId);
 });

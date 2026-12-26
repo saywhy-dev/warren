@@ -519,8 +519,49 @@ function isSideEffectFreeCatchStmt(stmt) {
   return false;
 }
 
-function isSilentCatchBody(stmts) {
-  const effective = stmts.filter((stmt) => !isSideEffectFreeCatchStmt(stmt));
+function nodeReferencesIdentifier(node, name) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'Identifier') return node.name === name;
+  if (node.type === 'VariableDeclarator') return nodeReferencesIdentifier(node.init, name);
+  if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+    if (nodeReferencesIdentifier(node.object, name)) return true;
+    return node.computed ? nodeReferencesIdentifier(node.property, name) : false;
+  }
+  if (node.type === 'ObjectProperty') {
+    if (node.computed && nodeReferencesIdentifier(node.key, name)) return true;
+    return nodeReferencesIdentifier(node.value, name);
+  }
+  for (const [key, val] of Object.entries(node)) {
+    if (
+      key === 'type' ||
+      key === 'loc' ||
+      key === 'start' ||
+      key === 'end' ||
+      key === 'extra' ||
+      key === 'leadingComments' ||
+      key === 'trailingComments' ||
+      key === 'innerComments'
+    ) {
+      continue;
+    }
+    if (Array.isArray(val)) {
+      if (val.some((item) => nodeReferencesIdentifier(item, name))) return true;
+    } else if (val && typeof val === 'object' && nodeReferencesIdentifier(val, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSilentCatchBody(stmts, paramName = null) {
+  const baseEffective = stmts.filter((stmt) => !isSideEffectFreeCatchStmt(stmt));
+  const effective = paramName
+    ? baseEffective.filter((stmt, idx) => {
+        if (!isUnusedAliasCatchStmt(stmt, paramName)) return true;
+        const aliasName = stmt.declarations[0].id.name;
+        return baseEffective.slice(idx + 1).some((later) => nodeReferencesIdentifier(later, aliasName));
+      })
+    : baseEffective;
   if (effective.length === 0) return true;
   return effective.length === 1 && effective[0].type === 'ReturnStatement' && isSilentReturnExpr(effective[0].argument);
 }
@@ -759,7 +800,7 @@ function analyzeFile(relFile, rootDir) {
         antiCheat.push(`[anti-cheat:alias-catch-param] ${relFile}:${line} 禁止 const _ = e 伪消费 catch 参数`);
         return;
       }
-      if (isSilentCatchBody(body)) {
+      if (isSilentCatchBody(body, paramName)) {
         if (hasIgnoreComment(node.body, raw, allComments)) {
           antiCheat.push(`[anti-cheat:ignore-comment] ${relFile}:${line} 吞错返回字面量禁止仅靠注释豁免`);
           return;
@@ -769,7 +810,7 @@ function analyzeFile(relFile, rootDir) {
       return;
     }
 
-    if (isSilentCatchBody(body)) {
+    if (isSilentCatchBody(body, paramName)) {
       if (hasIgnoreComment(node.body, raw, allComments)) {
         antiCheat.push(`[anti-cheat:ignore-comment] ${relFile}:${line} 静默吞错禁止仅靠注释豁免`);
         return;
