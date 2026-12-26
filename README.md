@@ -394,7 +394,7 @@ All persisted state lives under `WARREN_HOME` (default `~/.warren`), symmetric b
 └── crashDumps/            Local crash dumps (uploadToServer: false)
 ```
 
-Current scope boundaries at `0.3.5`:
+Current scope boundaries at `0.4.0`:
 
 - **Platform target.** First-class support is macOS Apple Silicon (`darwin-arm64`).
 - **Pending release sign-offs.** G4 (12-participant usability and VoiceOver blind testing) and G6 (live Apple Developer ID signed DMG black-box test on a clean macOS account without Node) remain open before declaring GA.
