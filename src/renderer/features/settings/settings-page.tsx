@@ -531,6 +531,18 @@ export function SettingsPage({
   }, [restoreOriginState, effectiveSection]);
 
   useEffect(() => {
+    const isEditableFocusTarget = (target: EventTarget | null): target is HTMLElement => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.isContentEditable) return true;
+      const tag = target.tagName.toLowerCase();
+      if (tag === 'textarea' || tag === 'select') return true;
+      if (tag === 'input') {
+        const type = (target as HTMLInputElement).type?.toLowerCase() ?? 'text';
+        return !['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file'].includes(type);
+      }
+      return Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'));
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (isImeEvent(event) || event.key !== 'Escape' || event.defaultPrevented) return;
       // 子对话框、下拉选择或弹出菜单打开时，把 Esc 留给子浮层消费；排除页内常驻搜索结果列表
@@ -544,6 +556,16 @@ export function SettingsPage({
       if (settingsQuery.trim()) {
         event.preventDefault();
         clearSearch('origin');
+        return;
+      }
+      const editableTarget = isEditableFocusTarget(event.target)
+        ? event.target
+        : isEditableFocusTarget(document.activeElement)
+          ? document.activeElement
+          : null;
+      if (editableTarget) {
+        event.preventDefault();
+        editableTarget.blur();
         return;
       }
       onClose?.();

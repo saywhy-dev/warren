@@ -133,7 +133,6 @@ export const BOOLEAN_FLAGS = new Set([
   'expand',
   'background',
   'offline',
-  'block',
   'action-marks',
   'locator',
   'full-page',
@@ -327,6 +326,19 @@ export function buildHelpText() {
   return sections.join('\n') + '\n';
 }
 
+const OPTIONAL_VALUE_FLAGS = new Set(['wait', 'unlink', 'links']);
+
+/** 解析 BOOLEAN_FLAGS 的显式 `=value` 字面量（兼容 true|1|yes|on 与 false|0|no|off；可选值 flag 透传非布尔字面量）。 */
+function parseBooleanFlagValue(raw, key) {
+  const lower = String(raw).trim().toLowerCase();
+  if (lower === '' || lower === 'true' || lower === '1' || lower === 'yes' || lower === 'on') return true;
+  if (lower === 'false' || lower === '0' || lower === 'no' || lower === 'off') return false;
+  if (OPTIONAL_VALUE_FLAGS.has(key)) return raw;
+  throw Object.assign(new Error(`非法布尔参数值 --${key}=${raw}（允许 true|false|1|0|yes|no|on|off）`), {
+    code: 'BAD_REQUEST',
+  });
+}
+
 /**
  * 统一命令行 flag 解析：
  * - 支持 `--flag=val`、`--flag val`、纯布尔 flag；
@@ -384,7 +396,7 @@ export function parseCliFlags(args) {
       const inline = eq < 0 ? undefined : arg.slice(eq + 1);
       let value;
       if (inline !== undefined) {
-        value = inline;
+        value = BOOLEAN_FLAGS.has(key) ? parseBooleanFlagValue(inline, key) : inline;
       } else if (BOOLEAN_FLAGS.has(key)) {
         value = true;
       } else if (args[i + 1] && !args[i + 1].startsWith('-')) {

@@ -26,6 +26,7 @@ export interface DialogInfo {
 }
 
 export type DialogHandler = (info: { type: string; message: string; url: string }) => void;
+export type FrameDetachedHandler = (frameId: string) => void;
 
 /** `Page.fileChooserOpened`：谁触发了文件选择器（`backendNodeId` 只在由元素触发时存在）。 */
 export interface FileChooserInfo {
@@ -76,6 +77,7 @@ interface WcState {
   /** OOPIF 子会话（`Target.attachedToTarget` 建起来的）。 */
   children: Map<string, ChildSession>;
   handlers: Set<DialogHandler>;
+  frameDetachedHandlers: Set<FrameDetachedHandler>;
 }
 
 const states = new WeakMap<WebContents, WcState>();
@@ -88,12 +90,33 @@ function stateFor(wc: WebContents): WcState {
       wired: false,
       dialogQueued: false,
       handlers: new Set(),
+      frameDetachedHandlers: new Set(),
       fileChoosers: [],
       children: new Map(),
     };
     states.set(wc, s);
   }
   return s;
+}
+
+function notifyFrameDetached(s: WcState, frameId: string | undefined): void {
+  if (!frameId) return;
+  for (const h of [...s.frameDetachedHandlers]) {
+    try {
+      h(frameId);
+    } catch (err) {
+      console.warn('[browser:session] frameDetached handler failed:', err);
+    }
+  }
+}
+
+/** 订阅子帧卸载（Page.frameDetached 与 OOPIF Target.detachedFromTarget），返回取消订阅函数。 */
+export function onFrameDetached(wc: WebContents, handler: FrameDetachedHandler): () => void {
+  const s = stateFor(wc);
+  s.frameDetachedHandlers.add(handler);
+  return () => {
+    s.frameDetachedHandlers.delete(handler);
+  };
 }
 
 function handleTargetAttached(wc: WebContents, s: WcState, params: unknown): void {
@@ -174,7 +197,16 @@ function handleDebuggerMessage(wc: WebContents, s: WcState, method: string, para
   }
   if (method === 'Target.detachedFromTarget') {
     const p = (params ?? {}) as { sessionId?: string };
-    if (p.sessionId) s.children.delete(p.sessionId);
+    if (p.sessionId) {
+      const removed = s.children.get(p.sessionId);
+      s.children.delete(p.sessionId);
+      notifyFrameDetached(s, removed?.frameId);
+    }
+    return;
+  }
+  if (method === 'Page.frameDetached') {
+    const p = (params ?? {}) as { frameId?: string };
+    notifyFrameDetached(s, p.frameId);
     return;
   }
   if (method === 'Target.targetInfoChanged') {

@@ -242,14 +242,14 @@ async function acquireExecLease(call, startLeaseRenewer, environmentId, flags) {
     return {
       leaseId: lease.leaseId,
       autoLease: true,
-      stopRenewer: startLeaseRenewer(environmentId, lease.leaseExpiresAt),
+      stopRenewer: startLeaseRenewer(environmentId, lease.leaseId, lease.expiresAt ?? lease.leaseExpiresAt),
     };
   }
   const expires = typeof flags.expires === 'string' ? Number(flags.expires) : undefined;
   return {
     leaseId,
     autoLease: false,
-    stopRenewer: startLeaseRenewer(environmentId, expires),
+    stopRenewer: startLeaseRenewer(environmentId, leaseId, expires),
   };
 }
 

@@ -189,7 +189,7 @@ test('evaluateHitAcceptance 在伪元素有 objectId 但 RELATION_CHECK 返回 f
   assert.equal(await evaluateHitAcceptance(ctx, 101, 202), 'unresolvable');
 });
 
-test('evaluate 在选中同源子 frame 时通过 Page.createIsolatedWorld 在目标帧内求值', async () => {
+test('evaluate 在选中同源子 frame 时经 DOM.getFrameOwner + contentWindow 零 Runtime.enable 求值并释放句柄', async () => {
   const calls: Array<{ sessionId?: string; method: string; params?: Record<string, unknown> }> = [];
   const ctx = {
     pending: emptyPending(),
@@ -197,18 +197,36 @@ test('evaluate 在选中同源子 frame 时通过 Page.createIsolatedWorld 在�
     childSessions: () => [],
     sendOn: async (sessionId: string | undefined, method: string, params?: Record<string, unknown>) => {
       calls.push({ sessionId, method, params });
-      if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
-      if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'LEFT' } };
+      if (method === 'DOM.getFrameOwner') return { backendNodeId: 77 };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'iframe-obj-1' } };
+      if (method === 'Runtime.callFunctionOn' && params?.objectId === 'iframe-obj-1') {
+        return { result: { type: 'object', objectId: 'win-obj-2' } };
+      }
+      if (method === 'Runtime.callFunctionOn' && params?.objectId === 'win-obj-2') {
+        assert.match(String(params.functionDeclaration), /\(document\.body\.innerText\)/);
+        return { result: { type: 'string', value: 'LEFT' } };
+      }
       return {};
     },
   } as unknown as PageContext;
 
-  const out = await evaluate(ctx, 'document.body.innerText');
+  const out = await evaluate(ctx, 'document.body.innerText;');
   assert.equal(out, 'LEFT');
-  assert.equal(calls[0]?.method, 'Page.createIsolatedWorld');
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    [
+      'DOM.getFrameOwner',
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+      'Runtime.releaseObject',
+    ],
+  );
   assert.equal(calls[0]?.params?.frameId, 'FRAME_LEFT');
-  assert.equal(calls[1]?.method, 'Runtime.evaluate');
-  assert.equal(calls[1]?.params?.contextId, 42);
+  assert.equal(calls[1]?.params?.backendNodeId, 77);
+  assert.equal(calls[4]?.params?.objectId, 'win-obj-2');
+  assert.equal(calls[5]?.params?.objectId, 'iframe-obj-1');
 });
 
 test('evaluate 在选中跨源 OOPIF 子 frame 时路由到对应 child session', async () => {

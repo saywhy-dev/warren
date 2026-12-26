@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { Icon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { StatusDot, type StatusDotTone } from '@/components/ui/status-dot';
@@ -38,6 +38,7 @@ export function EnvironmentSpaceSwitcher({
   onToggleSplit,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const thumbRef = useRef<HTMLSpanElement>(null);
 
   useLayoutEffect(() => {
@@ -70,6 +71,19 @@ export function EnvironmentSpaceSwitcher({
   if (!spaces.length) return null;
   const agent = spaces.find((space) => space.id === 'agent');
   const splitDisabled = !canSplit && !splitActive;
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % spaces.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + spaces.length) % spaces.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = spaces.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const targetSpace = spaces[nextIndex];
+    if (!targetSpace) return;
+    tabRefs.current[nextIndex]?.focus();
+    onSelect(targetSpace.id);
+  };
   return (
     <div
       ref={containerRef}
@@ -78,8 +92,9 @@ export function EnvironmentSpaceSwitcher({
     >
       <span ref={thumbRef} aria-hidden data-slot="space-switcher-thumb" className="warren-sliding-pill opacity-0" />
       <div role="tablist" aria-label="环境空间" className="flex h-full items-center gap-[3px]">
-        {spaces.map((space) => {
+        {spaces.map((space, index) => {
           const active = !splitActive && space.id === activeSpaceId;
+          const isFocusable = splitActive ? space.id === activeSpaceId : active;
           const agentRunning = space.id === 'agent' && isAgentSpaceOperating(space);
           const agentCaller = space.agentSession?.label || leaseLabel || 'AI';
           const agentThinking = space.owner !== 'agent' && space.agentSession?.phase === 'thinking';
@@ -94,7 +109,11 @@ export function EnvironmentSpaceSwitcher({
           return (
             <Button
               key={space.id}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
               role="tab"
+              tabIndex={isFocusable ? 0 : -1}
               size="xs"
               variant="ghost"
               className={cn(
@@ -104,6 +123,7 @@ export function EnvironmentSpaceSwitcher({
               data-space={space.id}
               data-active={active ? 'true' : undefined}
               aria-selected={active}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
               onClick={() => onSelect(space.id)}
               title={agentState || space.label}
             >

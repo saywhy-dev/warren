@@ -78,7 +78,7 @@ async function handleFill(ctx) {
         target,
         value,
         submit: Boolean(flags.submit),
-        clearFirst: flags.clear === 'false' ? false : undefined,
+        clearFirst: flags.clear === false || flags.clear === 'false' ? false : undefined,
         ...deltaOpt,
         ...autoDialogOpt,
         ...commonTimeout,
@@ -331,9 +331,9 @@ export const BROWSER_ACTION_HANDLERS = {
     '用法: warren browser click <env> <target> [--new-tab] [--humanize] [--no-wait] [--no-changes]',
     (flags) => ({
       button: typeof flags.button === 'string' ? flags.button : undefined,
-      newTab: Boolean(flags['new-tab']),
-      humanize: flags.humanize ? true : undefined,
-      noWaitAfter: Boolean(flags['no-wait']),
+      newTab: flags['new-tab'] === true,
+      humanize: flags.humanize === true ? true : undefined,
+      noWaitAfter: flags['no-wait'] === true,
     }),
   ),
   dblclick: simpleTargetAction(
@@ -341,12 +341,12 @@ export const BROWSER_ACTION_HANDLERS = {
     'browser.dblclick',
     '用法: warren browser dblclick <env> <target>',
     (flags) => ({
-      humanize: flags.humanize ? true : undefined,
-      noWaitAfter: Boolean(flags['no-wait']),
+      humanize: flags.humanize === true ? true : undefined,
+      noWaitAfter: flags['no-wait'] === true,
     }),
   ),
   hover: simpleTargetAction('hover', 'browser.hover', '用法: warren browser hover <env> <target>', (flags) => ({
-    humanize: flags.humanize ? true : undefined,
+    humanize: flags.humanize === true ? true : undefined,
   })),
   focus: simpleTargetAction('focus', 'browser.focus', '用法: warren browser focus <env> <target>'),
   fill: handleFill,

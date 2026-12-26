@@ -46,7 +46,7 @@ export function OverlayCard({
       aria-describedby={description ? descriptionId : undefined}
       className={cn(
         elevatedDialogSurfaceClass,
-        'warren-dialog-enter relative z-10 m-0 flex max-h-[calc(100vh-32px)] w-full max-w-[440px] flex-col overflow-hidden border-0 p-0 text-[13px] outline-none',
+        'warren-dialog-enter relative z-10 m-0 flex w-full max-w-[440px] flex-col border-0 p-0 text-[13px] outline-none [@media(min-height:420px)]:max-h-[calc(100vh-32px)] [@media(min-height:420px)]:overflow-hidden',
         className,
       )}
     >
@@ -70,7 +70,10 @@ export function OverlayCard({
         <Icon name="X" />
       </IconButton>
       {onSubmit ? (
-        <form className="flex min-h-0 flex-1 flex-col overflow-hidden" onSubmit={onSubmit}>
+        <form
+          className="flex flex-col [@media(min-height:420px)]:min-h-0 [@media(min-height:420px)]:flex-1 [@media(min-height:420px)]:overflow-hidden"
+          onSubmit={onSubmit}
+        >
           {body}
           {footerNode}
         </form>

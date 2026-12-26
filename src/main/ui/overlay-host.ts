@@ -185,6 +185,9 @@ export class OverlayHost {
       this.#view.webContents.send('overlay:state', null);
     }
     if (wasOpen || hadDone) {
+      if (!this.#window.isDestroyed() && this.#window.webContents && !this.#window.webContents.isDestroyed()) {
+        this.#window.webContents.send('overlay:closed');
+      }
       this.#onResolved?.();
       this.#onClosed?.();
     }

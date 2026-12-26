@@ -269,6 +269,7 @@ export interface EnvApi {
     value: string,
   ): Promise<void>;
   onOverlayState(callback: (request: OverlayRequest | null) => void): () => void;
+  onOverlayClosed(callback: () => void): () => void;
   /** 主窗 foreground tooltip：画在原生 overlay 层，命中测试穿透回网页。 */
   showTooltip(request: OverlayTooltipRequest): Promise<void>;
   hideTooltip(): Promise<void>;

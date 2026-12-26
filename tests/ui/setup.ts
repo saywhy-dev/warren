@@ -508,6 +508,7 @@ export function installMockEnvApi(overrides: Partial<EnvApi> = {}): MockEnvApiCo
     resolvePluginApproval: vi.fn(async () => true),
     submitSecretFromOverlay: vi.fn(async () => {}),
     onOverlayState: vi.fn(noopUnsub),
+    onOverlayClosed: vi.fn(noopUnsub),
     showTooltip,
     hideTooltip,
     getTooltipState: vi.fn(async () => null),

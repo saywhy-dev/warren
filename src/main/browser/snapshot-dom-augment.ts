@@ -67,15 +67,100 @@ function buildAugmentExpression(options: AugmentFrameOptions): string {
     const hiddenGhostIndices = [];
     const urls = {};
     const extras = [];
+    const extraRecords = [];
     const boxes = {};
     const viewportBands = opts.viewportFilter ? { above: [], inside: [], below: [] } : undefined;
     const seen = new Set();
     const pushEl = (el) => { const idx = collected.length; collected.push(el); return idx; };
+    const ARIA_INTERACTIVE_RE = /^(button|link|textbox|checkbox|radio|combobox|menuitem|tab|switch|slider|searchbox|option|treeitem|listbox|gridcell)$/;
+    const ARIA_LEAF_RE = /^(button|link|menuitem|option|tab|checkbox|radio|switch|treeitem)$/;
+    const CONTAINER_TAG_RE = /^(ul|ol|menu|nav|select|tbody|table|thead|tfoot|div|section|article|main|aside|form|fieldset|header|footer|dl)$/;
     const isInteractiveEl = (el, tag) => {
       if (/^(a|button|input|select|textarea|summary|option)$/.test(tag)) return true;
       const role = (el.getAttribute('role') || '').toLowerCase();
-      if (/^(button|link|textbox|checkbox|radio|combobox|menuitem|tab|switch|slider|searchbox|option|treeitem|listbox|gridcell)$/.test(role)) return true;
+      if (ARIA_INTERACTIVE_RE.test(role)) return true;
       return el.isContentEditable || (el.hasAttribute('tabindex') && Number(el.getAttribute('tabindex')) >= 0);
+    };
+    const isNativeOrAriaInteractive = (node, nodeTag, leafOnly) => {
+      if ((nodeTag === 'a' && node.hasAttribute('href')) || /^(button|input|select|textarea|summary|option)$/.test(nodeTag)) return true;
+      const r = (node.getAttribute('role') || '').toLowerCase();
+      return leafOnly ? ARIA_LEAF_RE.test(r) : ARIA_INTERACTIVE_RE.test(r);
+    };
+    const getElText = (node) => clean(node.getAttribute('aria-label') || node.getAttribute('title') || node.innerText || node.textContent);
+    const isNotHidden = (node) => {
+      const ncs = getComputedStyle(node);
+      if (ncs.display === 'none' || ncs.visibility === 'hidden' || ncs.visibility === 'collapse' || Number(ncs.opacity) === 0) return false;
+      const nr = node.getBoundingClientRect();
+      return nr.width > 0 || nr.height > 0 || Boolean(node.getClientRects && node.getClientRects().length > 0);
+    };
+    const isCompositeContainerOrWrapper = (el, tag, cs, text) => {
+      const elNoSpace = text.replace(/\\s+/g, '').toLowerCase();
+      let allDesc;
+      try { allDesc = el.querySelectorAll('*'); } catch { return false; }
+      if (elNoSpace.length > 0) {
+        for (const d of allDesc) {
+          const dTag = safeTag(d);
+          if (!isNativeOrAriaInteractive(d, dTag, true)) continue;
+          if (!isNotHidden(d)) continue;
+          const dNoSpace = getElText(d).replace(/\\s+/g, '').toLowerCase();
+          if (dNoSpace && (dNoSpace === elNoSpace || (elNoSpace.includes(dNoSpace) && dNoSpace.length / elNoSpace.length >= 0.85))) {
+            return true;
+          }
+        }
+      }
+      if (!CONTAINER_TAG_RE.test(tag)) return false;
+      const isListContainer = /^(ul|ol|menu|nav)$/.test(tag);
+      const counted = [];
+      let textDescCount = 0;
+      let descTextLen = 0;
+      for (const d of allDesc) {
+        if (counted.some((prev) => prev.contains(d))) continue;
+        const dTag = safeTag(d);
+        if (!dTag || dTag === 'script' || dTag === 'style' || dTag === 'noscript' || dTag === 'template') continue;
+        const dcs = getComputedStyle(d);
+        const hasOwnInteractive =
+          isNativeOrAriaInteractive(d, dTag, false) ||
+          typeof d.onclick === 'function' ||
+          d.hasAttribute('onclick') ||
+          d.isContentEditable ||
+          (d.hasAttribute('tabindex') && Number(d.getAttribute('tabindex')) >= 0) ||
+          (dcs.cursor === 'pointer' && cs.cursor !== 'pointer') ||
+          (isListContainer && dTag === 'li' && dcs.cursor === 'pointer');
+        if (!hasOwnInteractive || !isNotHidden(d)) continue;
+        counted.push(d);
+        const dNoSpace = getElText(d).replace(/\\s+/g, '').toLowerCase();
+        if (dNoSpace.length > 0) {
+          textDescCount += 1;
+          descTextLen += dNoSpace.length;
+        }
+      }
+      return textDescCount >= 2 && (elNoSpace.length === 0 || descTextLen >= elNoSpace.length * 0.8);
+    };
+    const rectIoU = (a, b) => {
+      const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+      const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+      const inter = ix * iy;
+      if (inter <= 0) return 0;
+      const union = a.width * a.height + b.width * b.height - inter;
+      return union > 0 ? inter / union : 0;
+    };
+    const dedupeExtraItems = () => {
+      const dropped = new Set();
+      for (let i = 0; i < extraRecords.length; i += 1) {
+        const outer = extraRecords[i];
+        if (!outer.cursorInteractive || !outer.normName || !outer.rect) continue;
+        for (let j = 0; j < extraRecords.length; j += 1) {
+          if (i === j) continue;
+          const inner = extraRecords[j];
+          if (!inner.cursorInteractive || inner.role !== outer.role || inner.normName !== outer.normName || !inner.rect) continue;
+          if (outer.el.contains(inner.el) && rectIoU(outer.rect, inner.rect) >= 0.8) {
+            dropped.add(outer.idx);
+            break;
+          }
+        }
+      }
+      if (dropped.size === 0) return extras;
+      return extras.filter((item) => !dropped.has(item.idx));
     };
     const walk = (root, parentHasPointer) => {
       let all;
@@ -137,11 +222,14 @@ function buildAugmentExpression(options: AugmentFrameOptions): string {
               const iconFallback = !text && hasPointer && hasIconMedia
                 ? el.id ? '#' + el.id : clsStr.trim().split(/\\s+/).filter((c) => c && !/^(clicked|active|selected|hover|focus|icon|fa)$/i.test(c)).slice(0, 2).join('.')
                 : '';
-              if (text || iconFallback || explicitInteractive) {
+              if ((text || iconFallback || explicitInteractive) && !isCompositeContainerOrWrapper(el, tag, cs, text)) {
                 const idx = pushEl(el);
                 const idFallback = (isDraggable || isDroppable) && el.id ? '#' + el.id : '';
                 const extraRole = el.isContentEditable ? 'textbox' : isDraggable ? 'draggable' : isDroppable ? 'droppable' : 'clickable';
-                extras.push({ idx, role: extraRole, name: text || iconFallback || idFallback || tag, cursorInteractive: true });
+                const finalName = text || iconFallback || idFallback || tag;
+                const rect = { x: r.x, y: r.y, width: r.width, height: r.height };
+                extras.push({ idx, role: extraRole, name: finalName, cursorInteractive: true });
+                extraRecords.push({ idx, el, role: extraRole, normName: clean(finalName).toLowerCase(), rect, cursorInteractive: true });
                 if (opts.boxes) boxes[idx] = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
               }
             }
@@ -152,9 +240,10 @@ function buildAugmentExpression(options: AugmentFrameOptions): string {
       }
     };
     walk(document, false);
+    const finalExtras = dedupeExtraItems();
     return {
       elements: collected,
-      meta: JSON.stringify({ passwordIndices, hiddenGhostIndices, urls, extras, boxes, viewport, viewportBands }),
+      meta: JSON.stringify({ passwordIndices, hiddenGhostIndices, urls, extras: finalExtras, boxes, viewport, viewportBands }),
     };
   })()`;
 }

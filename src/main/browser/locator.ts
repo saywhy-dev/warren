@@ -14,15 +14,33 @@ import {
   sessionOfAxNode,
 } from './ax-tree.ts';
 import { describeDomNode, localQuadClickPoint } from './click-point.ts';
-import type { PageContext } from './ctx.ts';
+import type { AxFrame, PageContext } from './ctx.ts';
 import { richErr } from './errors.ts';
 import { evalOnNode, nodeIdFor, pageError, resolveTarget } from './page-helpers.ts';
 import { assertUnique, normalizeTarget, pickNth, type NormalizedTarget } from './target.ts';
 
 /** 按 WebContents id 缓存各 CDP 会话的隔离世界上下文 id。 */
 const worldCtxCache = new Map<number, Map<string, number>>();
-
-/** 导航/销毁后丢掉 AX 树缓存与隔离世界上下文映射，别把上一页的结构喂给下一步。 */
+function worldCacheKey(sessionId: string | undefined, frameId: string | undefined): string {
+  return `${sessionId ?? ''}:${frameId ?? ''}`;
+}
+function invalidateWorldCache(wcId: number, sessionId: string | undefined, frameId?: string): void {
+  const map = worldCtxCache.get(wcId);
+  if (!map) return;
+  if (frameId !== undefined) {
+    map.delete(worldCacheKey(sessionId, frameId));
+    return;
+  }
+  const prefix = `${sessionId ?? ''}:`;
+  for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key);
+}
+export function invalidateWorldCacheForFrame(wcId: number, frameId: string, sessionId?: string): void {
+  const map = worldCtxCache.get(wcId);
+  if (!map) return;
+  for (const key of [...map.keys()]) {
+    if (key.endsWith(`:${frameId}`) || (sessionId && key.startsWith(`${sessionId}:`))) map.delete(key);
+  }
+}
 export function invalidateAxCache(wcId: number): void {
   invalidateAxTreeCache(wcId);
   worldCtxCache.delete(wcId);
@@ -174,7 +192,7 @@ async function isolatedContext(ctx: PageContext, sessionId?: string): Promise<nu
     worldCtxCache.set(ctx.wc.id, map);
   }
   const activeFrameId = !sessionId ? ctx.activeFrameId?.() : undefined;
-  const key = `${sessionId ?? ''}:${activeFrameId ?? ''}`;
+  const key = worldCacheKey(sessionId, activeFrameId);
   const cached = map.get(key);
   if (cached !== undefined) return cached;
   let frameId = activeFrameId;
@@ -251,6 +269,7 @@ async function runSelectorWalk(
   allowRetry: boolean,
   sessionId?: string,
 ): Promise<number[]> {
+  const activeFrameId = !sessionId ? ctx.activeFrameId?.() : undefined;
   const contextId = await isolatedContext(ctx, sessionId);
   let r: {
     result?: { type?: string; value?: unknown; objectId?: string };
@@ -266,7 +285,7 @@ async function runSelectorWalk(
   } catch (error) {
     const message = String((error as Error)?.message ?? error);
     if (allowRetry && /context|destroyed|cannot find|target closed|session closed/i.test(message)) {
-      worldCtxCache.get(ctx.wc.id)?.delete(sessionId ?? '');
+      invalidateWorldCache(ctx.wc.id, sessionId, activeFrameId);
       return runSelectorWalk(ctx, selector, filter, false, sessionId);
     }
     throw richErr('SELECTOR_EVAL_FAILED', `选择器求值失败（不是选择器非法）：${selector}；原始错误：${message}`);
@@ -274,7 +293,7 @@ async function runSelectorWalk(
   if (r.exceptionDetails) {
     const message = pageError(r.exceptionDetails);
     if (allowRetry && /context|destroyed|cannot find|target closed|session closed/i.test(message)) {
-      worldCtxCache.get(ctx.wc.id)?.delete(sessionId ?? '');
+      invalidateWorldCache(ctx.wc.id, sessionId, activeFrameId);
       return runSelectorWalk(ctx, selector, filter, false, sessionId);
     }
     throw richErr('SELECTOR_EVAL_FAILED', `选择器求值失败（不是选择器非法）：${selector}；原始错误：${message}`);
@@ -298,14 +317,42 @@ async function runSelectorWalk(
   return backendIdsFromArrayObject(ctx, arrayObjectId, sessionId);
 }
 
-/**
- * Closed Shadow Root 兜底检索：利用 CDP `DOM.getDocument({ depth: -1, pierce: true })`
- * 遍历包含 `shadowRoots`（含 closed）的完整节点树，支持 `#id`、`.class`、`[attr="val"]` 与标签名匹配。
- */
+function findFrameContentDocument(
+  root: Record<string, unknown>,
+  targetFrameId: string,
+): Record<string, unknown> | undefined {
+  const nodeName = typeof root.nodeName === 'string' ? root.nodeName.toLowerCase() : '';
+  const frameId = typeof root.frameId === 'string' ? root.frameId : '';
+  if (nodeName === 'iframe' || nodeName === 'frame') {
+    const doc =
+      root.contentDocument && typeof root.contentDocument === 'object'
+        ? (root.contentDocument as Record<string, unknown>)
+        : undefined;
+    if (frameId === targetFrameId) return doc;
+    if (doc) {
+      const nested = findFrameContentDocument(doc, targetFrameId);
+      if (nested) return nested;
+    }
+  } else if (Number(root.nodeType ?? 0) === 9 && frameId === targetFrameId) {
+    return root;
+  }
+  const kids = [
+    ...(Array.isArray(root.children) ? (root.children as Array<Record<string, unknown>>) : []),
+    ...(Array.isArray(root.shadowRoots) ? (root.shadowRoots as Array<Record<string, unknown>>) : []),
+  ];
+  for (const c of kids) {
+    const hit = findFrameContentDocument(c, targetFrameId);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** Closed Shadow Root 兜底检索（按 targetFrameId 限定同源 contentDocument 或 OOPIF 会话，绝不串主文档）。 */
 async function pierceClosedShadowSelector(
   ctx: PageContext,
   selector: string,
   lockedSessions?: Array<string | undefined>,
+  targetFrameId?: string,
 ): Promise<Array<{ backendNodeId: number; sessionId?: string }>> {
   const trimmed = selector.trim();
   if (!trimmed || /[\s>+~:,]/.test(trimmed)) return [];
@@ -315,8 +362,9 @@ async function pierceClosedShadowSelector(
   const tagMatch = trimmed.match(/^([A-Za-z][A-Za-z0-9-]*)$/);
   if (!idMatch && !classMatch && !attrMatch && !tagMatch) return [];
 
+  const effectiveFrameId = targetFrameId ?? ctx.activeFrameId?.();
   const out: Array<{ backendNodeId: number; sessionId?: string }> = [];
-  for (const sessionId of lockedSessions ?? targetSessions(ctx)) {
+  for (const sessionId of lockedSessions ?? targetSessions(ctx, effectiveFrameId)) {
     const doc = await ctx
       .sendOn<{ root?: Record<string, unknown> }>(sessionId, 'DOM.getDocument', { depth: -1, pierce: true })
       .catch((err: unknown) => {
@@ -324,10 +372,16 @@ async function pierceClosedShadowSelector(
         return null;
       });
     if (!doc?.root) continue;
+    const rootFrameId = typeof doc.root.frameId === 'string' ? doc.root.frameId : '';
+    const startRoot =
+      !sessionId && effectiveFrameId && rootFrameId !== effectiveFrameId
+        ? findFrameContentDocument(doc.root, effectiveFrameId)
+        : doc.root;
+    if (!startRoot) continue;
     const walk = (node: Record<string, unknown> | undefined) => {
       if (!node || out.length >= 20) return;
       if (Number(node.nodeType ?? 0) === 1) {
-        const nodeName = String(node.nodeName ?? '').toLowerCase();
+        const nodeName = typeof node.nodeName === 'string' ? node.nodeName.toLowerCase() : '';
         const attrs = Array.isArray(node.attributes) ? (node.attributes as string[]) : [];
         const getAttr = (k: string): string | undefined => {
           for (let i = 0; i < attrs.length - 1; i += 2) {
@@ -352,11 +406,11 @@ async function pierceClosedShadowSelector(
       for (const c of children) walk(c);
       const shadows = Array.isArray(node.shadowRoots) ? (node.shadowRoots as Array<Record<string, unknown>>) : [];
       for (const s of shadows) walk(s);
-      if (node.contentDocument && typeof node.contentDocument === 'object') {
+      if (!effectiveFrameId && node.contentDocument && typeof node.contentDocument === 'object') {
         walk(node.contentDocument as Record<string, unknown>);
       }
     };
-    walk(doc.root);
+    walk(startRoot);
   }
   return out;
 }
@@ -366,10 +420,11 @@ async function backendIdsBySelector(
   selector: string,
   filter?: { hasText?: string; textIs?: string },
   lockedSessions?: Array<string | undefined>,
+  targetFrameId?: string,
 ): Promise<{ items: Array<{ backendNodeId: number; sessionId?: string }>; fromClosedShadow: boolean }> {
   const all: Array<{ backendNodeId: number; sessionId?: string }> = [];
   let firstSyntaxError: unknown;
-  for (const sessionId of lockedSessions ?? targetSessions(ctx)) {
+  for (const sessionId of lockedSessions ?? targetSessions(ctx, targetFrameId)) {
     try {
       const ids = await runSelectorWalk(ctx, selector, filter, true, sessionId);
       for (const backendNodeId of ids) all.push({ backendNodeId, sessionId });
@@ -384,7 +439,7 @@ async function backendIdsBySelector(
   }
   if (firstSyntaxError) throw firstSyntaxError;
   if (all.length === 0) {
-    const pierced = await pierceClosedShadowSelector(ctx, selector, lockedSessions);
+    const pierced = await pierceClosedShadowSelector(ctx, selector, lockedSessions, targetFrameId);
     if (pierced.length > 0) return { items: pierced, fromClosedShadow: true };
   }
   return { items: all, fromClosedShadow: false };
@@ -398,7 +453,13 @@ async function backendIdForCss(
   let selector = norm.selector ?? '';
   if (norm.href !== undefined) selector = `a[href*="${norm.href.replace(/"/g, '\\"')}"]`;
   const textFilter = norm.hasText || norm.textIs ? { hasText: norm.hasText, textIs: norm.textIs } : undefined;
-  const { items: candidates, fromClosedShadow } = await backendIdsBySelector(ctx, selector, textFilter, lockedSessions);
+  const { items: candidates, fromClosedShadow } = await backendIdsBySelector(
+    ctx,
+    selector,
+    textFilter,
+    lockedSessions,
+    norm.frameId,
+  );
   if (candidates.length === 0) {
     if (textFilter) throw richErr('TARGET_NOT_FOUND', `selector 文本过滤无匹配: ${selector}`);
     throw richErr('TARGET_NOT_FOUND', `selector not found: ${selector}`);
@@ -456,11 +517,23 @@ async function xpathBackendIds(
 ): Promise<Array<{ backendNodeId: number; sessionId?: string }>> {
   const all: Array<{ backendNodeId: number; sessionId?: string }> = [];
   for (const sessionId of lockedSessions ?? targetSessions(ctx)) {
+    const activeFrameId = !sessionId ? ctx.activeFrameId?.() : undefined;
     let contextId: number;
     try {
       contextId = await isolatedContext(ctx, sessionId);
-    } catch {
-      if (!sessionId) throw richErr('BAD_SELECTOR', `xpath 非法: ${xpath}`);
+    } catch (error) {
+      invalidateWorldCache(ctx.wc.id, sessionId, activeFrameId);
+      const message = String((error as Error)?.message ?? error);
+      if (
+        /no frame|frame.*not found|frame.*does not exist|frame.*detached|cannot find context|context.*destroyed/i.test(
+          message,
+        )
+      ) {
+        if (!sessionId && activeFrameId && !lockedSessions) ctx.clearActiveFrame?.(activeFrameId);
+        if (!sessionId) throw richErr('FRAME_DETACHED', `活动 frame 已卸载或失效（${xpath}）：${message}`);
+        continue;
+      }
+      if (!sessionId) throw richErr('SELECTOR_EVAL_FAILED', `xpath 求值上下文创建失败：${xpath}；原始错误：${message}`);
       continue;
     }
     const evaluated = await ctx
@@ -484,8 +557,13 @@ async function xpathBackendIds(
         ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:xpathEvaluate' });
         return null;
       });
-    if (!evaluated || evaluated.result?.value === '__WARREN_XPATH_ERR__' || !evaluated.result?.objectId) {
+    if (evaluated?.result?.value === '__WARREN_XPATH_ERR__') {
       if (!sessionId) throw richErr('BAD_SELECTOR', `xpath 非法: ${xpath}`);
+      continue;
+    }
+    if (!evaluated || !evaluated.result?.objectId) {
+      invalidateWorldCache(ctx.wc.id, sessionId, activeFrameId);
+      if (!sessionId) throw richErr('SELECTOR_EVAL_FAILED', `xpath 求值失败（可能因 frame 卸载或导航）：${xpath}`);
       continue;
     }
     const ids = await backendIdsFromArrayObject(ctx, evaluated.result.objectId, sessionId);
@@ -514,12 +592,17 @@ async function backendIdForAria(
   ctx: PageContext,
   norm: NormalizedTarget,
 ): Promise<{ backendNodeId: number; sessionId?: string }> {
-  const frames = await readAxFrames(ctx).catch((err: unknown) => {
+  const frames = await readAxFrames(ctx).catch((err: unknown): AxFrame[] => {
     ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:locator:ariaFrames' });
     return [];
   });
+  const scopedFrameId = norm.frameId ?? ctx.activeFrameId?.();
+  const targetFrames = scopedFrameId ? frames.filter((frame) => frame.frameId === scopedFrameId) : frames;
+  if (scopedFrameId && targetFrames.length === 0) {
+    throw richErr('TARGET_NOT_FOUND', `活动 frame（${scopedFrameId}）不可用或无匹配 AX 节点`);
+  }
   const nodes: AxNode[] = [];
-  for (const frame of frames) {
+  for (const frame of targetFrames) {
     const remaining = 2000 - nodes.length;
     if (remaining <= 0) break;
     nodes.push(...buildHierarchicalAxNodes(frame.nodes, frame, frames.length > 1, remaining));
@@ -542,7 +625,7 @@ async function backendIdForAria(
   const nth = (norm as { nth?: number }).nth;
   const raw = nodes.filter((node) => {
     if (!node.backendNodeId) return false;
-    if (norm.frameId && node.frameId !== norm.frameId) return false;
+    if (scopedFrameId && node.frameId !== scopedFrameId) return false;
     const nodeName = normText(node.name);
     if (isRole) {
       if (node.role.toLowerCase() !== (norm as { role: string }).role.toLowerCase()) return false;

@@ -13,6 +13,17 @@ import { assertNoDialog, pageError } from './page-helpers.ts';
 import { checkCdpAllowed, defaultCredentials, guardSavePath, isSameOrigin } from './policy.ts';
 import { withTimeout } from './timeout.ts';
 
+async function catchFrameCdpGone(context: string, err: unknown): Promise<null> {
+  ignoreExpectedCleanupError(err, 'cdp-node-gone', { context });
+  return null;
+}
+
+async function releaseRemoteObject(ctx: PageContext, sessionId: string | undefined, objectId: string, context: string) {
+  await ctx
+    .sendOn(sessionId, 'Runtime.releaseObject', { objectId })
+    .catch((err: unknown) => catchFrameCdpGone(context, err));
+}
+
 export async function evaluate(
   ctx: PageContext,
   fn: string,
@@ -29,27 +40,26 @@ export async function evaluate(
   };
   const activeFrameId = ctx.activeFrameId?.();
   let sessionId: string | undefined;
-  let contextId: number | undefined;
   if (activeFrameId) {
     const matchedChild = ctx.childSessions().find((c) => c.frameId === activeFrameId);
     if (matchedChild) {
       sessionId = matchedChild.sessionId;
     } else {
-      // 同源子 frame / 多层嵌套 frame：创建该帧专属隔离世界（零 Runtime.enable 隐身开销），
-      // 使其 document / location / DOM 查询精准落在该子帧内。
-      const world = await ctx
-        .sendOn<{ executionContextId?: number }>(undefined, 'Page.createIsolatedWorld', {
-          frameId: activeFrameId,
-          worldName: 'warren-frame-eval',
-        })
-        .catch((err: unknown) => {
-          ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:eval:isolatedWorld' });
-          return null;
-        });
-      if (typeof world?.executionContextId !== 'number') {
-        throw richErr('TARGET_NOT_FOUND', `活动 frame（${activeFrameId}）已失效，请重新 browser frame list 并选择`);
+      // 同源子 frame / 多层嵌套 frame：严格保持零 Runtime.enable 与零 win.eval()，
+      // 经 DOM.getFrameOwner -> DOM.resolveNode -> contentWindow objectId 直入子帧主世界执行。
+      const owner = await ctx
+        .sendOn<{ backendNodeId?: number }>(undefined, 'DOM.getFrameOwner', { frameId: activeFrameId })
+        .catch((err: unknown) => catchFrameCdpGone('browser:eval:frameOwner', err));
+      if (typeof owner?.backendNodeId !== 'number') {
+        const tree = await ctx
+          .sendOn<{ frameTree?: { frame?: { id?: string } } }>(undefined, 'Page.getFrameTree')
+          .catch((err: unknown) => catchFrameCdpGone('browser:eval:mainFrameTree', err));
+        if (tree?.frameTree?.frame?.id !== activeFrameId) {
+          throw richErr('TARGET_NOT_FOUND', `活动 frame（${activeFrameId}）已失效，请重新 browser frame list 并选择`);
+        }
+      } else {
+        return evaluateInSameOriginFrame(ctx, owner.backendNodeId, t, arg, timeoutMs);
       }
-      contextId = world.executionContextId;
     }
   }
 
@@ -60,7 +70,6 @@ export async function evaluate(
         returnByValue,
         awaitPromise: true,
         userGesture: false,
-        ...(contextId !== undefined ? { contextId } : {}),
       }),
       timeoutMs,
       'evaluate timed out（页面侧不保证停下，必要时 reload/close，见 Ego 同款 mayHaveLateEffects）',
@@ -93,15 +102,72 @@ export async function evaluate(
         }
         value = called.result?.type === 'undefined' ? null : (called.result?.value ?? null);
       } finally {
-        await ctx
-          .sendOn(sessionId, 'Runtime.releaseObject', { objectId })
-          .catch((err: unknown) =>
-            ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:eval:releaseObject' }),
-          );
+        await releaseRemoteObject(ctx, sessionId, objectId, 'browser:eval:releaseObject');
       }
     }
   }
   return redactSecrets(value).value;
+}
+
+async function evaluateInSameOriginFrame(
+  ctx: PageContext,
+  ownerBackendNodeId: number,
+  exprRaw: string,
+  arg: unknown,
+  timeoutMs: number,
+): Promise<unknown> {
+  type EvalResult = {
+    result: { type: string; value?: unknown; objectId?: string };
+    exceptionDetails?: { text?: string; exception?: { description?: string } };
+  };
+  const resolved = await ctx
+    .sendOn<{ object?: { objectId?: string } }>(undefined, 'DOM.resolveNode', { backendNodeId: ownerBackendNodeId })
+    .catch((err: unknown) => catchFrameCdpGone('browser:eval:resolveIframe', err));
+  const iframeObjId = resolved?.object?.objectId;
+  if (!iframeObjId) {
+    throw richErr('TARGET_NOT_FOUND', '活动同源子 frame 宿主节点已失效，请重新 browser frame list 并选择');
+  }
+  let winObjId: string | undefined;
+  try {
+    const winRes = await withTimeout(
+      ctx.sendOn<EvalResult>(undefined, 'Runtime.callFunctionOn', {
+        objectId: iframeObjId,
+        functionDeclaration: 'function () { return this.contentWindow; }',
+        returnByValue: false,
+      }),
+      timeoutMs,
+      'evaluate 获取子帧 contentWindow 超时',
+    );
+    if (winRes.exceptionDetails) {
+      throw richErr('BAD_REQUEST', `evaluate 抛错: ${pageError(winRes.exceptionDetails)}`);
+    }
+    winObjId = winRes.result?.objectId;
+    if (!winObjId) {
+      throw richErr('TARGET_NOT_FOUND', '活动同源子 frame 的 contentWindow 不可用');
+    }
+    const expr = exprRaw.replace(/;+\s*$/, '');
+    const called = await withTimeout(
+      ctx.sendOn<EvalResult>(undefined, 'Runtime.callFunctionOn', {
+        objectId: winObjId,
+        functionDeclaration: `async function (__warrenArg) { with (this) { const __warrenRes = (${expr}); return typeof __warrenRes === 'function' ? await __warrenRes(__warrenArg) : await __warrenRes; } }`,
+        arguments: [{ value: arg }],
+        returnByValue: true,
+        awaitPromise: true,
+      }),
+      timeoutMs,
+      'evaluate 函数调用超时',
+    );
+    if (called.exceptionDetails) {
+      throw richErr('BAD_REQUEST', `evaluate 抛错: ${pageError(called.exceptionDetails)}`);
+    }
+    const value = called.result?.type === 'undefined' ? null : (called.result?.value ?? null);
+    return redactSecrets(value).value;
+  } finally {
+    if (winObjId) {
+      await releaseRemoteObject(ctx, undefined, winObjId, 'browser:eval:releaseWinObject');
+    }
+    await releaseRemoteObject(ctx, undefined, iframeObjId, 'browser:eval:releaseIframeObject');
+  }
 }
 
 export async function fetchPage(ctx: PageContext, url: string, opts: FetchOptions = {}): Promise<FetchResult> {

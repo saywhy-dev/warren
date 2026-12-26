@@ -499,14 +499,32 @@ function miniwobCoreTasks(baseUrl) {
         h.fill(input.ref, startMatch, ['--no-changes']);
         h.waitMs(200);
         const nodes2 = h.snapshot();
-        const item = findNode(nodes2, (n) => {
-          if (/button|textbox/i.test(n.role)) return false;
+        const roleRank = (role) => {
+          if (/^(option|menuitem|listitem|button)$/i.test(role)) return 0;
+          if (/^clickable$/i.test(role)) return 1;
+          return 2;
+        };
+        const exactTarget =
+          endMatch && startMatch.toLowerCase() === endMatch.toLowerCase() ? startMatch.toLowerCase() : '';
+        const candidates = nodes2.filter((n) => {
+          if (!n.ref || /button|textbox/i.test(n.role)) return false;
           const label = norm(n.name);
           return (
             label.toLowerCase().startsWith(startMatch.toLowerCase()) &&
             (!endMatch || label.toLowerCase().endsWith(endMatch.toLowerCase()))
           );
         });
+        candidates.sort((a, b) => {
+          const aLabel = norm(a.name);
+          const bLabel = norm(b.name);
+          const aExact = exactTarget && aLabel.toLowerCase() === exactTarget ? 0 : 1;
+          const bExact = exactTarget && bLabel.toLowerCase() === exactTarget ? 0 : 1;
+          if (aExact !== bExact) return aExact - bExact;
+          const rDiff = roleRank(a.role) - roleRank(b.role);
+          if (rDiff !== 0) return rDiff;
+          return aLabel.length - bLabel.length;
+        });
+        const item = candidates[0] ?? null;
         if (!item) {
           throw new Error(
             `未在自动补全浮层找到匹配项 starts="${startMatch}" ends="${endMatch}" (nodes=${JSON.stringify(nodes2.map((n) => `${n.role}:${n.name}`))})`,

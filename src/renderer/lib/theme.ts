@@ -116,32 +116,41 @@ function commitWithOptionalSweep(
   root.style.setProperty('--theme-sweep-r', `${Math.ceil(radius)}px`);
   root.dataset.themeSweep = 'active';
 
+  let sweepTimer: ReturnType<typeof setTimeout> | undefined;
+  let cleaned = false;
+  const cleanupSweep = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (sweepTimer !== undefined) {
+      clearTimeout(sweepTimer);
+      sweepTimer = undefined;
+    }
+    if (seq === sweepSeq) {
+      delete root.dataset.themeSweep;
+    }
+  };
+
   try {
     const transition = startViewTransition.call(document, () => {
       commitDocumentThemeAndSkin(isDark, skinId, overrides);
     });
-    // 连续快速换肤会中止前一次 ViewTransition（抛 AbortError），必须双捕 ready 与 finished，且仅最新序号清理标记。
+    // 连续快速换肤会中止前一次 ViewTransition（抛 AbortError），必须双捕 ready 与 finished，且叠加 800ms 超时双轨清理。
     void transition?.ready?.catch((err) => {
       ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'theme.viewTransition.ready' });
     });
     if (transition?.finished) {
+      sweepTimer = setTimeout(cleanupSweep, 800);
       void transition.finished
         .catch((err) => {
           ignoreExpectedCleanupError(err, 'stream-aborted', { context: 'theme.viewTransition.finished' });
         })
-        .finally(() => {
-          if (seq === sweepSeq) {
-            delete root.dataset.themeSweep;
-          }
-        });
-    } else if (seq === sweepSeq) {
-      delete root.dataset.themeSweep;
+        .finally(cleanupSweep);
+    } else {
+      cleanupSweep();
     }
   } catch (err) {
     console.debug('[theme] startViewTransition fallback:', err);
-    if (seq === sweepSeq) {
-      delete root.dataset.themeSweep;
-    }
+    cleanupSweep();
     commitDocumentThemeAndSkin(isDark, skinId, overrides);
   }
 }

@@ -274,6 +274,47 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
+  // 浮层关闭或主窗重新聚焦时，若原触发按钮已卸载导致焦点落到 body，安全回退到主工作区可见控件
+  useEffect(() => {
+    const restoreFocusIfLost = () => {
+      if (
+        document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open]')
+      ) {
+        return;
+      }
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const preferred = document.querySelector<HTMLElement>('[data-slot="sidebar-create-env"]');
+      const canFocus = (el: HTMLElement | null): el is HTMLElement =>
+        Boolean(
+          el && !el.closest('[inert], [hidden]') && !el.hasAttribute('disabled') && el.getClientRects().length > 0,
+        );
+      if (canFocus(preferred)) {
+        preferred.focus({ preventScroll: true });
+        return;
+      }
+      const candidates = document.querySelectorAll<HTMLElement>(
+        'button:not([disabled]):not([aria-hidden="true"]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
+      );
+      for (const el of candidates) {
+        if (canFocus(el)) {
+          el.focus({ preventScroll: true });
+          break;
+        }
+      }
+    };
+    const scheduleRestore = () => {
+      queueMicrotask(restoreFocusIfLost);
+    };
+    const unsubOverlayClosed =
+      typeof hostEnvApi.onOverlayClosed === 'function' ? hostEnvApi.onOverlayClosed(scheduleRestore) : () => {};
+    window.addEventListener('focus', scheduleRestore);
+    return () => {
+      unsubOverlayClosed();
+      window.removeEventListener('focus', scheduleRestore);
+    };
+  }, []);
+
   // 全屏设置 / 巡检墙 / 插件页 / 检查器最大化 / 模态浮层时，隐藏原生 WebContentsView 避免压盖 DOM
   const hideNativeView = stageReplaced || inspectorMaximized || modalOpen;
 

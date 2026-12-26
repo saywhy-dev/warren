@@ -195,6 +195,14 @@ export async function keyboardUp(ctx: PageContext, key: string): Promise<{ ok: t
   return { ok: true };
 }
 
+function isEditableKeyChord(chord: string): boolean {
+  const { key, modifiers } = parseChord(chord);
+  const ctrlOrMeta = (modifiers & 2) !== 0 || (modifiers & 4) !== 0;
+  if (ctrlOrMeta) return /^[vxz]$/i.test(key);
+  if ((modifiers & 1) !== 0) return false;
+  return key === 'Backspace' || key === 'Delete' || key === 'Enter' || key.length === 1;
+}
+
 export async function keyboardPress(
   ctx: PageContext,
   chord: string,
@@ -206,6 +214,7 @@ export async function keyboardPress(
   await ctx.sendInput('Input.dispatchKeyEvent', down as Record<string, unknown>);
   if (opts.delay) await new Promise((r) => setTimeout(r, opts.delay));
   await ctx.sendInput('Input.dispatchKeyEvent', up as Record<string, unknown>);
+  if (isEditableKeyChord(chord)) ctx.onEditDirty?.();
   return { ok: true, ...ctx.pending.receiptSince(since) };
 }
 
@@ -220,12 +229,14 @@ export async function keyboardType(
     await ctx.sendInput('Input.dispatchKeyEvent', { type: 'char', text: ch, unmodifiedText: ch });
     if (delay) await abortableSleep(delay);
   }
+  if (text.length > 0) ctx.onEditDirty?.();
   return { ok: true };
 }
 
 export async function keyboardInsert(ctx: PageContext, text: string): Promise<{ ok: true }> {
   assertNoDialog(ctx);
   await ctx.sendInput('Input.insertText', { text });
+  if (text.length > 0) ctx.onEditDirty?.();
   return { ok: true };
 }
 
@@ -254,8 +265,12 @@ export async function keyboardPaste(
       ignoreExpectedCleanupError(err, 'cdp-node-gone', { context: 'browser:keymouse:insertHTML' });
       return false;
     });
-    if (inserted === true) return { ok: true };
+    if (inserted === true) {
+      ctx.onEditDirty?.();
+      return { ok: true };
+    }
   }
   await ctx.sendInput('Input.insertText', { text });
+  if (text.length > 0) ctx.onEditDirty?.();
   return { ok: true };
 }

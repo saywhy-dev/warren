@@ -38,7 +38,14 @@ import { abortableSleep, type PageContext, type PendingSink, type VisualActionEv
 import { richErr } from './errors.ts';
 import { cdp, clearDataForOrigin, evaluate, fetchPage } from './escape.ts';
 import { fill, focus, press, selectOption, setChecked, setInputFiles } from './form-actions.ts';
-import { frameOfBackendId, highlightElement, invalidateAxCache, probePoint, resolveLocatorTarget } from './locator.ts';
+import {
+  frameOfBackendId,
+  highlightElement,
+  invalidateAxCache,
+  invalidateWorldCacheForFrame,
+  probePoint,
+  resolveLocatorTarget,
+} from './locator.ts';
 import { detectLoginFields as runDetectLoginFields } from './login-fields.ts';
 import { clearPendingRelease, setPendingRelease } from './mouse-state.ts';
 import {
@@ -58,6 +65,7 @@ import {
   clearChildSessions,
   detachSession,
   markDialogHandled,
+  onFrameDetached,
   send,
   sendOn,
 } from './session.ts';
@@ -108,6 +116,7 @@ export class BrowserController {
   #emulatedScale = 1;
   #temporaryViewport = false;
   #focusEmulated = false;
+  #unsubFrameDetached?: () => void;
 
   constructor(wc: WebContents, ctx?: Partial<Ctx>) {
     this.#wc = wc;
@@ -133,6 +142,16 @@ export class BrowserController {
       this.#resetForNewDocument();
       this.#activeFrameId = undefined;
     }) as never);
+    this.#unsubFrameDetached = onFrameDetached(wc, (frameId) => {
+      invalidateWorldCacheForFrame(wc.id, frameId);
+      invalidateAxCache(wc.id);
+      if (!this.#activeFrameId) return;
+      if (this.#activeFrameId === frameId) {
+        this.#activeFrameId = undefined;
+        return;
+      }
+      void this.#verifyActiveFrameAlive();
+    });
     // 窗口处于隐藏/后台仿真期间若发生了跨进程主帧导航，重新应用焦点仿真防止新文档合成器冻结
     wc.on('did-navigate', () => {
       if (!this.#focusEmulated) return;
@@ -140,6 +159,34 @@ export class BrowserController {
         ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'browser:controller:refocus' }),
       );
     });
+  }
+
+  async #verifyActiveFrameAlive(): Promise<void> {
+    const targetId = this.#activeFrameId;
+    if (!targetId || this.#wc.isDestroyed()) return;
+    const children = childSessions(this.#wc);
+    if (children.some((c) => c.frameId === targetId)) return;
+    const tree = await sendOn<{ frameTree?: { frame?: { id?: string }; childFrames?: unknown[] } }>(
+      this.#wc,
+      undefined,
+      'Page.getFrameTree',
+    ).catch((err: unknown) => {
+      console.warn(
+        '[browser:controller] verifyActiveFrameAlive skipped:',
+        err instanceof Error ? err.message : String(err),
+      );
+      return null;
+    });
+    if (!tree?.frameTree || this.#activeFrameId !== targetId) return;
+    const exists = (node: { frame?: { id?: string }; childFrames?: unknown[] } | undefined): boolean => {
+      if (!node) return false;
+      if (node.frame?.id === targetId) return true;
+      return (node.childFrames ?? []).some((c) => exists(c as { frame?: { id?: string }; childFrames?: unknown[] }));
+    };
+    if (!exists(tree.frameTree)) {
+      this.#activeFrameId = undefined;
+      invalidateWorldCacheForFrame(this.#wc.id, targetId);
+    }
   }
 
   /** 对外暴露只读页面上下文，供 `rpc/*`、`ops/*` 与 `keymouse.ts` 直接编排。 */
@@ -164,6 +211,15 @@ export class BrowserController {
       inFlightCount: this.#ctx.inFlightCount,
       lastNavigationError: this.#ctx.lastNavigationError,
       activeFrameId: () => this.#activeFrameId,
+      clearActiveFrame: (detachedFrameId?: string) => {
+        if (detachedFrameId) {
+          invalidateWorldCacheForFrame(this.#wc.id, detachedFrameId);
+          if (this.#activeFrameId === detachedFrameId) this.#activeFrameId = undefined;
+          return;
+        }
+        if (this.#activeFrameId) invalidateWorldCacheForFrame(this.#wc.id, this.#activeFrameId);
+        this.#activeFrameId = undefined;
+      },
       record: this.#ctx.record,
       noteHealedRef: (notice: RefHealNotice) => {
         if (!this.#healedRefs.some((h) => h.ref === notice.ref && h.role === notice.role && h.name === notice.name)) {
@@ -237,6 +293,8 @@ export class BrowserController {
   }
 
   detach(): void {
+    this.#unsubFrameDetached?.();
+    this.#unsubFrameDetached = undefined;
     if (!this.#holding) return;
     this.#holding = false;
     try {

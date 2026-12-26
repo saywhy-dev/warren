@@ -72,7 +72,11 @@ export function isExpectedCleanupError(err, reason) {
         )
       );
     case 'enoent':
-      return code === 'ENOENT';
+      return (
+        code === 'ENOENT' ||
+        (code === 'ERR_INVALID_PACKAGE_CONFIG' && /^invalid package\b/i.test(message)) ||
+        /^invalid package\s+.+app\.asar\b/i.test(message)
+      );
     case 'esrch':
       return code === 'ESRCH';
     case 'cdp-node-gone':

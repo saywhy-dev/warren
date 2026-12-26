@@ -147,7 +147,7 @@ export const BUILTIN_SKINS: readonly SkinDefinition[] = [
       text: '#f7f3ec',
       textMuted: '#aca496',
       border: '#3f3a32',
-      accent: '#e08b2c',
+      accent: '#c66f12',
       accentForeground: '#14120f',
       success: '#46c881',
       warning: '#f0a22e',
@@ -324,12 +324,19 @@ export function validateSkinOverridesInput(input: unknown):
   }
 
   const allRejected = [...invalidColorKeys, ...ignoredKeys];
+  const formatRejectedSummary = (keys: readonly string[], maxShow = 8, maxKeyLen = 40): string => {
+    const preview = keys
+      .slice(0, maxShow)
+      .map((k) => (k.length > maxKeyLen ? `${k.slice(0, maxKeyLen)}...` : k))
+      .join(', ');
+    return keys.length > maxShow ? `${preview} 等共 ${keys.length} 个字段` : preview;
+  };
 
   if (invalidColorKeys.length > 0) {
     const shortHexHint = hasShortHex ? '（不支持 3 位简写 Hex，请补全为 6 位 #rrggbb）' : '（需为 6 位 #rrggbb）';
     return {
       ok: false,
-      error: `存在无效的配色值${shortHexHint}，已拒绝字段：${allRejected.join(', ')}`,
+      error: `存在无效的配色值${shortHexHint}，已拒绝字段：${formatRejectedSummary(allRejected)}`,
       rejectedKeys: allRejected,
     };
   }
@@ -338,7 +345,7 @@ export function validateSkinOverridesInput(input: unknown):
     if (ignoredKeys.length > 0) {
       return {
         ok: false,
-        error: `未找到有效配色键（皮肤仅允许 12 个配色键），已拒绝字段：${ignoredKeys.join(', ')}`,
+        error: `未找到有效配色键（皮肤仅允许 12 个配色键），已拒绝字段：${formatRejectedSummary(ignoredKeys)}`,
         rejectedKeys: ignoredKeys,
       };
     }
@@ -486,7 +493,7 @@ function deriveNeutralTokens(palette: SkinColorPalette, isLight: boolean) {
   const primaryFg = isLight ? '#ffffff' : sheetBg;
 
   const textSecondary = mix(palette.text, palette.textMuted, isLight ? 30 : 25);
-  const textDim = mix(palette.textMuted, palette.canvas, isLight ? 8 : 10);
+  const textDim = isLight ? mix(palette.textMuted, palette.canvas, 2) : mix(palette.textMuted, '#ffffff', 6);
 
   return {
     surface,
@@ -551,7 +558,7 @@ function deriveAccentAndStatusTokens(palette: SkinColorPalette, isLight: boolean
     accentSoft: clear(palette.accent, isLight ? 12 : 16),
     accentStrong: clear(palette.accent, isLight ? 26 : 34),
     dangerHover: mix(palette.danger, palette.text, 15),
-    dangerText: isLight ? mix(palette.danger, '#000000', 22) : mix(palette.danger, '#ffffff', 28),
+    dangerText: isLight ? mix(palette.danger, '#000000', 22) : mix(palette.danger, '#ffffff', 38),
     dangerSoft: clear(palette.danger, isLight ? 12 : 16),
     dangerSoftHover: clear(palette.danger, isLight ? 20 : 26),
     dangerFocus: clear(palette.danger, isLight ? 36 : 40),

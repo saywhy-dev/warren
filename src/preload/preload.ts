@@ -117,6 +117,7 @@ const api: EnvApi = {
   resolvePluginApproval: (nonce, approved) => ipcRenderer.invoke('overlay:approvalResolve', nonce, approved),
   submitSecretFromOverlay: (target, value) => ipcRenderer.invoke('overlay:submitSecret', target, value),
   onOverlayState: (callback) => subscribe('overlay:state', callback),
+  onOverlayClosed: (callback) => subscribe('overlay:closed', () => callback()),
   showTooltip: (request) => ipcRenderer.invoke('tooltip:show', request),
   hideTooltip: () => ipcRenderer.invoke('tooltip:hide'),
   getTooltipState: () => ipcRenderer.invoke('tooltip:current'),

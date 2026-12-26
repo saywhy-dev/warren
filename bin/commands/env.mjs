@@ -81,7 +81,7 @@ async function handleEnvCreate(ctx) {
       ...(typeof flags.group === 'string' && flags.group && flags.group !== 'none' ? { groupId: flags.group } : {}),
       proxy: typeof flags.proxy === 'string' ? flags.proxy : undefined,
       startUrl: typeof flags['start-url'] === 'string' ? flags['start-url'] : undefined,
-      headed: flags.headed === undefined ? undefined : flags.headed !== 'false',
+      headed: flags.headed === undefined ? undefined : flags.headed !== false && flags.headed !== 'false',
     }),
     asJson,
   );
@@ -119,7 +119,7 @@ async function handleEnvUpdate(ctx) {
     trustedCa:
       flags['trusted-ca'] === undefined ? undefined : flags['trusted-ca'] === 'none' ? null : flags['trusted-ca'],
     startUrl: typeof flags['start-url'] === 'string' ? flags['start-url'] : undefined,
-    headed: flags.headed === undefined ? undefined : flags.headed !== 'false',
+    headed: flags.headed === undefined ? undefined : flags.headed !== false && flags.headed !== 'false',
   };
   if (Object.values(patch).every((v) => v === undefined)) {
     console.error(
@@ -228,7 +228,7 @@ const ENV_HANDLERS = {
     return 0;
   },
   reorder: async ({ args, flags, asJson, call }) => {
-    const ids = args.slice(3);
+    const ids = args.slice(2);
     if (ids.length === 0) {
       console.error('用法: warren env reorder --group=<分组ID|none> <env-id...>');
       return 1;
@@ -387,7 +387,7 @@ export async function runEvidenceCommand({ args, flags, asJson, call }) {
     await call('evidence.capture', {
       id: args[2],
       name: typeof flags.name === 'string' ? flags.name : undefined,
-      screenshot: !flags['no-screenshot'],
+      screenshot: flags['no-screenshot'] !== true,
     }),
     asJson,
     formatEvidenceLine,

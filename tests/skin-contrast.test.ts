@@ -252,3 +252,34 @@ test('validateSkinOverridesInput 拒绝空对象 / 全非配色键 / 3 位 Hex J
     assert.match(shortHexNested.error, /3 位/);
   }
 });
+
+void test('8 套内置皮肤均满足开关滑块与危险/次级文本悬停态对比度要求 (CF-P2-24)', () => {
+  for (const skin of BUILTIN_SKINS) {
+    for (const scheme of ['dark', 'light'] as const) {
+      const vars = deriveSkinCssVars(resolveSkinPalette(skin.id, scheme), scheme);
+      const whiteOnAccent = contrastRatio([255, 255, 255], parseColor(vars['--accent-seed']!).slice(0, 3) as Rgb);
+      assert.ok(whiteOnAccent >= 3.0, `${skin.id}.${scheme} white/--accent-seed=${whiteOnAccent.toFixed(2)}`);
+      const surf = parseColor(vars['--bg-surface']!).slice(0, 3) as Rgb;
+      const dangerHoverBg = compositeOver(parseColor(vars['--danger-soft-hover']!), surf);
+      const dangerHoverRatio = contrastRatio(
+        compositeOver(parseColor(vars['--danger-text']!), dangerHoverBg),
+        dangerHoverBg,
+      );
+      assert.ok(
+        dangerHoverRatio >= WCAG_AA_NORMAL_TEXT,
+        `${skin.id}.${scheme} --danger-text/--danger-soft-hover=${dangerHoverRatio.toFixed(2)}`,
+      );
+    }
+  }
+});
+
+void test('validateSkinOverridesInput 截断超大被拒键错误摘要并保留完整 rejectedKeys (CF-P2-26)', () => {
+  const payload = JSON.stringify(Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}`, '#112233'])));
+  const res = validateSkinOverridesInput(payload);
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.ok(res.error.length <= 500, `error too long: ${res.error.length}`);
+    assert.match(res.error, /等共 5000 个字段/);
+    assert.equal(res.rejectedKeys?.length, 5000);
+  }
+});

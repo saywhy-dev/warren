@@ -76,19 +76,32 @@ contextBridge.executeInMainWorld({
   ];
   const NON_EDITABLE_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'image']);
 
+  const boundDocs = new WeakSet<Document>();
+  const boundFrames = new WeakSet<HTMLIFrameElement>();
+  const observedDocs = new WeakSet<Document>();
+
   function isEditableTarget(node: EventTarget | null): boolean {
     if (!node || typeof node !== 'object') return false;
-    if (typeof HTMLInputElement !== 'undefined' && node instanceof HTMLInputElement) {
+    const ownerWin = (node as Node).ownerDocument?.defaultView as (Window & typeof globalThis) | null | undefined;
+    const InputCtor =
+      ownerWin?.HTMLInputElement ?? (typeof HTMLInputElement !== 'undefined' ? HTMLInputElement : undefined);
+    const TextAreaCtor =
+      ownerWin?.HTMLTextAreaElement ?? (typeof HTMLTextAreaElement !== 'undefined' ? HTMLTextAreaElement : undefined);
+    const SelectCtor =
+      ownerWin?.HTMLSelectElement ?? (typeof HTMLSelectElement !== 'undefined' ? HTMLSelectElement : undefined);
+    const ElementCtor = ownerWin?.HTMLElement ?? (typeof HTMLElement !== 'undefined' ? HTMLElement : undefined);
+
+    if (InputCtor && node instanceof InputCtor) {
       if (node.disabled || node.readOnly) return false;
       return !NON_EDITABLE_INPUT_TYPES.has(node.type);
     }
-    if (typeof HTMLTextAreaElement !== 'undefined' && node instanceof HTMLTextAreaElement) {
+    if (TextAreaCtor && node instanceof TextAreaCtor) {
       return !node.disabled && !node.readOnly;
     }
-    if (typeof HTMLSelectElement !== 'undefined' && node instanceof HTMLSelectElement) {
+    if (SelectCtor && node instanceof SelectCtor) {
       return !node.disabled;
     }
-    if (typeof HTMLElement !== 'undefined' && node instanceof HTMLElement && node.isContentEditable) {
+    if (ElementCtor && node instanceof ElementCtor && node.isContentEditable) {
       return node.getAttribute('aria-disabled') !== 'true';
     }
     return false;
@@ -109,7 +122,64 @@ contextBridge.executeInMainWorld({
     }
   }
 
-  for (const type of EDIT_EVENTS) {
-    window.addEventListener(type, onEditEvent, { capture: true, passive: true });
+  function attachDocumentDirtyListeners(doc: Document): void {
+    if (!boundDocs.has(doc)) {
+      boundDocs.add(doc);
+      for (const type of EDIT_EVENTS) {
+        doc.addEventListener(type, onEditEvent, { capture: true, passive: true });
+      }
+    }
+    if (typeof MutationObserver !== 'undefined' && !observedDocs.has(doc) && doc.documentElement) {
+      observedDocs.add(doc);
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          for (const added of mutation.addedNodes) {
+            if (!added || added.nodeType !== 1) continue;
+            const el = added as Element;
+            if (el.tagName === 'IFRAME') {
+              attachIframeDirtyListeners(el as HTMLIFrameElement);
+            } else if (typeof el.querySelectorAll === 'function') {
+              for (const nested of el.querySelectorAll('iframe')) {
+                attachIframeDirtyListeners(nested);
+              }
+            }
+          }
+        }
+      });
+      observer.observe(doc.documentElement, { childList: true, subtree: true });
+    }
+    if (typeof doc.querySelectorAll === 'function') {
+      for (const iframe of doc.querySelectorAll('iframe')) {
+        attachIframeDirtyListeners(iframe);
+      }
+    }
+  }
+
+  function attachIframeDirtyListeners(iframe: HTMLIFrameElement): void {
+    if (!boundFrames.has(iframe)) {
+      boundFrames.add(iframe);
+      iframe.addEventListener('load', () => {
+        attachIframeDirtyListeners(iframe);
+      });
+    }
+    try {
+      const childDoc = iframe.contentDocument;
+      if (childDoc) attachDocumentDirtyListeners(childDoc);
+    } catch (err) {
+      // 跨域 iframe 触发 SecurityError 属预期行为，跳过同源直绑
+      const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+      if (name !== 'SecurityError') {
+        console.debug('[warren:page-preload] iframe listener skipped:', name || String(err));
+      }
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    attachDocumentDirtyListeners(document);
+    document.addEventListener('DOMContentLoaded', () => attachDocumentDirtyListeners(document), { once: true });
+  } else {
+    for (const type of EDIT_EVENTS) {
+      window.addEventListener(type, onEditEvent, { capture: true, passive: true });
+    }
   }
 })();

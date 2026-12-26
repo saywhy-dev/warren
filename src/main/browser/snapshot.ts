@@ -214,6 +214,10 @@ export async function snapshotWithMeta(
   const limit = options.limit ?? (scope === 'viewport' ? 600 : 2000);
   const frames = await readAxFrames(ctx);
   let onlyFrame: string | undefined = options.frame ?? ctx.activeFrameId?.();
+  if (!options.frame && onlyFrame && !frames.some((f) => f.frameId === onlyFrame)) {
+    ctx.clearActiveFrame?.(onlyFrame);
+    onlyFrame = undefined;
+  }
   let allowed: Set<number> | null = null;
 
   if (scope === 'subtree') {

@@ -259,7 +259,7 @@ function Switch({
         ref={thumbRef}
         data-slot="switch-thumb"
         className={cn(
-          "pointer-events-none block rounded-full bg-white shadow-xs ring-0 will-change-transform",
+          "pointer-events-none block rounded-full bg-white shadow-xs ring-0 will-change-transform group-data-[checked]/switch:bg-text-on-accent",
           "group-data-[size=default]/switch:size-[var(--switch-thumb)]",
           "group-data-[size=sm]/switch:size-[var(--switch-sm-thumb)]",
         )}

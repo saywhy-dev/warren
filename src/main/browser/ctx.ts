@@ -128,6 +128,8 @@ export interface PageContext {
   ensureNetworkSynced?: () => Promise<void>;
   /** 当前限定的活动 frameId（空表示全部/主文档）。 */
   activeFrameId?: () => string | undefined;
+  /** 脱帧自愈：当已选活动子帧被卸载时重置为空（回到主文档/全帧）。 */
+  clearActiveFrame?: (detachedFrameId?: string) => void;
   record: (type: string, message: string) => void;
   /** 可选：记录目标 ref 重绘自愈事件，由动作回执与 ActionDelta 统一消费汇报。 */
   noteHealedRef?: (notice: RefHealNotice) => void;

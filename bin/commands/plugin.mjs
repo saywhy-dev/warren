@@ -178,7 +178,7 @@ async function handlePluginConfig({ args, flags, asJson, call, readStdin }) {
   let value;
   if (flags.stdin) {
     const raw = await readStdin();
-    value = flags.raw ? raw : raw.replace(/\r?\n$/, '');
+    value = flags.raw === true ? raw : raw.replace(/\r?\n$/, '');
   } else {
     const checked = await resolveNonSecretConfigValue(args, call, pluginId, key);
     if (!checked.ok) return 1;
@@ -249,7 +249,7 @@ const PLUGIN_HANDLERS = {
       return 1;
     }
     const payload = { source: normalizeInstallSource(args[2]) };
-    if (flags['allow-tag-move']) payload.allowTagMove = true;
+    if (flags['allow-tag-move'] === true) payload.allowTagMove = true;
     print(await call('plugin.install', payload), asJson);
     return 0;
   },
@@ -259,7 +259,7 @@ const PLUGIN_HANDLERS = {
       return 1;
     }
     const payload = { id: args[2] };
-    if (flags['allow-tag-move']) payload.allowTagMove = true;
+    if (flags['allow-tag-move'] === true) payload.allowTagMove = true;
     print(await call('plugin.update', payload), asJson);
     return 0;
   },
@@ -277,7 +277,7 @@ const PLUGIN_HANDLERS = {
     return 0;
   },
   uninstall: async ({ args, flags, asJson, call }) => {
-    const purgeData = Boolean(flags['purge-data']);
+    const purgeData = flags['purge-data'] === true;
     print(await call('plugin.uninstall', purgeData ? { id: args[2], purgeData: true } : { id: args[2] }), asJson);
     return 0;
   },

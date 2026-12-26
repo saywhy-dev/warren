@@ -4,7 +4,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useCallback, useEffect, useRef } from 'react';
-import { cn } from '@/lib/utils';
+import { capturePointerDrag, cn } from '@/lib/utils';
 
 export interface InspectorResizeHandleProps {
   controls: string;
@@ -74,13 +74,6 @@ export function InspectorResizeHandle({
     let latestHeight = clampValue(startHeight);
 
     const captureTarget = event.currentTarget;
-    const pointerId = event.pointerId;
-    try {
-      captureTarget.setPointerCapture?.(pointerId);
-    } catch (err) {
-      console.debug('[warren] setPointerCapture skipped', err);
-    }
-
     const rootEl = rootRef.current;
     if (rootEl) rootEl.dataset.dragging = 'true';
     const prevCursor = document.body.style.cursor;
@@ -96,43 +89,32 @@ export function InspectorResizeHandle({
       if (commit) propsRef.current.onResizeEnd?.(next);
     };
 
-    const onMove = (moveEvent: PointerEvent) => {
-      applyDelta(moveEvent.clientY, false);
-    };
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      window.removeEventListener('blur', onCancel);
-      try {
-        if (captureTarget.hasPointerCapture?.(pointerId)) {
-          captureTarget.releasePointerCapture?.(pointerId);
-        }
-      } catch (err) {
-        console.debug('[warren] releasePointerCapture skipped', err);
-      }
+    const restoreVisuals = () => {
       if (rootEl) delete rootEl.dataset.dragging;
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
       dragCleanupRef.current = null;
     };
 
-    const onUp = (upEvent: PointerEvent) => {
-      applyDelta(upEvent.clientY, true);
-      cleanup();
-    };
+    const stopCapture = capturePointerDrag(event, {
+      captureTarget,
+      onMove: (moveEvent) => {
+        applyDelta(moveEvent.clientY, false);
+      },
+      onEnd: (endEvent, cancelled) => {
+        if (cancelled || !endEvent) {
+          propsRef.current.onResizeEnd?.(latestHeight);
+        } else {
+          applyDelta(endEvent.clientY, true);
+        }
+        restoreVisuals();
+      },
+    });
 
-    const onCancel = () => {
-      propsRef.current.onResizeEnd?.(latestHeight);
-      cleanup();
+    dragCleanupRef.current = () => {
+      stopCapture();
+      restoreVisuals();
     };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
-    window.addEventListener('blur', onCancel);
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
