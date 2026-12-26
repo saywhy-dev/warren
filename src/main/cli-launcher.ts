@@ -21,6 +21,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import type { CliInstallResult, CliLauncherStatus } from '../shared/types.ts';
+import { resolveRepoPath } from './runtime-path.ts';
 import { ignoreExpectedCleanupError } from '../shared/expected-error.ts';
 
 export const CLI_LAUNCHER_MARKER = '# managed-by: warren-cli-launcher';
@@ -58,7 +59,7 @@ export function resolveCurrentCliScriptPath(): string {
       ignoreExpectedCleanupError(err, 'enoent', { context: 'cli-launcher:packagedEntry' });
     }
   }
-  return path.resolve(import.meta.dirname, '..', '..', 'bin', 'warren.mjs');
+  return resolveRepoPath(['bin', 'warren.mjs']);
 }
 
 function shellSingleQuote(value: string): string {

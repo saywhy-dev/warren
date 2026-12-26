@@ -13,6 +13,7 @@ import path from 'node:path';
 import type { OfficialPluginCatalogItem, OfficialPluginPreview } from '../../shared/types.ts';
 import { PLUGIN_API_VERSION, validatePluginPackage } from './package.ts';
 import { computeFileSha256, readPackageJsonFromTgz } from './source.ts';
+import { resolveRepoPath } from '../runtime-path.ts';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 
 function catalogError(code: string, message: string): never {
@@ -42,7 +43,7 @@ export function resolveOfficialCatalogDir(explicitDir?: string): string {
       return packagedDir;
     }
   }
-  return path.resolve(import.meta.dirname, '..', '..', '..', 'build', 'official-plugins');
+  return resolveRepoPath(['build', 'official-plugins']);
 }
 
 function normalizeCatalogItem(raw: unknown): OfficialPluginCatalogItem {

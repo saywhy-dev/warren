@@ -32,6 +32,7 @@ import { netRpcEndpoints } from './net.ts';
 import { pluginRpcEndpoints } from './plugin.ts';
 import { storageRpcEndpoints } from './storage.ts';
 import { systemRpcEndpoints } from './system.ts';
+import { resolveRepoPath } from '../runtime-path.ts';
 import { RpcError, type DispatchDeps, type RpcContext, type RpcEndpointDef, type RpcMethodMeta } from './types.ts';
 
 export { RpcError, type DispatchDeps, type RpcEndpointDef, type RpcGate, type RpcMethodMeta } from './types.ts';
@@ -62,7 +63,7 @@ let cachedFallbackVersion: string | undefined;
 function readFallbackAppVersion(): string {
   if (cachedFallbackVersion) return cachedFallbackVersion;
   try {
-    const pkgPath = path.resolve(import.meta.dirname, '..', '..', '..', 'package.json');
+    const pkgPath = resolveRepoPath(['package.json']);
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
     if (typeof pkg.version === 'string' && pkg.version.trim()) {
       cachedFallbackVersion = pkg.version.trim();
