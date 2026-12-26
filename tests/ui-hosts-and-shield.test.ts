@@ -299,11 +299,23 @@ void test('OverlayHost: 非抢占 FIFO 排队、#opening 审批防抢占与 rend
   host.destroy();
 });
 
-void test('InputShield + devtools-splitter: 注入 viewFactory 控制态切换与 HTML 契约', () => {
+void test('InputShield + devtools-splitter: 注入 viewFactory 完整生命周期、showAction 脱敏与 clearTraces', async () => {
   const main = createFakeWindow();
   const layers = new WindowLayerManager(main.win);
   const v = createFakeView();
+  const executed: string[] = [];
+  let invalidateCount = 0;
+  v.wc.executeJavaScript = async (code: string) => {
+    executed.push(code);
+    return undefined;
+  };
+  v.wc.invalidate = () => {
+    invalidateCount += 1;
+  };
+
   let tookOver = false;
+  let finished = false;
+  let openedInspector = false;
   const shield = new InputShield({
     layers,
     theme: 'dark',
@@ -311,18 +323,83 @@ void test('InputShield + devtools-splitter: 注入 viewFactory 控制态切换�
     onTakeover: () => {
       tookOver = true;
     },
-  });
-  shield.setMode('agent');
-  assert.equal(shield.mode, 'agent');
-  const prevent = {
-    prevented: false,
-    preventDefault() {
-      this.prevented = true;
+    onFinish: () => {
+      finished = true;
     },
-  };
-  v.wc.emit('will-navigate', prevent, 'warren-action://takeover');
-  assert.equal(prevent.prevented, true);
-  assert.equal(tookOver, true);
+    onOpenInspector: () => {
+      openedInspector = true;
+    },
+  });
+
+  // 未就绪/未挂载时 showAction 与 clearTraces 必须安全静默跳过
+  shield.showAction({ kind: 'click', x: 10, y: 20, label: 'ignored' });
+  shield.clearTraces();
+  assert.equal(executed.length, 0);
+
+  v.wc.emit('dom-ready');
+  shield.setMode('agent');
+  shield.setTheme('light');
+  shield.setDockAnchor('top-right-compact');
+  shield.setShowControlPill(false);
+  shield.setCallerLabel('Codex');
+  shield.setSession({
+    phase: 'acting',
+    startedAt: 1000,
+    lastActivityAt: 2000,
+    lastAction: 'click #btn-deploy',
+    actionCount: 2,
+    recentSteps: [{ label: 'click #btn-deploy', at: 2000, tone: 'info' }],
+  });
+  shield.attach(main.win, { x: 0, y: 0, width: 1000, height: 700 });
+  shield.setBounds({ x: 10, y: 10, width: 980, height: 680 });
+  shield.raise(main.win);
+  assert.equal(shield.attached, true);
+  assert.equal(shield.mode, 'agent');
+  assert.equal(shield.dockAnchor, 'top-right-compact');
+  assert.equal(shield.osProcessId, 5678);
+
+  shield.showAction({
+    kind: 'fill',
+    x: 200,
+    y: 120,
+    rect: { x: 160, y: 100, width: 80, height: 40 },
+    label: 'fill("密码", "hunter2")',
+  });
+  shield.clearTraces();
+  await new Promise((r) => setTimeout(r, 10));
+
+  const actionCall = executed.find((code) => code.includes('__warrenShieldAction'));
+  assert.ok(actionCall, '挂载且就绪后 showAction 应推送 __warrenShieldAction');
+  assert.ok(!actionCall.includes('hunter2'), 'showAction 必须脱敏敏感标签文本');
+  assert.ok(actionCall.includes('[REDACTED]'));
+  assert.ok(
+    executed.some((code) => code.includes('__warrenShieldClearTraces')),
+    'clearTraces 应推送 __warrenShieldClearTraces',
+  );
+  assert.ok(invalidateCount > 0);
+
+  for (const [url, flag] of [
+    ['warren-action://takeover', () => tookOver],
+    ['warren-action://finish', () => finished],
+    ['warren-action://open-inspector', () => openedInspector],
+  ] as const) {
+    const prevent = {
+      prevented: false,
+      preventDefault() {
+        this.prevented = true;
+      },
+    };
+    v.wc.emit('will-navigate', prevent, url);
+    assert.equal(prevent.prevented, true);
+    assert.equal(flag(), true);
+  }
+
+  shield.setVisible(false);
+  shield.showAction({ kind: 'hover', x: 5, y: 5 });
+  shield.detach(main.win);
+  assert.equal(shield.attached, false);
+  shield.destroy();
+  assert.equal(shield.osProcessId, undefined);
 
   const html = buildDevToolsSplitterHtml();
   assert.match(html, /splitterBridge/);
