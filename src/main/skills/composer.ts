@@ -181,6 +181,14 @@ async function readContainedUtf8(pluginDir: string, relativePath: string): Promi
   return readFile(fileReal, 'utf8');
 }
 
+function sanitizeFenceInline(value: string): string {
+  return String(value ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/```/g, '\\`\\`\\`')
+    .replace(/~~~/g, '\\~\\~\\~')
+    .trim();
+}
+
 /** 未显式提供 SKILL.md 的插件：根据 manifest 自动生成紧凑兜底 Skill。 */
 export function buildFallbackPluginSkill(pkg: PluginPackage): string {
   const lines: string[] = [
@@ -193,13 +201,15 @@ export function buildFallbackPluginSkill(pkg: PluginPackage): string {
     lines.push('## 可用命令', '');
     lines.push('```bash');
     for (const cmd of pkg.contributes.commands) {
-      lines.push(`warren plugin run ${pkg.id} ${cmd.name}   # ${cmd.summary}`);
+      lines.push(
+        `warren plugin run ${pkg.id} ${sanitizeFenceInline(cmd.name)}   # ${sanitizeFenceInline(cmd.summary)}`,
+      );
     }
     lines.push('```', '');
     for (const cmd of pkg.contributes.commands) {
       const table = renderInputSchemaMarkdown(cmd.inputSchema);
       if (table.length > 0) {
-        lines.push(`### \`${cmd.name}\` 参数`, '', ...table, '');
+        lines.push(`### \`${sanitizeFenceInline(cmd.name)}\` 参数`, '', ...table, '');
       }
     }
   }

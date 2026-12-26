@@ -6,6 +6,7 @@ import type { EnvironmentManager } from './environments';
 import type { MemoryMonitor } from './memory-monitor.ts';
 import type { PluginHost } from './plugins/host';
 import type { Store } from './store';
+import type { SafeModeStatus } from '../shared/types.ts';
 import { MIN_COMPATIBLE_RPC_PROTOCOL, RPC_PROTOCOL_VERSION } from '../shared/rpc-protocol.ts';
 import { handleRpcRequestLine, type DispatchDeps } from './rpc/registry.ts';
 import { warrenPaths } from './paths.ts';
@@ -27,6 +28,7 @@ export interface RpcDeps {
   skillSourceDir?: string;
   homeDir?: string;
   appVersion?: string;
+  getSafeModeStatus?: () => SafeModeStatus;
   isPackaged?: boolean;
   quit?: () => void;
   runtimeDir?: string;
@@ -52,6 +54,7 @@ export class RpcServer {
       memoryMonitor: deps.memoryMonitor,
       skillSourceDir: deps.skillSourceDir,
       homeDir: deps.homeDir,
+      getSafeModeStatus: deps.getSafeModeStatus,
       appVersion: deps.appVersion ?? elApp?.getVersion() ?? '0.0.0',
       isPackaged: deps.isPackaged ?? elApp?.isPackaged ?? false,
       allowWindowCommands: process.env.WARREN_ALLOW_WINDOW_COMMANDS === '1',

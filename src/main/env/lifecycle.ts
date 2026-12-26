@@ -92,6 +92,7 @@ export interface LifecycleDeps {
   ) => Promise<void>;
   ensureNetworkSynced?: (id: string) => Promise<void>;
   clearStorageData: (id: string) => Promise<void>;
+  removeSession?: (id: string, options?: { purgeData?: boolean }) => Promise<{ pooled?: boolean } | void>;
   dropNet: (id: string) => void;
   ensureDirectory?: (dir: string) => Promise<void>;
   removeDirectory?: (dir: string) => Promise<void>;
@@ -454,11 +455,13 @@ export class EnvLifecycle {
     clearDownloads(id);
     clearCachedSnapshots(id);
     this.#tabSnapshot.delete(id);
-    await this.#deps.clearStorageData(id);
+    const removeResult = this.#deps.removeSession
+      ? await this.#deps.removeSession(id, { purgeData: true })
+      : (await this.#deps.clearStorageData(id), undefined);
     this.#deps.store.remove(id);
     // 紧接 store.remove 之后立即派发 env.removed，避免后续磁盘 rm 失败导致事件漏发
     this.#deps.emitBusEvent('env.removed', id, { envId: id });
-    if (config) {
+    if (config && !removeResult?.pooled) {
       await removeEnvDirectory(id, config.storagePath, this.#deps.removeDirectory, (e) => this.#deps.store.record(e));
     }
     this.#deps.store.record(makeEvent('environment.removed', `environment ${id} removed`, 'human', id));

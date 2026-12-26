@@ -8,7 +8,7 @@
  * - `npm:` / `git:` / 裸目录：保持既有开发与第三方插件打包安装流。
  */
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import os from 'node:os';
@@ -120,6 +120,19 @@ function resolveEmptyNpmUserConfig(): string {
   return process.platform === 'win32' ? 'NUL' : '/dev/null';
 }
 
+function resolveEmptyNpmGlobalConfig(): string {
+  // npm 11 拒绝 userconfig 与 globalconfig 指向同一路径（报 double-loading config），故 globalconfig 指向独立空文件
+  const filePath = path.join(NPM_CACHE, '_empty_global.npmrc');
+  try {
+    mkdirSync(NPM_CACHE, { recursive: true });
+    if (!existsSync(filePath)) writeFileSync(filePath, '', 'utf8');
+    return filePath;
+  } catch (err) {
+    console.warn('[plugins:source] 创建空 global npmrc 失败:', err instanceof Error ? err.message : String(err));
+    return process.platform === 'win32' ? 'NUL' : '/dev/null';
+  }
+}
+
 /**
  * 为受管子命令构建稳定的环境变量：
  * macOS 打包版 `.app` 经 Finder/LaunchServices 启动时 `PATH` 只有 `/usr/bin:/bin:/usr/sbin:/sbin`，
@@ -143,12 +156,20 @@ export function buildToolEnv(executable: string, baseEnv: NodeJS.ProcessEnv = pr
   for (const fallback of ['/opt/homebrew/bin', '/usr/local/bin']) {
     if (existsSync(fallback)) pushDir(fallback);
   }
+  const sanitizedEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (/^npm_config_/i.test(key)) continue;
+    sanitizedEnv[key] = value;
+  }
+  const emptyUserConfig = resolveEmptyNpmUserConfig();
+  const emptyGlobalConfig = resolveEmptyNpmGlobalConfig();
   return {
-    ...baseEnv,
+    ...sanitizedEnv,
     PATH: dirs.join(path.delimiter),
     npm_config_cache: NPM_CACHE,
     npm_config_logs_dir: path.join(NPM_CACHE, '_logs'),
-    npm_config_userconfig: resolveEmptyNpmUserConfig(),
+    npm_config_userconfig: emptyUserConfig,
+    npm_config_globalconfig: emptyGlobalConfig,
     npm_config_ignore_scripts: 'true',
   };
 }

@@ -356,6 +356,7 @@ export class PluginHost {
       pluginName: pkg?.name ?? id,
       runtime: pkg?.runtime,
       hasApp: Boolean(pkg?.app),
+      revoked: [...fp.revoked],
       signal: options.signal,
       deadlineAt: options.deadlineAt,
       ...extra,
@@ -796,12 +797,25 @@ export class PluginHost {
     );
   }
 
-  /** PC3：解除开发目录关联（绝不删除开发者目录）。 */
+  /** PC3：解除开发目录关联（绝不删除开发者目录）；经 `agent-rpc` 调用时与 `disable` 对齐过审批门。 */
   async devUnlink(id: string, options: PluginAdminOptions = {}): Promise<PluginDevUnlinkResult> {
     const adminCaller: PluginAdminCaller = options.adminCaller ?? 'trusted-ui';
-    return this.#lock.withPluginLock(id, () =>
-      this.#installer.devUnlink(id, adminCaller === 'agent-rpc' ? 'agent' : 'human'),
-    );
+    if (adminCaller === 'agent-rpc') {
+      const pkg = await this.#installer.readPackage(id).catch((err: unknown) => {
+        console.warn(`[plugins:host] devUnlink readPackage fallback for ${id}:`, err);
+        return null;
+      });
+      return this.#runApprovedAction(
+        id,
+        options,
+        (caller, fp) =>
+          this.#approvalBase('disable', id, pkg, fp, caller, options, {
+            canonicalArgs: { id, action: 'devUnlink' },
+          }),
+        () => this.#installer.devUnlink(id, 'agent'),
+      );
+    }
+    return this.#lock.withPluginLock(id, () => this.#installer.devUnlink(id, 'human'));
   }
 
   async setSetting(id: string, key: string, value: string, options: PluginAdminOptions = {}): Promise<InstalledPlugin> {

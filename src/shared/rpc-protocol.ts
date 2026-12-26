@@ -87,6 +87,7 @@ const READ_ONLY_RPC_METHODS = new Set([
   'skills.status',
   'system.handshake',
   'system.memory',
+  'system.safeModeStatus',
   'tab.list',
 ]);
 

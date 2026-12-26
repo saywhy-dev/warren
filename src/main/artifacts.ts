@@ -5,10 +5,11 @@
  * 绝对路径、字节数和 SHA-256。默认不把 base64 带回 CLI，避免一次截图把上下文打爆。
  */
 import { createHash } from 'node:crypto';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { mkdir, open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { warrenHome } from './paths.ts';
-import { guardSavePath } from './browser/policy.ts';
+import { guardSavePath, resolvePathNamei } from './browser/policy.ts';
 
 export interface ArtifactMeta {
   path: string;
@@ -43,10 +44,17 @@ export function sha256Buffer(buffer: Buffer): string {
  * 的系统目录 / 数据目录 / 绝对路径约束。
  */
 export function guardScreenshotPath(input: string): string {
-  const absolute = path.resolve(input);
-  const roots = [path.join(warrenHome(), 'artifacts'), path.join(warrenHome(), 'evidence')];
-  if (roots.some((root) => absolute === root || absolute.startsWith(root + path.sep))) return absolute;
-  return guardSavePath(absolute);
+  if (typeof input !== 'string' || !input || !path.isAbsolute(input)) {
+    throw Object.assign(new Error(`PATH_DENIED 须绝对路径: ${String(input)}`), { code: 'PATH_DENIED' });
+  }
+  const { resolved, finalIsSymlink } = resolvePathNamei(input);
+  if (finalIsSymlink) {
+    throw Object.assign(new Error(`PATH_DENIED 禁止写入符号链接目标: ${input}`), { code: 'PATH_DENIED' });
+  }
+  const home = resolvePathNamei(warrenHome()).resolved;
+  const roots = [path.join(home, 'artifacts'), path.join(home, 'evidence')];
+  if (roots.some((root) => resolved === root || resolved.startsWith(root + path.sep))) return path.normalize(input);
+  return guardSavePath(input);
 }
 
 /** 从 PNG/JPEG 字节头读取尺寸，零图像依赖。读不出来时返回 undefined，不猜。 */
@@ -81,7 +89,22 @@ export async function writeArtifact(filePath: string, data: Buffer | string): Pr
   const absolute = path.resolve(filePath);
   await mkdir(path.dirname(absolute), { recursive: true });
   const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8');
-  await writeFile(absolute, buffer);
+  let fh: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    fh = await open(
+      absolute,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+    await fh.writeFile(buffer);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ELOOP') {
+      throw Object.assign(new Error(`PATH_DENIED 拒绝写入符号链接: ${filePath}`), { code: 'PATH_DENIED' });
+    }
+    throw error;
+  } finally {
+    await fh?.close();
+  }
   const info = await stat(absolute);
   return { path: absolute, bytes: info.size, sha256: sha256Buffer(buffer) };
 }

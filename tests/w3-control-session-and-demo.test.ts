@@ -799,7 +799,7 @@ test('F10 EnvironmentManager 集成：runOnboardingDemo 成功闭环、CAPACITY_
       clearStorageData: async () => {},
       clearCache: async () => {},
       extensions: { getAllExtensions: () => [], loadExtension: async () => {} },
-      protocol: { handle() {} },
+      protocol: { handle() {}, unhandle() {} },
       webRequest: {
         onBeforeRequest() {},
         onBeforeSendHeaders() {},

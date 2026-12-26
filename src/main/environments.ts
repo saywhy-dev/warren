@@ -90,6 +90,7 @@ export interface EnvironmentManagerOptions {
   onDownloadsChanged?: () => void;
   onPluginShortcutInput?: (event: Electron.Event, input: Electron.Input) => boolean;
   onBusEvent?: (event: PluginBusEvent) => void;
+  onProxyUpdated?: (envId: string) => void;
 }
 
 export class EnvironmentManager {
@@ -134,6 +135,7 @@ export class EnvironmentManager {
       onSurfaceStateChange: options.onSurfaceStateChange,
       onDownloadsChanged: options.onDownloadsChanged,
       onPluginShortcutInput: options.onPluginShortcutInput,
+      onProxyUpdated: options.onProxyUpdated,
     });
     this.#sessions = collaborators.sessions;
     this.#views = collaborators.views;
@@ -152,6 +154,14 @@ export class EnvironmentManager {
   }
 
   // ── 视图、标签、窗口与导航 ─────────────────────────────────────────
+
+  envIdForSession(ses: Electron.Session): string | undefined {
+    return this.#sessions.envIdForSession(ses);
+  }
+
+  effectiveProxyFor(id: string): string | undefined {
+    return this.#sessions.effectiveProxyFor(id);
+  }
 
   selectSpace(id: string, space: SpaceId): void {
     this.#withWorkspaceHints([{ kind: 'env', envId: id, reason: 'env:selectSpace' }], () =>

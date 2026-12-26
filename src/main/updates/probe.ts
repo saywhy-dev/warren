@@ -51,15 +51,23 @@ async function probeGit(
   const value = spec.value;
   const hashAt = value.lastIndexOf('#');
   const repo = value.slice(0, hashAt);
-  const ref = value.slice(hashAt + 1);
-  const output = await run('git', ['ls-remote', '--', repo, ref]);
-  const commit = output
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/)[0] ?? '')
-    .find((item) => /^[0-9a-f]{40}$/i.test(item));
-  if (!commit) return undefined;
-  const pinnedCommit = /^[0-9a-f]{7,40}$/i.test(ref);
+  const rawRef = value.slice(hashAt + 1).trim();
+  const pinnedCommit = /^[0-9a-f]{7,40}$/i.test(rawRef);
   if (pinnedCommit) return undefined;
-  if (!isNewerVersion(installedVersion, ref)) return undefined;
-  return { version: ref.replace(/^v/, ''), resolved: commit };
+  const tagName = rawRef.startsWith('refs/tags/') ? rawRef.slice('refs/tags/'.length) : rawRef;
+  if (!tagName || rawRef.startsWith('refs/heads/') || !isNewerVersion(installedVersion, tagName)) return undefined;
+  const queryRefs = rawRef.startsWith('refs/tags/')
+    ? [rawRef, `${rawRef}^{}`]
+    : [`refs/tags/${tagName}`, `refs/tags/${tagName}^{}`, `refs/heads/${tagName}`];
+  const output = await run('git', ['ls-remote', '--', repo, ...queryRefs]);
+  const entries = output
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/))
+    .filter((parts): parts is [string, string] => parts.length >= 2 && /^[0-9a-f]{40}$/i.test(parts[0] ?? ''));
+  const peeledTag = entries.find(([, fullRef]) => fullRef === `refs/tags/${tagName}^{}`);
+  const directTag = entries.find(([, fullRef]) => fullRef === `refs/tags/${tagName}`);
+  const tagCommit = peeledTag?.[0] ?? directTag?.[0];
+  // 严格区分 refs/tags 与 refs/heads：仅存在同名分支时绝不视为 pinned tag
+  if (!tagCommit) return undefined;
+  return { version: tagName.replace(/^v/, ''), resolved: tagCommit };
 }

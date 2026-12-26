@@ -537,9 +537,24 @@ export async function commitPreparedInstall(
     const shouldWatchHealth = ctx.existed && ctx.keepEnabled && deps.statusOf(ctx.id).status === 'running';
     if (shouldWatchHealth) {
       let watchCancelled = false;
+      let watchSettled = false;
+      let cancelCleanupStarted = false;
+      const cleanupBackupAndSnapshot = async (): Promise<void> => {
+        const resolvedRoot = path.resolve(ctx.backupRoot);
+        const resolvedBackup = path.resolve(ctx.backup);
+        if (ctx.existed && resolvedBackup.startsWith(resolvedRoot + path.sep)) {
+          await rm(resolvedBackup, { recursive: true, force: true }).catch((err: unknown) => {
+            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+              console.warn(`[plugins:commit] 清理备份目录失败 ${ctx.id}:`, err instanceof Error ? err.message : err);
+            }
+          });
+        }
+        await cleanupPluginDataSnapshot(dataSnapshot);
+      };
       const runSerialized = async (fn: () => Promise<void>): Promise<void> => {
         const execute = async () => {
           if (watchCancelled) return;
+          watchSettled = true;
           await fn();
         };
         if (deps.runLocked) {
@@ -583,6 +598,15 @@ export async function commitPreparedInstall(
         cancel: () => {
           watchCancelled = true;
           rawWatch.cancel();
+          if (!watchSettled && !cancelCleanupStarted) {
+            cancelCleanupStarted = true;
+            void cleanupBackupAndSnapshot().catch((err: unknown) => {
+              console.warn(
+                `[plugins:commit] 取消观察窗后清理备份失败 ${ctx.id}:`,
+                err instanceof Error ? err.message : String(err),
+              );
+            });
+          }
         },
       };
       deps.onHealthWatchCreated?.(ctx.id, guardedWatch);

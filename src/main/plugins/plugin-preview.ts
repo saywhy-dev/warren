@@ -27,7 +27,33 @@ function extractGitRef(source: string): string | undefined {
   const hashAt = value.lastIndexOf('#');
   if (hashAt < 0) return undefined;
   const ref = value.slice(hashAt + 1).trim();
-  return ref || undefined;
+  if (!ref) return undefined;
+  return ref.startsWith('refs/tags/') ? ref.slice('refs/tags/'.length) : ref;
+}
+
+/** 归一化 `git:` 来源键，消除 `file://` 与 `refs/tags/` 等价别名差异。 */
+export function canonicalizeGitSourceKey(source: string): string | undefined {
+  if (!source.startsWith('git:')) return undefined;
+  const value = source.slice(4).trim();
+  const hashAt = value.lastIndexOf('#');
+  const rawRepo = (hashAt >= 0 ? value.slice(0, hashAt) : value).trim();
+  const rawRef = hashAt >= 0 ? value.slice(hashAt + 1).trim() : '';
+  if (!rawRepo) return undefined;
+  let normRepo = rawRepo;
+  if (normRepo.startsWith('file://')) {
+    try {
+      const parsed = new URL(normRepo);
+      normRepo = decodeURIComponent(parsed.pathname);
+    } catch {
+      normRepo = normRepo.slice('file://'.length);
+    }
+  }
+  if (normRepo.startsWith('/')) {
+    normRepo = path.posix.normalize(normRepo);
+  }
+  normRepo = normRepo.replace(/\/+$/, '');
+  const normRef = rawRef.startsWith('refs/tags/') ? rawRef.slice('refs/tags/'.length) : rawRef;
+  return normRef ? `git:${normRepo}#${normRef}` : `git:${normRepo}`;
 }
 
 /**
@@ -39,9 +65,10 @@ export function detectGitTagMove(
   nextSource: string,
   nextResolved: string,
 ): { previousSha: string; nextSha: string; ref?: string } | undefined {
-  if (!nextSource.startsWith('git:')) return undefined;
-  if (!prevInstall || prevInstall.source !== nextSource) return undefined;
-  const prevSha = prevInstall.resolved?.trim() ?? '';
+  const nextKey = canonicalizeGitSourceKey(nextSource);
+  const prevKey = prevInstall?.source ? canonicalizeGitSourceKey(prevInstall.source) : undefined;
+  if (!nextKey || !prevKey || prevKey !== nextKey) return undefined;
+  const prevSha = prevInstall?.resolved?.trim() ?? '';
   const nextSha = nextResolved.trim();
   if (!isFullGitSha(prevSha) || !isFullGitSha(nextSha)) return undefined;
   if (prevSha.toLowerCase() === nextSha.toLowerCase()) return undefined;

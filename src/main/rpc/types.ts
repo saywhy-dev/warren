@@ -1,7 +1,7 @@
 /**
  * RPC 协议注册表共享类型与入参上下文。
  */
-import type { RpcErrorDetails, SpaceId, TabRef } from '../../shared/types.ts';
+import type { RpcErrorDetails, SafeModeStatus, SpaceId, TabRef } from '../../shared/types.ts';
 import type { BrowserController } from '../browser/controller.ts';
 import type { EnvironmentManager } from '../environments.ts';
 import type { MemoryMonitor } from '../memory-monitor.ts';
@@ -25,6 +25,7 @@ export interface DispatchDeps {
   memoryMonitor?: Pick<MemoryMonitor, 'snapshot' | 'reclaimShellSurfaces'>;
   skillSourceDir?: string;
   homeDir?: string;
+  getSafeModeStatus?: () => SafeModeStatus;
   isPackaged: boolean;
   /** 允许 debug.* 里改窗口位置/可见性/前台的命令。默认 false：回归不碰用户的窗口。 */
   allowWindowCommands?: boolean;

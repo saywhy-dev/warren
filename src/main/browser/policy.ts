@@ -4,7 +4,7 @@
  * `page.cdp` 选的是发送会话，不缩小作用域（Ego clearing-state 同款警告）——
  * 所以整 profile 级的方法一律禁掉，只给单 origin 版。
  */
-import { realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseTld } from 'tldts';
@@ -47,20 +47,102 @@ export function checkCdpAllowed(method: string): void {
   // Network.* / Storage.* 不在 ALLOWED 里，上面的域检查已拦；这里兜底防以后放宽域时漏网
 }
 
-/** 对尚不存在的目标路径，沿最近已存在的父目录做 realpath 解析，彻底阻断符号链接逃逸。 */
-function resolveRealPathBestEffort(target: string): string {
-  const suffixes: string[] = [];
-  let cursor = path.resolve(target);
-  while (true) {
-    try {
-      const real = realpathSync(cursor);
-      return suffixes.length > 0 ? path.join(real, ...suffixes.reverse()) : real;
-    } catch {
-      const parent = path.dirname(cursor);
-      if (parent === cursor) return path.resolve(target);
-      suffixes.push(path.basename(cursor));
-      cursor = parent;
+function pathDenied(message: string): Error {
+  return Object.assign(new Error(`PATH_DENIED ${message}`), { code: 'PATH_DENIED' });
+}
+
+function splitRawSegments(rawPath: string): string[] {
+  return rawPath.split(/[\\/]+/).filter((seg) => seg !== '' && seg !== '.');
+}
+
+/**
+ * 逐段 POSIX `namei` 符号链接解析（严禁前置 `path.normalize()`）：
+ * - 原样保留 `'..'` 入队逐段 `lstatSync` / `readlinkSync`，防止 `/tmp/link_to_etc/../bin/sh` 被词法折叠绕过；
+ * - 跟进悬空软链并标记 `finalIsSymlink`（允许父目录系统软链如 macOS `/tmp -> /private/tmp`）；
+ * - 遇到 `ENOENT` 后若剩余队列仍含 `'..'`，直接抛 `PATH_DENIED`；
+ * - 超过 `maxSymlinks` 抛 `PATH_DENIED` 阻断软链环。
+ */
+export function resolvePathNamei(inputPath: string, maxSymlinks = 40): { resolved: string; finalIsSymlink: boolean } {
+  if (typeof inputPath !== 'string' || !inputPath || inputPath.includes('\0')) {
+    throw pathDenied(`非法路径: ${String(inputPath)}`);
+  }
+  if (!path.isAbsolute(inputPath)) {
+    throw pathDenied(`须绝对路径: ${inputPath}`);
+  }
+  const root = path.parse(inputPath).root;
+  const rawRest = inputPath.slice(root.length);
+  const queue = splitRawSegments(rawRest);
+  let current = root;
+  let hops = 0;
+  let finalIsSymlink = false;
+  let missing = false;
+
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    if (seg === '..') {
+      if (missing) {
+        throw pathDenied(`禁止对不存在目录使用 .. 穿越: ${inputPath}`);
+      }
+      current = path.dirname(current);
+      continue;
     }
+    if (missing) {
+      current = path.join(current, seg);
+      continue;
+    }
+    const next = path.join(current, seg);
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(next);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        if (queue.includes('..')) {
+          throw pathDenied(`禁止对不存在目录使用 .. 穿越: ${inputPath}`);
+        }
+        missing = true;
+        current = next;
+        continue;
+      }
+      throw pathDenied(`无法解析路径 (${code ?? 'ERR'}): ${inputPath}`);
+    }
+    if (!st.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    hops += 1;
+    if (hops > maxSymlinks) {
+      throw pathDenied(`符号链接层数超过上限 (${maxSymlinks}): ${inputPath}`);
+    }
+    if (queue.length === 0) {
+      finalIsSymlink = true;
+    }
+    let linkTarget: string;
+    try {
+      linkTarget = readlinkSync(next);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      throw pathDenied(`无法读取符号链接 (${code ?? 'ERR'}): ${inputPath}`);
+    }
+    if (linkTarget.includes('\0')) {
+      throw pathDenied(`符号链接目标含空字节: ${inputPath}`);
+    }
+    if (path.isAbsolute(linkTarget)) {
+      const targetRoot = path.parse(linkTarget).root;
+      current = targetRoot;
+      queue.unshift(...splitRawSegments(linkTarget.slice(targetRoot.length)));
+    } else {
+      queue.unshift(...splitRawSegments(linkTarget));
+    }
+  }
+  return { resolved: current, finalIsSymlink };
+}
+
+function resolveTrustedRootBestEffort(target: string): string {
+  try {
+    return resolvePathNamei(target).resolved;
+  } catch {
+    return path.resolve(target);
   }
 }
 
@@ -72,23 +154,24 @@ function isWithinRoot(candidate: string, root: string): boolean {
 /** 写下载/上传目标路径的护栏。返回净化后的绝对路径。 */
 export function guardSavePath(input: string): string {
   if (typeof input !== 'string' || !input) {
-    throw Object.assign(new Error(`PATH_DENIED 空路径`), { code: 'PATH_DENIED' });
+    throw pathDenied('空路径');
   }
   if (!path.isAbsolute(input)) {
-    throw Object.assign(new Error(`PATH_DENIED 须绝对路径: ${input}`), { code: 'PATH_DENIED' });
+    throw pathDenied(`须绝对路径: ${input}`);
+  }
+  const { resolved: resolvedReal, finalIsSymlink } = resolvePathNamei(input);
+  if (finalIsSymlink) {
+    throw pathDenied(`禁止写入符号链接目标: ${input}`);
   }
   const normalized = path.normalize(input);
-  const resolvedReal = resolveRealPathBestEffort(normalized);
   const candidates = resolvedReal === normalized ? [normalized] : [normalized, resolvedReal];
 
   // 数据根（默认 ~/.warren，WARREN_HOME 可覆盖）：整个根与符号链接真实根都护住
   const dataRoot = warrenHome();
-  const realDataRoot = resolveRealPathBestEffort(dataRoot);
+  const realDataRoot = resolveTrustedRootBestEffort(dataRoot);
   for (const candidate of candidates) {
     if (isWithinRoot(candidate, dataRoot) || isWithinRoot(candidate, realDataRoot)) {
-      throw Object.assign(new Error(`PATH_DENIED 禁止读写 ${dataRoot} 数据目录`), {
-        code: 'PATH_DENIED',
-      });
+      throw pathDenied(`禁止读写 ${dataRoot} 数据目录`);
     }
   }
 
@@ -107,12 +190,10 @@ export function guardSavePath(input: string): string {
   ];
   for (const rel of sensitiveHomeRel) {
     const rawRoot = path.join(home, rel);
-    const realRoot = resolveRealPathBestEffort(rawRoot);
+    const realRoot = resolveTrustedRootBestEffort(rawRoot);
     for (const candidate of candidates) {
       if (isWithinRoot(candidate, rawRoot) || isWithinRoot(candidate, realRoot)) {
-        throw Object.assign(new Error(`PATH_DENIED 禁止访问敏感凭据路径: ${input}`), {
-          code: 'PATH_DENIED',
-        });
+        throw pathDenied(`禁止访问敏感凭据路径: ${input}`);
       }
     }
   }
@@ -131,9 +212,7 @@ export function guardSavePath(input: string): string {
     for (const d of SYS_DIRS) {
       for (const candidate of candidates) {
         if (isWithinRoot(candidate, d)) {
-          throw Object.assign(new Error(`PATH_DENIED 禁止读写系统目录: ${input}`), {
-            code: 'PATH_DENIED',
-          });
+          throw pathDenied(`禁止读写系统目录: ${input}`);
         }
       }
     }

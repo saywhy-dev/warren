@@ -47,6 +47,20 @@ export const systemRpcEndpoints: RpcDomainTable = {
     gate: 'read',
     handler: ({ deps }) => deps.store.appSettings(),
   },
+  'system.safeModeStatus': {
+    kind: 'read',
+    summary: '读取宿主主进程实时安全模式状态',
+    params: [],
+    gate: 'read',
+    handler: ({ deps }) => {
+      const status = deps.getSafeModeStatus?.() ?? { active: false, consecutiveUnreadyBoots: 0 };
+      return {
+        ...status,
+        enabled: status.active,
+        source: 'runtime' as const,
+      };
+    },
+  },
   'system.memory': {
     kind: 'read',
     summary: '采集按 PID 去重后的进程内存归因与压力快照',

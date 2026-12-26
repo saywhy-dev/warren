@@ -66,14 +66,34 @@ export class Store {
   }
 
   #reconcileStoragePaths(): void {
-    for (const config of this.list()) {
-      const expected = this.storagePathFor(config.id);
-      if (config.storagePath === expected) continue;
-      const trustedCa =
-        config.trustedCa && config.trustedCa.startsWith(config.storagePath + path.sep)
-          ? path.join(expected, path.relative(config.storagePath, config.trustedCa))
-          : config.trustedCa;
-      this.#envs.insertConfig({ ...config, storagePath: expected, trustedCa });
+    const sessionsRoot = path.resolve(path.dirname(this.#dbFile), 'sessions') + path.sep;
+    const rows = this.database.prepare('SELECT id, storage_path, trusted_ca FROM environments').all() as Row[];
+    const updates: Array<{ id: string; storagePath: string; trustedCa: string | null }> = [];
+    for (const row of rows) {
+      const id = String(row.id);
+      const currentStoragePath = typeof row.storage_path === 'string' ? row.storage_path : '';
+      // 已位于当前 dataRoot/sessions/ 下（含复用池槽位）时保留原路径，仅跨根搬迁时定向重定位
+      if (currentStoragePath.startsWith(sessionsRoot)) continue;
+      const expected = this.storagePathFor(id);
+      if (currentStoragePath === expected) continue;
+      const currentCa = typeof row.trusted_ca === 'string' && row.trusted_ca ? row.trusted_ca : null;
+      const nextCa =
+        currentCa && currentCa.startsWith(currentStoragePath + path.sep)
+          ? path.join(expected, path.relative(currentStoragePath, currentCa))
+          : currentCa;
+      updates.push({ id, storagePath: expected, trustedCa: nextCa });
+    }
+    if (updates.length === 0) return;
+    const stmt = this.database.prepare('UPDATE environments SET storage_path = ?, trusted_ca = ? WHERE id = ?');
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of updates) {
+        stmt.run(item.storagePath, item.trustedCa, item.id);
+      }
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
     }
   }
 
@@ -85,6 +105,9 @@ export class Store {
   // ── 环境 / 分组 / 运行态 / 标签快照 ─────────────────────────────
 
   storagePathFor = (id: string): string => this.#envs.storagePathFor(id);
+  updateStoragePath = (id: string, storagePath: string): void => {
+    this.database.prepare('UPDATE environments SET storage_path = ? WHERE id = ?').run(storagePath, id);
+  };
   listConfigs = (): EnvironmentConfig[] => this.#envs.listConfigs();
   list = (): Environment[] => this.#envs.list();
   get = (id: string): Environment | undefined => this.#envs.get(id);

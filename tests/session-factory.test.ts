@@ -216,6 +216,12 @@ void test('EnvSessionFactory: 冷环境 ensureNetworkSynced、fetchInSession 与
       store,
       onChange: () => undefined,
       sessionFromPath: () => fakeSes.session,
+      fetchRequest: async (ses, req) =>
+        ses.fetch(req.url, {
+          method: req.method,
+          headers: Object.fromEntries(req.headers.entries()),
+          credentials: req.credentials,
+        }),
       createOffscreenWindow: () => {
         const handle = makeFakeOffscreenWindow();
         offscreenDestroyed = handle.isDestroyed;

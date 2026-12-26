@@ -202,7 +202,7 @@ export interface AppUpdateStatus {
   progressBytes?: number;
   totalBytes?: number;
   cancelled?: boolean;
-  downloaded?: { path: string; bytes: number; verifiedTeamId?: string };
+  downloaded?: { path: string; bytes: number; sha256?: string; verifiedTeamId?: string };
   error?: string;
   bootReceipt?: AppUpdateBootReceipt;
   blockedVersion?: string;

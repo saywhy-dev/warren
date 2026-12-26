@@ -297,6 +297,7 @@ export function createUpdateIpcHandlers(deps: UpdateIpcRoutesDeps): UpdateIpcHan
       channel: deps.getChannel?.() ?? rawStatus.channel,
       verifiedTeamId: rawStatus.downloaded?.verifiedTeamId,
       zipPath: preflight.downloadedPath,
+      expectedSha256: rawStatus.downloaded?.sha256,
       execPath: deps.execPath ?? process.execPath,
       isPackaged: deps.isPackaged?.() ?? false,
       platform: deps.platform,

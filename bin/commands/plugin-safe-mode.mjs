@@ -30,9 +30,11 @@ function readSafeModeState(homeDir) {
     typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
   return {
     homeDir,
+    active: flag?.enabled === true,
     enabled: flag?.enabled === true,
     ...(typeof flag?.reason === 'string' && flag.reason ? { reason: flag.reason } : {}),
     consecutiveUnreadyBoots,
+    source: 'disk',
     flagFile,
     sentinelFile,
   };
@@ -43,12 +45,38 @@ function formatSafeModeStatus(state) {
   return `安全模式: ${mode} | 连续未就绪启动: ${state.consecutiveUnreadyBoots} | 数据根: ${state.homeDir}`;
 }
 
-export async function handlePluginSafeMode({ args, asJson }) {
+export async function handlePluginSafeMode({ args, asJson, call }) {
   const action = (args[2] ?? 'status').toLowerCase();
   const { home } = warrenPaths();
   if (action === 'status') {
-    const state = readSafeModeState(home);
-    print(state, asJson, formatSafeModeStatus);
+    const diskState = readSafeModeState(home);
+    if (typeof call === 'function') {
+      try {
+        const live = await call('system.safeModeStatus');
+        if (live && typeof live === 'object') {
+          const active = live.active === true || live.enabled === true;
+          const merged = {
+            ...diskState,
+            ...live,
+            active,
+            enabled: active,
+            source: 'runtime',
+          };
+          print(merged, asJson, formatSafeModeStatus);
+          return 0;
+        }
+      } catch (error) {
+        const code = String(error?.code ?? '');
+        const msg = error instanceof Error ? error.message : String(error);
+        const isExpectedOffline =
+          /^(ENOENT|ECONNREFUSED|EPIPE|CORE_OFFLINE|RPC_UNAVAILABLE|UNKNOWN_METHOD)$/i.test(code) ||
+          /not running|未运行|ENOENT|ECONNREFUSED/i.test(msg);
+        if (!isExpectedOffline) {
+          console.warn(`[plugin safe-mode] 查询在线状态失败，回退磁盘哨兵: ${msg}`);
+        }
+      }
+    }
+    print(diskState, asJson, formatSafeModeStatus);
     return 0;
   }
   if (action === 'on') {

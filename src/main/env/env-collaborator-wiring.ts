@@ -40,6 +40,7 @@ export interface EnvCollaboratorWiringDeps {
   onSurfaceStateChange?: (state: WindowSurfaceState) => void;
   onDownloadsChanged?: () => void;
   onPluginShortcutInput?: (event: Electron.Event, input: Electron.Input) => boolean;
+  onProxyUpdated?: (envId: string) => void;
 }
 
 export interface EnvCollaborators {
@@ -61,6 +62,7 @@ export function createEnvCollaborators(deps: EnvCollaboratorWiringDeps): EnvColl
     onChange: deps.emitChange,
     hasActiveDownload: (id) => views.downloads(id).some((item) => item.state === 'progressing'),
     emitBusEvent: (type, envId, payload) => deps.emitBusEvent(type, envId, payload),
+    onProxyUpdated: deps.onProxyUpdated,
   });
 
   views = new EnvViewCoordinator({
@@ -145,6 +147,7 @@ export function createEnvCollaborators(deps: EnvCollaboratorWiringDeps): EnvColl
     },
     ensureNetworkSynced: (id) => sessions.ensureNetworkSynced(id),
     clearStorageData: (id) => sessions.clearStorageData(id),
+    removeSession: (id, opts) => sessions.remove(id, opts),
     dropNet: (id) => sessions.drop(id),
     wireDownloads: (ses, id, pendingFor) =>
       wireDownloads(
@@ -159,8 +162,8 @@ export function createEnvCollaborators(deps: EnvCollaboratorWiringDeps): EnvColl
     detachTelemetry: (id) => sessions.detachTelemetry(id),
     clearTelemetry: (id) => sessions.clearTelemetry(id),
     isNetBusy: (id) => sessions.isNetBusy(id),
-    createSpaceManager: (id, space, ses, trustedCa, pending) =>
-      views.createSpaceManager(id, space, ses, () => sessions.trustedCaFor(id) ?? trustedCa, pending),
+    createSpaceManager: (id, space, ses, _trustedCa, pending) =>
+      views.createSpaceManager(id, space, ses, () => sessions.trustedCaFor(id), pending),
     newTabUrl,
     decorate: deps.decorate,
     selectEnv: (id) => views.select(id),

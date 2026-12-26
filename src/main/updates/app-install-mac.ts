@@ -11,13 +11,14 @@
  *    脚本内绝无字符串拼接路径；第二步 `mv` 失败立即回滚 `.old` 备份恢复原 `.app`。
  */
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   accessSync,
   constants as fsConstants,
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -63,6 +64,7 @@ export interface LaunchMacAtomicUpdateOptions {
   readonly verifiedTeamId?: string;
   readonly requireVerifiedSignature?: boolean;
   readonly zipPath: string;
+  readonly expectedSha256?: string;
   readonly execPath: string;
   readonly appBundlePath?: string;
   readonly isPackaged: boolean;
@@ -75,6 +77,10 @@ export interface LaunchMacAtomicUpdateOptions {
   readonly checkParentWritable?: (parentDir: string) => boolean;
   readonly extractZip?: (zipPath: string, stagingDir: string) => Promise<void>;
   readonly stripQuarantine?: (stagedAppPath: string) => Promise<void>;
+  readonly verifyStagedApp?: (
+    stagedAppPath: string,
+    expectedTeamId: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 
 export type LaunchMacAtomicUpdateResult =
@@ -273,6 +279,53 @@ async function defaultStripQuarantine(stagedAppPath: string): Promise<void> {
   }
 }
 
+async function defaultVerifyStagedApp(
+  stagedAppPath: string,
+  expectedTeamId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const requiredTeam = expectedTeamId.trim();
+  if (!requiredTeam) {
+    return { ok: false, reason: '缺少预期的 Apple Team ID，拒绝安装未核验签名的应用包' };
+  }
+  try {
+    await execFileAsync('/usr/bin/codesign', ['--verify', '--deep', '--strict', stagedAppPath], { timeout: 30_000 });
+    const info = await execFileAsync('/usr/bin/codesign', ['-dv', '--verbose=4', stagedAppPath], { timeout: 15_000 });
+    const output = `${String(info.stderr ?? '')}\n${String(info.stdout ?? '')}`;
+    const match = /^TeamIdentifier=(.+)$/m.exec(output);
+    const actualTeam = match?.[1]?.trim() ?? '';
+    if (!actualTeam || actualTeam === 'not set') {
+      return { ok: false, reason: '解压后的应用包缺少有效 TeamIdentifier，已拒绝安装' };
+    }
+    if (actualTeam !== requiredTeam) {
+      return {
+        ok: false,
+        reason: `解压后的应用包 TeamIdentifier 不符：期望 ${requiredTeam}，实际 ${actualTeam}`,
+      };
+    }
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `解压后的应用包签名复验失败：${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+function verifyExpectedZipSha256(
+  zipPath: string,
+  expectedSha256: string,
+): { ok: true } | { ok: false; reason: string } {
+  const normalized = expectedSha256.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    return { ok: false, reason: '更新包预期 SHA-256 摘要格式非法，已拒绝解压安装' };
+  }
+  const actual = createHash('sha256').update(readFileSync(zipPath)).digest('hex').toLowerCase();
+  if (actual !== normalized) {
+    return { ok: false, reason: `更新包 SHA-256 复验失败：期望 ${normalized}，实际 ${actual}` };
+  }
+  return { ok: true };
+}
+
 function findStagedAppBundle(stagingDir: string, preferredName: string): string | undefined {
   const entries = readdirSync(stagingDir, { withFileTypes: true });
   const appDirs = entries.filter((entry) => entry.isDirectory() && entry.name.endsWith('.app'));
@@ -318,6 +371,13 @@ export async function prepareAndLaunchMacAtomicUpdate(
     return { ok: false, fallbackReason: `未找到已下载的更新包：${options.zipPath}` };
   }
 
+  if (options.expectedSha256 !== undefined) {
+    const hashCheck = verifyExpectedZipSha256(options.zipPath, options.expectedSha256);
+    if (!hashCheck.ok) {
+      return { ok: false, fallbackReason: hashCheck.reason };
+    }
+  }
+
   const targetAppPath = eligibility.appBundlePath;
   const parentDir = eligibility.parentDir;
   const appBaseName = path.basename(targetAppPath);
@@ -327,6 +387,7 @@ export async function prepareAndLaunchMacAtomicUpdate(
   const backupAppPath = path.join(parentDir, `.${appBaseName}.old-${ts}`);
   const extractZip = options.extractZip ?? defaultExtractZip;
   const stripQuarantine = options.stripQuarantine ?? defaultStripQuarantine;
+  const verifyStagedApp = options.verifyStagedApp ?? defaultVerifyStagedApp;
   let pendingWritten = false;
 
   try {
@@ -345,6 +406,12 @@ export async function prepareAndLaunchMacAtomicUpdate(
     if (!existsSync(infoPlist)) {
       cleanupStagingQuietly(stagingDir);
       return { ok: false, fallbackReason: '解压后的应用缺少 Contents/Info.plist，已退化为手动替换' };
+    }
+
+    const sigCheck = await verifyStagedApp(stagedAppPath, options.verifiedTeamId ?? '');
+    if (!sigCheck.ok) {
+      cleanupStagingQuietly(stagingDir);
+      return { ok: false, fallbackReason: sigCheck.reason };
     }
 
     const parentDev = statSync(parentDir).dev;

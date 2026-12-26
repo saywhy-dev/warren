@@ -1,46 +1,36 @@
 /**
  * 插件生命周期管理：启停、热重载、激活/销毁、崩溃状态与指数退避重连、事件订阅强清理。
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EnvironmentManager } from '../environments';
 import type { Store } from '../store';
 import { pluginAutoApproves } from '../domain/approval.ts';
-import { createHandlers, dispatchHostCall } from './api/index.ts';
-import type { HostHandler } from './api/types.ts';
-import { currentCaller, currentEnvironmentId, currentLeaseId, runWithPluginContext } from './call-context.ts';
+import {
+  CancelledActivationError,
+  createActivePlugin,
+  resolveCrashCount,
+  verifyAndFilterExternalPids,
+  writeRuntimeBootstraps,
+  type ActivePluginInstance,
+} from './lifecycle-activation.ts';
 import type { PluginEventBus } from './event-bus.ts';
 import { evaluatePluginCompatibility } from './compat.ts';
-import { assertPluginStylesExist, hashPluginDir, pluginError, readRawPluginPackageAt } from './installer-fs.ts';
+import { pluginError, readRawPluginPackageAt } from './installer-fs.ts';
 import { PluginCrashBreaker } from '../startup-safety.ts';
 import type { PluginProxyCleanupReason } from './plugin-proxy-cleanup.ts';
-import { filterOwnedExternalPids, readProcessTable, type PsProcessEntry } from './process-table.ts';
+import type { PsProcessEntry } from './process-table.ts';
 import { tierOf, type Permission } from '../../shared/permissions.ts';
-import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
 import type { PluginPackage } from './package.ts';
 import type { PluginState } from './registry.ts';
-import type { LogLevel, PluginCrashInfo, PluginRuntimeAdapter } from './runtime-base.ts';
-import { HOST_BOOTSTRAP, HostRuntime } from './runtime-host.ts';
-import { SANDBOX_BOOTSTRAP, SandboxRuntime } from './runtime-sandbox.ts';
+import type { LogLevel, PluginCrashInfo } from './runtime-base.ts';
 import type { NetGuardOptions, RawTransportRequest, RawTransportResponse } from './net-guard.ts';
 import type { PluginApprovalGate } from './approval-gate.ts';
 import type { PluginSettings } from './settings.ts';
-import { PluginStorage } from './storage.ts';
 import type { InstalledPlugin, PluginDisposeReason, PluginStatus } from '../../shared/types.ts';
 
-export interface ActivePlugin {
-  instanceId: string;
-  adapter: PluginRuntimeAdapter;
-  storage: PluginStorage;
-  settings: PluginSettings;
-  handlers: Record<string, HostHandler>;
-  permissions: ReadonlySet<Permission>;
-  startedAt: number;
-  disposing?: boolean;
-  disposed: boolean;
-}
+export type ActivePlugin = ActivePluginInstance;
 
 export interface CrashRecord {
   count: number;
@@ -51,13 +41,6 @@ export interface CrashRecord {
 
 export function isNeedsConfiguration(error: unknown): boolean {
   return (error as { name?: string })?.name === 'NeedsConfigurationError';
-}
-
-class CancelledActivationError extends Error {
-  constructor() {
-    super('activation cancelled');
-    this.name = 'CancelledActivationError';
-  }
 }
 
 const DEFAULT_RECONNECT_BASE_MS = 1000;
@@ -175,16 +158,12 @@ export class PluginLifecycle {
   /** 进程内幂等写入两份 worker bootstrap，避免每个插件激活反复覆盖写盘。 */
   async ensureBootstraps(): Promise<void> {
     if (!this.#bootstrapsPromise) {
-      this.#bootstrapsPromise = (async () => {
-        await mkdir(path.dirname(this.#hostBootstrapPath), { recursive: true });
-        await Promise.all([
-          writeFile(this.#hostBootstrapPath, HOST_BOOTSTRAP),
-          writeFile(this.#sandboxBootstrapPath, SANDBOX_BOOTSTRAP),
-        ]);
-      })().catch((error) => {
-        this.#bootstrapsPromise = undefined;
-        throw error;
-      });
+      this.#bootstrapsPromise = writeRuntimeBootstraps(this.#hostBootstrapPath, this.#sandboxBootstrapPath).catch(
+        (error) => {
+          this.#bootstrapsPromise = undefined;
+          throw error;
+        },
+      );
     }
     return this.#bootstrapsPromise;
   }
@@ -346,37 +325,27 @@ export class PluginLifecycle {
     runtime: 'sandbox' | 'host',
     rawPids: unknown,
   ): Promise<{ accepted: number[]; rejected: unknown[] }> {
-    if (runtime !== 'host') {
-      pluginError('PLUGIN_RUNTIME_FORBIDDEN', '仅 runtime=host 插件允许上报外部进程 PID');
-    }
-    if (!Array.isArray(rawPids)) {
-      pluginError('PLUGIN_BAD_REQUEST', 'reportExternalPids 需要 PID 数字数组');
-    }
-    if (rawPids.length > 32) {
-      pluginError('PLUGIN_BAD_REQUEST', '单插件上报外部进程 PID 上限为 32 个');
-    }
-    if (rawPids.length === 0) {
-      this.#externalPids.delete(id);
-      return { accepted: [], rejected: [] };
-    }
     const expectedEpoch = this.#currentEpoch(id);
     const startActive = this.#active.get(id);
-    const table = await (this.#deps.readProcessTable ? this.#deps.readProcessTable() : readProcessTable());
-    if (
-      this.#disposed ||
-      !startActive ||
-      startActive.disposed ||
-      startActive.disposing ||
-      this.#active.get(id) !== startActive ||
-      this.#currentEpoch(id) !== expectedEpoch
-    ) {
-      return { accepted: [], rejected: [] };
-    }
-    const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-    const { accepted, rejected } = filterOwnedExternalPids(rawPids as number[], table, currentUid, process.pid);
-    if (accepted.length > 0) this.#externalPids.set(id, new Set(accepted));
+    const outcome = await verifyAndFilterExternalPids({
+      id,
+      runtime,
+      rawPids,
+      expectedEpoch,
+      startActive,
+      readTable: this.#deps.readProcessTable,
+      isStillValid: () =>
+        !this.#disposed &&
+        Boolean(startActive) &&
+        !startActive!.disposed &&
+        !startActive!.disposing &&
+        this.#active.get(id) === startActive &&
+        this.#currentEpoch(id) === expectedEpoch,
+    });
+    if (!outcome.apply) return { accepted: [], rejected: [] };
+    if (outcome.accepted.length > 0) this.#externalPids.set(id, new Set(outcome.accepted));
     else this.#externalPids.delete(id);
-    return { accepted, rejected };
+    return { accepted: outcome.accepted, rejected: outcome.rejected };
   }
 
   /** PC2：向活跃 worker 无感推送最新设置值（零重启）；若无活跃 worker 返回 false。 */
@@ -622,187 +591,32 @@ export class PluginLifecycle {
   }
 
   async #createActive(pkg: PluginPackage, instanceId: string, expectedEpoch: number): Promise<ActivePlugin> {
-    const id = pkg.id;
-    const dir = this.#deps.dirFor(id);
-    let storageToClose: PluginStorage | undefined;
-    let adapterToDispose: PluginRuntimeAdapter | undefined;
-    const assertAlive = (): void => {
-      if (this.#disposed || this.#currentEpoch(id) !== expectedEpoch || !this.#deps.getState().enabled.includes(id)) {
-        throw new CancelledActivationError();
-      }
-    };
-    try {
-      assertAlive();
-      const install = this.#deps.getState().installs[id];
-      await assertPluginStylesExist(dir, pkg.styles);
-      if (!install?.devLinkPath) {
-        const recorded = install?.digest;
-        const actual = await hashPluginDir(dir);
-        assertAlive();
-        if (recorded && recorded !== actual) {
-          throw Object.assign(new Error('插件目录内容与安装时不一致（摘要不符），请重新安装'), {
-            code: 'PLUGIN_DIGEST_MISMATCH',
-          });
-        }
-      }
-
-      const dataDir = path.join(path.dirname(this.#deps.root), 'plugin-data', id);
-      const storage = new PluginStorage({ dir, dataDir, pluginId: id, db: this.#deps.db });
-      storageToClose = storage;
-      await storage.load();
-      this.#declaredPermissions.set(id, new Set(pkg.permissions));
-      const settings = await this.#deps.settingsFor(id, pkg);
-      // 仅在激活阶段预热解密 secret（list/decorate 热路径永不解密，H4）
-      settings.warmSecrets(pkg.contributes.settings);
-      assertAlive();
-
-      const handlers = createHandlers({
-        pluginId: id,
-        runtime: pkg.runtime,
-        currentEnvironmentId,
-        currentCaller,
-        require: (permission) => this.requirePermission(id, permission),
-        manager: this.#deps.manager,
-        storage,
-        settings,
-        descriptors: pkg.contributes.settings,
-        record: (type, message, actor) => {
-          this.#deps.store.record({
-            id: crypto.randomUUID(),
-            type,
-            actor: actor ?? (currentCaller() === 'ui' ? 'human' : 'agent'),
-            message: `[${id}] ${message}`,
-            createdAt: new Date().toISOString(),
-          });
-        },
-        log: (level, message) => void this.#deps.log(id, level, message),
-        signal: (channel, payload) => this.#deps.onSignal(id, channel, payload),
-        withLease: (envId, fn) => this.withLease(id, envId, fn, currentLeaseId()),
-        subscribeEvents: (rawFilter) => this.#deps.eventBus.subscribe(id, rawFilter, instanceId),
-        unsubscribeEvents: (subscriptionId) => {
-          this.#deps.eventBus.unsubscribe(id, subscriptionId);
-        },
-        reportExternalPids: (rawPids) => this.reportExternalPids(id, pkg.runtime, rawPids),
-        approvalGate: this.#deps.approvalGate,
-        netGuard: this.#deps.netGuard,
-        proxyFetch: this.#deps.proxyFetch,
-      });
-
-      const log = (level: LogLevel, message: string) => void this.#deps.log(id, level, message);
-      let activeRef: ActivePlugin | undefined;
-      const onCrash = (info: PluginCrashInfo) => {
-        if (activeRef) this.#handleCrash(id, activeRef, info);
-      };
-      const onRecycle = () => {
-        if (activeRef) this.#handleRecycle(id, activeRef);
-      };
-
-      const guardedHostCall = (
-        callPath: string,
-        args: unknown[],
-        context: {
-          environmentId?: string;
-          leaseId?: string;
-          caller?: 'ui' | 'agent';
-          signal?: AbortSignal;
-          deadlineAt?: number;
-        },
-      ) => {
-        const assertInstanceAlive = (): void => {
-          if (this.#disposed || !activeRef || activeRef.disposed) {
-            throw Object.assign(new Error(`PLUGIN_INSTANCE_DISPOSED: 插件 ${id} 实例已停用或被替换`), {
-              code: 'PLUGIN_INSTANCE_DISPOSED',
-            });
-          }
-          // 销毁阶段仅允许 storage.*/log.* 收尾持久化，硬阻断对外副作用（environment/browser/events/signal）
-          if (activeRef.disposing) {
-            if (!callPath.startsWith('storage.') && !callPath.startsWith('log.')) {
-              throw Object.assign(new Error(`PLUGIN_INSTANCE_DISPOSED: 插件 ${id} 正在销毁，拒绝执行 ${callPath}`), {
-                code: 'PLUGIN_INSTANCE_DISPOSED',
-              });
-            }
-            return;
-          }
-          if (this.#currentEpoch(id) !== expectedEpoch) {
-            throw Object.assign(new Error(`PLUGIN_INSTANCE_DISPOSED: 插件 ${id} 实例已停用或被替换`), {
-              code: 'PLUGIN_INSTANCE_DISPOSED',
-            });
-          }
-        };
-        assertInstanceAlive();
-        return runWithPluginContext(
-          {
-            pluginId: id,
-            environmentId: context.environmentId,
-            leaseId: context.leaseId,
-            caller: context.caller,
-            signal: context.signal,
-            deadlineAt: context.deadlineAt,
-          },
-          () => {
-            assertInstanceAlive();
-            return dispatchHostCall(handlers, callPath, args);
-          },
-        );
-      };
-
-      let adapter: PluginRuntimeAdapter;
-      if (pkg.runtime === 'host') {
-        if (!pkg.host) pluginError('PLUGIN_PACKAGE_INVALID', 'runtime=host 的插件必须声明 host 入口');
-        await this.ensureBootstraps();
-        adapter = new HostRuntime({
-          pluginId: id,
-          entryPath: path.join(dir, pkg.host),
-          bootstrapPath: this.#hostBootstrapPath,
-          log,
-          onCrash,
-          onRecycle,
-          onHostCall: guardedHostCall,
-        });
-      } else {
-        if (!pkg.server) pluginError('PLUGIN_PACKAGE_INVALID', 'runtime=sandbox 的插件必须声明 server 入口');
-        await this.ensureBootstraps();
-        const entryPath = path.join(dir, pkg.server);
-        const code = await readFile(entryPath, 'utf8');
-        adapter = new SandboxRuntime({
-          pluginId: id,
-          entryPath,
-          code,
-          bootstrapPath: this.#sandboxBootstrapPath,
-          log,
-          onCrash,
-          onRecycle,
-          onHostCall: guardedHostCall,
-        });
-      }
-
-      activeRef = {
-        instanceId,
-        adapter,
-        storage,
-        settings,
-        handlers,
-        permissions: new Set(pkg.permissions),
-        startedAt: Date.now(),
-        disposing: false,
-        disposed: false,
-      };
-
-      assertAlive();
-      adapterToDispose = adapter;
-      await adapter.start();
-      assertAlive();
-      adapterToDispose = undefined;
-      return activeRef;
-    } catch (error) {
-      if (adapterToDispose) {
-        await adapterToDispose.dispose('error').catch((err: unknown) => {
-          ignoreExpectedCleanupError(err, 'already-closed', { context: `plugins:disposeOnActivateFail:${id}` });
-        });
-      }
-      storageToClose?.close();
-      throw error;
-    }
+    return createActivePlugin(pkg, instanceId, expectedEpoch, {
+      root: this.#deps.root,
+      hostBootstrapPath: this.#hostBootstrapPath,
+      sandboxBootstrapPath: this.#sandboxBootstrapPath,
+      manager: this.#deps.manager,
+      store: this.#deps.store,
+      db: this.#deps.db,
+      eventBus: this.#deps.eventBus,
+      approvalGate: this.#deps.approvalGate,
+      netGuard: this.#deps.netGuard,
+      proxyFetch: this.#deps.proxyFetch,
+      getState: this.#deps.getState,
+      dirFor: this.#deps.dirFor,
+      settingsFor: this.#deps.settingsFor,
+      log: this.#deps.log,
+      onSignal: this.#deps.onSignal,
+      isDisposed: () => this.#disposed,
+      currentEpoch: (id) => this.#currentEpoch(id),
+      setDeclaredPermissions: (id, permissions) => this.#declaredPermissions.set(id, permissions),
+      requirePermission: (id, permission) => this.requirePermission(id, permission),
+      withLease: (id, envId, fn, existingLeaseId) => this.withLease(id, envId, fn, existingLeaseId),
+      reportExternalPids: (id, runtime, rawPids) => this.reportExternalPids(id, runtime, rawPids),
+      ensureBootstraps: () => this.ensureBootstraps(),
+      onCrash: (id, instance, info) => this.#handleCrash(id, instance, info),
+      onRecycle: (id, instance) => this.#handleRecycle(id, instance),
+    });
   }
 
   #currentEpoch(id: string): number {
@@ -871,9 +685,7 @@ export class PluginLifecycle {
     instance.storage.close();
 
     const now = Date.now();
-    const prev = this.#crashHistory.get(id);
-    const ranHealthy = now - instance.startedAt >= CRASH_RESET_WINDOW_MS;
-    const count = !prev || ranHealthy ? 1 : prev.count + 1;
+    const count = resolveCrashCount(this.#crashHistory.get(id), instance.startedAt, now, CRASH_RESET_WINDOW_MS);
     this.#crashHistory.set(id, { count, lastAt: now });
     this.#crashed.set(id, { count, lastAt: now, reason: info.reason, message: info.message });
     const breaker = this.#crashBreaker.recordCrash(id, instance.startedAt, now);

@@ -83,6 +83,19 @@ export class NetInterceptor {
     this.#sync();
   }
 
+  #toggleProtocols(session: Session, want: boolean, context: string): void {
+    this.#attached = want;
+    for (const scheme of ['http', 'https'] as const) {
+      try {
+        if (want) session.protocol.handle(scheme, this.#handler);
+        else session.protocol.unhandle(scheme);
+      } catch (err) {
+        if (err instanceof TypeError) throw err;
+        ignoreExpectedCleanupError(err, 'already-destroyed', { context });
+      }
+    }
+  }
+
   /** 环境停止时摘掉，规则留着（下次 start 重新挂）。 */
   detach(): void {
     if (this.#expiryTimer) {
@@ -91,24 +104,18 @@ export class NetInterceptor {
     }
     const session = this.#session;
     if (!session) return;
+    if (this.#attached) this.#toggleProtocols(session, false, 'net:interceptor:detachProtocol');
     this.#session = undefined;
-    this.#sync();
   }
 
   /** handler 的挂/摘只由「有没有**还在生效**的规则 / 在不在录 HAR」决定。 */
   #sync(): void {
     const session = this.#session;
     const want = Boolean(session) && (this.#recording || this.#rules.some((rule) => isActive(rule)));
-    if (want !== this.#attached) {
+    if (want !== this.#attached && session) {
+      this.#toggleProtocols(session, want, 'net:interceptor:syncProtocol');
+    } else if (want !== this.#attached) {
       this.#attached = want;
-      for (const scheme of ['http', 'https'] as const) {
-        try {
-          if (want) session!.protocol.handle(scheme, this.#handler);
-          else session!.protocol.unhandle(scheme);
-        } catch (err) {
-          ignoreExpectedCleanupError(err, 'already-destroyed', { context: 'net:interceptor:syncProtocol' });
-        }
-      }
     }
     if (session) this.#scheduleExpiry();
   }

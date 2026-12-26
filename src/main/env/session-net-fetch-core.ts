@@ -7,8 +7,26 @@
  * - 响应前/响应后 `signal` abort、`req:abort`、`req:error` 与 Electron 45 `res:close` 全路径收敛与 `reader` 锁释放；
  * - 代理认证挑战统一经 `normalizeProxyHost`（大小写 + IPv6 方括号剥离 + 默认端口回退）匹配凭据，缺凭据直接拒绝。
  */
+import { createHash } from 'node:crypto';
 import type { Session } from 'electron';
 import { ignoreExpectedCleanupError } from '../../shared/expected-error.ts';
+
+const sessionProxyUrlResolvers = new WeakMap<Session, () => string | undefined>();
+
+/** 绑定目标环境 Session 与动态有效代理 URL 解析器（供 2 参 `fetchRequestInSession` 透明走 `net.request`）。 */
+export function registerSessionProxyResolver(ses: Session, resolver: () => string | undefined): void {
+  sessionProxyUrlResolvers.set(ses, resolver);
+}
+
+/** 解除目标环境 Session 的代理 URL 解析器绑定（销毁环境时调用）。 */
+export function unregisterSessionProxyResolver(ses: Session): void {
+  sessionProxyUrlResolvers.delete(ses);
+}
+
+/** 查询当前 Session 绑定的有效代理 URL（无绑定或直连返回 `undefined`）。 */
+export function lookupSessionProxyUrl(ses: Session): string | undefined {
+  return sessionProxyUrlResolvers.get(ses)?.();
+}
 
 export interface ProxyCredentials {
   readonly host: string;
@@ -248,6 +266,8 @@ export function executeNetRequestStreamWith(
     let settled = false;
     let streamEnded = false;
     let cancelled = false;
+    let finalUrl = options.url;
+    const triedCredFingerprints = new Set<string>();
     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
@@ -341,6 +361,15 @@ export function executeNetRequestStreamWith(
       const callback = rawCallback as (username?: string, password?: string) => void;
       const creds = options.resolveProxyCreds?.();
       if (creds && matchProxyCredential(creds, authInfo)) {
+        const hostKey = normalizeProxyHost(authInfo.host ?? '');
+        const credFp = createHash('sha256')
+          .update(`${hostKey}:${authInfo.port ?? ''}\0${creds.username}\0${creds.password}`)
+          .digest('hex');
+        if (triedCredFingerprints.has(credFp)) {
+          callback();
+          return;
+        }
+        triedCredFingerprints.add(credFp);
         callback(creds.username, creds.password);
         return;
       }
@@ -378,6 +407,13 @@ export function executeNetRequestStreamWith(
         rejectOnce(new TypeError('Redirect was cancelled'));
         return;
       }
+      if (redirectUrl) {
+        try {
+          finalUrl = new URL(redirectUrl, finalUrl).toString();
+        } catch {
+          finalUrl = redirectUrl;
+        }
+      }
       req.followRedirect();
     });
 
@@ -394,7 +430,7 @@ export function executeNetRequestStreamWith(
         resolve({
           status,
           statusText: res.statusMessage ?? '',
-          url: options.url,
+          url: finalUrl,
           headers,
           isRedirect: false,
           body: null,
@@ -457,7 +493,7 @@ export function executeNetRequestStreamWith(
       resolve({
         status,
         statusText: res.statusMessage ?? '',
-        url: options.url,
+        url: finalUrl,
         headers,
         isRedirect: false,
         body,
@@ -502,7 +538,19 @@ export async function fetchRequestInSessionWith(
   request: Request,
   resolveProxyCreds?: () => ProxyCredentials | undefined,
 ): Promise<Response> {
-  if (request.redirect === 'manual' || request.credentials === 'omit') {
+  const boundProxyUrl = lookupSessionProxyUrl(ses);
+  if (
+    resolveProxyCreds !== undefined ||
+    Boolean(boundProxyUrl) ||
+    request.redirect === 'manual' ||
+    request.credentials === 'omit'
+  ) {
+    const effectiveCredsResolver =
+      resolveProxyCreds ??
+      (() => {
+        const currentUrl = lookupSessionProxyUrl(ses);
+        return currentUrl ? parseProxyCredentials(currentUrl) : undefined;
+      });
     const result = await executeNetRequestStreamWith(createRequest, {
       session: ses,
       url: request.url,
@@ -515,25 +563,41 @@ export async function fetchRequestInSessionWith(
       cache: request.cache,
       redirect: request.redirect,
       stripSetCookie: request.credentials === 'omit',
-      resolveProxyCreds,
+      resolveProxyCreds: effectiveCredsResolver,
     });
+    const attachUrl = (response: Response): Response => {
+      if (result.url) {
+        try {
+          Object.defineProperty(response, 'url', { value: result.url, configurable: true });
+        } catch (err) {
+          console.warn('[session-net-fetch] 写入 response.url 跳过:', err instanceof Error ? err.message : String(err));
+        }
+      }
+      return response;
+    };
     if (result.isRedirect) {
       await result.cleanup();
-      return new Response(null, { status: result.status, headers: toHeaders(result.headers, result.redirectUrl) });
+      return attachUrl(
+        new Response(null, { status: result.status, headers: toHeaders(result.headers, result.redirectUrl) }),
+      );
     }
     if (result.body === null) {
       await result.cleanup();
-      return new Response(null, {
+      return attachUrl(
+        new Response(null, {
+          status: result.status,
+          statusText: result.statusText,
+          headers: toHeaders(result.headers),
+        }),
+      );
+    }
+    return attachUrl(
+      new Response(result.body, {
         status: result.status,
         statusText: result.statusText,
         headers: toHeaders(result.headers),
-      });
-    }
-    return new Response(result.body, {
-      status: result.status,
-      statusText: result.statusText,
-      headers: toHeaders(result.headers),
-    });
+      }),
+    );
   }
   return ses.fetch(request, { bypassCustomProtocolHandlers: true });
 }

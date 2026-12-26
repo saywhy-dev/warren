@@ -191,6 +191,7 @@ function parseTarBuffer(tarBuffer: Buffer): ParsedTarEntry[] {
   let totalBytes = 0;
   let paxGlobal: Record<string, string> = {};
   let paxNext: Record<string, string> = {};
+  const seenLowerPaths = new Set<string>();
   let gnuLongName: string | undefined;
   let gnuLongLink: string | undefined;
 
@@ -238,6 +239,11 @@ function parseTarBuffer(tarBuffer: Buffer): ParsedTarEntry[] {
     if (!cleanPath) continue;
     // 跳过 macOS AppleDouble 元数据文件
     if (path.posix.basename(cleanPath).startsWith('._')) continue;
+    const foldedPath = cleanPath.toLowerCase();
+    if (seenLowerPaths.has(foldedPath)) {
+      throw tarError('PLUGIN_TAR_DUPLICATE_ENTRY', `归档包含重复或大小写冲突的路径条目: ${cleanPath}`);
+    }
+    seenLowerPaths.add(foldedPath);
 
     totalBytes += payload.length;
     entries.push(buildTarEntry(meta.typeCode, cleanPath, entryLinkRaw, meta.mode, payload, entries.length, totalBytes));

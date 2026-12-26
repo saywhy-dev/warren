@@ -161,6 +161,12 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
       return fn(...(args as A));
     });
   };
+  const handleOverlayOnly = <A extends unknown[]>(channel: string, fn: (...args: A) => unknown) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (event.sender !== deps.getOverlayHost()?.webContents) throw new Error('unauthorized overlay sender');
+      return fn(...(args as A));
+    });
+  };
   const handleShell = <A extends unknown[]>(channel: string, fn: (...args: A) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {
       if (
@@ -537,7 +543,7 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
     return deps.getOverlayHost()?.open(normalized) ?? null;
   });
   handleShell('overlay:current', () => deps.getOverlayHost()?.currentState() ?? null);
-  handleShell('overlay:resolve', (result: unknown) => {
+  handleOverlayOnly('overlay:resolve', (result: unknown) => {
     deps.getOverlayHost()?.resolve(result);
   });
   // H1：专属审批确认通道，仅接受独立 OverlayHost webContents 发起且匹配一次性 approvalNonce

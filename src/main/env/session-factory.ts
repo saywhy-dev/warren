@@ -1,7 +1,8 @@
 import type { X509Certificate } from 'node:crypto';
 import electron, { type BrowserWindow, type Session, type WebContents } from 'electron';
-import { readFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
+import path from 'node:path';
 import type { EphemeralReaderHandle } from '../browser/ops/batch-reader.ts';
 import {
   clearCookies,
@@ -18,6 +19,7 @@ import { addExtension, listExtensions, removeExtension } from '../extensions.ts'
 import { NetInterceptor } from '../net/interceptor.ts';
 import { EnvironmentNetOps, type NetInterceptable } from '../net/ops.ts';
 import { executeNetRequestStream, fetchRequestInSession, parseProxyCredentials } from './session-net-fetch.ts';
+import { registerSessionProxyResolver, unregisterSessionProxyResolver } from './session-net-fetch-core.ts';
 import { demoPage } from '../demo-page.ts';
 import { newTabPage } from '../newtab.ts';
 import { redactUrl, stripProxyCredentials } from '../../shared/redact.ts';
@@ -52,6 +54,7 @@ export interface SessionFactoryDeps {
   createOffscreenWindow?: (options: Electron.BrowserWindowConstructorOptions) => BrowserWindow;
   executeNetRequest?: typeof executeNetRequestStream;
   fetchRequest?: typeof fetchRequestInSession;
+  onProxyUpdated?: (envId: string) => void;
 }
 
 const ALLOWED_ENV_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write']);
@@ -69,7 +72,11 @@ export class EnvSessionFactory {
   #createOffscreenWindow?: (options: Electron.BrowserWindowConstructorOptions) => BrowserWindow;
   #executeNetRequest: typeof executeNetRequestStream;
   #fetchRequest: typeof fetchRequestInSession;
+  #onProxyUpdated?: (envId: string) => void;
   #sessions = new Map<string, Session>();
+  #sessionPaths = new Map<string, string>();
+  #freeSessions: Array<{ storagePath: string; session: Session }> = [];
+  #sessionToEnvId = new WeakMap<Session, string>();
   #trustedCas = new Map<string, X509Certificate | undefined>();
   #networkQueues = new Map<string, Promise<unknown>>();
   #lastEffectiveProxy = new Map<string, string | null>();
@@ -85,6 +92,7 @@ export class EnvSessionFactory {
     this.#createOffscreenWindow = deps.createOffscreenWindow;
     this.#executeNetRequest = deps.executeNetRequest ?? executeNetRequestStream;
     this.#fetchRequest = deps.fetchRequest ?? fetchRequestInSession;
+    this.#onProxyUpdated = deps.onProxyUpdated;
     this.#netOps = new EnvironmentNetOps({
       record: (type, message, actor, envId) => this.#store.record(makeEvent(type, message, actor, envId)),
       onChange: () => this.#onChange(),
@@ -101,10 +109,7 @@ export class EnvSessionFactory {
                 url: redactUrl(hit.url),
                 status: hit.status,
               }),
-            (ses, request) =>
-              this.#fetchRequest(ses, request, () =>
-                parseProxyCredentials(this.#lastEffectiveProxy.get(id) ?? this.#store.configFor(id)?.proxy),
-              ),
+            (ses, request) => this.#fetchRequest(ses, request, () => parseProxyCredentials(this.effectiveProxyFor(id))),
           )),
     });
     // 遥测也落在同一个库上（console / network 摘要）
@@ -119,6 +124,19 @@ export class EnvSessionFactory {
     return this.#sessions.get(id);
   }
 
+  envIdForSession(ses: Session): string | undefined {
+    return this.#sessionToEnvId.get(ses);
+  }
+
+  /** 读取当前环境的有效代理 URL（显式直连 `null` 绝不回退旧 `store.configFor`）。 */
+  effectiveProxyFor(id: string): string | undefined {
+    if (this.#failedNetworkSync.has(id)) return undefined;
+    if (this.#lastEffectiveProxy.has(id)) {
+      return this.#lastEffectiveProxy.get(id) ?? undefined;
+    }
+    return this.#store.configFor(id)?.proxy;
+  }
+
   trustedCaFor(id: string): X509Certificate | undefined {
     return this.#trustedCas.get(id);
   }
@@ -126,8 +144,24 @@ export class EnvSessionFactory {
   sessionFor(id: string, storagePath: string): Session {
     const existing = this.#sessions.get(id);
     if (existing) return existing;
-    const createSession = this.#sessionFromPath ?? ((dir: string) => requireElectron().session.fromPath(dir));
-    const created = createSession(storagePath);
+    let resolvedPath = storagePath;
+    let created: Session | undefined;
+    const exactIdx = this.#freeSessions.findIndex((slot) => slot.storagePath === storagePath);
+    if (exactIdx >= 0) {
+      const [slot] = this.#freeSessions.splice(exactIdx, 1);
+      created = slot!.session;
+      resolvedPath = slot!.storagePath;
+    } else if (this.#freeSessions.length > 0 && !this.#hasPersistedSessionData(storagePath)) {
+      // Electron 45 无 BrowserContext 销毁 API，新建空白环境复用已彻底清空的 retired 槽位以保持 FD 常数界
+      const slot = this.#freeSessions.pop()!;
+      created = slot.session;
+      resolvedPath = slot.storagePath;
+      this.#store.updateStoragePath?.(id, resolvedPath);
+    }
+    if (!created) {
+      const createSession = this.#sessionFromPath ?? ((dir: string) => requireElectron().session.fromPath(dir));
+      created = createSession(storagePath);
+    }
     created.setUserAgent(chromeUserAgent(created.getUserAgent()));
     created.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(ALLOWED_ENV_PERMISSIONS.has(permission));
@@ -166,7 +200,18 @@ export class EnvSessionFactory {
       return new Response('not found', { status: 404 });
     });
     this.#sessions.set(id, created);
+    this.#sessionPaths.set(id, resolvedPath);
+    this.#sessionToEnvId.set(created, id);
+    registerSessionProxyResolver(created, () => this.effectiveProxyFor(id));
     return created;
+  }
+
+  #hasPersistedSessionData(storagePath: string): boolean {
+    return (
+      existsSync(path.join(storagePath, 'Cookies')) ||
+      existsSync(path.join(storagePath, 'Local Storage')) ||
+      existsSync(path.join(storagePath, 'Session Storage'))
+    );
   }
 
   /** 运行中或没运行的环境都要能拿到 session（cookie 是磁盘上的状态，不依赖页面）。 */
@@ -291,11 +336,13 @@ export class EnvSessionFactory {
   }> {
     const ses = this.sessionOf(id);
     await this.ensureNetworkSynced(id, ses);
-    const resp = await ses.fetch(url, {
+    const req = new Request(url, {
       method: opts.method ?? 'GET',
       headers: opts.headers,
       credentials: 'include',
+      redirect: 'follow',
     });
+    const resp = await this.#fetchRequest(ses, req, () => parseProxyCredentials(this.effectiveProxyFor(id)));
     const body = await resp.text();
     const headers: Record<string, string> = {};
     resp.headers.forEach((v, k) => {
@@ -426,6 +473,14 @@ export class EnvSessionFactory {
 
           const proxyChanged = hadPrev && prevProxy !== validatedProxy;
           if (proxyChanged) {
+            this.#onProxyUpdated?.(id);
+          }
+          const prevCaFp = this.#trustedCas.get(id)?.fingerprint256;
+          // 证书钩子要早于第一次导航：结果会被网络服务缓存，晚装就对已经验过的域名不生效
+          const nextCa = this.applyTrustedCa(id, ses, latest.trustedCa, { deferCloseConnections: true });
+          const caChanged = prevCaFp !== nextCa?.fingerprint256;
+          const shouldCloseConnections = proxyChanged || caChanged;
+          if (shouldCloseConnections) {
             const activeDownload = Boolean(this.#hasActiveDownload?.(id));
             if (options?.forceCloseConnections || !activeDownload) {
               const closeFn = (ses as Session & { closeAllConnections?: () => Promise<void> }).closeAllConnections;
@@ -434,7 +489,7 @@ export class EnvSessionFactory {
                   ignoreExpectedCleanupError(err, 'already-closed', { context: `session-factory:closeAll:${id}` });
                 });
               }
-            } else {
+            } else if (proxyChanged) {
               this.#store.record(
                 makeEvent(
                   'environment.proxyCloseDeferred',
@@ -445,8 +500,7 @@ export class EnvSessionFactory {
               );
             }
           }
-          // 证书钩子要早于第一次导航：结果会被网络服务缓存，晚装就对已经验过的域名不生效
-          return this.applyTrustedCa(id, ses, latest.trustedCa);
+          return nextCa;
         } catch (err) {
           // 同步失败标记为脏态并清除缓存代理；若环境配置了非空代理则尽力挂死代理黑洞物理阻断直连逃逸
           this.#lastEffectiveProxy.delete(id);
@@ -516,10 +570,29 @@ export class EnvSessionFactory {
    * 用途见 docs/WHISTLE-PLUGIN-PLAN.md §3.3：代理做 HTTPS 中间人时页面会直接
    * `ERR_CERT_AUTHORITY_INVALID`，靠这张 CA 放行。
    */
-  applyTrustedCa(id: string, ses: Session, pemPath: string | undefined): ReturnType<typeof parseCa> {
+  applyTrustedCa(
+    id: string,
+    ses: Session,
+    pemPath: string | undefined,
+    options?: { deferCloseConnections?: boolean },
+  ): ReturnType<typeof parseCa> {
+    const prevFp = this.#trustedCas.get(id)?.fingerprint256;
+    const maybeClose = (nextFp: string | undefined) => {
+      if (options?.deferCloseConnections || prevFp === nextFp) return;
+      const closeFn = (ses as Session & { closeAllConnections?: () => Promise<void> }).closeAllConnections;
+      if (typeof closeFn === 'function') {
+        void closeFn.call(ses).catch((err: unknown) => {
+          console.warn(
+            `[session-factory] ca closeAllConnections skipped env=${id}:`,
+            err instanceof Error ? err.message : err,
+          );
+        });
+      }
+    };
     if (!pemPath) {
       ses.setCertificateVerifyProc(null);
       this.#trustedCas.delete(id);
+      maybeClose(undefined);
       return undefined;
     }
     let ca: ReturnType<typeof parseCa>;
@@ -534,6 +607,7 @@ export class EnvSessionFactory {
       this.#store.record(
         makeEvent('environment.trustedCaUnreadable', `trustedCa 读不出来，已回到默认校验: ${pemPath}`, 'system', id),
       );
+      maybeClose(undefined);
       return undefined;
     }
     this.#trustedCas.set(id, ca);
@@ -541,6 +615,7 @@ export class EnvSessionFactory {
       // -2 = 拒绝（Electron 文档：callback(0) 接受、callback(-2) 拒绝）
       callback(leafSignedByCa(request.certificate.data, ca) ? 0 : -2);
     });
+    maybeClose(ca.fingerprint256);
     return ca;
   }
 
@@ -567,6 +642,113 @@ export class EnvSessionFactory {
 
   drop(id: string): void {
     this.#netOps.drop(id);
+  }
+
+  async #runSafeCleanup(label: string, fn: () => unknown): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      ignoreExpectedCleanupError(err, 'already-closed', { context: label });
+    }
+  }
+
+  async #resetSessionForPool(
+    id: string,
+    ses: Session,
+    slotPath: string | undefined,
+    purgeData: boolean,
+  ): Promise<boolean> {
+    const ext = ses as Session & {
+      closeAllConnections?: () => Promise<void>;
+      clearAuthCache?: () => Promise<void>;
+      clearCodeCaches?: (opts: Record<string, never>) => Promise<void>;
+      clearHostResolverCache?: () => Promise<void>;
+      clearData?: () => Promise<void>;
+      getAllExtensions?: () => Array<{ id: string }>;
+      removeExtension?: (extId: string) => void;
+    };
+    if (typeof ses.setCertificateVerifyProc === 'function') ses.setCertificateVerifyProc(null);
+    if (typeof ses.setPermissionRequestHandler === 'function') {
+      ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    }
+    const prePurgeOps: Array<() => unknown> = [];
+    if (typeof ses.setProxy === 'function') prePurgeOps.push(() => ses.setProxy({ mode: 'direct' }));
+    if (typeof ext.getAllExtensions === 'function' && typeof ext.removeExtension === 'function') {
+      for (const loaded of ext.getAllExtensions()) {
+        prePurgeOps.push(() => ext.removeExtension?.(loaded.id));
+      }
+    }
+    for (const op of prePurgeOps) {
+      await this.#runSafeCleanup(`session-factory:reset:${id}`, op);
+    }
+    for (const op of [
+      ext.closeAllConnections ? () => ext.closeAllConnections?.() : undefined,
+      ses.clearCache ? () => ses.clearCache() : undefined,
+      ext.clearAuthCache ? () => ext.clearAuthCache?.() : undefined,
+    ]) {
+      if (op) await this.#runSafeCleanup(`session-factory:clear:${id}`, op);
+    }
+    if (!purgeData) return false;
+    await this.clearStorageData(id);
+    if (typeof ext.clearData === 'function') {
+      await ext.clearData().catch((err: unknown) => {
+        console.warn(`[session-factory] clearData failed env=${id}:`, err instanceof Error ? err.message : err);
+      });
+    }
+    for (const op of [
+      ext.clearCodeCaches ? () => ext.clearCodeCaches?.({}) : undefined,
+      ext.clearHostResolverCache ? () => ext.clearHostResolverCache?.() : undefined,
+      slotPath ? () => rm(path.join(slotPath, 'extensions'), { recursive: true, force: true }) : undefined,
+    ]) {
+      if (op) await this.#runSafeCleanup(`session-factory:postPurge:${id}`, op);
+    }
+    return true;
+  }
+
+  /**
+   * 删除环境时彻底回收 Session 资源：先摘 `warren` 协议与 WeakMap 绑定，重置代理/CA/权限/扩展，
+   * 断连并彻底清空存储数据（保留 `ENV_REMOVE_FAILED` 失败契约），随后落盘释放句柄；
+   * 因 Electron 45 无 `BrowserContext` 销毁 API，清洗成功的槽位回收入 `#freeSessions` 实现 FD O(1) 有界复用。
+   */
+  async remove(id: string, options?: { purgeData?: boolean }): Promise<{ pooled: boolean }> {
+    const ses = this.#sessions.get(id);
+    const slotPath = this.#sessionPaths.get(id) ?? this.#store.configFor(id)?.storagePath;
+    if (!ses) {
+      this.#sessionPaths.delete(id);
+      this.#trustedCas.delete(id);
+      this.#lastEffectiveProxy.delete(id);
+      this.#failedNetworkSync.delete(id);
+      this.#networkQueues.delete(id);
+      return { pooled: false };
+    }
+    try {
+      ses.protocol.unhandle('warren');
+    } catch (err) {
+      if (err instanceof TypeError) throw err;
+      console.warn(`[session-factory] unhandle(warren) skipped env=${id}:`, err instanceof Error ? err.message : err);
+    }
+    unregisterSessionProxyResolver(ses);
+    this.#sessionToEnvId.delete(ses);
+    const ext = ses as Session & { flushStorageData?: () => void };
+    let clearedCleanly = false;
+    try {
+      clearedCleanly = await this.#resetSessionForPool(id, ses, slotPath, options?.purgeData !== false);
+    } finally {
+      if (typeof ext.flushStorageData === 'function') {
+        await this.#runSafeCleanup(`session-factory:flush:${id}`, () => ext.flushStorageData?.());
+      }
+      this.#sessions.delete(id);
+      this.#sessionPaths.delete(id);
+      this.#trustedCas.delete(id);
+      this.#lastEffectiveProxy.delete(id);
+      this.#failedNetworkSync.delete(id);
+      this.#networkQueues.delete(id);
+    }
+    if (clearedCleanly && slotPath && !this.#freeSessions.some((item) => item.session === ses)) {
+      this.#freeSessions.push({ storagePath: slotPath, session: ses });
+      return { pooled: true };
+    }
+    return { pooled: false };
   }
 
   /**

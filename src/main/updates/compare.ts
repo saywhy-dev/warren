@@ -123,5 +123,6 @@ export function gitRefIsPinned(source: string): boolean {
   if (!ref || ref.startsWith('-')) return false;
   if (/^(?:refs\/)?heads\//.test(ref)) return false;
   if (/^[0-9a-f]{7,40}$/i.test(ref)) return true;
-  return /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(ref);
+  const normalizedTag = ref.startsWith('refs/tags/') ? ref.slice('refs/tags/'.length) : ref;
+  return /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(normalizedTag);
 }

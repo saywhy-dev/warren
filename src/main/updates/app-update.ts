@@ -209,6 +209,17 @@ async function verifyMacZipSignature(
 
 const MAX_REDIRECTS = 5;
 
+/** 严禁更新包下载从 `https:` 降级重定向到明文 `http:`（回环地址亦不豁免）。 */
+export function assertNoHttpsDowngrade(currentUrl: string, nextUrl: string): void {
+  const from = new URL(currentUrl);
+  const to = new URL(nextUrl);
+  if (from.protocol === 'https:' && to.protocol === 'http:') {
+    throw Object.assign(new Error(`下载更新包禁止 HTTPS→HTTP 协议降级重定向：${currentUrl} -> ${nextUrl}`), {
+      code: 'UPDATE_PROTOCOL_DOWNGRADE',
+    });
+  }
+}
+
 function downloadViaNodeHttp(options: {
   url: string;
   signal: AbortSignal;
@@ -260,6 +271,12 @@ function downloadViaNodeHttp(options: {
             return;
           }
           const nextUrl = new URL(location, parsed).toString();
+          try {
+            assertNoHttpsDowngrade(parsed.toString(), nextUrl);
+          } catch (err) {
+            finish(err);
+            return;
+          }
           signal.removeEventListener('abort', onAbort);
           downloadViaNodeHttp({
             url: nextUrl,
@@ -710,7 +727,12 @@ export class AppUpdate {
           cancelled: false,
           progressBytes: state.progressBytes,
           totalBytes: state.expectedBytes ?? info.size,
-          downloaded: { path: destination, bytes: info.size, ...(verifiedTeamId ? { verifiedTeamId } : {}) },
+          downloaded: {
+            path: destination,
+            bytes: info.size,
+            sha256: latest.sha256!.toLowerCase(),
+            ...(verifiedTeamId ? { verifiedTeamId } : {}),
+          },
           error: undefined,
         });
       }

@@ -237,6 +237,7 @@ void test('app-install-mac + boot-receipt: 特殊字符路径零注入、失败�
         await writeFile(path.join(stagedApp, 'Contents', 'Info.plist'), '<plist>v2</plist>', 'utf8');
       },
       stripQuarantine: async () => undefined,
+      verifyStagedApp: async () => ({ ok: true }),
     });
     assert.equal(res.ok, true);
     if (res.ok) {

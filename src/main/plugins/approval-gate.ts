@@ -46,6 +46,8 @@ export interface ApprovalEvalInput {
   previousSource?: string;
   purgeData?: boolean;
   permissions?: string[];
+  /** 已显式撤销的 confirm 权限列表（用于拦截 `agent-rpc` 在 `auto` 策略下静默重授）。 */
+  revoked?: readonly string[];
   settingKey?: string;
   settingLabel?: string;
   settingValuePreview?: string;
@@ -132,7 +134,35 @@ export function isSameFingerprint(a: ApprovalFingerprint, b: ApprovalFingerprint
   return sortStr(a.granted) === sortStr(b.granted) && sortStr(a.revoked) === sortStr(b.revoked);
 }
 
-/** 判定本次操作是否需要人工审批（`account.unrestrictedFill` / `allowLanListen=true` / `agent-rpc` 可执行代码路径无条件必审）。 */
+/** 判断申请授予的权限是否与显式 `revoked` 黑名单存在交集（纯函数，降低主判定函数圈复杂度）。 */
+export function hasRevokedPermissionOverlap(
+  requestedPerms?: readonly string[],
+  revokedList?: readonly string[],
+): boolean {
+  if (!requestedPerms?.length || !revokedList?.length) return false;
+  const revokedSet = new Set(revokedList);
+  return requestedPerms.some((perm) => revokedSet.has(perm));
+}
+
+function isMandatoryAgentRpcAction(input: ApprovalEvalInput): boolean {
+  const isExecCode = input.runtime === 'host' || input.runtime === 'sandbox' || Boolean(input.hasApp);
+  const digestChanged =
+    input.preparedDigest !== undefined &&
+    input.installedDigest !== undefined &&
+    input.preparedDigest !== input.installedDigest;
+  const runtimeEscalated = input.previousRuntime === 'sandbox' && input.runtime === 'host';
+  const appAdded = !input.previousHasApp && Boolean(input.hasApp);
+
+  if (input.actionKind === 'install' && isExecCode) return true;
+  if (input.actionKind === 'enable' && isExecCode) return true;
+  if (input.actionKind === 'update' && (digestChanged || runtimeEscalated || appAdded || isExecCode)) return true;
+  if (input.actionKind === 'config.set' && input.runtime === 'host') return true;
+  if (input.actionKind === 'uninstall' && input.purgeData === true) return true;
+  if (input.actionKind === 'devLink' || input.actionKind === 'ui-governance') return true;
+  return input.actionKind === 'grant' && hasRevokedPermissionOverlap(input.permissions, input.revoked);
+}
+
+/** 判定本次操作是否需要人工审批（`account.unrestrictedFill` / `allowLanListen=true` / `revoked` 重授 / `agent-rpc` 可执行代码路径无条件必审）。 */
 export function requiresPluginApproval(input: ApprovalEvalInput): { required: boolean; mandatory: boolean } {
   if (input.actionKind === 'account.unrestrictedFill') {
     return { required: true, mandatory: true };
@@ -147,26 +177,12 @@ export function requiresPluginApproval(input: ApprovalEvalInput): { required: bo
     return { required: input.actionKind === 'ui-governance', mandatory: input.actionKind === 'ui-governance' };
   }
 
-  const isExecCode = input.runtime === 'host' || input.runtime === 'sandbox' || Boolean(input.hasApp);
-  const digestChanged =
-    input.preparedDigest !== undefined &&
-    input.installedDigest !== undefined &&
-    input.preparedDigest !== input.installedDigest;
-  const runtimeEscalated = input.previousRuntime === 'sandbox' && input.runtime === 'host';
-  const appAdded = !input.previousHasApp && Boolean(input.hasApp);
-
   // 无条件必审（无视 pluginPolicy === 'auto'）
-  if (input.actionKind === 'install' && isExecCode) return { required: true, mandatory: true };
-  if (input.actionKind === 'enable' && isExecCode) return { required: true, mandatory: true };
-  if (input.actionKind === 'update' && (digestChanged || runtimeEscalated || appAdded || isExecCode)) {
+  if (isMandatoryAgentRpcAction(input)) {
     return { required: true, mandatory: true };
   }
-  if (input.actionKind === 'config.set' && input.runtime === 'host') return { required: true, mandatory: true };
-  if (input.actionKind === 'uninstall' && input.purgeData === true) return { required: true, mandatory: true };
-  if (input.actionKind === 'devLink') return { required: true, mandatory: true };
-  if (input.actionKind === 'ui-governance') return { required: true, mandatory: true };
 
-  // `pluginPolicy === 'auto'` 唯一允许豁免范围：已在册未变代码的 confirm 权限变更、Skill 暴露开关、sandbox 非代码设置及常规停用/非 purge 卸载
+  // `pluginPolicy === 'auto'` 唯一允许豁免范围：已在册未变代码且非已撤销重授的 confirm 权限变更、Skill 暴露开关、sandbox 非代码设置及常规停用/非 purge 卸载
   if (input.policy === 'auto') return { required: false, mandatory: false };
 
   return {

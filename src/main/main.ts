@@ -17,17 +17,32 @@ import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { refreshSkills } from './agent-integration';
+import { browserShortcut } from './browser-shortcuts';
 import { APP_PROTOCOL_SCHEME, appShellUrl, registerAppProtocol } from './app-protocol.ts';
-import { BROWSER_MENU_SHORTCUTS, browserShortcut } from './browser-shortcuts';
 import { closeDatabases } from './db';
 import { captureStartupEnvSnapshot } from './domain/effective-settings.ts';
 import { makeEvent } from './domain/environment';
-import { EnvironmentManager, type WorkspaceChangeHint } from './environments';
-import { resolveProxyCredentialFromUrls } from './env/session-net-fetch-core.ts';
+import { EnvironmentManager } from './environments';
 import { WorkspaceStream } from './env/workspace-stream.ts';
 import { isOpenableExternalUrl } from './external-url';
 import { registerIpcRoutes } from './ipc-routes.ts';
 import { createMainLogger } from './logger.ts';
+import {
+  applyWorkspaceChangeHint,
+  broadcastToTargets,
+  buildApplicationMenuTemplate,
+  buildSafeModeRelaunchArgs,
+  buildSafeModeStatus,
+  buildSurfaceLoadUrl,
+  createDownloadDeltaEmitter,
+  mapPluginShortcutEntries,
+  resolveMainFrameBackground,
+  resolveNativeScheme,
+  resolveReleaseChannel,
+  runBootWhistleRecovery,
+  safeSend,
+  waitForWindowVisible,
+} from './main-workspace-wiring.ts';
 import { MemoryMonitor } from './memory-monitor.ts';
 import { warrenPaths } from './paths.ts';
 import { registerPluginProtocol } from './plugin-protocol.ts';
@@ -35,6 +50,7 @@ import { PluginApprovalGate } from './plugins/approval-gate.ts';
 import { recoverDeadWhistleProxies, WHISTLE_PLUGIN_ID } from './plugins/dead-proxy-recovery.ts';
 import { PluginHost } from './plugins/host';
 import { createSafeStorageCipher } from './plugins/secret-cipher.ts';
+import { createProxyLoginHandler } from './proxy-login-auth.ts';
 import {
   clearSafeModeFlag,
   createBootStabilityTimer,
@@ -52,12 +68,11 @@ import { Store } from './store';
 import { findAppBundlePath } from './updates/app-install-mac.ts';
 import { AppUpdate } from './updates/app-update.ts';
 import { reconcilePendingUpdateOnBoot } from './updates/boot-receipt.ts';
-import { isPreviewReleaseName, UPDATE_INTERVALS_MS, type ReleaseChannel } from './updates/compare.ts';
+import { UPDATE_INTERVALS_MS, type ReleaseChannel } from './updates/compare.ts';
 import { WindowLayerManager } from './ui/layer-manager.ts';
 import { OverlayHost } from './ui/overlay-host.ts';
 import { PopoverHost } from './ui/popover-host.ts';
 import { TooltipHost } from './ui/tooltip-host.ts';
-import { DEFAULT_SKIN_ID, resolveSkinPalette } from '../shared/skin.ts';
 import type { AppInvalidationEvent, AppSettings, SafeModeStatus, WorkspaceDelta } from '../shared/types.ts';
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -177,8 +192,7 @@ async function relaunchWithSafeMode(enable: boolean): Promise<{ ok: boolean }> {
     clearSafeModeFlag(paths.home);
     markBootStable(paths.home);
   }
-  const nextArgs = process.argv.slice(1).filter((arg) => arg !== '--safe-mode');
-  if (enable) nextArgs.push('--safe-mode');
+  const nextArgs = buildSafeModeRelaunchArgs(process.argv, enable);
   quitting = true;
   await plugins?.dispose().catch(() => undefined);
   await rpc?.close().catch(() => undefined);
@@ -205,29 +219,17 @@ async function prepareForUpdateRelaunch(): Promise<void> {
   }
 }
 
-function safeSend(wc: Electron.WebContents | undefined, channel: string, payload?: unknown): void {
-  if (!wc || wc.isDestroyed()) return;
-  if (payload === undefined) wc.send(channel);
-  else wc.send(channel, payload);
-}
-
 function broadcast(channel: string, payload?: unknown): void {
-  if (window && !window.isDestroyed()) {
-    safeSend(window.webContents, channel, payload);
-  }
-  const overlayWc = overlayHost?.webContents;
-  if (overlayWc && !overlayWc.isDestroyed()) {
-    safeSend(overlayWc, channel, payload);
-  }
-  const tooltipWc = tooltipHost?.webContents;
-  if (tooltipWc && !tooltipWc.isDestroyed()) {
-    safeSend(tooltipWc, channel, payload);
-  }
-  if (payload === undefined) {
-    popoverHost?.broadcast(channel);
-  } else {
-    popoverHost?.broadcast(channel, payload);
-  }
+  broadcastToTargets(
+    {
+      main: window && !window.isDestroyed() ? window.webContents : undefined,
+      overlay: overlayHost?.webContents,
+      tooltip: tooltipHost?.webContents,
+      popoverBroadcast: popoverHost ? (ch, data) => popoverHost?.broadcast(ch, data) : undefined,
+    },
+    channel,
+    payload,
+  );
 }
 
 /** 按当前设置重新调度应用与插件自动更新定时器（待 coordinator 在 registerIpcRoutes 接入 rescheduleUpdateTimer）。 */
@@ -251,25 +253,10 @@ function rescheduleUpdateTimer(): void {
   updateTimer.unref();
 }
 
-const lastDownloads = new Map<string, string>();
-
-/** 独立派发下载进度增量（走 `download:delta`，绝不触发 `workspace:delta` 或 `app:invalidated`）。 */
-function emitDownloadDeltas(): void {
-  if (!manager || !workspaceStream) return;
-  const current = manager.downloads();
-  const activeIds = new Set<string>();
-  for (const item of current) {
-    activeIds.add(item.downloadId);
-    const json = JSON.stringify(item);
-    if (lastDownloads.get(item.downloadId) !== json) {
-      lastDownloads.set(item.downloadId, json);
-      workspaceStream.emitDownloadDelta(item);
-    }
-  }
-  for (const id of lastDownloads.keys()) {
-    if (!activeIds.has(id)) lastDownloads.delete(id);
-  }
-}
+const downloadDeltas = createDownloadDeltaEmitter({
+  getDownloads: () => (manager && workspaceStream ? manager.downloads() : undefined),
+  emitDownloadDelta: (item) => workspaceStream?.emitDownloadDelta(item),
+});
 
 const START_HIDDEN = process.env.WARREN_BACKGROUND === '1' || process.argv.includes('--background');
 
@@ -281,53 +268,11 @@ const broadcastAppInvalidated = (event: AppInvalidationEvent): void => broadcast
 const broadcastWorkspaceDelta = (delta: WorkspaceDelta): void => {
   if (window && !window.isDestroyed()) safeSend(window.webContents, 'workspace:delta', delta);
 };
-const applyWorkspaceChangeHint = (hint: WorkspaceChangeHint): void => {
-  if (!workspaceStream) return;
-  switch (hint.kind) {
-    case 'env':
-      workspaceStream.markEnvChanged(hint.envId, hint.reason);
-      break;
-    case 'envRemoved':
-      workspaceStream.markEnvRemoved(hint.envId, hint.reason);
-      break;
-    case 'group':
-      workspaceStream.markGroupChanged(hint.groupId, hint.reason);
-      break;
-    case 'groupRemoved':
-      workspaceStream.markGroupRemoved(hint.groupId, hint.reason);
-      break;
-    case 'selection':
-      workspaceStream.markSelectionChanged(hint.reason);
-      break;
-    case 'domainPrefs':
-      broadcastAppInvalidated({ scope: 'domainPrefs', ...(hint.envId ? { envId: hint.envId } : {}) });
-      break;
-    case 'all':
-      workspaceStream.markAllDirty(hint.reason);
-      break;
-  }
-};
 const broadcastPluginChanged = (reason?: string): void => broadcast('plugin:changed', reason ? { reason } : {});
-
-/** 代理认证挑战从对应环境的代理 URL 凭据段解析；未配置凭据则拒绝，禁止静默放行裸奔。 */
-function resolveProxyCredential(host: string, port?: number): { username: string; password: string } | null {
-  return resolveProxyCredentialFromUrls(
-    store.list().map((env) => env.proxy),
-    host,
-    port,
-  );
-}
-
-function resolveNativeScheme(theme: AppSettings['theme']): 'dark' | 'light' {
-  if (theme === 'light') return 'light';
-  if (theme === 'dark') return 'dark';
-  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
-}
-
-function resolveMainFrameBackground(settings: AppSettings): string {
-  const scheme = resolveNativeScheme(settings.theme);
-  return resolveSkinPalette(settings.skin ?? DEFAULT_SKIN_ID, scheme, settings.skinOverrides).frame;
-}
+const proxyLoginAuth = createProxyLoginHandler({
+  envIdForSession: (ses) => manager?.envIdForSession(ses),
+  effectiveProxyForEnv: (id) => manager?.effectiveProxyFor(id),
+});
 
 /** 仅创建主窗对象与原生事件监听，暂不加载渲染层；待 IPC 路由就绪后再调用 `loadMainWindow`。 */
 function createMainWindow(initialSettings: AppSettings): BrowserWindow {
@@ -339,7 +284,7 @@ function createMainWindow(initialSettings: AppSettings): BrowserWindow {
     minWidth: 1024,
     minHeight: 640,
     show: !startInactive,
-    backgroundColor: resolveMainFrameBackground(initialSettings),
+    backgroundColor: resolveMainFrameBackground(initialSettings, nativeTheme.shouldUseDarkColors),
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 14, y: 12 },
     icon: assetPath('icon.png'),
@@ -425,13 +370,7 @@ function syncPluginShortcuts(): void {
   void plugins
     .list()
     .then((items) => {
-      const updated = pluginShortcutRegistry.update(
-        items.map((item) => ({
-          id: item.id,
-          enabled: item.enabled,
-          surfaces: item.contributes.surfaces,
-        })),
-      );
+      const updated = pluginShortcutRegistry.update(mapPluginShortcutEntries(items));
       if (updated.warnings.length > 0) {
         logger.warn('plugin-shortcuts', updated.warnings.join('；'));
       }
@@ -445,64 +384,15 @@ function syncPluginShortcuts(): void {
 }
 
 function installMenu(): void {
-  const pluginBindings = pluginShortcutRegistry.bindings();
   Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      {
-        label: app.name,
-        submenu: [
-          { role: 'about', label: `关于 ${app.name}` },
-          { type: 'separator' },
-          { role: 'services', label: '服务' },
-          { type: 'separator' },
-          { role: 'hide', label: `隐藏 ${app.name}` },
-          { role: 'hideOthers', label: '隐藏其他' },
-          { role: 'unhide', label: '全部显示' },
-          { type: 'separator' },
-          { role: 'quit', label: `退出 ${app.name}` },
-        ],
-      },
-      {
-        label: '编辑',
-        submenu: [
-          { role: 'undo' },
-          { role: 'redo' },
-          { type: 'separator' },
-          { role: 'cut' },
-          { role: 'copy' },
-          { role: 'paste' },
-          { role: 'selectAll' },
-        ],
-      },
-      {
-        label: '浏览器',
-        submenu: [
-          ...BROWSER_MENU_SHORTCUTS.map(({ shortcut, accelerator, label }) => ({
-            label,
-            accelerator,
-            click: () => window?.webContents.send('browser:shortcut', shortcut),
-          })),
-          ...(pluginBindings.length > 0
-            ? [
-                { type: 'separator' as const },
-                ...pluginBindings.map((binding) => ({
-                  label: binding.title,
-                  accelerator: binding.accelerator,
-                  click: () =>
-                    emitPluginShortcut({
-                      pluginId: binding.pluginId,
-                      surfaceId: binding.surfaceId,
-                      kind: binding.kind,
-                      ...(binding.command ? { command: binding.command } : {}),
-                    }),
-                })),
-              ]
-            : []),
-        ],
-      },
-      { label: '显示', submenu: [{ role: 'togglefullscreen' }] },
-      { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }] },
-    ]),
+    Menu.buildFromTemplate(
+      buildApplicationMenuTemplate({
+        appName: app.name,
+        pluginBindings: pluginShortcutRegistry.bindings(),
+        onBrowserShortcut: (shortcut) => window?.webContents.send('browser:shortcut', shortcut),
+        onPluginShortcut: emitPluginShortcut,
+      }),
+    ),
   );
 }
 
@@ -554,12 +444,8 @@ app.whenReady().then(async () => {
     app.dock?.setIcon(assetPath('icon.png'));
   }
 
-  app.on('login', (event, _webContents, _details, authInfo, callback) => {
-    if (!authInfo.isProxy) return;
-    const resolved = resolveProxyCredential(authInfo.host, authInfo.port);
-    if (!resolved) return;
-    event.preventDefault();
-    callback(resolved.username, resolved.password);
+  app.on('login', (event, wc, details, authInfo, callback) => {
+    proxyLoginAuth.handleLogin(event, wc ?? undefined, details, authInfo, callback);
   });
 
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
@@ -574,12 +460,7 @@ app.whenReady().then(async () => {
     env: process.env,
     recordAttempt: true,
   });
-  safeModeStatus = {
-    active: safetyEval.active,
-    ...(safetyEval.reason ? { reason: safetyEval.reason } : {}),
-    consecutiveUnreadyBoots: safetyEval.consecutiveUnreadyBoots,
-    ...(safetyEval.detail ? { detail: safetyEval.detail } : {}),
-  };
+  safeModeStatus = buildSafeModeStatus(safetyEval);
   if (safeModeStatus.active) {
     logger.warn('startup-safety', safeModeStatus.detail ?? '安全模式已启用');
     store.record(makeEvent('core.safe_mode', safeModeStatus.detail ?? 'safe mode active', 'system'));
@@ -601,14 +482,8 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = initialSettings.theme ?? 'dark';
   window = createMainWindow(initialSettings);
   layers = new WindowLayerManager(window, initialSettings.pageBorderRadius === false ? 0 : 8);
-  const surfaceLoadUrl = (surface: 'overlay' | 'popover' | 'tooltip') => {
-    if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-      const devUrl = new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
-      devUrl.searchParams.set('surface', surface);
-      return { devUrl: devUrl.toString() };
-    }
-    return { devUrl: appShellUrl(surface) };
-  };
+  const surfaceLoadUrl = (surface: 'overlay' | 'popover' | 'tooltip') =>
+    buildSurfaceLoadUrl(surface, MAIN_WINDOW_VITE_DEV_SERVER_URL, appShellUrl);
   overlayHost = new OverlayHost({
     window,
     layers,
@@ -678,8 +553,11 @@ app.whenReady().then(async () => {
       layers,
       startupEnv,
       onWorkspaceChange: (hint) => {
-        applyWorkspaceChangeHint(hint);
+        applyWorkspaceChangeHint(workspaceStream, hint, broadcastAppInvalidated);
         syncPowerSaveBlocker();
+      },
+      onProxyUpdated: (envId) => {
+        proxyLoginAuth.clearForEnv(envId);
       },
       onDomainPrefsChanged: (envId) => {
         broadcastAppInvalidated({ scope: 'domainPrefs', envId });
@@ -705,7 +583,7 @@ app.whenReady().then(async () => {
         broadcast('window:surfaceStateChanged', state);
       },
       onDownloadsChanged: () => {
-        emitDownloadDeltas();
+        downloadDeltas.emit();
       },
       onPluginShortcutInput: (event, input) => handlePluginShortcutInput(event, input),
       onBusEvent: (event) => plugins?.dispatchEvent(event),
@@ -726,14 +604,14 @@ app.whenReady().then(async () => {
     workspaceStream?.notifyEventRecorded(cursor, 'event');
   });
   manager.applySettings(initialSettings, { respectEnvOverrides: true, force: true });
-  manager.setShieldTheme(resolveNativeScheme(initialSettings.theme));
+  manager.setShieldTheme(resolveNativeScheme(initialSettings.theme, nativeTheme.shouldUseDarkColors));
   nativeTheme.on('updated', () => {
     const currentSettings = store.appSettings();
     if (currentSettings.theme === 'system') {
-      const scheme = resolveNativeScheme('system');
+      const scheme = resolveNativeScheme('system', nativeTheme.shouldUseDarkColors);
       manager?.setShieldTheme(scheme);
       if (window && !window.isDestroyed()) {
-        window.setBackgroundColor(resolveMainFrameBackground(currentSettings));
+        window.setBackgroundColor(resolveMainFrameBackground(currentSettings, nativeTheme.shouldUseDarkColors));
       }
     }
   });
@@ -759,30 +637,7 @@ app.whenReady().then(async () => {
   const approvalGate = new PluginApprovalGate({
     isHeadless: () => START_HIDDEN || !window || window.isDestroyed(),
     isWindowVisible: () => Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized()),
-    waitWindowVisible: (timeoutMs, signal) =>
-      new Promise<boolean>((resolve) => {
-        if (!window || window.isDestroyed()) return resolve(false);
-        if (window.isVisible() && !window.isMinimized()) return resolve(true);
-        let settled = false;
-        const done = (ok: boolean) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          window?.off('show', onVisible);
-          window?.off('restore', onVisible);
-          resolve(ok);
-        };
-        const onVisible = () => {
-          if (window && !window.isDestroyed() && window.isVisible() && !window.isMinimized()) done(true);
-        };
-        const onAbort = () => done(false);
-        const timer = setTimeout(() => done(false), timeoutMs);
-        timer.unref();
-        signal?.addEventListener('abort', onAbort, { once: true });
-        window.on('show', onVisible);
-        window.on('restore', onVisible);
-      }),
+    waitWindowVisible: (timeoutMs, signal) => waitForWindowVisible(() => window, timeoutMs, signal),
     notifyHiddenWindow: (title, body) => {
       try {
         if (Notification.isSupported()) {
@@ -845,8 +700,7 @@ app.whenReady().then(async () => {
   memoryMonitor.start();
 
   const appVersion = app.getVersion();
-  const releaseChannel: ReleaseChannel =
-    process.env.WARREN_RELEASE_CHANNEL === 'preview' || isPreviewReleaseName(appVersion) ? 'preview' : 'stable';
+  const releaseChannel: ReleaseChannel = resolveReleaseChannel(appVersion, process.env.WARREN_RELEASE_CHANNEL);
 
   const bootUpdateResult = await reconcilePendingUpdateOnBoot({
     homeDir: paths.home,
@@ -900,6 +754,7 @@ app.whenReady().then(async () => {
     skillSourceDir: skillSourceDir(),
     homeDir: os.homedir(),
     appVersion,
+    getSafeModeStatus: () => safeModeStatus,
   });
   await rpc.listen();
 
@@ -932,28 +787,21 @@ app.whenReady().then(async () => {
     .then(async () => {
       pluginProtocol.invalidate();
       scheduleSkillSync();
-      const recovered = await recoverDeadWhistleProxies({
+      const recovered = await runBootWhistleRecovery({
+        whistlePluginId: WHISTLE_PLUGIN_ID,
         safeMode: safeModeStatus.active,
         listEnvironments: () => store.listConfigs(),
-        getPluginState: async () => {
-          const items = await plugins.list();
-          const whistle = items.find((item) => item.id === WHISTLE_PLUGIN_ID);
-          return {
-            installed: Boolean(whistle),
-            enabled: Boolean(whistle?.enabled),
-            status: whistle?.status ?? 'disabled',
-          };
-        },
+        listPlugins: () => plugins.list(),
         revertManagedConfigs: (pluginId, envIds) => manager.revertPluginManagedConfigs(pluginId, envIds),
-        recordRecovered: (envIds, reason) => {
+        recordRecovered: (envIds, reason) =>
           store.record(
             makeEvent(
               'plugin.proxyRecovered',
               `冷恢复回退 ${WHISTLE_PLUGIN_ID} 托管代理（${reason}）: ${envIds.join('、')}`,
               'system',
             ),
-          );
-        },
+          ),
+        recover: (input) => recoverDeadWhistleProxies(input),
       });
       if (recovered.length > 0) markWorkspaceDirty('dead-proxy-recovery');
     })
@@ -997,7 +845,8 @@ async function gracefulShutdown(): Promise<void> {
   store.setEventListener(undefined);
   workspaceStream?.dispose();
   workspaceStream = undefined;
-  lastDownloads.clear();
+  downloadDeltas.reset();
+  proxyLoginAuth.clearAll();
   if (updateTimer) {
     clearTimeout(updateTimer);
     updateTimer = undefined;

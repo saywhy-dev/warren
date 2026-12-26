@@ -47,21 +47,27 @@ export function isBlockedPluginAssetPath(
   relativePath: string,
   plugin: Pick<CachedPluginProtocolEntry, 'server' | 'host'>,
 ): boolean {
-  const normalized = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!normalized) return true;
-  const segments = normalized.split('/').filter(Boolean);
-  if (segments.some((seg) => seg === '..' || seg === '.' || seg === 'node_modules' || seg.startsWith('.'))) {
+  const rawNormalized = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!rawNormalized) return true;
+  const rawSegments = rawNormalized.split('/').filter(Boolean);
+  if (rawSegments.some((seg) => seg === '..' || seg === '.' || seg === 'node_modules' || seg.startsWith('.'))) {
     return true;
   }
-  const base = segments[segments.length - 1]!.toLowerCase();
+  const canonical = path.posix.normalize(rawNormalized).replace(/^\/+/, '').toLowerCase();
+  if (!canonical || canonical === '.') return true;
+  const segments = canonical.split('/').filter(Boolean);
+  const base = segments[segments.length - 1]!;
   if (BLOCKED_BASENAMES.has(base)) return true;
   if (/\.(db|sqlite|sqlite3)(-wal|-shm)?$/i.test(base)) return true;
   const ext = path.extname(base).toLowerCase();
   if (BLOCKED_EXTS.has(ext) || !MIME_TYPES[ext]) return true;
   for (const backend of [plugin.server, plugin.host]) {
     if (!backend) continue;
-    const backendNorm = backend.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-    if (backendNorm && normalized === backendNorm) return true;
+    const backendNorm = path.posix
+      .normalize(backend.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''))
+      .replace(/^\/+/, '')
+      .toLowerCase();
+    if (backendNorm && canonical === backendNorm) return true;
   }
   return false;
 }

@@ -96,6 +96,7 @@ void test('macOS 原子替换脚本：旧 PID 退出后同卷替换成功并保�
         createFakeApp(path.join(stagingDir, 'Warren.app'), '0.5.0');
       },
       stripQuarantine: async () => undefined,
+      verifyStagedApp: async () => ({ ok: true }),
     });
 
     assert.equal(result.ok, true);
@@ -169,6 +170,7 @@ void test('macOS 原子替换脚本：第二步 mv 失败时 100% 自动将 .old
         createFakeApp(path.join(stagingDir, 'Warren.app'), '0.5.0');
       },
       stripQuarantine: async () => undefined,
+      verifyStagedApp: async () => ({ ok: true }),
     });
 
     assert.equal(result.ok, true);
@@ -214,6 +216,7 @@ void test('macOS 原子替换脚本：旧 PID 超时未退出时不触碰原 .ap
           createFakeApp(path.join(stagingDir, 'Warren.app'), '0.5.0');
         },
         stripQuarantine: async () => undefined,
+        verifyStagedApp: async () => ({ ok: true }),
       });
 
       assert.equal(result.ok, true);
