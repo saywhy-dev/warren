@@ -51,6 +51,7 @@ void test('test-changed.mjs：高危文件零漏配且关键测试路由全部�
     'tsconfig.json',
     'forge.config.cjs',
     'scripts/lib/notarize-dmg.cjs',
+    'scripts/lib/prune-bundle.cjs',
     'scripts/check-code-health.mjs',
     'scripts/check-knip.mjs',
     'scripts/test-changed.mjs',

@@ -1,7 +1,7 @@
 {
   "name": "warren",
   "productName": "Warren",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Agent-first isolated browser environments — one burrow per identity, one egress per burrow",
   "license": "MIT",
   "homepage": "https://github.com/saywhy-dev/warren",
@@ -87,7 +87,7 @@
     "@vitejs/plugin-react": "~6.1.2",
     "@vitest/coverage-v8": "5.1.2",
     "dependency-cruiser": "^18.9.1",
-    "electron": "45.5.0",
+    "electron": "45.8.2",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "knip": "^6.58.0",

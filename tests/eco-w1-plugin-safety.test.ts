@@ -423,6 +423,54 @@ void test('P0-4: .tgz 临时解包目录自动剥离 .npmrc / .yarnrc', async ()
   }
 });
 
+void test('P1-0b: buildDeterministicTgz(includeNodeModules) 裁剪非运行时冗余并保留 LICENSE 与运行时代码', async () => {
+  const dir = makeTempDir('warren-eco-tgz-nm-');
+  const pkgDir = path.join(dir, 'pkg');
+  const outTgz = path.join(dir, 'nm.tgz');
+  const destDir = path.join(dir, 'unpacked');
+  try {
+    const pkg = writeMinimalPlugin(pkgDir, {
+      id: 'com.test.nmprune',
+      extraFiles: {
+        'node_modules/.package-lock.json': '{}',
+        'node_modules/node-forge/lib/index.js': 'module.exports = { ok: true };\n',
+        'node_modules/node-forge/dist/forge.min.js': '/* huge browser bundle */\n',
+        'node_modules/node-forge/flash/socket.swf': 'swf',
+        'node_modules/node-forge/LICENSE': 'BSD-3-Clause\n',
+        'node_modules/node-forge/README.md': '# forge\n',
+        'node_modules/foo/index.js': 'module.exports = 42;\n',
+        'node_modules/foo/index.js.map': '{"mappings":""}\n',
+        'node_modules/foo/index.d.ts': 'export const x: number;\n',
+        'node_modules/foo/test/unit.js': 'console.log("test");\n',
+        'node_modules/foo/CHANGELOG.md': '# changes\n',
+        'node_modules/foo/NOTICE': 'Apache Notice\n',
+      },
+    });
+    const { gz, skipped } = buildDeterministicTgz(
+      pkgDir,
+      { ...pkg, files: ['server.js'] },
+      { includeNodeModules: true },
+    );
+    writeFileSync(outTgz, gz);
+    const unpacked = await extractTgzPureNode(outTgz, destDir);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/node-forge/lib/index.js')), true);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/node-forge/LICENSE')), true);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/foo/index.js')), true);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/foo/NOTICE')), true);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/.package-lock.json')), false);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/node-forge/dist/forge.min.js')), false);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/node-forge/flash/socket.swf')), false);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/node-forge/README.md')), false);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/foo/index.js.map')), false);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/foo/index.d.ts')), false);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/foo/test/unit.js')), false);
+    assert.equal(existsSync(path.join(unpacked, 'node_modules/foo/CHANGELOG.md')), false);
+    assert.ok(skipped.includes('node_modules/node-forge/dist'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 4. [P1-1] 纯 Node CLI: warren plugin doctor / pack / safe-mode
 // ---------------------------------------------------------------------------

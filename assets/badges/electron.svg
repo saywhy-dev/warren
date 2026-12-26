@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="111" height="20" role="img" aria-label="Electron: 45.5">
-  <title>Electron: 45.5</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="111" height="20" role="img" aria-label="Electron: 45.8">
+  <title>Electron: 45.8</title>
   <defs>
     <linearGradient id="bg-left" x1="50%" y1="0%" x2="50%" y2="100%">
       <stop stop-color="#444D56" offset="0%"/>
@@ -26,7 +26,7 @@
   <g fill="#FFFFFF" font-family="'DejaVu Sans',Verdana,Geneva,sans-serif" font-size="110" text-anchor="middle">
     <text x="485" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="450" lengthAdjust="spacing" aria-hidden="true">Electron</text>
     <text x="485" y="140" transform="scale(.1)" textLength="450" lengthAdjust="spacing">Electron</text>
-    <text x="925" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="250" lengthAdjust="spacing" aria-hidden="true">45.5</text>
-    <text x="925" y="140" transform="scale(.1)" textLength="250" lengthAdjust="spacing">45.5</text>
+    <text x="925" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="250" lengthAdjust="spacing" aria-hidden="true">45.8</text>
+    <text x="925" y="140" transform="scale(.1)" textLength="250" lengthAdjust="spacing">45.8</text>
   </g>
 </svg>

@@ -11,7 +11,7 @@ Warren 严格隔离「预览构建」与「正式签名公证版」两条渠道�
 
 | 渠道 | 触发条件 | 环境变量 | 签名公证要求 | 产物体现 |
 | --- | --- | --- | --- | --- |
-| **preview（预览构建）** | 本地开发、PR、推送 `main`、`workflow_dispatch` | `WARREN_RELEASE_CHANNEL=preview`、`WARREN_REQUIRE_SIGNING=0` | 允许未签名（仅自测/内部预览） | 文件名强制带 `-preview`（如 `Warren-darwin-arm64-0.4.0-preview.zip`），不会进入正式 Release 与稳定版自动更新 |
+| **preview（预览构建）** | 本地开发、PR、推送 `main`、`workflow_dispatch` | `WARREN_RELEASE_CHANNEL=preview`、`WARREN_REQUIRE_SIGNING=0` | 允许未签名（仅自测/内部预览） | 文件名强制带 `-preview`（如 `Warren-darwin-arm64-0.4.1-preview.zip`），不会进入正式 Release 与稳定版自动更新 |
 | **stable（正式发布）** | 推送 `refs/tags/v*` 或显式传 `WARREN_REQUIRE_SIGNING=1` | `WARREN_RELEASE_CHANNEL=stable`、`WARREN_REQUIRE_SIGNING=1` | **强制 Developer ID 签名 + Hardened Runtime + Apple 公证 + DMG 装订** | 缺失任一凭据或证书身份直接中止构建与发版 |
 
 > **安全红线**：`forge.config.cjs` 检测到正式发布标记但缺少 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` 任一变量时，会直接抛出异常拒绝未签名出包；`release` job 亦拦截任何 `*-preview*` 文件并复核 `SHA256SUMS.txt`。
@@ -41,6 +41,8 @@ Warren 严格隔离「预览构建」与「正式签名公证版」两条渠道�
    - `if: always()` 步骤强制销毁临时钥匙串与 `.p12` 解码文件。
 3. **`release`（`ubuntu-latest`，仅 `refs/tags/v*`）**：
    - 下载 `warren-macos-arm64`，拒绝任何 `*-preview*` 文件并校验 `sha256sum -c SHA256SUMS.txt`，然后创建或更新对应 GitHub Release 资产。
+4. **`preview-release`（`ubuntu-latest`，仅 `workflow_dispatch` 且 `publish_preview_release=true`）**：
+   - 等待 `package-macos` 与 `e2e-electron` 全绿后直接在 GitHub 云端发布 `--prerelease` 预览版（标签强制为不含前导 `v` 的 `X.Y.Z-preview.N`，且强校验全部安装包带 `-preview.` 与 `SHA256SUMS.txt`），零本地下载上传流量，且不触碰 `refs/tags/v*` 正式签名链路。
 
 ### 必需 GitHub Secrets（正式发版）
 
@@ -59,7 +61,7 @@ node ./scripts/pack-official-plugins.mjs
 WARREN_RELEASE_CHANNEL=preview npm run make
 ```
 
-打包时 `appBundleId` 固定为 `dev.saywhy.warren`；`extraResource` 会携带 `./skills`、`./assets`、`./bin` 与 `./build/official-plugins`。
+打包时 `appBundleId` 固定为 `dev.saywhy.warren`；`extraResource` 会携带 `./skills`、`./assets`、`./bin` 与 `./build/official-plugins`，并通过 `scripts/lib/prune-bundle.cjs` 在签名之前自动裁剪未使用的 Electron `.lproj` 语言包与重复打包资源（`assets/icon.icns`、`assets/badges/`、`assets/warren-mark.svg` 及 macOS 打包态无用的 `assets/icon.png`）。
 
 ---
 

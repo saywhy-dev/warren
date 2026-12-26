@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -296,4 +298,96 @@ void test('forge.config.cjs：签名硬门拒绝空白凭据并挂载 postMake�
     appleIdPassword: '[REDACTED]',
     teamId: 'TEAM123456',
   });
+});
+
+void test('prune-bundle.cjs：仅保留白名单 .lproj 并裁剪重复/文档打包资源', async () => {
+  const { pruneElectronLocales, prunePackagedExtraAssets } = require('../scripts/lib/prune-bundle.cjs') as {
+    pruneElectronLocales: (opts: {
+      buildPath: string;
+      platform: string;
+    }) => Promise<{ removedAppLocales: number; removedFrameworkLocales: number }>;
+    prunePackagedExtraAssets: (opts: { buildPath: string; platform: string }) => Promise<{ removedEntries: string[] }>;
+  };
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'warren-prune-bundle-'));
+  try {
+    const appRes = path.join(tmp, 'Electron.app', 'Contents', 'Resources');
+    const fwRes = path.join(
+      tmp,
+      'Electron.app',
+      'Contents',
+      'Frameworks',
+      'Electron Framework.framework',
+      'Versions',
+      'A',
+      'Resources',
+    );
+    for (const dir of [appRes, fwRes]) {
+      for (const locale of ['en.lproj', 'en_GB.lproj', 'zh_CN.lproj', 'zh_TW.lproj', 'fr.lproj', 'de.lproj']) {
+        mkdirSync(path.join(dir, locale), { recursive: true });
+        writeFileSync(path.join(dir, locale, 'locale.pak'), 'stub');
+      }
+      writeFileSync(path.join(dir, 'icudtl.dat'), 'icu');
+    }
+
+    const localeResult = await pruneElectronLocales({ buildPath: tmp, platform: 'darwin' });
+    assert.deepEqual(localeResult, { removedAppLocales: 2, removedFrameworkLocales: 2 });
+    assert.equal(existsSync(path.join(fwRes, 'en.lproj')), true);
+    assert.equal(existsSync(path.join(fwRes, 'zh_CN.lproj')), true);
+    assert.equal(existsSync(path.join(fwRes, 'fr.lproj')), false);
+    assert.equal(existsSync(path.join(fwRes, 'icudtl.dat')), true);
+
+    const macAssets = path.join(tmp, 'Warren.app', 'Contents', 'Resources', 'assets');
+    mkdirSync(path.join(macAssets, 'badges'), { recursive: true });
+    writeFileSync(path.join(macAssets, 'badges', 'electron.svg'), '<svg/>');
+    writeFileSync(path.join(macAssets, 'icon.icns'), 'icns');
+    writeFileSync(path.join(macAssets, 'icon.png'), 'png');
+    writeFileSync(path.join(macAssets, 'warren-mark.svg'), '<svg/>');
+    writeFileSync(path.join(macAssets, 'tray-icon.png'), 'tray');
+    writeFileSync(path.join(macAssets, 'tray-icon@2x.png'), 'tray2x');
+
+    const macAssetsResult = await prunePackagedExtraAssets({ buildPath: tmp, platform: 'darwin' });
+    assert.deepEqual(macAssetsResult.removedEntries, ['badges', 'icon.icns', 'warren-mark.svg', 'icon.png']);
+    assert.equal(existsSync(path.join(macAssets, 'tray-icon.png')), true);
+    assert.equal(existsSync(path.join(macAssets, 'tray-icon@2x.png')), true);
+    assert.equal(existsSync(path.join(macAssets, 'icon.icns')), false);
+    assert.equal(existsSync(path.join(macAssets, 'icon.png')), false);
+    assert.equal(existsSync(path.join(macAssets, 'badges')), false);
+
+    const linuxTmp = path.join(tmp, 'linux-stage');
+    const linuxAssets = path.join(linuxTmp, 'resources', 'assets');
+    mkdirSync(linuxAssets, { recursive: true });
+    writeFileSync(path.join(linuxAssets, 'icon.icns'), 'icns');
+    writeFileSync(path.join(linuxAssets, 'icon.png'), 'png');
+    const linuxResult = await prunePackagedExtraAssets({ buildPath: linuxTmp, platform: 'linux' });
+    assert.deepEqual(linuxResult.removedEntries, ['icon.icns']);
+    assert.equal(existsSync(path.join(linuxAssets, 'icon.png')), true);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+void test('forge.config.cjs 与 ci.yml：挂载瘦身钩子且云端 preview-release 强约束 -preview 与无前导 v', () => {
+  const forgeOut = execFileSync(
+    process.execPath,
+    [
+      '-e',
+      'const c = require("./forge.config.cjs"); console.log(JSON.stringify({ afterExtract: Array.isArray(c.packagerConfig.afterExtract) ? c.packagerConfig.afterExtract.length : 0, afterCopyExtraResources: Array.isArray(c.packagerConfig.afterCopyExtraResources) ? c.packagerConfig.afterCopyExtraResources.length : 0 }));',
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: { PATH: process.env.PATH ?? '', WARREN_RELEASE_CHANNEL: 'preview' },
+      encoding: 'utf8',
+    },
+  );
+  const hooksInfo = JSON.parse(forgeOut) as { afterExtract: number; afterCopyExtraResources: number };
+  assert.equal(hooksInfo.afterExtract, 1);
+  assert.equal(hooksInfo.afterCopyExtraResources, 1);
+
+  const ciYaml = readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.ok(ciYaml.includes('preview-release:'));
+  assert.ok(ciYaml.includes('needs: [package-macos, e2e-electron]'));
+  assert.ok(ciYaml.includes("github.event_name == 'workflow_dispatch' && inputs.publish_preview_release == true"));
+  assert.ok(ciYaml.includes('^[0-9]+\\.[0-9]+\\.[0-9]+-preview\\.[0-9]+$'));
+  assert.ok(ciYaml.includes('--prerelease'));
 });

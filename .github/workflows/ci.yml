@@ -16,6 +16,15 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_preview_release:
+        description: '构建与 E2E 通过后直接在云端发布 GitHub Pre-release（不走本地下载上传）'
+        type: boolean
+        default: false
+      preview_tag:
+        description: '预览 Release 标签（不含前导 v，例如 0.4.1-preview.1）'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -249,4 +258,56 @@ jobs:
             gh release upload "$tag" dist-macos/* --clobber
           else
             gh release create "$tag" dist-macos/* --verify-tag --generate-notes
+          fi
+
+  preview-release:
+    needs: [package-macos, e2e-electron]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_preview_release == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: warren-macos-arm64
+          path: dist-macos
+      - name: Validate preview tag, preview artifacts & SHA256SUMS
+        shell: bash
+        env:
+          PREVIEW_TAG: ${{ inputs.preview_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PREVIEW_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
+            echo "::error::预览发版标签必须匹配 X.Y.Z-preview.N（不含前导 v），实际: ${PREVIEW_TAG}"
+            exit 1
+          fi
+          shopt -s nullglob
+          files=(dist-macos/*.dmg dist-macos/*.zip)
+          if [ ${#files[@]} -lt 2 ]; then
+            echo "::error::缺少待发布的预览 .dmg / .zip 产物。"
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            base="$(basename "$f")"
+            if [[ "$base" != *-preview.* ]]; then
+              echo "::error::预览 Release 仅允许上传 -preview 产物，发现非法文件: ${base}"
+              exit 1
+            fi
+          done
+          (cd dist-macos && sha256sum -c SHA256SUMS.txt)
+      - name: Publish GitHub Pre-release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_TAG: ${{ inputs.preview_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$PREVIEW_TAG" >/dev/null 2>&1; then
+            gh release upload "$PREVIEW_TAG" dist-macos/* --clobber
+          else
+            gh release create "$PREVIEW_TAG" dist-macos/* \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "v${PREVIEW_TAG}" \
+              --generate-notes
           fi

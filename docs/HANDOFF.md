@@ -36,7 +36,7 @@ Warren 是面向 AI Agent 与人类协同的**本地隔离浏览器工作台**�
 
 ## 3. 不可推翻的架构与安全边界
 
-- **核心技术栈与路线**：不换 Chromium 内核（Electron 45.5 + CDP）、不另起第二浏览器栈、不做 MCP（统一 `warren` CLI 显式寻址 `<env>`，选中不等于有写权）；观察主通道为 a11y 树；输入遮罩为原生 `WebContentsView`；遥测走原生 `console-message` / `webRequest`（禁常驻 `Runtime.enable` / `Network.enable`）；选择器定位一律跑 `Page.createIsolatedWorld`（禁向被控页注入全局变量或 `data-*`）。
+- **核心技术栈与路线**：不换 Chromium 内核（Electron 45.8 + CDP）、不另起第二浏览器栈、不做 MCP（统一 `warren` CLI 显式寻址 `<env>`，选中不等于有写权）；观察主通道为 a11y 树；输入遮罩为原生 `WebContentsView`；遥测走原生 `console-message` / `webRequest`（禁常驻 `Runtime.enable` / `Network.enable`）；选择器定位一律跑 `Page.createIsolatedWorld`（禁向被控页注入全局变量或 `data-*`）。
 - **7 层原生视窗槽位**（唯一权威 [`src/main/ui/layer-order.ts`](../src/main/ui/layer-order.ts) `LAYER_SLOTS`）：`below → page → pageSecondary → devtools → shield → splitter → overlay`；独立原生 `tooltip` 子窗口（`tooltip-host.ts`）不占层槽；禁止业务模块直接调 `addChildView` 猜层级。
 - **几何与皮肤契约**（唯一权威 [`docs/ui-design-language.md`](ui-design-language.md) 与 [`src/shared/skin.ts`](../src/shared/skin.ts)）：基础几何统一标准圆弧圆角（`4 / 6 / 8 / 12 / 14 / 20 / 30 / 999px`，禁用 `superellipse`）；结构 Token 锁定，皮肤层为 **4 套内置双模皮肤（8 组色板）× 12 色键**（`canvas`、`frame`、`sidebar`、`surface`、`text`、`textMuted`、`border`、`accent`、`accentForeground`、`success`、`warning`、`danger`）；产品组件只用 `src/renderer/components/ui/`，禁 import `ui-reference`。
 - **权限分层与人类独占策略**（唯一权威 [`src/shared/permissions.ts`](../src/shared/permissions.ts)）：19 项（`granted` 6 / `confirm` 8 / `denied` 5），禁二次拷贝；`controlPolicy` 与环境级 `approval` 仅桌面 UI IPC 可写。

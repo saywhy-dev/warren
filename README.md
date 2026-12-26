@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml/badge.svg" height="20" /></a>
-  <img alt="Electron 45.5" src="./assets/badges/electron.svg" height="20" />
+  <img alt="Electron 45.8" src="./assets/badges/electron.svg" height="20" />
   <img alt="Node.js 24+" src="./assets/badges/node.svg" height="20" />
   <img alt="TypeScript 7.1.2" src="./assets/badges/typescript.svg" height="20" />
   <a href="#quick-start"><img alt="Platform: macOS" src="./assets/badges/platform.svg" height="20" /></a>
@@ -394,7 +394,7 @@ All persisted state lives under `WARREN_HOME` (default `~/.warren`), symmetric b
 └── crashDumps/            Local crash dumps (uploadToServer: false)
 ```
 
-Current scope boundaries at `0.4.0`:
+Current scope boundaries at `0.4.1`:
 
 - **Platform target.** First-class support is macOS Apple Silicon (`darwin-arm64`).
 - **Pending release sign-offs.** G4 (12-participant usability and VoiceOver blind testing) and G6 (live Apple Developer ID signed DMG black-box test on a clean macOS account without Node) remain open before declaring GA.

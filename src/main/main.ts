@@ -287,7 +287,7 @@ function createMainWindow(initialSettings: AppSettings): BrowserWindow {
     backgroundColor: resolveMainFrameBackground(initialSettings, nativeTheme.shouldUseDarkColors),
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 14, y: 12 },
-    icon: assetPath('icon.png'),
+    ...(process.platform === 'darwin' ? {} : { icon: assetPath('icon.png') }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

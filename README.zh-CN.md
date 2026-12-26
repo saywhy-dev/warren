@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/saywhy-dev/warren/actions/workflows/ci.yml/badge.svg" height="20" /></a>
-  <img alt="Electron 45.5" src="./assets/badges/electron.svg" height="20" />
+  <img alt="Electron 45.8" src="./assets/badges/electron.svg" height="20" />
   <img alt="Node.js 24+" src="./assets/badges/node.svg" height="20" />
   <img alt="TypeScript 7.1.2" src="./assets/badges/typescript.svg" height="20" />
   <a href="#快速开始"><img alt="Platform: macOS" src="./assets/badges/platform.svg" height="20" /></a>
@@ -394,7 +394,7 @@ warren/
 └── crashDumps/            本地崩溃转储（uploadToServer: false）
 ```
 
-当前版本（`0.4.0`）边界说明：
+当前版本（`0.4.1`）边界说明：
 
 - **承诺平台。** 首期支持 macOS Apple Silicon（`darwin-arm64`）。
 - **待签署验收门禁。** G4（12 名目标用户可用性与 VoiceOver 无障碍盲测）及 G6（无 Node / 无源码干净 macOS 账户上的真实 Apple Developer ID 签名包黑盒验证）尚未完成签署。

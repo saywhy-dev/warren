@@ -27,11 +27,37 @@ const SKIP_BASENAMES = new Set([
   'package-lock.json',
 ]);
 
+const SKIP_NODE_MODULES_DIR_BASENAMES = new Set(['test', 'tests']);
+const SKIP_NODE_MODULES_FILE_BASENAMES = new Set(['.package-lock.json']);
+const SKIP_NODE_MODULES_DOC_PATTERN = /^(?:readme|changelog|history)(?:\.[^/]+)?$/i;
+const SKIP_NODE_MODULES_EXACT_PREFIXES = ['node_modules/node-forge/dist', 'node_modules/node-forge/flash'];
+
+function shouldSkipNodeModulesEntry(relPosix, baseName) {
+  if (SKIP_NODE_MODULES_FILE_BASENAMES.has(baseName)) return true;
+  if (SKIP_NODE_MODULES_DIR_BASENAMES.has(baseName)) return true;
+  if (
+    baseName.endsWith('.map') ||
+    baseName.endsWith('.d.ts') ||
+    baseName.endsWith('.d.mts') ||
+    baseName.endsWith('.d.cts')
+  ) {
+    return true;
+  }
+  if (SKIP_NODE_MODULES_DOC_PATTERN.test(baseName)) return true;
+  for (const prefix of SKIP_NODE_MODULES_EXACT_PREFIXES) {
+    if (relPosix === prefix || relPosix.startsWith(`${prefix}/`)) return true;
+  }
+  return false;
+}
+
 function shouldSkipEntry(relPosix, baseName, options = {}) {
   if (SKIP_BASENAMES.has(baseName)) return true;
   if (baseName.endsWith('.log') || baseName.endsWith('.tmp')) return true;
   if (!options.includeNodeModules && (baseName === 'node_modules' || relPosix.startsWith('node_modules/'))) {
     return true;
+  }
+  if (options.includeNodeModules && relPosix.startsWith('node_modules/')) {
+    if (shouldSkipNodeModulesEntry(relPosix, baseName)) return true;
   }
   if (!options.includeSrc && (relPosix === 'src' || relPosix.startsWith('src/'))) {
     return true;

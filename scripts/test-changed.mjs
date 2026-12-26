@@ -125,7 +125,7 @@ const PATH_RULES = [
     unit: ['tests/doc-contracts.test.ts', 'tests/forge-dmg-notarize.test.ts', 'tests/knip-ratchet-base.test.ts'],
   },
   {
-    match: /^scripts\/lib\/notarize-dmg\.cjs$/,
+    match: /^scripts\/lib\/(?:notarize-dmg|prune-bundle)\.cjs$/,
     unit: ['tests/forge-dmg-notarize.test.ts'],
   },
   {

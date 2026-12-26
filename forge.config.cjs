@@ -9,6 +9,7 @@ const {
   notarizeAndStapleDmgs,
   trimEnv,
 } = require('./scripts/lib/notarize-dmg.cjs');
+const { pruneElectronLocales, prunePackagedExtraAssets } = require('./scripts/lib/prune-bundle.cjs');
 
 /**
  * 发布链路与签名公证硬门。
@@ -44,6 +45,9 @@ module.exports = {
     icon: './assets/icon',
     // 自带 Skill、桌面图标、零 Node 依赖 CLI 入口与官方离线插件制品跟着 app 走
     extraResource: ['./skills', './assets', './bin', './build/official-plugins'],
+    // 签名前裁剪多余语言包与重复打包资源（不破坏 ASAR 完整性与代码签名）
+    afterExtract: [pruneElectronLocales],
+    afterCopyExtraResources: [prunePackagedExtraAssets],
     // 公证要用 hardened runtime + entitlements；不签名时不传，免得本地跑不起来
     ...(shouldSign
       ? {
