@@ -122,7 +122,7 @@ function createFakeView() {
       destroyed = true;
     },
     invalidate: () => undefined,
-    executeJavaScript: async () => undefined,
+    executeJavaScript: async (_code: string) => undefined,
   });
   const view = {
     webContents: wc,
