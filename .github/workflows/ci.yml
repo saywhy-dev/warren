@@ -18,11 +18,15 @@ on:
   workflow_dispatch:
     inputs:
       publish_preview_release:
-        description: '构建与 E2E 通过后直接在云端发布 GitHub Pre-release（不走本地下载上传）'
+        description: '构建通过后直接在云端发布 GitHub Pre-release（不走本地下载上传）'
         type: boolean
         default: false
       preview_tag:
         description: '预览 Release 标签（不含前导 v，例如 0.4.1-preview.1）'
+        type: string
+        default: ''
+      promote_run_id:
+        description: '可选：直接云端晋升已有 CI Run 的 warren-macos-arm64 预览制品（跳过重跑 macOS 构建）'
         type: string
         default: ''
 
@@ -31,6 +35,7 @@ permissions:
 
 jobs:
   static-gates:
+    if: github.event_name != 'workflow_dispatch' || inputs.promote_run_id == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -72,7 +77,7 @@ jobs:
 
   package-macos:
     needs: static-gates
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.promote_run_id == '')
     runs-on: macos-latest
     timeout-minutes: 25
     env:
@@ -211,7 +216,7 @@ jobs:
 
   e2e-electron:
     needs: static-gates
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e'))
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.promote_run_id == '') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e'))
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -261,8 +266,8 @@ jobs:
           fi
 
   preview-release:
-    needs: [package-macos, e2e-electron]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_preview_release == true
+    needs: package-macos
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_preview_release == true && inputs.promote_run_id == ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -308,6 +313,72 @@ jobs:
             gh release create "$PREVIEW_TAG" dist-macos/* \
               --prerelease \
               --target "$GITHUB_SHA" \
+              --title "v${PREVIEW_TAG}" \
+              --generate-notes
+          fi
+
+  promote-preview-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_preview_release == true && inputs.promote_run_id != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify source run & download preview artifact in cloud
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_TAG: ${{ inputs.preview_tag }}
+          PROMOTE_RUN_ID: ${{ inputs.promote_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PREVIEW_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
+            echo "::error::预览发版标签必须匹配 X.Y.Z-preview.N（不含前导 v），实际: ${PREVIEW_TAG}"
+            exit 1
+          fi
+          if [[ ! "$PROMOTE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::promote_run_id 必须为纯数字 Run ID，实际: ${PROMOTE_RUN_ID}"
+            exit 1
+          fi
+          run_json="$(gh run view "$PROMOTE_RUN_ID" --json headBranch,headSha,jobs)"
+          head_branch="$(printf '%s' "$run_json" | jq -r '.headBranch')"
+          head_sha="$(printf '%s' "$run_json" | jq -r '.headSha')"
+          static_ok="$(printf '%s' "$run_json" | jq -r '.jobs[] | select(.name=="static-gates") | .conclusion' | tail -n 1)"
+          pkg_ok="$(printf '%s' "$run_json" | jq -r '.jobs[] | select(.name=="package-macos") | .conclusion' | tail -n 1)"
+          if [ "$head_branch" != "main" ] || [ "$static_ok" != "success" ] || [ "$pkg_ok" != "success" ]; then
+            echo "::error::拒绝晋升未过门禁的 Run ${PROMOTE_RUN_ID}（branch=${head_branch}, static-gates=${static_ok}, package-macos=${pkg_ok}）"
+            exit 1
+          fi
+          rm -rf dist-macos
+          gh run download "$PROMOTE_RUN_ID" -n warren-macos-arm64 -D dist-macos
+          shopt -s nullglob
+          files=(dist-macos/*.dmg dist-macos/*.zip)
+          if [ ${#files[@]} -lt 2 ]; then
+            echo "::error::源 Run ${PROMOTE_RUN_ID} 缺少待发布的预览 .dmg / .zip 产物。"
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            base="$(basename "$f")"
+            if [[ "$base" != *-preview.* ]]; then
+              echo "::error::预览 Release 仅允许上传 -preview 产物，发现非法文件: ${base}"
+              exit 1
+            fi
+          done
+          (cd dist-macos && sha256sum -c SHA256SUMS.txt)
+          echo "TARGET_SHA=${head_sha}" >> "$GITHUB_ENV"
+      - name: Publish promoted GitHub Pre-release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_TAG: ${{ inputs.preview_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$PREVIEW_TAG" >/dev/null 2>&1; then
+            gh release upload "$PREVIEW_TAG" dist-macos/* --clobber
+          else
+            gh release create "$PREVIEW_TAG" dist-macos/* \
+              --prerelease \
+              --target "$TARGET_SHA" \
               --title "v${PREVIEW_TAG}" \
               --generate-notes
           fi

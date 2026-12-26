@@ -41,8 +41,8 @@ Warren 严格隔离「预览构建」与「正式签名公证版」两条渠道�
    - `if: always()` 步骤强制销毁临时钥匙串与 `.p12` 解码文件。
 3. **`release`（`ubuntu-latest`，仅 `refs/tags/v*`）**：
    - 下载 `warren-macos-arm64`，拒绝任何 `*-preview*` 文件并校验 `sha256sum -c SHA256SUMS.txt`，然后创建或更新对应 GitHub Release 资产。
-4. **`preview-release`（`ubuntu-latest`，仅 `workflow_dispatch` 且 `publish_preview_release=true`）**：
-   - 等待 `package-macos` 与 `e2e-electron` 全绿后直接在 GitHub 云端发布 `--prerelease` 预览版（标签强制为不含前导 `v` 的 `X.Y.Z-preview.N`，且强校验全部安装包带 `-preview.` 与 `SHA256SUMS.txt`），零本地下载上传流量，且不触碰 `refs/tags/v*` 正式签名链路。
+4. **`preview-release` / `promote-preview-release`（`ubuntu-latest`，仅 `workflow_dispatch` 且 `publish_preview_release=true`）**：
+   - `package-macos` 通过后（或显式传 `promote_run_id` 晋升已通过 `static-gates` + `package-macos` 的云端 Run）直接在 GitHub 云端发布 `--prerelease` 预览版（标签强制为不含前导 `v` 的 `X.Y.Z-preview.N`，且强校验全部安装包带 `-preview.` 与 `SHA256SUMS.txt`），零本地下载上传流量，且不触碰 `refs/tags/v*` 正式签名链路。
 
 ### 必需 GitHub Secrets（正式发版）
 

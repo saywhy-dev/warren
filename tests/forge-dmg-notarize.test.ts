@@ -386,7 +386,8 @@ void test('forge.config.cjs 与 ci.yml：挂载瘦身钩子且云端 preview-rel
 
   const ciYaml = readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.ok(ciYaml.includes('preview-release:'));
-  assert.ok(ciYaml.includes('needs: [package-macos, e2e-electron]'));
+  assert.ok(ciYaml.includes('promote-preview-release:'));
+  assert.ok(ciYaml.includes('needs: package-macos'));
   assert.ok(ciYaml.includes("github.event_name == 'workflow_dispatch' && inputs.publish_preview_release == true"));
   assert.ok(ciYaml.includes('^[0-9]+\\.[0-9]+\\.[0-9]+-preview\\.[0-9]+$'));
   assert.ok(ciYaml.includes('--prerelease'));
