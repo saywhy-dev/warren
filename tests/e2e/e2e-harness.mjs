@@ -22,7 +22,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
+import { builtinModules, createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -367,11 +367,18 @@ async function buildNodeTarget(entryPath, configFile, isMain) {
   const { build } = await import('vite');
   const outDir = path.join(REPO_ROOT, '.vite', 'build');
   const fileName = `${path.basename(entryPath, path.extname(entryPath))}.cjs`;
+  const externals = isMain
+    ? ['electron', 'electron/common', 'electron/main', ...builtinModules.flatMap((m) => [m, `node:${m}`])]
+    : ['electron', 'electron/common', 'electron/renderer', ...builtinModules.flatMap((m) => [m, `node:${m}`])];
   await build({
     configFile: path.join(REPO_ROOT, configFile),
     logLevel: 'warn',
     ...(isMain
       ? {
+          resolve: {
+            conditions: ['node'],
+            mainFields: ['module', 'jsnext:main', 'jsnext'],
+          },
           define: {
             MAIN_WINDOW_VITE_DEV_SERVER_URL: 'undefined',
             MAIN_WINDOW_VITE_NAME: JSON.stringify('main_window'),
@@ -387,7 +394,7 @@ async function buildNodeTarget(entryPath, configFile, isMain) {
         fileName: () => fileName,
       },
       rollupOptions: {
-        external: isMain ? ['electron', /^node:/] : ['electron'],
+        external: externals,
       },
     },
   });

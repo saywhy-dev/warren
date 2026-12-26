@@ -182,6 +182,10 @@ const PATH_RULES = [
     unit: ['tests/test-changed-routing.test.ts'],
   },
   {
+    match: /^vite\.(?:main|preload)\.config\.mjs$|^tests\/e2e\//,
+    unit: ['tests/vite-node-externals.test.ts'],
+  },
+  {
     match: /^scripts\/(check-coverage-ratchet\.mjs|coverage-baseline\.json)$/,
     unit: ['tests/coverage-ratchet.test.ts'],
   },

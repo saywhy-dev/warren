@@ -54,6 +54,9 @@ void test('test-changed.mjs：高危文件零漏配且关键测试路由全部�
     'scripts/check-code-health.mjs',
     'scripts/check-knip.mjs',
     'scripts/test-changed.mjs',
+    'vite.main.config.mjs',
+    'vite.preload.config.mjs',
+    'tests/e2e/e2e-harness.mjs',
   ]) {
     const routed = routeFile(file, rules, allUnitTests, allUiTests);
     assert.ok(routed.unit.length + routed.ui.length > 0, `${file} 不得路由到 0 个测试`);
