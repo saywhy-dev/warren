@@ -2,7 +2,7 @@
   "name": "warren",
   "productName": "Warren",
   "version": "0.4.1",
-  "description": "Agent-first isolated browser environments — one burrow per identity, one egress per burrow",
+  "description": "Independent local browser environments for parallel development, isolated proxies, and coding agents",
   "license": "MIT",
   "homepage": "https://github.com/saywhy-dev/warren",
   "repository": {
