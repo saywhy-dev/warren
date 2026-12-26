@@ -8,7 +8,6 @@
     "bin/warren.mjs!",
     "plugins/whistle/host.mjs!",
     "plugins/whistle/app.js!",
-    "plugins/whistle/lib/lan-ssrf-middleware.cjs!",
     "plugins/account-manager/src/index.js!",
     "plugins/account-manager/app.js!",
     "plugins/example-cookies/server.js!",

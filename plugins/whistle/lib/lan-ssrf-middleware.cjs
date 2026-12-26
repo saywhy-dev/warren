@@ -143,6 +143,7 @@ function isBlockedIp(rawIp, ownLanIps) {
     return isBlockedIpv4(expanded.mappedIpv4);
   }
   const g = expanded.groups;
+  if (!g) return false;
   const isZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0;
   if (isZeroPrefix && (g[7] === 0 || g[7] === 1)) return true; // :: and ::1
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
@@ -526,13 +527,16 @@ function createLanGuardConfig(opts) {
   };
 }
 
+Object.assign(lanExpressMiddleware, {
+  createLanGuardConfig,
+  isLoopbackRemoteAddress,
+  isBlockedHostname,
+  isBlockedIp,
+  checkBlockedTargetSync,
+  checkBlockedTargetWithDns,
+  isDirectWebUiRequest,
+  collectHostLanIps,
+  wrapServerEvents,
+});
+
 module.exports = lanExpressMiddleware;
-module.exports.createLanGuardConfig = createLanGuardConfig;
-module.exports.isLoopbackRemoteAddress = isLoopbackRemoteAddress;
-module.exports.isBlockedHostname = isBlockedHostname;
-module.exports.isBlockedIp = isBlockedIp;
-module.exports.checkBlockedTargetSync = checkBlockedTargetSync;
-module.exports.checkBlockedTargetWithDns = checkBlockedTargetWithDns;
-module.exports.isDirectWebUiRequest = isDirectWebUiRequest;
-module.exports.collectHostLanIps = collectHostLanIps;
-module.exports.wrapServerEvents = wrapServerEvents;

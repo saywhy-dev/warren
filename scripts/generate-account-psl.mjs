@@ -19,7 +19,7 @@ const TLDTS_TRIE_FILE = path.join(ROOT, 'node_modules', 'tldts', 'src', 'data', 
 const TLDTS_PKG_FILE = path.join(ROOT, 'node_modules', 'tldts', 'package.json');
 const OUTPUT_FILE = path.join(ROOT, 'plugins', 'account-manager', 'src', 'psl-data.js');
 const MAX_PSL_BYTES = 150 * 1024;
-const CHUNK_WIDTH = 100;
+const CHUNK_WIDTH = 200;
 
 function extractNumberArray(source, exportName, ctorName) {
   const re = new RegExp(

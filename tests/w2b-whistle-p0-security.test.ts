@@ -43,7 +43,7 @@ import {
 } from '../plugins/whistle/lib/traffic-export.mjs';
 import { compose, replay } from '../plugins/whistle/lib/traffic-replay.mjs';
 import { clampAgentTrafficInput, trafficDetail, trafficSummary } from '../plugins/whistle/lib/traffic-summary.mjs';
-import { call, callJson, resolveW2, whistleEnv } from '../plugins/whistle/lib/w2-client.mjs';
+import { call, callJson, resolveW2, runW2, whistleEnv } from '../plugins/whistle/lib/w2-client.mjs';
 import { isWhistleProcessCommand, stopInstanceWithWatchdog } from '../plugins/whistle/lib/watchdog.mjs';
 import { stopInstance, unbindEnvironment } from '../plugins/whistle/lib/instances.mjs';
 import { setRule } from '../plugins/whistle/lib/rules-presets.mjs';
@@ -484,7 +484,7 @@ void test('W-03: 冻结 w2 stop 且先删 .startingAppData 后，Watchdog 在 <=
   // 启动一个忽略 SIGTERM 的真实子进程，模拟僵死 whistle 进程
   const child = spawn(
     process.execPath,
-    ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000); // whistle-stub"],
+    ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000); // whistle-stub -S stuck-inst"],
     { stdio: 'ignore' },
   );
   const childPid = child.pid!;
@@ -955,7 +955,7 @@ void test('R1 对抗-2: dispose() 全局 <=1200ms 强杀、死锁端口 stopInst
   // 忽略 SIGTERM 的子进程
   const child = spawn(
     process.execPath,
-    ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000); // whistle-stub"],
+    ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000); // whistle-stub -S bh-inst"],
     { stdio: 'ignore' },
   );
   const childPid = child.pid!;
@@ -990,7 +990,7 @@ void test('R1 对抗-2: dispose() 全局 <=1200ms 强杀、死锁端口 stopInst
   // stopInstance 在端口无响应 (statusOf === null) 时仍强杀存活预锁 PID
   const child2 = spawn(
     process.execPath,
-    ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000); // whistle-stub"],
+    ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000); // whistle-stub -S dead-port"],
     { stdio: 'ignore' },
   );
   const child2Pid = child2.pid!;
@@ -1189,4 +1189,62 @@ void test('R1 对抗-3: replay jsonDiff 零明文、软链子目录逃逸拦截�
     await rm(tmpRoot, { recursive: true, force: true });
     await rm(outsideDir, { recursive: true, force: true });
   }
+});
+
+void test('W5-R1 回归: pfork URL 编码识别防误伤、runW2 execPath 注入与 redactErrorText 方括号后缀清零', async () => {
+  // 1) pfork/lib/main URL 编码 JSON 精确匹配，且未匹配 storage/port 时绝不兜底 return true
+  const encodedOwn = 'node /x/pfork/lib/main %7B%22storage%22%3A%22e2e-od3%22%2C%22port%22%3A8900%7D';
+  const encodedOther = 'node /x/pfork/lib/main %7B%22storage%22%3A%22other-inst%22%2C%22port%22%3A8901%7D';
+  const unrelatedWhistle = 'node /x/starting/lib/bootstrap.js run /x/whistle/index.js --data other';
+  assert.equal(isWhistleProcessCommand(encodedOwn, { storage: 'e2e-od3', port: 8900 }), true);
+  assert.equal(isWhistleProcessCommand(encodedOther, { storage: 'e2e-od3', port: 8900 }), false);
+  assert.equal(isWhistleProcessCommand(unrelatedWhistle, { storage: 'e2e-od3', port: 8900 }), false);
+  assert.equal(isWhistleProcessCommand(unrelatedWhistle, { storage: 'e2e-od3' }), false);
+
+  // 2) runW2 脚本模式注入 WHISTLE_PLUGIN_EXEC_PATH / PFORK_EXEC_PATH / STARTING_EXEC_PATH，且不设 PFORK_MODE
+  const probeScript = [
+    'console.log(JSON.stringify({',
+    '  STARTING_EXEC_PATH: process.env.STARTING_EXEC_PATH,',
+    '  WHISTLE_PLUGIN_EXEC_PATH: process.env.WHISTLE_PLUGIN_EXEC_PATH,',
+    '  PFORK_EXEC_PATH: process.env.PFORK_EXEC_PATH,',
+    '  ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE,',
+    '  PFORK_MODE: process.env.PFORK_MODE ?? null,',
+    '}));',
+  ].join('\n');
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'warren-r1-runw2-'));
+  const probeFile = path.join(tmpDir, 'probe.cjs');
+  try {
+    await writeFile(probeFile, probeScript, 'utf8');
+    const res = await runW2(
+      {
+        file: process.execPath,
+        scriptFile: probeFile,
+        isScript: true,
+        prefixArgs: [probeFile],
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      },
+      [],
+      { PATH: '/usr/bin:/bin' },
+      5_000,
+    );
+    assert.equal(res.error, null, `runW2 探测脚本应成功: ${res.output}`);
+    const envJson = JSON.parse(res.output) as Record<string, string | null>;
+    assert.equal(envJson.STARTING_EXEC_PATH, process.execPath);
+    assert.equal(envJson.WHISTLE_PLUGIN_EXEC_PATH, process.execPath);
+    assert.equal(envJson.PFORK_EXEC_PATH, process.execPath);
+    assert.equal(envJson.ELECTRON_RUN_AS_NODE, '1');
+    assert.equal(envJson.PFORK_MODE, null);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3) redactErrorText / redactStringSecrets 不遗留 [REDACTED]-suffix 尾巴
+  const errSample =
+    'failed token=[REDACTED]-val-raw Authorization: Bearer [REDACTED]-bearer-raw Basic [REDACTED]-basic-raw';
+  const cleanedErr = redactErrorText(errSample);
+  assert.equal(cleanedErr.includes('-val-raw'), false, `不应残留 -val-raw: ${cleanedErr}`);
+  assert.equal(cleanedErr.includes('-bearer-raw'), false, `不应残留 -bearer-raw: ${cleanedErr}`);
+  assert.equal(cleanedErr.includes('-basic-raw'), false, `不应残留 -basic-raw: ${cleanedErr}`);
+  assert.equal(redactStringSecrets('Authorization: Bearer [REDACTED]-bearer-raw').includes('-bearer-raw'), false);
+  assert.equal(redactStringSecrets('token=[REDACTED]-val-raw').includes('-val-raw'), false);
 });

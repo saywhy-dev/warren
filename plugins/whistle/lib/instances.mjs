@@ -161,6 +161,15 @@ async function downgradeLanInstanceIfNeeded(host, instance, status, settings, pr
     if (restarted) {
       await enableHttpsCapture(instance.port);
       await enableMultipleChoice(instance.port);
+      const nextPid = await instancePid(instance, settings);
+      if (Number.isInteger(nextPid) && nextPid > 1) {
+        const currentList = await readInstances(host);
+        const idx = currentList.findIndex((item) => item.storage === instance.storage);
+        if (idx >= 0 && currentList[idx].pid !== nextPid) {
+          currentList[idx] = { ...currentList[idx], pid: nextPid };
+          await writeInstances(host, currentList);
+        }
+      }
     }
   }
   return true;

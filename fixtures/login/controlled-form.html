@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>React/Vue-like Controlled Form &amp; Focus Trap Fixture</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        padding: 24px;
+      }
+      input,
+      button {
+        display: block;
+        width: 240px;
+        height: 32px;
+        margin: 8px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <form id="ctrl-form">
+      <label for="ctrl-user">用户名</label>
+      <input id="ctrl-user" type="email" name="username" autocomplete="username" />
+      <label for="ctrl-pw">密码</label>
+      <input id="ctrl-pw" type="password" name="password" autocomplete="current-password" />
+      <button id="ctrl-submit" type="submit" disabled>提交登录</button>
+    </form>
+    <script>
+      window.__events = {
+        input: 0,
+        change: 0,
+        trustedInput: 0,
+        trackerMismatch: 0,
+        userLen: 0,
+        pwLen: 0,
+        submitted: false,
+      };
+      const params = new URLSearchParams(location.search);
+      const userEl = document.getElementById('ctrl-user');
+      const pwEl = document.getElementById('ctrl-pw');
+      const btnEl = document.getElementById('ctrl-submit');
+      const state = { user: '', pw: '' };
+      const nativeDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+
+      function attachControlledTracker(el, field) {
+        let tracked = '';
+        Object.defineProperty(el, 'value', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return nativeDesc.get.call(this);
+          },
+          set(nextVal) {
+            nativeDesc.set.call(this, String(nextVal ?? ''));
+          },
+        });
+        el._valueTracker = {
+          getValue: () => tracked,
+          setValue: (v) => {
+            tracked = String(v ?? '');
+          },
+        };
+        const syncFromEvent = (ev) => {
+          const cur = nativeDesc.get.call(el);
+          if (cur !== tracked) {
+            tracked = cur;
+            state[field] = cur;
+            if (ev && ev.isTrusted) window.__events.trustedInput += 1;
+          } else {
+            window.__events.trackerMismatch += 1;
+          }
+          window.__events.userLen = state.user.length;
+          window.__events.pwLen = state.pw.length;
+          btnEl.disabled = !(state.user.length > 0 && state.pw.length > 0);
+        };
+        el.addEventListener('input', (ev) => {
+          if (field === 'pw') window.__events.input += 1;
+          syncFromEvent(ev);
+        });
+        el.addEventListener('change', (ev) => {
+          if (field === 'pw') window.__events.change += 1;
+          syncFromEvent(ev);
+        });
+      }
+
+      attachControlledTracker(userEl, 'user');
+      attachControlledTracker(pwEl, 'pw');
+
+      if (params.get('trap') === 'blur') {
+        pwEl.addEventListener('focus', () => {
+          pwEl.blur();
+        });
+      }
+      document.getElementById('ctrl-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        window.__events.submitted = true;
+      });
+    </script>
+  </body>
+</html>

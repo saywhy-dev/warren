@@ -119,12 +119,12 @@ const EXACT_SENSITIVE_KEYS = new Set([
 const SENSITIVE_KEY_PATTERN =
   /(?:passw(?:or)?d|^pwd$|secret|api[-_]?key|(?:^|[-_])token$|(?:^|[-_])jwt$|(?:^|[-_])auth$|auth[-_]?header|x[-_]?auth|^cookie$|cookie[-_]?val(?:ue)?|^set[-_]?cookie$|session[-_]?key|session[-_]?id|session[-_]?token|oauth[-_]?code|access[-_]?token|refresh[-_]?token|id[-_]?token|private[-_]?token|security[-_]?token|auth[-_]?token|api[-_]?token|csrf|xsrf|jsessionid|^authorization$|^proxy[-_]?authorization$|^credential(?:s)?$|^signature$|special[-_]?auth|^lan[-_]?(?:user(?:name)?|pass(?:word)?)$|[a-z0-9](?:Token|Jwt|Secret|Password|ApiKey|SessionKey|AuthHeader|CookieVal|OauthCode)$)/i;
 
-const BEARER_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi;
-const BASIC_RE = /\b(Basic\s+)[A-Za-z0-9+/=]{6,}/gi;
+const BEARER_RE = /\b(Bearer\s+)(?:\[REDACTED\][^\s&;,)"']{1,}|[A-Za-z0-9._~+/=-]{6,})/gi;
+const BASIC_RE = /\b(Basic\s+)(?:\[REDACTED\][^\s&;,)"']{1,}|[A-Za-z0-9+/=]{6,})/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const HEADER_LINE_RE = /^([ \t]*)([A-Za-z0-9_-]+)(:[ \t]*)(.+)$/gm;
 const KV_INLINE_RE =
-  /\b([A-Za-z][A-Za-z0-9_.-]{1,40})([ \t]*[=][ \t]*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|(\[REDACTED\]|[^\s&;,)\]}"']+))/g;
+  /\b([A-Za-z][A-Za-z0-9_.-]{1,40})([ \t]*[=][ \t]*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|(\[REDACTED\][^\s&;,)"']*|[^\s&;,)\]}"']+))/g;
 const COOKIE_PAIR_RE = /\b(cookie|set-cookie)([ \t]*:[ \t]*)(.+)$/gim;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>)]+/gi;
 const REL_URL_IN_TEXT_RE = /(^|[\s"'<=(])(\/[^\s"'<>)]*\?[^\s"'<>)]+)/g;

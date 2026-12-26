@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import './lan-ssrf-middleware.cjs';
 import { ignoreExpectedCleanupError } from './expected-error.mjs';
 
 const LAN_GUARD_DIR_NAME = '.warren-lan-guard';

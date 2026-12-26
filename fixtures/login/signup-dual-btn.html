@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Signup / Change Password &amp; Dual Button Fixture</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        padding: 24px;
+      }
+      input,
+      button {
+        display: block;
+        margin: 8px 0;
+        min-height: 32px;
+      }
+      input {
+        width: 240px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="mount"></div>
+    <script>
+      window.__clicked = [];
+      const params = new URLSearchParams(location.search);
+      const mode = params.get('mode') || 'signup';
+      const mount = document.getElementById('mount');
+      if (mode === 'dual') {
+        mount.innerHTML = `
+          <form id="dual-form">
+            <label for="dual-user">账号</label>
+            <input id="dual-user" type="email" name="username" autocomplete="username" />
+            <label for="dual-pw">密码</label>
+            <input id="dual-pw" type="password" name="password" autocomplete="current-password" />
+            <button id="btn-resend" type="button">重新发送验证码</button>
+            <button id="btn-wechat" type="button">微信扫码</button>
+            <button id="btn-primary" type="submit">登录 / 注册</button>
+          </form>
+        `;
+        document.getElementById('btn-resend').addEventListener('click', () => window.__clicked.push('resend'));
+        document.getElementById('btn-wechat').addEventListener('click', () => window.__clicked.push('wechat'));
+        document.getElementById('dual-form').addEventListener('submit', (e) => {
+          e.preventDefault();
+          window.__clicked.push('primary');
+        });
+      } else {
+        mount.innerHTML = `
+          <div role="dialog" aria-label="创建新账号">
+            <h2>注册 / 修改密码</h2>
+            <label for="sp-user">邮箱</label>
+            <input id="sp-user" type="email" name="email" autocomplete="username" />
+            <label for="sp-new-pw">新密码</label>
+            <input id="sp-new-pw" type="password" name="new_password" autocomplete="new-password" />
+            <label for="sp-confirm-pw">确认密码</label>
+            <input id="sp-confirm-pw" type="password" name="confirm_password" autocomplete="new-password" />
+            <button id="btn-register" type="button">完成注册</button>
+          </div>
+        `;
+      }
+    </script>
+  </body>
+</html>

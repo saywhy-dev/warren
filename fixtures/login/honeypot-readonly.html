@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Honeypot + ReadOnly Anti-Autofill Fixture</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        padding: 24px;
+      }
+      #hp-offscreen {
+        position: fixed;
+        left: -9999px;
+        top: -9999px;
+      }
+      #hp-opacity {
+        opacity: 0.05;
+        width: 180px;
+        height: 28px;
+      }
+      #hp-clip {
+        clip-path: inset(50%);
+        width: 180px;
+        height: 28px;
+      }
+      .real-input {
+        display: block;
+        width: 240px;
+        height: 32px;
+        margin: 8px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <form id="login-form" onsubmit="return false;">
+      <input id="hp-offscreen" type="password" name="hp_offscreen" placeholder="offscreen" />
+      <input id="hp-opacity" type="password" name="hp_opacity" placeholder="opacity" />
+      <input id="hp-clip" type="password" name="hp_clip" placeholder="clip" />
+      <input id="hp-bwignore" class="real-input" type="password" name="hp_bwignore" data-bwignore="true" />
+      <label for="real-user">用户名</label>
+      <input id="real-user" class="real-input" type="email" name="email" autocomplete="username" />
+      <label for="real-pw">密码</label>
+      <input
+        id="real-pw"
+        class="real-input"
+        type="password"
+        name="password"
+        autocomplete="current-password"
+        readonly
+        onfocus="this.removeAttribute('readonly')"
+      />
+      <button id="login-submit" type="submit">登录</button>
+    </form>
+  </body>
+</html>

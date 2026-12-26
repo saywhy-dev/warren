@@ -42,24 +42,47 @@ function hasExactStorageToken(cmd, storage) {
   if (!storage) return false;
   if (cmd.includes(`#${storage}#`) || cmd.includes(`%23${storage}%23`)) return true;
   if (cmd.includes(`"storage":"${storage}"`) || cmd.includes(`"storage": "${storage}"`)) return true;
+  const encodedStorage = encodeURIComponent(storage);
+  if (
+    cmd.includes(`%22storage%22%3A%22${encodedStorage}%22`) ||
+    cmd.includes(`%22storage%22%3A%20%22${encodedStorage}%22`)
+  ) {
+    return true;
+  }
   const escaped = storage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:^|\\s)(?:-S|--storage)(?:=|\\s+)${escaped}(?:\\s|$)`).test(cmd);
+}
+
+function hasExactPortToken(cmd, port) {
+  if (!Number.isInteger(port) || port <= 0) return false;
+  const n = Number(port);
+  if (new RegExp(`(?:-p|--port)(?:=|\\s+)${n}(?:\\s|$)`).test(cmd)) return true;
+  if (cmd.includes(`"port":${n}`) || cmd.includes(`"port": ${n}`) || cmd.includes(`"port":"${n}"`)) return true;
+  if (cmd.includes(`%22port%22%3A${n}`) || cmd.includes(`%22port%22%3A%22${n}%22`)) return true;
+  return false;
+}
+
+function isPforkOrphanForInstance(command, instance) {
+  const cmd = String(command || '');
+  if (!/pfork(?:\/|\\)lib(?:\/|\\)main/i.test(cmd)) return false;
+  if (instance?.storage) {
+    return hasExactStorageToken(cmd, instance.storage);
+  }
+  return Boolean(instance?.port && hasExactPortToken(cmd, instance.port));
 }
 
 export function isWhistleProcessCommand(command, instance) {
   const cmd = String(command || '');
   if (!cmd) return false;
-  if (/(?:whistle|starting|bootstrap\.js)/i.test(cmd)) {
-    if (!instance?.storage) return true;
-    if (cmd.length > 0 && hasExactStorageToken(cmd, instance.storage)) return true;
-    if (instance.port && new RegExp(`(?:-p|--port)(?:=|\\s+)${Number(instance.port)}\\b`).test(cmd)) return true;
+  const looksWhistle = /(?:whistle|starting|bootstrap\.js|pfork)/i.test(cmd);
+  if (instance?.storage) {
+    if (hasExactStorageToken(cmd, instance.storage)) return true;
+    return looksWhistle && Boolean(instance.port && hasExactPortToken(cmd, instance.port));
+  }
+  if (instance?.port && hasExactPortToken(cmd, instance.port)) {
     return true;
   }
-  if (instance?.storage && hasExactStorageToken(cmd, instance.storage)) return true;
-  if (instance?.port && new RegExp(`(?:^|\\s)(?:-p|--port)(?:=|\\s+)${Number(instance.port)}(?:\\s|$)`).test(cmd)) {
-    return true;
-  }
-  return false;
+  return looksWhistle;
 }
 
 function collectDescendantPids(rootPid, processRows) {
@@ -86,6 +109,12 @@ function collectDescendantPids(rootPid, processRows) {
   return collected;
 }
 
+function addPidTree(targetSet, rootPid, rows) {
+  for (const pid of collectDescendantPids(rootPid, rows)) {
+    if (pid !== process.pid && pid > 1) targetSet.add(pid);
+  }
+}
+
 export async function prelockTargetPids(instance, whistleRootDir, options = {}) {
   const verifyCommand = options.verifyCommand ?? true;
   const rows = await listOsProcesses(options.psTimeoutMs ?? 250);
@@ -106,8 +135,21 @@ export async function prelockTargetPids(instance, whistleRootDir, options = {}) 
     const row = byPid.get(rootPid);
     if (!row) continue;
     if (verifyCommand && !isWhistleProcessCommand(row.command, instance)) continue;
-    for (const pid of collectDescendantPids(rootPid, rows)) {
-      if (pid !== process.pid && pid > 1) locked.add(pid);
+    addPidTree(locked, rootPid, rows);
+  }
+  // 即使 .startingAppData 已被删或 Whistle 父进程已先退出（PPID=1），仍直扫并锁定匹配实例的 pfork/starting 进程
+  for (const row of rows) {
+    if (row.pid === process.pid || row.pid <= 1) continue;
+    if (isPforkOrphanForInstance(row.command, instance)) {
+      addPidTree(locked, row.pid, rows);
+      continue;
+    }
+    if (
+      instance?.storage &&
+      /(?:starting(?:\/|\\)lib(?:\/|\\)bootstrap\.js|whistle(?:\/|\\)index\.js)/i.test(row.command) &&
+      hasExactStorageToken(row.command, instance.storage)
+    ) {
+      addPidTree(locked, row.pid, rows);
     }
   }
   return [...locked];
@@ -184,10 +226,12 @@ export async function stopInstanceWithWatchdog({
 
   // 1) 在调 w2 stop 之前预锁目标 PID 与子进程树
   const psBudget = Math.max(50, Math.min(250, deadline - Date.now() - 100));
-  const targetPids =
-    Array.isArray(prelockedPids) && prelockedPids.length > 0
+  const useExplicitPrelocked = Array.isArray(prelockedPids) && prelockedPids.length > 0;
+  const targetPidSet = new Set(
+    useExplicitPrelocked
       ? prelockedPids.filter((p) => Number.isInteger(p) && p > 1 && p !== process.pid)
-      : await prelockTargetPids(instance, whistleRootDir, { verifyCommand, psTimeoutMs: psBudget });
+      : await prelockTargetPids(instance, whistleRootDir, { verifyCommand, psTimeoutMs: psBudget }),
+  );
 
   // 2) 尝试优雅 w2 stop（上限 stopTimeoutMs）
   const stopBudget = Math.max(40, Math.min(stopTimeoutMs, deadline - Date.now()));
@@ -201,6 +245,16 @@ export async function stopInstanceWithWatchdog({
     ]);
     stopOutput = String(res?.output || '');
   }
+
+  // 2.5) 增量复扫：封死 prelock → w2 stop 窗口期内异步派生 pfork/lib/main 成为 PPID=1 孤儿
+  if (!useExplicitPrelocked && deadline - Date.now() > 140) {
+    const rescanBudget = Math.min(80, Math.max(30, deadline - Date.now() - 120));
+    const rescanned = await prelockTargetPids(instance, whistleRootDir, { verifyCommand, psTimeoutMs: rescanBudget });
+    for (const pid of rescanned) {
+      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) targetPidSet.add(pid);
+    }
+  }
+  const targetPids = [...targetPidSet];
 
   const boundedProbe = async (maxWaitMs) => {
     if (typeof probeAlive !== 'function' || maxWaitMs <= 15) return false;

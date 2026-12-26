@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Multi-Step Login + Lazy Password + 6-Box OTP Fixture</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        padding: 24px;
+      }
+      input.std,
+      button {
+        display: block;
+        width: 240px;
+        height: 32px;
+        margin: 8px 0;
+      }
+      .otp-row {
+        display: flex;
+        gap: 6px;
+        margin: 12px 0;
+      }
+      .otp-box {
+        width: 36px;
+        height: 40px;
+        text-align: center;
+        font-size: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const rejectMode = params.get('reject') === '1';
+      const storedAttempts = rejectMode ? Number(sessionStorage.getItem('__multi_pw_attempts') || '0') : 0;
+      window.__multi = { step: 1, pwAttempts: storedAttempts, otp: '', completed: false };
+      const stage = document.getElementById('stage');
+
+      function renderStep1() {
+        stage.innerHTML = `
+          <form id="s1">
+            <label for="s1-user">邮箱</label>
+            <input id="s1-user" class="std" type="email" name="email" autocomplete="username" />
+            <button id="s1-next" type="submit">下一步</button>
+          </form>
+        `;
+        document.getElementById('s1').addEventListener('submit', (e) => {
+          e.preventDefault();
+          stage.innerHTML = '<p>加载密码输入框…</p>';
+          setTimeout(renderStep2, 250);
+        });
+      }
+
+      function renderStep2() {
+        window.__multi.step = 2;
+        stage.innerHTML = `
+          <form id="s2">
+            <label for="s2-pw">密码</label>
+            <input id="s2-pw" class="std" type="password" name="password" autocomplete="current-password" />
+            <button id="s2-next" type="submit">登录</button>
+          </form>
+        `;
+        document.getElementById('s2').addEventListener('submit', (e) => {
+          e.preventDefault();
+          window.__multi.pwAttempts += 1;
+          if (rejectMode) {
+            sessionStorage.setItem('__multi_pw_attempts', String(window.__multi.pwAttempts));
+            location.assign(`?reject=1&err=${window.__multi.pwAttempts}`);
+            return;
+          }
+          renderStep3();
+        });
+      }
+
+      function renderStep3() {
+        window.__multi.step = 3;
+        stage.innerHTML = `
+          <form id="s3">
+            <p>请输入 6 位动态验证码</p>
+            <div class="otp-row" id="otp-row">
+              <input id="otp-0" class="otp-box" type="tel" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="OTP 1" />
+              <input id="otp-1" class="otp-box" type="tel" maxlength="1" inputmode="numeric" aria-label="OTP 2" />
+              <input id="otp-2" class="otp-box" type="tel" maxlength="1" inputmode="numeric" aria-label="OTP 3" />
+              <input id="otp-3" class="otp-box" type="tel" maxlength="1" inputmode="numeric" aria-label="OTP 4" />
+              <input id="otp-4" class="otp-box" type="tel" maxlength="1" inputmode="numeric" aria-label="OTP 5" />
+              <input id="otp-5" class="otp-box" type="tel" maxlength="1" inputmode="numeric" aria-label="OTP 6" />
+            </div>
+            <button id="s3-submit" type="submit">验证并完成</button>
+          </form>
+        `;
+        const boxes = Array.from(document.querySelectorAll('.otp-box'));
+        boxes.forEach((box, idx) => {
+          box.addEventListener('input', () => {
+            if (box.value.length >= 1 && idx + 1 < boxes.length) {
+              boxes[idx + 1].focus();
+            }
+          });
+        });
+        document.getElementById('s3').addEventListener('submit', (e) => {
+          e.preventDefault();
+          window.__multi.otp = boxes.map((b) => b.value).join('');
+          window.__multi.completed = true;
+          stage.innerHTML = '<div id="done">登录成功</div>';
+        });
+      }
+
+      if (rejectMode) {
+        renderStep2();
+      } else {
+        renderStep1();
+      }
+    </script>
+  </body>
+</html>

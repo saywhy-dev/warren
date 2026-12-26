@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Captcha Turnstile / reCAPTCHA Fixture</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        padding: 24px;
+      }
+      input,
+      button {
+        display: block;
+        width: 240px;
+        height: 32px;
+        margin: 8px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <form id="captcha-form" onsubmit="return false;">
+      <label for="cap-user">账号</label>
+      <input id="cap-user" type="email" name="username" autocomplete="username" />
+      <label for="cap-pw">密码</label>
+      <input id="cap-pw" type="password" name="password" autocomplete="current-password" />
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAA_FAKE_FIXTURE"></div>
+      <div class="g-recaptcha" data-sitekey="6Le_FAKE_FIXTURE"></div>
+      <button id="cap-submit" type="submit">登录</button>
+    </form>
+  </body>
+</html>

@@ -250,7 +250,7 @@ async function runElectronSmoke(customWarrenHome) {
   try {
     mkdirSync(isolatedHome, { recursive: true });
     const child = harness.trackChild(
-      spawn(electronBin, [REPO_ROOT], {
+      spawn(electronBin, [REPO_ROOT, '--use-mock-keychain'], {
         cwd: REPO_ROOT,
         detached: process.platform !== 'win32',
         env: childEnv,

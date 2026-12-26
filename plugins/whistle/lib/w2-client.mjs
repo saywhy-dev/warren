@@ -205,6 +205,8 @@ export function runW2(w2, args, env, timeoutMs = 12000) {
   const launchEnv = { ...env, ...w2.env };
   if (w2.isScript) {
     launchEnv.STARTING_EXEC_PATH = process.execPath;
+    launchEnv.WHISTLE_PLUGIN_EXEC_PATH = process.execPath;
+    launchEnv.PFORK_EXEC_PATH = process.execPath;
     launchEnv.ELECTRON_RUN_AS_NODE = '1';
   }
   return new Promise((resolve) => {

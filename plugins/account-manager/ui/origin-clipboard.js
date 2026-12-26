@@ -145,7 +145,13 @@ export function scheduleSensitiveClipboardClear(text, options = {}) {
     Number.isFinite(options.clearAfterMs) && options.clearAfterMs > 0
       ? Number(options.clearAfterMs)
       : DEFAULT_SENSITIVE_CLEAR_MS;
-  const clipboard = options.clipboard || (typeof navigator !== 'undefined' ? navigator.clipboard : null);
+  const clipboard =
+    options.clipboard ||
+    (typeof navigator !== 'undefined' && 'clipboard' in navigator
+      ? /** @type {{ clipboard?: { readText?: () => Promise<string>, writeText?: (text: string) => Promise<void> } }} */ (
+          navigator
+        ).clipboard
+      : null);
   const myToken = guard.token + 1;
   guard.token = myToken;
   guard.lastSensitiveText = text;
@@ -173,7 +179,13 @@ export function scheduleSensitiveClipboardClear(text, options = {}) {
 export function createCopyTextHelper(shell) {
   return async function copyText(text, label, options = {}) {
     if (!text) return false;
-    const clipboard = options.clipboard || (typeof navigator !== 'undefined' ? navigator.clipboard : null);
+    const clipboard =
+      options.clipboard ||
+      (typeof navigator !== 'undefined' && 'clipboard' in navigator
+        ? /** @type {{ clipboard?: { readText?: () => Promise<string>, writeText?: (text: string) => Promise<void> } }} */ (
+            navigator
+          ).clipboard
+        : null);
     if (!clipboard || typeof clipboard.writeText !== 'function') {
       shell?.notify?.('error', `复制${label}失败`, '当前环境不支持剪贴板接口');
       return false;
