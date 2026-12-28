@@ -12,6 +12,7 @@ import type {
 import { redactShieldText } from '../ui/input-shield-view.ts';
 import type { TabManager } from '../tabs.ts';
 import type {
+  AccessMode,
   AgentSessionState,
   ControlEndedSummary,
   ControlOwner,
@@ -80,6 +81,7 @@ export interface LeaseCoordinatorDeps {
   getEnvironment: (id: string) => Environment | undefined;
   getConfig: (id: string) => EnvironmentConfig | undefined;
   getControlPolicy: () => ControlPolicy;
+  getAccessMode?: () => AccessMode;
   getSpaceManager: (id: string, space?: SpaceId) => TabManagerLike | undefined;
   getSelectedId: () => string | undefined;
   getActiveSpace: (id: string) => SpaceId;
@@ -841,6 +843,7 @@ export class LeaseCoordinator {
     const config = this.#deps.getConfig(id);
     return controlModeFor({
       policy: this.#deps.getControlPolicy(),
+      accessMode: this.#deps.getAccessMode?.(),
       envApproval: config?.approval,
       createdBy: config?.createdBy ?? 'human',
     });

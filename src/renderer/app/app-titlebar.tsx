@@ -36,6 +36,8 @@ interface Props {
   onTabReorder: (id: string, space: SpaceId, from: number, to: number) => void;
   onTabToggleMute: (id: string, space: SpaceId, ref: TabRef, muted: boolean) => void;
   onTabSleep?: (id: string, space: SpaceId, ref: TabRef) => void;
+  fullAccessActive?: boolean;
+  onOpenAccessSettings?: () => void;
   onOpenCommandBar?: () => void;
 }
 
@@ -68,6 +70,8 @@ export function AppTitlebar({
   onTabReorder,
   onTabToggleMute,
   onTabSleep,
+  fullAccessActive = false,
+  onOpenAccessSettings,
   onOpenCommandBar,
 }: Props) {
   const compactDarwinClearance = sidebarCompact && hostEnvApi.platform === 'darwin';
@@ -120,23 +124,41 @@ export function AppTitlebar({
         ) : null}
       </div>
 
-      {onOpenCommandBar && (
-        <div className={cn('flex shrink-0 items-center pl-2', NO_DRAG_CLASS)}>
-          <ActionTooltip label="命令栏与全局搜索" shortcut="⌘K" side="bottom">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              data-slot="command-bar-trigger"
-              aria-label="命令栏 (⌘K)"
-              onClick={onOpenCommandBar}
-              className="h-[26px] gap-1.5 rounded-full border border-border/70 bg-control/70 px-2.5 text-muted-foreground hover:border-border-strong hover:bg-control-active hover:text-foreground"
-            >
-              <Icon name="Search" className="size-3.5 shrink-0" />
-              <span className="hidden text-xs sm:inline">命令</span>
-              <Kbd>⌘K</Kbd>
-            </Button>
-          </ActionTooltip>
+      {(fullAccessActive || onOpenCommandBar) && (
+        <div className={cn('flex shrink-0 items-center gap-1.5 pl-2', NO_DRAG_CLASS)}>
+          {fullAccessActive && (
+            <ActionTooltip label="当前为 Full Access 免审模式（脱敏仍默认开启），点击调整策略" side="bottom">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                data-slot="full-access-badge"
+                aria-label="Full Access 模式已启用，点击打开审批设置"
+                onClick={onOpenAccessSettings}
+                className="h-[24px] gap-1 rounded-full border border-warning/50 bg-warning-soft px-2 text-[11px] font-medium text-warning-text hover:bg-warning-soft/80"
+              >
+                <Icon name="Shield" className="size-3 shrink-0" />
+                <span className="hidden sm:inline">Full Access</span>
+              </Button>
+            </ActionTooltip>
+          )}
+          {onOpenCommandBar && (
+            <ActionTooltip label="命令栏与全局搜索" shortcut="⌘K" side="bottom">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                data-slot="command-bar-trigger"
+                aria-label="命令栏 (⌘K)"
+                onClick={onOpenCommandBar}
+                className="h-[26px] gap-1.5 rounded-full border border-border/70 bg-control/70 px-2.5 text-muted-foreground hover:border-border-strong hover:bg-control-active hover:text-foreground"
+              >
+                <Icon name="Search" className="size-3.5 shrink-0" />
+                <span className="hidden text-xs sm:inline">命令</span>
+                <Kbd>⌘K</Kbd>
+              </Button>
+            </ActionTooltip>
+          )}
         </div>
       )}
     </header>

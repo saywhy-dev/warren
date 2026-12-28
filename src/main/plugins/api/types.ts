@@ -2,7 +2,7 @@
  * 插件 host API 内部契约（叶子类型模块，打破 `api/index.ts` ↔ 域模块环依赖）。
  */
 import type { Permission } from '../../../shared/permissions.ts';
-import type { PluginRpcCaller, PluginSettingDescriptor } from '../../../shared/types.ts';
+import type { AppSettings, PluginRpcCaller, PluginSettingDescriptor } from '../../../shared/types.ts';
 import type { EnvironmentManager } from '../../environments';
 import type { PluginSettings } from '../settings.ts';
 import type { PluginApprovalGate } from '../approval-gate.ts';
@@ -36,6 +36,8 @@ export interface HostApiDeps {
   reportExternalPids?: (pids: unknown) => Promise<{ accepted: number[]; rejected: unknown[] }>;
   /** OD-2：宿主审批门实例（未限域 `browser.fillSecret` 必审且 fail-closed）。 */
   approvalGate?: PluginApprovalGate;
+  /** 读取宿主当前审批设置（未注入时 `browser-secret-auth` 退回 fail-closed `standard`）。 */
+  getAppSettings?: () => AppSettings;
   /** PB2：受控网络守卫选项（含纯代码级 `allowLoopbackPortsForTests`）。 */
   netGuard?: NetGuardOptions;
   /** PB2：可注入代理会话请求通道（单测可替换；默认委托 `manager.pluginFetchInProxySession`）。 */

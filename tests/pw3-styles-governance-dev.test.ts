@@ -228,7 +228,7 @@ module.exports = {
   openDatabase(path.join(home, 'warren.db'));
   const store = new Store(home);
   await store.load();
-  store.setAppSettings({ pluginPolicy: 'auto' });
+  store.setAppSettings({ accessMode: 'standard', pluginPolicy: 'auto' });
 
   const stopped: string[] = [];
   const host = new PluginHost({
@@ -468,7 +468,7 @@ test('PC3: devLink 安全边界、chokidar 热分类、红色持久执行审批�
   openDatabase(path.join(home, 'warren.db'));
   const store = new Store(home);
   await store.load();
-  store.setAppSettings({ pluginPolicy: 'auto' });
+  store.setAppSettings({ accessMode: 'standard', pluginPolicy: 'auto' });
 
   const approvalSeen: Array<{ isDevLink?: boolean; riskWarnings: string[] }> = [];
   const approvalGate = new PluginApprovalGate({
@@ -621,7 +621,7 @@ test('PW3 盲审收官回归: 非法 ID 卸载拒绝、WARREN_HOME 全子目录�
   openDatabase(path.join(home, 'warren.db'));
   const store = new Store(home);
   await store.load();
-  store.setAppSettings({ pluginPolicy: 'auto' });
+  store.setAppSettings({ accessMode: 'standard', pluginPolicy: 'auto' });
 
   let mutateDuringApproval = false;
   let approvalCalls = 0;

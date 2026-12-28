@@ -225,7 +225,8 @@ export async function capturePluginFingerprint(
   const existed = Boolean(await statIfExists(target));
   const previousPackage = await readPreviousPackageIfExists(id, existed, deps.readPackage);
   const install = state.installs[id];
-  const policy = deps.store.appSettings().pluginPolicy ?? 'ask';
+  const appSettings = deps.store.appSettings();
+  const policy = appSettings.pluginPolicy ?? 'ask';
   return {
     existed,
     installedDigest: install?.digest ?? '',
@@ -235,6 +236,8 @@ export async function capturePluginFingerprint(
     revoked: [...(state.revoked?.[id] ?? [])],
     enabled: state.enabled.includes(id),
     policy,
+    accessMode: appSettings.accessMode ?? 'standard',
+    ...(appSettings.fullAccessOptions ? { fullAccessOptions: { ...appSettings.fullAccessOptions } } : {}),
     ...(preparedDigest ? { preparedDigest } : {}),
     ...(install?.devLinkPath ? { devLinkPath: install.devLinkPath } : {}),
   };

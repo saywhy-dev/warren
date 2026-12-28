@@ -381,10 +381,24 @@ describe('设置中心全量止血与懒挂载保活', () => {
       expect(screen.getByText(/由 WARREN_LEASE_TTL_MS 接管/)).toBeTruthy();
     });
 
+    // 默认启用 Full Access 状态徽标与 4 个子项开关均可见
+    expect(document.querySelector('[data-slot="settings-full-access-badge"]')).toBeTruthy();
+    expect(document.querySelector('[data-slot="full-access-opt-unrestrictedFill"]')).toBeTruthy();
+    expect(document.querySelector('[data-slot="full-access-opt-pluginExec"]')).toBeTruthy();
+    expect(document.querySelector('[data-slot="full-access-opt-devLinkAndLan"]')).toBeTruthy();
+    expect(document.querySelector('[data-slot="full-access-opt-respectRevoked"]')).toBeTruthy();
+
     // 恢复默认策略时不把被接管的 leaseTtlMs 混入回写 patch
     fireEvent.click(document.querySelector('[data-slot="approval-reset-default"]')!);
     await waitFor(() => {
       expect(setSettings).toHaveBeenCalledWith({
+        accessMode: 'full-access',
+        fullAccessOptions: {
+          unrestrictedFill: true,
+          pluginExec: true,
+          devLinkAndLan: true,
+          respectRevoked: true,
+        },
         controlPolicy: 'ask',
         pluginPolicy: 'ask',
         showControlPill: true,

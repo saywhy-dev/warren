@@ -352,6 +352,8 @@ export class PluginHost {
       adminCaller,
       actionKind,
       policy: fp.policy,
+      accessMode: fp.accessMode,
+      fullAccessOptions: fp.fullAccessOptions,
       pluginId: id,
       pluginName: pkg?.name ?? id,
       runtime: pkg?.runtime,

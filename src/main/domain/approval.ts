@@ -9,11 +9,13 @@
 import { DEVTOOLS_BOTTOM_SIZE, DEVTOOLS_RIGHT_SIZE } from '../../shared/devtools-layout.ts';
 import { isSkinId, sanitizeSkinOverrides } from '../../shared/skin.ts';
 import type {
+  AccessMode,
   AppSettings,
   ApprovalMode,
   ControlPolicy,
   Creator,
   DevToolsDockMode,
+  FullAccessOptions,
   LruEvictAction,
   PluginPolicy,
   SettingsEnvOverride,
@@ -22,10 +24,11 @@ import type {
 } from '../../shared/types';
 import { isUpdateInterval } from '../../shared/update-interval.ts';
 import { resolveEffectiveSettings, type StartupEnvSnapshot } from './effective-settings.ts';
-import { DEFAULT_APP_SETTINGS } from './settings-defaults.ts';
+import { DEFAULT_APP_SETTINGS, DEFAULT_FULL_ACCESS_OPTIONS } from './settings-defaults.ts';
 
 const CONTROL_POLICIES: readonly ControlPolicy[] = ['ask', 'agent-created', 'auto'];
 const PLUGIN_POLICIES: readonly PluginPolicy[] = ['ask', 'auto'];
+const ACCESS_MODES: readonly AccessMode[] = ['standard', 'full-access'];
 const APPROVAL_MODES: readonly ApprovalMode[] = ['inherit', 'ask', 'auto'];
 const THEMES: readonly ThemePreference[] = ['dark', 'light', 'system'];
 const DOCKS: readonly DevToolsDockMode[] = ['right', 'bottom', 'detach'];
@@ -64,6 +67,35 @@ export function isPluginPolicy(value: unknown): value is PluginPolicy {
   return typeof value === 'string' && (PLUGIN_POLICIES as readonly string[]).includes(value);
 }
 
+export function isAccessMode(value: unknown): value is AccessMode {
+  return typeof value === 'string' && (ACCESS_MODES as readonly string[]).includes(value);
+}
+
+/** 归一化 Full Access 子开关；缺失或非法键退回默认值（默认全开，`respectRevoked: true`）。 */
+export function resolveFullAccessOptions(raw: unknown): FullAccessOptions {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
+  return {
+    unrestrictedFill:
+      typeof input?.unrestrictedFill === 'boolean'
+        ? input.unrestrictedFill
+        : DEFAULT_FULL_ACCESS_OPTIONS.unrestrictedFill,
+    pluginExec: typeof input?.pluginExec === 'boolean' ? input.pluginExec : DEFAULT_FULL_ACCESS_OPTIONS.pluginExec,
+    devLinkAndLan:
+      typeof input?.devLinkAndLan === 'boolean' ? input.devLinkAndLan : DEFAULT_FULL_ACCESS_OPTIONS.devLinkAndLan,
+    respectRevoked:
+      typeof input?.respectRevoked === 'boolean' ? input.respectRevoked : DEFAULT_FULL_ACCESS_OPTIONS.respectRevoked,
+  };
+}
+
+function parseFullAccessOptionsPref(raw: string | undefined): FullAccessOptions {
+  if (!raw) return { ...DEFAULT_FULL_ACCESS_OPTIONS };
+  try {
+    return resolveFullAccessOptions(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_FULL_ACCESS_OPTIONS };
+  }
+}
+
 export function isApprovalMode(value: unknown): value is ApprovalMode {
   return typeof value === 'string' && (APPROVAL_MODES as readonly string[]).includes(value);
 }
@@ -73,6 +105,8 @@ export function toAppSettings(raw: Record<string, string | undefined>): AppSetti
   return {
     controlPolicy: isControlPolicy(raw.controlPolicy) ? raw.controlPolicy : DEFAULT_APP_SETTINGS.controlPolicy,
     pluginPolicy: isPluginPolicy(raw.pluginPolicy) ? raw.pluginPolicy : DEFAULT_APP_SETTINGS.pluginPolicy,
+    accessMode: isAccessMode(raw.accessMode) ? raw.accessMode : DEFAULT_APP_SETTINGS.accessMode,
+    fullAccessOptions: parseFullAccessOptionsPref(raw.fullAccessOptions),
     theme:
       typeof raw.theme === 'string' && (THEMES as readonly string[]).includes(raw.theme)
         ? (raw.theme as ThemePreference)
@@ -123,14 +157,16 @@ export function toAppSettings(raw: Record<string, string | undefined>): AppSetti
  * 这个环境此刻的控制权策略。
  *
  * 优先级 **环境级 > 全局**：环境上显式写了 `ask` / `auto` 就照它，
- * 只有 `inherit`（或没写）才看全局。
+ * 只有 `inherit`（或没写）才看全局（`accessMode === 'full-access'` 直接视为 `auto`）。
  */
 export function controlModeFor(input: {
   policy: ControlPolicy;
+  accessMode?: AccessMode;
   envApproval?: ApprovalMode;
   createdBy: Creator;
 }): 'ask' | 'auto' {
   if (input.envApproval === 'ask' || input.envApproval === 'auto') return input.envApproval;
+  if (input.accessMode === 'full-access') return 'auto';
   if (input.policy === 'auto') return 'auto';
   if (input.policy === 'agent-created' && input.createdBy === 'agent') return 'auto';
   return 'ask';
@@ -139,16 +175,30 @@ export function controlModeFor(input: {
 /**
  * `confirm` 层的权限此刻算不算已授予。
  *
- * **不落库**：策略是 `auto` 就当场放行，切回 `ask` 立刻恢复拦截。
+ * **不落库**：策略是 `auto`（或全局 `full-access`）就当场放行，切回 `ask` 立刻恢复拦截。
  * 落库的话会留下「曾经批准过」的痕迹，切回去还得反向清理，那种状态最容易漂。
  */
 export function pluginAutoApproves(settings: AppSettings): boolean {
-  return settings.pluginPolicy === 'auto';
+  return settings.accessMode === 'full-access' || settings.pluginPolicy === 'auto';
 }
 
 function clampInt(value: unknown, min: number, max: number): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function applyApprovalPolicyPatch(input: Record<string, unknown>, out: Partial<AppSettings>): void {
+  if (isControlPolicy(input.controlPolicy)) out.controlPolicy = input.controlPolicy;
+  if (isPluginPolicy(input.pluginPolicy)) out.pluginPolicy = input.pluginPolicy;
+  if (isAccessMode(input.accessMode)) out.accessMode = input.accessMode;
+  if (
+    input.fullAccessOptions !== undefined &&
+    input.fullAccessOptions !== null &&
+    typeof input.fullAccessOptions === 'object' &&
+    !Array.isArray(input.fullAccessOptions)
+  ) {
+    out.fullAccessOptions = resolveFullAccessOptions(input.fullAccessOptions);
+  }
 }
 
 /**
@@ -162,8 +212,7 @@ export function sanitizeAppSettingsPatch(raw: unknown): Partial<AppSettings> {
   const input = raw as Record<string, unknown>;
   const out: Partial<AppSettings> = {};
 
-  if (isControlPolicy(input.controlPolicy)) out.controlPolicy = input.controlPolicy;
-  if (isPluginPolicy(input.pluginPolicy)) out.pluginPolicy = input.pluginPolicy;
+  applyApprovalPolicyPatch(input, out);
   if (typeof input.theme === 'string' && (THEMES as readonly string[]).includes(input.theme)) {
     out.theme = input.theme as ThemePreference;
   }

@@ -244,6 +244,7 @@ export async function createActivePlugin(
       },
       reportExternalPids: (rawPids) => ctx.reportExternalPids(id, pkg.runtime, rawPids),
       approvalGate: ctx.approvalGate,
+      getAppSettings: () => ctx.store.appSettings(),
       netGuard: ctx.netGuard,
       proxyFetch: ctx.proxyFetch,
     });

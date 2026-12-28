@@ -357,7 +357,9 @@ export function diffEffectiveSettings(
       prev.effective.pageBorderRadius !== next.effective.pageBorderRadius,
     approvalChanged:
       prev.effective.controlPolicy !== next.effective.controlPolicy ||
-      prev.effective.pluginPolicy !== next.effective.pluginPolicy,
+      prev.effective.pluginPolicy !== next.effective.pluginPolicy ||
+      prev.effective.accessMode !== next.effective.accessMode ||
+      !sameJsonValue(prev.effective.fullAccessOptions ?? {}, next.effective.fullAccessOptions ?? {}),
     pinnedChanged: !sameStringSet(prev.effective.pinnedEnvIds, next.effective.pinnedEnvIds),
   };
 }

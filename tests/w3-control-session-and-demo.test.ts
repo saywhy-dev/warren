@@ -1018,9 +1018,10 @@ test('F10 EnvironmentManager 集成：runOnboardingDemo 成功闭环、CAPACITY_
         );
         assert.equal(mgr.controlSummary(ONBOARDING_DEMO_ENV_ID).state, 'human-takeover');
 
-        // 5b. RPC env.acquire 在人工接管 + ask 策略下：
+        // 5b. RPC env.acquire 在人工接管 + standard ask 策略下：
         //     默认不传 waitForApproval 仍同步快速拒绝 ENV_BUSY；
         //     传 waitForApproval: true 真实进入 awaiting-approval，approve 解锁并清除残余 takeover，reject 保留 takeover。
+        store.setAppSettings({ accessMode: 'standard', controlPolicy: 'ask' });
         const rpcDeps = {
           manager: mgr,
           store,

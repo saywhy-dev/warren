@@ -539,6 +539,8 @@ export function App() {
                 onTabReorder={(id, space, from, to) => void environmentActions.tabReorder(id, space, from, to)}
                 onTabToggleMute={(id, space, ref, muted) => void environmentActions.tabMute(id, space, ref, muted)}
                 onTabSleep={(id, space, ref) => void environmentActions.tabSleep(id, space, ref)}
+                fullAccessActive={(settings.accessMode ?? 'full-access') === 'full-access'}
+                onOpenAccessSettings={() => setSettingsSection('agent')}
                 onOpenCommandBar={shell.openCommandBar}
               />
             )}

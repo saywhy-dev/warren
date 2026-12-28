@@ -18,6 +18,21 @@ export type ControlPolicy = 'ask' | 'agent-created' | 'auto';
 /** 插件能力确认策略。`auto` = confirm 层的权限视同已授予。 */
 export type PluginPolicy = 'ask' | 'auto';
 
+/** 全局审批档位。`full-access` 下按子项免审，同时保持全链路脱敏与 5 个 denied 硬红线。 */
+export type AccessMode = 'standard' | 'full-access';
+
+/** Full Access 模式下的细粒度放宽开关（仅桌面设置 IPC 可写）。 */
+export interface FullAccessOptions {
+  /** 未限域账号填充（account.unrestrictedFill）是否免弹审批卡。 */
+  unrestrictedFill: boolean;
+  /** agent-rpc 可执行代码 install/enable/update、host config.set、purgeData 卸载与 ui-governance 是否免审。 */
+  pluginExec: boolean;
+  /** devLink 挂载开发目录与 com.warren.whistle::allowLanListen=true 是否免审。 */
+  devLinkAndLan: boolean;
+  /** 即便处于 Full Access 也尊重用户在插件卡显式撤销的 confirm 权限（revoked）。 */
+  respectRevoked: boolean;
+}
+
 export type ThemePreference = 'dark' | 'light' | 'system';
 
 /** 自动检查更新的间隔。`off` 只保留手动检查。 */
@@ -32,6 +47,10 @@ export type UpdateInterval = 'off' | '6h' | '24h' | '7d';
 export interface AppSettings {
   controlPolicy: ControlPolicy;
   pluginPolicy: PluginPolicy;
+  /** 全局审批档位（默认 `full-access`；脱敏始终默认启用且 Agent 通道不可关闭）。 */
+  accessMode?: AccessMode;
+  /** Full Access 模式下的细粒度子开关。 */
+  fullAccessOptions?: FullAccessOptions;
   theme?: ThemePreference;
   /** 配色皮肤 ID（仅影响配色板，不改变基础结构 Token）。 */
   skin?: string;

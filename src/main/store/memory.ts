@@ -38,9 +38,19 @@ export class SiteMemoryRepository {
   }
 
   setAppSettings(patch: Partial<AppSettings>): AppSettings {
+    const prev = this.appSettings();
     const sanitized = sanitizeAppSettingsPatch(patch);
+    if (sanitized.fullAccessOptions && prev.fullAccessOptions && patch.fullAccessOptions) {
+      const merged = { ...prev.fullAccessOptions };
+      const rawOpts = patch.fullAccessOptions as Partial<typeof merged>;
+      if (typeof rawOpts.unrestrictedFill === 'boolean') merged.unrestrictedFill = rawOpts.unrestrictedFill;
+      if (typeof rawOpts.pluginExec === 'boolean') merged.pluginExec = rawOpts.pluginExec;
+      if (typeof rawOpts.devLinkAndLan === 'boolean') merged.devLinkAndLan = rawOpts.devLinkAndLan;
+      if (typeof rawOpts.respectRevoked === 'boolean') merged.respectRevoked = rawOpts.respectRevoked;
+      sanitized.fullAccessOptions = merged;
+    }
     const entries = Object.entries(sanitized);
-    if (entries.length === 0) return this.appSettings();
+    if (entries.length === 0) return prev;
     const db = this.#db();
     const now = new Date().toISOString();
     tx(db, () => {

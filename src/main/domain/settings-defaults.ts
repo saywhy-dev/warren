@@ -6,11 +6,20 @@
  */
 import { DEVTOOLS_BOTTOM_SIZE, DEVTOOLS_RIGHT_SIZE } from '../../shared/devtools-layout.ts';
 import { DEFAULT_SKIN_ID } from '../../shared/skin.ts';
-import type { AppSettings } from '../../shared/types/settings.ts';
+import type { AppSettings, FullAccessOptions } from '../../shared/types/settings.ts';
+
+export const DEFAULT_FULL_ACCESS_OPTIONS: Readonly<FullAccessOptions> = {
+  unrestrictedFill: true,
+  pluginExec: true,
+  devLinkAndLan: true,
+  respectRevoked: true,
+};
 
 export const DEFAULT_APP_SETTINGS: Required<AppSettings> = {
   controlPolicy: 'ask',
   pluginPolicy: 'ask',
+  accessMode: 'full-access',
+  fullAccessOptions: { ...DEFAULT_FULL_ACCESS_OPTIONS },
   theme: 'dark',
   skin: DEFAULT_SKIN_ID,
   skinOverrides: {},

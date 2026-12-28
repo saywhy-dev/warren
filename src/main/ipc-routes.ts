@@ -265,10 +265,13 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   const requireUnofficialGovernanceConfirm = async (label: string): Promise<void> => {
     const mainWcId = deps.getWindow()?.webContents.id;
     if (!deps.getPlugins().hasUnofficialAppMounted(mainWcId)) return;
+    const appSettings = deps.store.appSettings();
     await deps.getPlugins().approvalGate.request({
       adminCaller: 'trusted-ui',
       actionKind: 'ui-governance',
-      policy: deps.store.appSettings().pluginPolicy ?? 'ask',
+      policy: appSettings.pluginPolicy ?? 'ask',
+      accessMode: appSettings.accessMode ?? 'standard',
+      ...(appSettings.fullAccessOptions ? { fullAccessOptions: appSettings.fullAccessOptions } : {}),
       pluginId: 'host',
       pluginName: label,
       canonicalArgs: { label },
@@ -276,7 +279,12 @@ export function registerIpcRoutes(deps: IpcRoutesDeps): void {
   };
   handle('settings:set', async (patch: Partial<AppSettings>) => {
     const sanitized = sanitizeAppSettingsPatch(patch);
-    if (sanitized.controlPolicy !== undefined || sanitized.pluginPolicy !== undefined) {
+    if (
+      sanitized.controlPolicy !== undefined ||
+      sanitized.pluginPolicy !== undefined ||
+      sanitized.accessMode !== undefined ||
+      sanitized.fullAccessOptions !== undefined
+    ) {
       await requireUnofficialGovernanceConfirm('修改安全策略设置');
     }
     const prev = deps.store.appSettings();

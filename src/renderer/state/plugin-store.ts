@@ -20,6 +20,13 @@ export interface PluginStoreSnapshot {
 const DEFAULT_SETTINGS: AppSettings = {
   controlPolicy: 'ask',
   pluginPolicy: 'ask',
+  accessMode: 'full-access',
+  fullAccessOptions: {
+    unrestrictedFill: true,
+    pluginExec: true,
+    devLinkAndLan: true,
+    respectRevoked: true,
+  },
   theme: 'dark',
   skin: DEFAULT_SKIN_ID,
   skinOverrides: {},

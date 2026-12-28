@@ -330,7 +330,7 @@ void test('CF-P2-07 & CF-P2-23: 提前取消观察窗清理备份目录；devUnl
   process.env.WARREN_HOME = wh;
   const store = new Store(path.join(wh, 'core'));
   await store.load();
-  store.setAppSettings({ pluginPolicy: 'ask' });
+  store.setAppSettings({ accessMode: 'standard', pluginPolicy: 'ask' });
 
   let approvals = 0;
   let allow = false;

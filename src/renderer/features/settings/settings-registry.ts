@@ -304,6 +304,13 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
 
   // ── Agent 与审批 ──
   {
+    id: 'agent.access-mode',
+    section: 'agent',
+    title: '全局访问档位（Full Access）',
+    description: '控制是否默认免除弹窗审批；全链路脱敏始终默认启用，5 项 denied 权限永久硬拒。',
+    aliases: ['Full Access', 'full-access', '免审', '免打扰', '全放行', '全局访问', 'accessMode', 'fullAccessOptions'],
+  },
+  {
     id: 'agent.control-policy',
     section: 'agent',
     title: '允许 AI 何时接管页面操作',
@@ -326,7 +333,8 @@ export const SETTINGS_CONTROL_REGISTRY: readonly SettingControlMeta[] = [
     id: 'agent.plugin-policy',
     section: 'agent',
     title: '安装插件时如何确认能力',
-    description: '仅管理需确认层能力（写入/代理/导航/事件订阅）；禁止层能力永远不可开启。',
+    description:
+      '标准模式下生效：auto 仅免除常规能力确认，不跳过可执行代码、devLink、LAN 监听与未限域填充；禁止层能力永远不可开启。',
     aliases: ['插件能力确认', '插件审批', '审批', '确认', '权限', 'pluginPolicy', 'confirm'],
   },
   {

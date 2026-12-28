@@ -9,6 +9,8 @@
  * - 隐藏态 / 后台态分级（`WARREN_BACKGROUND=1` 或无窗立即拒；隐藏/最小化不抢焦点发通知，15s 超时）。
  */
 import type {
+  AccessMode,
+  FullAccessOptions,
   PluginAdminCaller,
   PluginApprovalActionKind,
   PluginApprovalOverlayRequest,
@@ -16,6 +18,7 @@ import type {
   PluginRuntime,
   UnrestrictedFillApprovalMeta,
 } from '../../shared/types.ts';
+import { resolveFullAccessOptions } from '../domain/approval.ts';
 
 export interface ApprovalFingerprint {
   existed: boolean;
@@ -26,6 +29,8 @@ export interface ApprovalFingerprint {
   revoked: string[];
   enabled: boolean;
   policy: PluginPolicy;
+  accessMode?: AccessMode;
+  fullAccessOptions?: FullAccessOptions;
   preparedDigest?: string;
   devLinkPath?: string;
 }
@@ -34,6 +39,9 @@ export interface ApprovalEvalInput {
   adminCaller: PluginAdminCaller;
   actionKind: PluginApprovalActionKind;
   policy: PluginPolicy;
+  /** 未传时按 `'standard'` 兜底（fail-closed），真实运行态由宿主从 `appSettings()` 显式注入。 */
+  accessMode?: AccessMode;
+  fullAccessOptions?: FullAccessOptions;
   pluginId: string;
   pluginName?: string;
   runtime?: PluginRuntime;
@@ -121,6 +129,18 @@ export function approvalError(code: ApprovalErrorCode, message: string): Error &
   return Object.assign(new Error(message), { code });
 }
 
+function isSameFullAccessOptions(a?: FullAccessOptions, b?: FullAccessOptions): boolean {
+  if (!a && !b) return true;
+  const left = resolveFullAccessOptions(a);
+  const right = resolveFullAccessOptions(b);
+  return (
+    left.unrestrictedFill === right.unrestrictedFill &&
+    left.pluginExec === right.pluginExec &&
+    left.devLinkAndLan === right.devLinkAndLan &&
+    left.respectRevoked === right.respectRevoked
+  );
+}
+
 export function isSameFingerprint(a: ApprovalFingerprint, b: ApprovalFingerprint): boolean {
   if (a.existed !== b.existed) return false;
   if (a.installedDigest !== b.installedDigest) return false;
@@ -128,6 +148,8 @@ export function isSameFingerprint(a: ApprovalFingerprint, b: ApprovalFingerprint
   if (Boolean(a.hasApp) !== Boolean(b.hasApp)) return false;
   if (a.enabled !== b.enabled) return false;
   if (a.policy !== b.policy) return false;
+  if ((a.accessMode ?? 'standard') !== (b.accessMode ?? 'standard')) return false;
+  if (!isSameFullAccessOptions(a.fullAccessOptions, b.fullAccessOptions)) return false;
   if ((a.preparedDigest ?? '') !== (b.preparedDigest ?? '')) return false;
   if ((a.devLinkPath ?? '') !== (b.devLinkPath ?? '')) return false;
   const sortStr = (list: string[]) => [...new Set(list)].sort().join('\0');
@@ -144,7 +166,7 @@ export function hasRevokedPermissionOverlap(
   return requestedPerms.some((perm) => revokedSet.has(perm));
 }
 
-function isMandatoryAgentRpcAction(input: ApprovalEvalInput): boolean {
+function isMandatoryAgentRpcAction(input: ApprovalEvalInput, fullAccess: boolean, opts: FullAccessOptions): boolean {
   const isExecCode = input.runtime === 'host' || input.runtime === 'sandbox' || Boolean(input.hasApp);
   const digestChanged =
     input.preparedDigest !== undefined &&
@@ -152,38 +174,53 @@ function isMandatoryAgentRpcAction(input: ApprovalEvalInput): boolean {
     input.preparedDigest !== input.installedDigest;
   const runtimeEscalated = input.previousRuntime === 'sandbox' && input.runtime === 'host';
   const appAdded = !input.previousHasApp && Boolean(input.hasApp);
+  const bypassPluginExec = fullAccess && opts.pluginExec;
+  const bypassDevLink = fullAccess && opts.devLinkAndLan;
+  const bypassRevoked = fullAccess && !opts.respectRevoked;
 
-  if (input.actionKind === 'install' && isExecCode) return true;
-  if (input.actionKind === 'enable' && isExecCode) return true;
-  if (input.actionKind === 'update' && (digestChanged || runtimeEscalated || appAdded || isExecCode)) return true;
-  if (input.actionKind === 'config.set' && input.runtime === 'host') return true;
-  if (input.actionKind === 'uninstall' && input.purgeData === true) return true;
-  if (input.actionKind === 'devLink' || input.actionKind === 'ui-governance') return true;
-  return input.actionKind === 'grant' && hasRevokedPermissionOverlap(input.permissions, input.revoked);
+  if (input.actionKind === 'install' && isExecCode) return !bypassPluginExec;
+  if (input.actionKind === 'enable' && isExecCode) return !bypassPluginExec;
+  if (input.actionKind === 'update' && (digestChanged || runtimeEscalated || appAdded || isExecCode)) {
+    return !bypassPluginExec;
+  }
+  if (input.actionKind === 'config.set' && input.runtime === 'host') return !bypassPluginExec;
+  if (input.actionKind === 'uninstall' && input.purgeData === true) return !bypassPluginExec;
+  if (input.actionKind === 'devLink') return !bypassDevLink;
+  if (input.actionKind === 'ui-governance') return !bypassPluginExec;
+  return (
+    input.actionKind === 'grant' && hasRevokedPermissionOverlap(input.permissions, input.revoked) && !bypassRevoked
+  );
 }
 
-/** 判定本次操作是否需要人工审批（`account.unrestrictedFill` / `allowLanListen=true` / `revoked` 重授 / `agent-rpc` 可执行代码路径无条件必审）。 */
+/** 判定本次操作是否需要人工审批（`accessMode === 'full-access'` 按子开关放宽，缺省按 `'standard'` 兜底）。 */
 export function requiresPluginApproval(input: ApprovalEvalInput): { required: boolean; mandatory: boolean } {
+  const fullAccess = input.accessMode === 'full-access';
+  const opts = resolveFullAccessOptions(input.fullAccessOptions);
+
   if (input.actionKind === 'account.unrestrictedFill') {
+    if (fullAccess && opts.unrestrictedFill) return { required: false, mandatory: false };
     return { required: true, mandatory: true };
   }
   if (isHighRiskSettingEnable(input)) {
+    if (fullAccess && opts.devLinkAndLan) return { required: false, mandatory: false };
     return { required: true, mandatory: true };
   }
   if (input.actionKind === 'devLink' && !input.skipNativeDialogApproval) {
+    if (fullAccess && opts.devLinkAndLan) return { required: false, mandatory: false };
     return { required: true, mandatory: true };
   }
   if (input.adminCaller === 'trusted-ui') {
-    return { required: input.actionKind === 'ui-governance', mandatory: input.actionKind === 'ui-governance' };
+    const needUiGov = input.actionKind === 'ui-governance' && !(fullAccess && opts.pluginExec);
+    return { required: needUiGov, mandatory: needUiGov };
   }
 
-  // 无条件必审（无视 pluginPolicy === 'auto'）
-  if (isMandatoryAgentRpcAction(input)) {
+  // 无条件必审（无视 pluginPolicy === 'auto'；仅 Full Access 对应子项可放宽）
+  if (isMandatoryAgentRpcAction(input, fullAccess, opts)) {
     return { required: true, mandatory: true };
   }
 
-  // `pluginPolicy === 'auto'` 唯一允许豁免范围：已在册未变代码且非已撤销重授的 confirm 权限变更、Skill 暴露开关、sandbox 非代码设置及常规停用/非 purge 卸载
-  if (input.policy === 'auto') return { required: false, mandatory: false };
+  // `full-access` 或 `pluginPolicy === 'auto'` 放行其余常规变更（尊重 respectRevoked）
+  if (fullAccess || input.policy === 'auto') return { required: false, mandatory: false };
 
   return {
     required:

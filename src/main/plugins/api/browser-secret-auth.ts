@@ -475,10 +475,13 @@ export async function authorizeUnrestrictedFill(
     existingTicket.consumedFieldKinds.add(opts.secretFieldKind);
   } else {
     const approvedList = resolveApprovedFieldKinds(opts);
+    const appSettings = ctx.deps.getAppSettings?.();
     await ctx.deps.approvalGate.request({
       actionKind: 'account.unrestrictedFill',
       adminCaller: caller === 'ui' ? 'trusted-ui' : 'agent-rpc',
-      policy: 'ask',
+      policy: appSettings?.pluginPolicy ?? 'ask',
+      accessMode: appSettings?.accessMode ?? 'standard',
+      ...(appSettings?.fullAccessOptions ? { fullAccessOptions: appSettings.fullAccessOptions } : {}),
       pluginId: ctx.deps.pluginId,
       unrestrictedFillMeta: {
         origin: tuple.origin,

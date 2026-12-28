@@ -94,6 +94,7 @@ export function createEnvCollaborators(deps: EnvCollaboratorWiringDeps): EnvColl
     getEnvironment: (id) => deps.getEnvironment(id),
     getConfig: (id) => store.configFor(id),
     getControlPolicy: () => store.appSettings().controlPolicy,
+    getAccessMode: () => store.appSettings().accessMode ?? 'standard',
     getSpaceManager: (id, space) => lifecycle.spaceManager(id, space),
     getSelectedId: () => views.selected,
     getActiveSpace: (id) => lifecycle.activeSpaceOf(id),

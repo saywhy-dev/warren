@@ -253,6 +253,7 @@ export function PluginsPanel({
   const [query, setQuery] = useState('');
   const [installing, setInstalling] = useState(false);
   const [pluginPolicy, setPluginPolicy] = useState<PluginPolicy>('ask');
+  const [fullAccessAutoApprove, setFullAccessAutoApprove] = useState(true);
   const [policyLoaded, setPolicyLoaded] = useState(() => typeof hostEnvApi.settings !== 'function');
 
   useEffect(() => {
@@ -263,6 +264,7 @@ export function PluginsPanel({
       .then((next) => {
         if (!cancelled) {
           if (next?.pluginPolicy) setPluginPolicy(next.pluginPolicy);
+          setFullAccessAutoApprove((next?.accessMode ?? 'full-access') === 'full-access');
           setPolicyLoaded(true);
         }
       })
@@ -691,7 +693,7 @@ export function PluginsPanel({
         <PluginCard
           key={plugin.id}
           plugin={plugin}
-          pluginPolicy={pluginPolicy}
+          pluginPolicy={fullAccessAutoApprove ? 'auto' : pluginPolicy}
           pluginPolicyLoading={!policyLoaded}
           onChanged={onChanged}
           onUninstallResidual={(notice) =>
