@@ -384,7 +384,7 @@ warren/
 
 ## 现状与已知边界
 
-当前版本为 `0.4.1`，已明确的范围边界如下：
+当前版本为 `0.4.2`，已明确的范围边界如下：
 
 - **承诺平台。** 首期仅支持 macOS Apple Silicon（`darwin-arm64`）。
 - **尚未完成的发布前验证。** 面向 12 名目标用户的可用性与 VoiceOver 无障碍盲测，以及真实 Apple Developer ID 签名公证包在无 Node / 无源码干净 macOS 账户上的黑盒验证，均尚未完成签署（见 [`docs/HANDOFF.md`](./docs/HANDOFF.md) 中的 G4 / G6）。

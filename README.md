@@ -187,7 +187,7 @@ When running multiple environments at once, the fleet wall groups them by state:
   </tr>
 </table>
 
-Memory accounting deduplicates page, tool, shell, and GPU processes by PID. Hibernating releases browser processes while keeping cookies, session storage, and tab URLs; **waking reloads pages, so unsaved form inputs and temporary JS state may be lost**. Background hibernation skips tabs with unsaved edits, while manual CLI hibernation requires `--discard-unsaved`.
+Memory accounting deduplicates page, tool, shell, and GPU processes by PID. Hibernating releases browser processes while keeping cookies/session storage and tab URLs; **waking reloads pages, so unsaved form inputs and temporary JS state may be lost**. Background hibernation skips tabs with unsaved edits, while manual CLI hibernation requires `--discard-unsaved`.
 
 <img alt="Warren Performance and Memory settings with PID-deduplicated attribution and automatic policy presets" src="./docs/screenshots/settings-memory.png" width="100%" />
 
@@ -384,7 +384,7 @@ warren/
 
 ## Current status and limits
 
-At version `0.4.1`, current scope boundaries are:
+At version `0.4.2`, current scope boundaries are:
 
 - **Platform target.** First-class support is macOS Apple Silicon (`darwin-arm64`) only.
 - **Pending release verification.** A 12-participant usability and VoiceOver blind test, plus live Apple Developer ID signed DMG black-box verification on a clean macOS account without Node, have not been signed off yet (tracked as G4 / G6 in [`docs/HANDOFF.md`](./docs/HANDOFF.md)).
