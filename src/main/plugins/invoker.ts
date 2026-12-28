@@ -43,6 +43,18 @@ export class PluginInvoker {
     this.#deps = deps;
   }
 
+  #accessContext(): {
+    accessMode: 'standard' | 'full-access';
+    fullAccessOptions: ReturnType<typeof resolveFullAccessOptions>;
+  } {
+    const appSettings =
+      typeof this.#deps.store?.appSettings === 'function' ? this.#deps.store.appSettings() : undefined;
+    return {
+      accessMode: appSettings?.accessMode ?? 'standard',
+      fullAccessOptions: resolveFullAccessOptions(appSettings?.fullAccessOptions),
+    };
+  }
+
   #validateCommandInput(
     pluginId: string,
     commandName: string,
@@ -114,9 +126,7 @@ export class PluginInvoker {
 
     const environmentId = options.environmentId || undefined;
     const caller: PluginRpcCaller = options.caller ?? 'agent';
-    const appSettings = this.#deps.store.appSettings();
-    const accessMode = appSettings.accessMode ?? 'standard';
-    const fullAccessOptions = resolveFullAccessOptions(appSettings.fullAccessOptions);
+    const { accessMode, fullAccessOptions } = this.#accessContext();
     const ctx = {
       pluginId: id,
       environmentId: options.environmentId ?? '',
@@ -211,9 +221,7 @@ export class PluginInvoker {
           ...(commandDecl?.timeoutMs !== undefined ? { timeoutMs: commandDecl.timeoutMs } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
         };
-        const appSettings = this.#deps.store.appSettings();
-        const accessMode = appSettings.accessMode ?? 'standard';
-        const fullAccessOptions = resolveFullAccessOptions(appSettings.fullAccessOptions);
+        const { accessMode, fullAccessOptions } = this.#accessContext();
         const result = await active.adapter.rpc(
           method,
           input ?? null,
