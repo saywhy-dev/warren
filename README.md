@@ -384,7 +384,7 @@ warren/
 
 ## Current status and limits
 
-At version `0.4.2`, current scope boundaries are:
+At version `0.4.3`, current scope boundaries are:
 
 - **Platform target.** First-class support is macOS Apple Silicon (`darwin-arm64`) only.
 - **Pending release verification.** A 12-participant usability and VoiceOver blind test, plus live Apple Developer ID signed DMG black-box verification on a clean macOS account without Node, have not been signed off yet (tracked as G4 / G6 in [`docs/HANDOFF.md`](./docs/HANDOFF.md)).
