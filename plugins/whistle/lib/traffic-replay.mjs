@@ -6,7 +6,7 @@ import { isLanListenEnabled } from './lan-guard.mjs';
 import { assertComposeTargetSafe, assertReplayTargetSafe, assertTemporaryRulesSafe } from './net-safety.mjs';
 import { redactJson, redactStringSecrets, redactUrl } from './redact.mjs';
 import { assertSafeRulesWrite } from './rules-presets.mjs';
-import { COMPOSE_TIMEOUT_MS, fail, requireInstance } from './shared.mjs';
+import { COMPOSE_TIMEOUT_MS, effectiveWhistleWriteCaller, fail, requireInstance } from './shared.mjs';
 import { decodeBody, redactHeaderMap, tryGetSessionsViaAgentApi } from './traffic-normalize.mjs';
 import { callJson, requireRunningInstance, statusOf } from './w2-client.mjs';
 
@@ -34,7 +34,7 @@ export async function compose(host, input, ctx) {
   if (!(await statusOf(instance.port))) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   const url = String((input && input.url) || '').trim();
   if (!/^https?:\/\//i.test(url)) fail('BAD_REQUEST', 'compose 需要 http(s) url');
-  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const caller = effectiveWhistleWriteCaller(ctx);
   const reqHeaders = input && input.headers ? input.headers : {};
   if (input && input.rules) {
     const settings = (await host?.settings?.get?.()) || {};
@@ -231,7 +231,7 @@ export async function replay(host, input, ctx) {
   const mergedHeaders = mergeReplayHeaders(origReq.headers, input?.headers);
   const { dataPayload, base64Payload } = resolveReplayBody(origReq, input);
   const finalUrl = input?.url || session.url;
-  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const caller = effectiveWhistleWriteCaller(ctx);
   assertReplayTargetSafe({
     origUrl: session.url,
     finalUrl,

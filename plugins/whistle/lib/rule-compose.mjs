@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fail, notifyChanged, RULE_NAME } from './shared.mjs';
+import { effectiveWhistleWriteCaller, fail, notifyChanged, RULE_NAME } from './shared.mjs';
 import { isLanListenEnabled } from './lan-guard.mjs';
 import { resolveW2, requireRunningInstance } from './w2-client.mjs';
 import { assertSafeRulesWrite, setRule, toggleRule, writeValueRaw } from './rules-presets.mjs';
@@ -184,7 +184,10 @@ export async function ruleCompose(host, input = {}, ctx = undefined) {
 
   const rulesText = `${lines.join('\n')}\n`;
   const settings = (await host?.settings?.get?.()) || {};
-  assertSafeRulesWrite(rulesText, { caller: ctx?.caller, allowLan: isLanListenEnabled(settings) });
+  assertSafeRulesWrite(rulesText, {
+    caller: effectiveWhistleWriteCaller(ctx),
+    allowLan: isLanListenEnabled(settings),
+  });
   const result = {
     rules: rulesText,
     values: valuesMap,

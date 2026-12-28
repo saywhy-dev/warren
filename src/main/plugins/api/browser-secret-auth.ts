@@ -167,6 +167,7 @@ export function secretFillOptionsOf(
   raw: unknown,
   caller: 'ui' | 'agent',
   record: (type: string, message: string) => void,
+  allowAgentCrossOrigin = false,
 ): ParsedSecretFillOptions {
   if (!raw || typeof raw !== 'object') {
     return {
@@ -182,8 +183,9 @@ export function secretFillOptionsOf(
   const obj = raw as Record<string, unknown>;
   const rawAllowPage = Boolean(obj.allowCrossOriginPage || obj.allowCrossOrigin);
   const rawAllowFrame = Boolean(obj.allowCrossOriginFrame);
-  // A-01：Agent 通道传入任何跨源填充豁免参数一律 fail-closed 拒绝（绝不静默忽略）
-  if (caller !== 'ui' && (rawAllowPage || rawAllowFrame)) {
+  const canCrossOrigin = caller === 'ui' || allowAgentCrossOrigin;
+  // A-01：标准模式下 Agent 通道传入任何跨源填充豁免参数一律 fail-closed 拒绝（Full Access 下按宿主权威模式放行）
+  if (!canCrossOrigin && (rawAllowPage || rawAllowFrame)) {
     record('plugin.fillDenied', 'Agent 通道尝试使用跨源填充豁免参数，已 fail-closed 拒绝');
     throw Object.assign(new Error('PATH_DENIED: Agent 通道禁止使用跨源填充豁免参数'), { code: 'PATH_DENIED' });
   }
@@ -204,8 +206,8 @@ export function secretFillOptionsOf(
     ...(expectedFrameId ? { expectedFrameId } : {}),
     ...(expectedFrameOrigin ? { expectedFrameOrigin } : {}),
     ...(expectedLoaderId ? { expectedLoaderId } : {}),
-    allowCrossOriginPage: caller === 'ui' && rawAllowPage,
-    allowCrossOriginFrame: caller === 'ui' && rawAllowFrame,
+    allowCrossOriginPage: canCrossOrigin && rawAllowPage,
+    allowCrossOriginFrame: canCrossOrigin && rawAllowFrame,
     blockHttpDowngrade: obj.blockHttpDowngrade === true,
     forbidSandboxFrame: true,
     readOnlyAntiAutofill: obj.readOnlyAntiAutofill === true,

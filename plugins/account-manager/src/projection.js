@@ -13,6 +13,11 @@ export function trustedCallerOf(ctx) {
   return ctx && ctx.caller === 'ui' ? 'ui' : 'agent';
 }
 
+/** 判定宿主是否以权威方式启用 Full Access（仅认宿主注入的 ctx.accessMode，绝不认请求参数）。 */
+export function isFullAccessOf(ctx) {
+  return Boolean(ctx && ctx.accessMode === 'full-access');
+}
+
 export function localMaskHint(username) {
   const value = typeof username === 'string' ? username : String(username ?? '');
   if (!value) return '';

@@ -24,7 +24,7 @@ import {
 import { projectAccountRow, pruneDeletedEnvIds, safePublishChanged } from './fill-runner.js';
 import { IMPORT_FORMATS } from './import-formats.js';
 import { computeTotp, dedupeKeyFor, parseImportItems, parseTotpConfig } from './matching.js';
-import { trustedCallerOf } from './projection.js';
+import { isFullAccessOf, trustedCallerOf } from './projection.js';
 import {
   deleteAccountRow,
   insertAccountRow,
@@ -129,8 +129,8 @@ function canonicalJsonList(rawValue) {
   return str;
 }
 
-function assertAgentDomainMutationAllowed(caller, existingRow, patch) {
-  if (caller === 'ui') return;
+function assertAgentDomainMutationAllowed(caller, existingRow, patch, fullAccess = false) {
+  if (caller === 'ui' || fullAccess) return;
   const urlChanged = patch.url !== undefined && patch.url !== String(existingRow.url || '');
   const urlsChanged = patch.urls !== undefined && patch.urls !== canonicalJsonList(existingRow.urls);
   const hostsChanged =
@@ -142,18 +142,23 @@ function assertAgentDomainMutationAllowed(caller, existingRow, patch) {
   }
 }
 
-function prepareDomainPatch(caller, existingRow, input) {
+function prepareDomainPatch(caller, existingRow, input, fullAccess = false) {
   const validatedUrl =
     input && input.url !== undefined ? validateDomainFieldValue(input, 'url', 2000, 'url') : undefined;
   const validatedUrls = validateDomainArrayInput(input, 'urls', 50, 2000, 'url');
   const validatedAllowedHosts = validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host');
   const validatedMatchMode = input && input.matchMode !== undefined ? validateMatchMode(input.matchMode) : undefined;
-  assertAgentDomainMutationAllowed(caller, existingRow, {
-    url: validatedUrl,
-    urls: validatedUrls,
-    allowedHosts: validatedAllowedHosts,
-    matchMode: validatedMatchMode,
-  });
+  assertAgentDomainMutationAllowed(
+    caller,
+    existingRow,
+    {
+      url: validatedUrl,
+      urls: validatedUrls,
+      allowedHosts: validatedAllowedHosts,
+      matchMode: validatedMatchMode,
+    },
+    fullAccess,
+  );
   return { validatedUrl, validatedUrls, validatedAllowedHosts, validatedMatchMode };
 }
 
@@ -173,6 +178,7 @@ function buildUpdatedDomainAudit({ id, caller, beforeDomainState, nextDomainStat
 export async function update(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
+  const fullAccess = isFullAccessOf(ctx);
   const id = idOf(input);
   const existingRow = await rowOf(host, id);
   const beforeDomainState = evaluateDomainRestriction(existingRow);
@@ -181,6 +187,7 @@ export async function update(ctx, input) {
     caller,
     existingRow,
     input,
+    fullAccess,
   );
   const domainFieldTouched = Boolean(
     validatedUrl !== undefined ||
@@ -410,7 +417,8 @@ export async function getMatchSettings(ctx) {
 export async function setEquivalentDomains(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
-  if (caller !== 'ui') {
+  const fullAccess = isFullAccessOf(ctx);
+  if (caller !== 'ui' && !fullAccess) {
     await safeEmitEvent(host, 'account.equivalentDomainsDenied', JSON.stringify({ caller }));
     await safeLogInfo(host, `[account.equivalentDomainsDenied] caller=${caller}`);
     throw accountError('ACCOUNT_UI_ONLY', '等价域名组仅允许在插件界面由人工配置，禁止 Agent 通道修改');
@@ -439,9 +447,11 @@ export async function setEquivalentDomains(ctx, input) {
 export async function importAccounts(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
+  const fullAccess = isFullAccessOf(ctx);
+  const allowOverwrite = caller === 'ui' || fullAccess;
   const format = String((input && input.format) || 'auto');
   const strategy = String((input && input.strategy) || 'skip');
-  if (caller !== 'ui' && strategy === 'overwrite') {
+  if (!allowOverwrite && strategy === 'overwrite') {
     throw accountError('ACCOUNT_UI_ONLY', 'Agent 通道禁止在导入账号时使用 overwrite 覆写既有账号或篡改域名绑定');
   }
   if (!IMPORT_FORMATS.includes(format)) {
@@ -504,7 +514,7 @@ export async function importAccounts(ctx, input) {
       }
       const key = dedupeKeyFor(item);
       const existingId = existingMap.get(key);
-      if (existingId && (strategy === 'skip' || (strategy === 'overwrite' && caller !== 'ui'))) {
+      if (existingId && (strategy === 'skip' || (strategy === 'overwrite' && !allowOverwrite))) {
         skipped += 1;
         continue;
       }
@@ -513,7 +523,7 @@ export async function importAccounts(ctx, input) {
       const outcome = await withSavepoint(savepoint, async () => {
         const now = new Date().toISOString();
         const record = buildValidatedRecord(item);
-        if (existingId && strategy === 'overwrite' && caller === 'ui') {
+        if (existingId && strategy === 'overwrite' && allowOverwrite) {
           await overwriteAccountRow(host, existingId, record, now);
           return { action: 'overwrite' };
         }

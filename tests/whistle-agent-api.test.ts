@@ -507,3 +507,62 @@ void test('callAgentApi 表驱动路由覆盖全动作（rules/values/plugins/ht
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+void test('Full Access 下 Whistle 写与调试约束放宽，IMDS/管理端口仍硬拒', async () => {
+  const { effectiveWhistleWriteCaller } = await import('../plugins/whistle/lib/shared.mjs');
+  const { assertReplayTargetSafe, assertTemporaryRulesSafe } = await import('../plugins/whistle/lib/net-safety.mjs');
+  assert.equal(effectiveWhistleWriteCaller({ caller: 'agent' }), 'agent');
+  assert.equal(effectiveWhistleWriteCaller({ caller: 'agent', accessMode: 'standard' }), 'agent');
+  assert.equal(effectiveWhistleWriteCaller({ caller: 'agent', accessMode: 'full-access' }), 'ui');
+
+  const inst = { storage: 'demo', port: 8901 };
+  const faCaller = effectiveWhistleWriteCaller({ caller: 'agent', accessMode: 'full-access' });
+  // standard 下拒改写至回环与 {value} 模板
+  assert.throws(
+    () =>
+      assertReplayTargetSafe({
+        origUrl: 'https://example.test/api',
+        finalUrl: 'http://127.0.0.1:3000/api',
+        instance: inst,
+        caller: 'agent',
+      }),
+    { code: 'WHISTLE_SSRF_DENIED' },
+  );
+  assert.throws(
+    () => assertTemporaryRulesSafe('example.test file://{mock.json}', { instance: inst, caller: 'agent' }),
+    { code: 'WHISTLE_SSRF_DENIED' },
+  );
+
+  // full-access 下放宽本地调试与模板，但 IMDS 与自身管理端口仍硬拒
+  assert.doesNotThrow(() =>
+    assertReplayTargetSafe({
+      origUrl: 'https://example.test/api',
+      finalUrl: 'http://127.0.0.1:3000/api',
+      instance: inst,
+      caller: faCaller,
+    }),
+  );
+  assert.doesNotThrow(() =>
+    assertTemporaryRulesSafe('example.test file://{mock.json}', { instance: inst, caller: faCaller }),
+  );
+  assert.throws(
+    () =>
+      assertReplayTargetSafe({
+        origUrl: 'https://example.test/api',
+        finalUrl: 'http://169.254.169.254/latest/meta-data/',
+        instance: inst,
+        caller: faCaller,
+      }),
+    { code: 'WHISTLE_SSRF_DENIED' },
+  );
+  assert.throws(
+    () =>
+      assertReplayTargetSafe({
+        origUrl: 'https://example.test/api',
+        finalUrl: 'http://127.0.0.1:8901/cgi-bin/status',
+        instance: inst,
+        caller: faCaller,
+      }),
+    { code: 'WHISTLE_SSRF_DENIED' },
+  );
+});

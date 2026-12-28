@@ -18,7 +18,7 @@ import { sha256 } from '../presets.mjs';
 import { buildCurlCommand } from '../intents.mjs';
 import { buildInternalAuthHeaders } from './lan-guard.mjs';
 import { redactSessionObject, redactStringSecrets, redactUrl } from './redact.mjs';
-import { COMPOSE_TIMEOUT_MS, RULE_NAME, fail, requireInstance } from './shared.mjs';
+import { COMPOSE_TIMEOUT_MS, RULE_NAME, effectiveWhistleWriteCaller, fail, requireInstance } from './shared.mjs';
 import { decodeBody, matchesSessionFilters, trafficFilters, trafficSessionObjects } from './traffic-normalize.mjs';
 import { findSessionByReqId } from './traffic-replay.mjs';
 import { readRule, requireRunningInstance, statusOf } from './w2-client.mjs';
@@ -383,17 +383,18 @@ function writeFileNoFollow(file, bytes) {
 
 export async function exportData(host, input, ctx) {
   const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const dirCaller = effectiveWhistleWriteCaller(ctx);
   const includeSensitive = caller === 'ui' && input?.includeSensitive === true;
   const instance = await requireInstance(host, input && input.storage);
   if (!(await statusOf(instance.port))) fail('WHISTLE_INSTANCE_DOWN', `实例 ${instance.storage} 没在跑`);
   const type = String((input && (input.type || input.format)) || 'rules');
   const filename = String((input && input.filename) || '').trim();
   const rawDir = String((input && input.directory) || '').trim();
-  const directory = guardExportDirectory(rawDir, caller);
+  const directory = guardExportDirectory(rawDir, dirCaller);
   mkdirSync(directory, { recursive: true });
   // 软链 TOCTOU 二次复验：mkdirSync 后再次核对最终 realpath
   const realDirAfterMkdir = realpathSync(directory);
-  if (caller === 'ui') {
+  if (dirCaller === 'ui') {
     assertUiExportDir(realDirAfterMkdir, rawDir);
   } else {
     assertAgentExportDir(realDirAfterMkdir, rawDir);

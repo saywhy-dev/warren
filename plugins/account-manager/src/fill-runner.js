@@ -23,7 +23,7 @@ import {
 } from './domain-policy.js';
 import { canonicalOriginOf } from './host-parser.js';
 import { allowAutoField, computeTotp, pickTarget, scoreAccountForTarget } from './matching.js';
-import { toPublicAccount, trustedCallerOf } from './projection.js';
+import { isFullAccessOf, toPublicAccount, trustedCallerOf } from './projection.js';
 import {
   listAccountRowsByDeleted,
   loadEquivalentDomains,
@@ -107,7 +107,7 @@ export function resolveSpaceOption(ctx, input) {
   if (space !== 'person' && space !== 'agent') {
     throw accountError('ACCOUNT_FIELD_INVALID', 'space 只能是 person 或 agent');
   }
-  if (trustedCallerOf(ctx) !== 'ui' && space === 'person') {
+  if (trustedCallerOf(ctx) !== 'ui' && !isFullAccessOf(ctx) && space === 'person') {
     throw accountError('SPACE_FORBIDDEN', 'agent 通道禁止操作 Person Space');
   }
   return space;
@@ -133,8 +133,8 @@ function frAttachExpectedOrigin(opts, rawUrl) {
   opts.expectedUrl = String(rawUrl).trim();
 }
 
-export function frAssertAgentNoCrossOriginOverride(caller, input) {
-  if (caller === 'ui' || !input) return;
+export function frAssertAgentNoCrossOriginOverride(caller, input, fullAccess = false) {
+  if (caller === 'ui' || fullAccess || !input) return;
   if (input.allowCrossOrigin || input.allowCrossOriginPage || input.allowCrossOriginFrame) {
     throw accountError('PATH_DENIED', 'Agent 通道禁止使用跨源填充豁免参数');
   }
@@ -267,7 +267,8 @@ export async function detectFields(ctx, input) {
 
 function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
   const caller = trustedCallerOf(ctx);
-  frAssertAgentNoCrossOriginOverride(caller, input);
+  const fullAccess = isFullAccessOf(ctx);
+  frAssertAgentNoCrossOriginOverride(caller, input, fullAccess);
   const space = resolveSpaceOption(ctx, input);
   const account = toAccount(rawRow);
   const matchMode = account.matchMode || 'auto';
@@ -278,9 +279,10 @@ function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
       '该账号域名配置无效（历史脏数据），已阻断填充；请先修正 url / urls / allowedHosts',
     );
   }
+  const canCrossOrigin = caller === 'ui' || fullAccess;
   const allowCrossOriginPage =
-    caller === 'ui' && Boolean(input && (input.allowCrossOrigin === true || input.allowCrossOriginPage === true));
-  const allowCrossOriginFrame = caller === 'ui' && Boolean(input && input.allowCrossOriginFrame === true);
+    canCrossOrigin && Boolean(input && (input.allowCrossOrigin === true || input.allowCrossOriginPage === true));
+  const allowCrossOriginFrame = canCrossOrigin && Boolean(input && input.allowCrossOriginFrame === true);
 
   const opts = {};
   if (space) opts.space = space;
@@ -319,7 +321,7 @@ function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
 async function frResolveFillRequestContext(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
-  frAssertAgentNoCrossOriginOverride(caller, input);
+  frAssertAgentNoCrossOriginOverride(caller, input, isFullAccessOf(ctx));
   const id = idOf(input);
   const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
   if (!environmentId) {
@@ -758,7 +760,7 @@ async function frAssertAutoFillLoginForm(host, environmentId, space) {
 
 export async function autoFill(ctx, input) {
   const caller = trustedCallerOf(ctx);
-  frAssertAgentNoCrossOriginOverride(caller, input);
+  frAssertAgentNoCrossOriginOverride(caller, input, isFullAccessOf(ctx));
   const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
   if (!environmentId) {
     throw accountError('ACCOUNT_NO_ENVIRONMENT', 'autoFill 需要 environmentId');

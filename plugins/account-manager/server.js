@@ -3342,6 +3342,11 @@ function trustedCallerOf(ctx) {
   return ctx && ctx.caller === 'ui' ? 'ui' : 'agent';
 }
 
+/** 判定宿主是否以权威方式启用 Full Access（仅认宿主注入的 ctx.accessMode，绝不认请求参数）。 */
+function isFullAccessOf(ctx) {
+  return Boolean(ctx && ctx.accessMode === 'full-access');
+}
+
 function localMaskHint(username) {
   const value = typeof username === 'string' ? username : String(username ?? '');
   if (!value) return '';
@@ -3861,7 +3866,7 @@ function resolveSpaceOption(ctx, input) {
   if (space !== 'person' && space !== 'agent') {
     throw accountError('ACCOUNT_FIELD_INVALID', 'space 只能是 person 或 agent');
   }
-  if (trustedCallerOf(ctx) !== 'ui' && space === 'person') {
+  if (trustedCallerOf(ctx) !== 'ui' && !isFullAccessOf(ctx) && space === 'person') {
     throw accountError('SPACE_FORBIDDEN', 'agent 通道禁止操作 Person Space');
   }
   return space;
@@ -3887,8 +3892,8 @@ function frAttachExpectedOrigin(opts, rawUrl) {
   opts.expectedUrl = String(rawUrl).trim();
 }
 
-function frAssertAgentNoCrossOriginOverride(caller, input) {
-  if (caller === 'ui' || !input) return;
+function frAssertAgentNoCrossOriginOverride(caller, input, fullAccess = false) {
+  if (caller === 'ui' || fullAccess || !input) return;
   if (input.allowCrossOrigin || input.allowCrossOriginPage || input.allowCrossOriginFrame) {
     throw accountError('PATH_DENIED', 'Agent 通道禁止使用跨源填充豁免参数');
   }
@@ -4021,7 +4026,8 @@ async function detectFields(ctx, input) {
 
 function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
   const caller = trustedCallerOf(ctx);
-  frAssertAgentNoCrossOriginOverride(caller, input);
+  const fullAccess = isFullAccessOf(ctx);
+  frAssertAgentNoCrossOriginOverride(caller, input, fullAccess);
   const space = resolveSpaceOption(ctx, input);
   const account = toAccount(rawRow);
   const matchMode = account.matchMode || 'auto';
@@ -4032,9 +4038,10 @@ function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
       '该账号域名配置无效（历史脏数据），已阻断填充；请先修正 url / urls / allowedHosts',
     );
   }
+  const canCrossOrigin = caller === 'ui' || fullAccess;
   const allowCrossOriginPage =
-    caller === 'ui' && Boolean(input && (input.allowCrossOrigin === true || input.allowCrossOriginPage === true));
-  const allowCrossOriginFrame = caller === 'ui' && Boolean(input && input.allowCrossOriginFrame === true);
+    canCrossOrigin && Boolean(input && (input.allowCrossOrigin === true || input.allowCrossOriginPage === true));
+  const allowCrossOriginFrame = canCrossOrigin && Boolean(input && input.allowCrossOriginFrame === true);
 
   const opts = {};
   if (space) opts.space = space;
@@ -4073,7 +4080,7 @@ function frBuildFillBaseOptions(ctx, input, rawRow, equivalentGroups) {
 async function frResolveFillRequestContext(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
-  frAssertAgentNoCrossOriginOverride(caller, input);
+  frAssertAgentNoCrossOriginOverride(caller, input, isFullAccessOf(ctx));
   const id = idOf(input);
   const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
   if (!environmentId) {
@@ -4512,7 +4519,7 @@ async function frAssertAutoFillLoginForm(host, environmentId, space) {
 
 async function autoFill(ctx, input) {
   const caller = trustedCallerOf(ctx);
-  frAssertAgentNoCrossOriginOverride(caller, input);
+  frAssertAgentNoCrossOriginOverride(caller, input, isFullAccessOf(ctx));
   const environmentId = String((input && input.environmentId) || ctx.environmentId || '').trim();
   if (!environmentId) {
     throw accountError('ACCOUNT_NO_ENVIRONMENT', 'autoFill 需要 environmentId');
@@ -5090,8 +5097,8 @@ function canonicalJsonList(rawValue) {
   return str;
 }
 
-function assertAgentDomainMutationAllowed(caller, existingRow, patch) {
-  if (caller === 'ui') return;
+function assertAgentDomainMutationAllowed(caller, existingRow, patch, fullAccess = false) {
+  if (caller === 'ui' || fullAccess) return;
   const urlChanged = patch.url !== undefined && patch.url !== String(existingRow.url || '');
   const urlsChanged = patch.urls !== undefined && patch.urls !== canonicalJsonList(existingRow.urls);
   const hostsChanged =
@@ -5103,18 +5110,23 @@ function assertAgentDomainMutationAllowed(caller, existingRow, patch) {
   }
 }
 
-function prepareDomainPatch(caller, existingRow, input) {
+function prepareDomainPatch(caller, existingRow, input, fullAccess = false) {
   const validatedUrl =
     input && input.url !== undefined ? validateDomainFieldValue(input, 'url', 2000, 'url') : undefined;
   const validatedUrls = validateDomainArrayInput(input, 'urls', 50, 2000, 'url');
   const validatedAllowedHosts = validateDomainArrayInput(input, 'allowedHosts', 50, 255, 'host');
   const validatedMatchMode = input && input.matchMode !== undefined ? validateMatchMode(input.matchMode) : undefined;
-  assertAgentDomainMutationAllowed(caller, existingRow, {
-    url: validatedUrl,
-    urls: validatedUrls,
-    allowedHosts: validatedAllowedHosts,
-    matchMode: validatedMatchMode,
-  });
+  assertAgentDomainMutationAllowed(
+    caller,
+    existingRow,
+    {
+      url: validatedUrl,
+      urls: validatedUrls,
+      allowedHosts: validatedAllowedHosts,
+      matchMode: validatedMatchMode,
+    },
+    fullAccess,
+  );
   return { validatedUrl, validatedUrls, validatedAllowedHosts, validatedMatchMode };
 }
 
@@ -5134,6 +5146,7 @@ function buildUpdatedDomainAudit({ id, caller, beforeDomainState, nextDomainStat
 async function update(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
+  const fullAccess = isFullAccessOf(ctx);
   const id = idOf(input);
   const existingRow = await rowOf(host, id);
   const beforeDomainState = evaluateDomainRestriction(existingRow);
@@ -5142,6 +5155,7 @@ async function update(ctx, input) {
     caller,
     existingRow,
     input,
+    fullAccess,
   );
   const domainFieldTouched = Boolean(
     validatedUrl !== undefined ||
@@ -5371,7 +5385,8 @@ async function getMatchSettings(ctx) {
 async function setEquivalentDomains(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
-  if (caller !== 'ui') {
+  const fullAccess = isFullAccessOf(ctx);
+  if (caller !== 'ui' && !fullAccess) {
     await safeEmitEvent(host, 'account.equivalentDomainsDenied', JSON.stringify({ caller }));
     await safeLogInfo(host, `[account.equivalentDomainsDenied] caller=${caller}`);
     throw accountError('ACCOUNT_UI_ONLY', '等价域名组仅允许在插件界面由人工配置，禁止 Agent 通道修改');
@@ -5400,9 +5415,11 @@ async function setEquivalentDomains(ctx, input) {
 async function importAccounts(ctx, input) {
   const host = ctx.host;
   const caller = trustedCallerOf(ctx);
+  const fullAccess = isFullAccessOf(ctx);
+  const allowOverwrite = caller === 'ui' || fullAccess;
   const format = String((input && input.format) || 'auto');
   const strategy = String((input && input.strategy) || 'skip');
-  if (caller !== 'ui' && strategy === 'overwrite') {
+  if (!allowOverwrite && strategy === 'overwrite') {
     throw accountError('ACCOUNT_UI_ONLY', 'Agent 通道禁止在导入账号时使用 overwrite 覆写既有账号或篡改域名绑定');
   }
   if (!IMPORT_FORMATS.includes(format)) {
@@ -5465,7 +5482,7 @@ async function importAccounts(ctx, input) {
       }
       const key = dedupeKeyFor(item);
       const existingId = existingMap.get(key);
-      if (existingId && (strategy === 'skip' || (strategy === 'overwrite' && caller !== 'ui'))) {
+      if (existingId && (strategy === 'skip' || (strategy === 'overwrite' && !allowOverwrite))) {
         skipped += 1;
         continue;
       }
@@ -5474,7 +5491,7 @@ async function importAccounts(ctx, input) {
       const outcome = await withSavepoint(savepoint, async () => {
         const now = new Date().toISOString();
         const record = buildValidatedRecord(item);
-        if (existingId && strategy === 'overwrite' && caller === 'ui') {
+        if (existingId && strategy === 'overwrite' && allowOverwrite) {
           await overwriteAccountRow(host, existingId, record, now);
           return { action: 'overwrite' };
         }
@@ -5524,6 +5541,7 @@ function buildTrustedContext(ctx) {
     host: ctx && ctx.host,
     environmentId: ctx && ctx.environmentId,
     caller: trustedCallerOf(ctx),
+    accessMode: ctx && ctx.accessMode === 'full-access' ? 'full-access' : 'standard',
   };
 }
 

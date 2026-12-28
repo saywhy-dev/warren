@@ -42,6 +42,7 @@ function buildTrustedContext(ctx) {
     host: ctx && ctx.host,
     environmentId: ctx && ctx.environmentId,
     caller: trustedCallerOf(ctx),
+    accessMode: ctx && ctx.accessMode === 'full-access' ? 'full-access' : 'standard',
   };
 }
 

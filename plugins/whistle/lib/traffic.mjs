@@ -6,7 +6,7 @@ import { inspectBinding, isLanListenEnabled, rememberWhistleRoot } from './lan-g
 import { assertComposeTargetSafe } from './net-safety.mjs';
 import { redactAgentResult, redactSessionObject } from './redact.mjs';
 import { assertSafeRulesWrite } from './rules-presets.mjs';
-import { PROBE_TIMEOUT_MS, envBoundTo, fail, requireInstance } from './shared.mjs';
+import { PROBE_TIMEOUT_MS, effectiveWhistleWriteCaller, envBoundTo, fail, requireInstance } from './shared.mjs';
 import {
   liveAgentInstance,
   matchesSessionFilters,
@@ -242,7 +242,7 @@ export async function agent(host, input, ctx) {
   if (!resolved || !api[resolved.group] || typeof api[resolved.group][resolved.action] !== 'function') {
     fail('WHISTLE_AGENT_METHOD_UNKNOWN', `未知官方 Agent API 方法 ${method}`);
   }
-  if (ctx?.caller !== 'ui') {
+  if (effectiveWhistleWriteCaller(ctx) !== 'ui') {
     if (!AGENT_READONLY_METHODS.has(resolved.canonical)) {
       fail('WHISTLE_AGENT_METHOD_FORBIDDEN', `Agent 通道禁止调用写或发包方法: ${resolved.canonical}`);
     }

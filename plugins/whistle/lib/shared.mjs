@@ -34,6 +34,11 @@ export function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
 
+/** 判定 Whistle 写与调试约束的有效角色（仅认宿主权威注入的 ctx.accessMode；绝不放宽明文/脱敏边界）。 */
+export function effectiveWhistleWriteCaller(ctx) {
+  return ctx?.caller === 'ui' || ctx?.accessMode === 'full-access' ? 'ui' : 'agent';
+}
+
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function notifyChanged(host, action, extra = {}) {

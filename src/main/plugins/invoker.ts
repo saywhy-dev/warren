@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { EnvironmentManager } from '../environments';
 import type { Store } from '../store';
 import { runWithPluginContext } from './call-context.ts';
+import { resolveFullAccessOptions } from '../domain/approval.ts';
 import { dispatchHostRead } from './host-read.ts';
 import { pluginError } from './installer.ts';
 import { isNeedsConfiguration, type ActivePlugin } from './lifecycle.ts';
@@ -113,6 +114,9 @@ export class PluginInvoker {
 
     const environmentId = options.environmentId || undefined;
     const caller: PluginRpcCaller = options.caller ?? 'agent';
+    const appSettings = this.#deps.store.appSettings();
+    const accessMode = appSettings.accessMode ?? 'standard';
+    const fullAccessOptions = resolveFullAccessOptions(appSettings.fullAccessOptions);
     const ctx = {
       pluginId: id,
       environmentId: options.environmentId ?? '',
@@ -120,6 +124,8 @@ export class PluginInvoker {
       input: options.input,
       leaseId: options.leaseId,
       caller,
+      accessMode,
+      fullAccessOptions,
     };
     try {
       const callOpts = {
@@ -205,6 +211,9 @@ export class PluginInvoker {
           ...(commandDecl?.timeoutMs !== undefined ? { timeoutMs: commandDecl.timeoutMs } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
         };
+        const appSettings = this.#deps.store.appSettings();
+        const accessMode = appSettings.accessMode ?? 'standard';
+        const fullAccessOptions = resolveFullAccessOptions(appSettings.fullAccessOptions);
         const result = await active.adapter.rpc(
           method,
           input ?? null,
@@ -214,6 +223,8 @@ export class PluginInvoker {
             input,
             leaseId,
             caller,
+            accessMode,
+            fullAccessOptions,
           },
           Object.keys(callOpts).length ? callOpts : undefined,
         );

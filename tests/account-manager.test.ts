@@ -170,6 +170,7 @@ interface PublicAccount {
   selectors: Record<string, unknown>;
   allowedHosts: string[];
   envIds: string[];
+  matchMode?: string;
   pinned: boolean;
   useCount: number;
   lastUsedAt: string;
@@ -933,4 +934,118 @@ test('UI 纯 ESM 拆分入口 detail-editor.js 且常驻明文警示条已按产
     const src = await readFile(path.join(PLUGIN_DIR, 'ui', file), 'utf8');
     assert.doesNotMatch(src, /PlaintextWarning|account-plaintext-warning|本地 data\.db 明文保存/);
   }
+});
+
+void test('Full Access 下 Agent 可改绑定域名/等价域/overwrite/person space，但明文通道与脱敏不变', async () => {
+  await withPlugin(async (runtime) => {
+    const created = (await runtime.command('create', {
+      input: {
+        name: 'FA Demo',
+        url: 'https://a.example.test/login',
+        username: 'fa@example.test',
+        password: PASSWORD,
+      },
+      caller: 'agent',
+      accessMode: 'full-access',
+    })) as { accounts: PublicAccount[] };
+    const id = created.accounts[0]!.id;
+
+    // 1. standard 下拒绝改绑定域名、等价域名与 overwrite
+    await assert.rejects(
+      () =>
+        runtime.command('update', {
+          input: { id, url: 'https://b.example.test/login', allowedHosts: ['b.example.test'], matchMode: 'host' },
+          caller: 'agent',
+          accessMode: 'standard',
+        }),
+      { code: 'ACCOUNT_UI_ONLY' },
+    );
+    await assert.rejects(
+      () =>
+        runtime.command('setEquivalentDomains', {
+          input: { groups: [['example-a.test', 'example-b.test']] },
+          caller: 'agent',
+          accessMode: 'standard',
+        }),
+      { code: 'ACCOUNT_UI_ONLY' },
+    );
+    await assert.rejects(
+      () =>
+        runtime.command('importAccounts', {
+          input: {
+            format: 'json',
+            strategy: 'overwrite',
+            content: JSON.stringify([
+              { name: 'FA Demo', url: 'https://a.example.test/login', username: 'fa@example.test', password: PASSWORD },
+            ]),
+          },
+          caller: 'agent',
+          accessMode: 'standard',
+        }),
+      { code: 'ACCOUNT_UI_ONLY' },
+    );
+    await assert.rejects(
+      () =>
+        runtime.command('match', {
+          input: { space: 'person', url: 'https://a.example.test/login' },
+          caller: 'agent',
+          accessMode: 'standard',
+        }),
+      { code: 'SPACE_FORBIDDEN' },
+    );
+
+    // 2. full-access 下全部放行
+    const updated = (await runtime.command('update', {
+      input: { id, url: 'https://b.example.test/login', allowedHosts: ['b.example.test'], matchMode: 'host' },
+      caller: 'agent',
+      accessMode: 'full-access',
+    })) as { accounts: PublicAccount[] };
+    assert.equal(updated.accounts.find((a) => a.id === id)?.url, 'https://b.example.test/login');
+    assert.equal(updated.accounts.find((a) => a.id === id)?.matchMode, 'host');
+    // 仍保持脱敏：不含明文 username
+    assert.equal('username' in (updated.accounts.find((a) => a.id === id) ?? {}), false);
+
+    const eqRes = (await runtime.command('setEquivalentDomains', {
+      input: { groups: [['example-a.test', 'example-b.test']] },
+      caller: 'agent',
+      accessMode: 'full-access',
+    })) as { equivalentDomains: string[][] };
+    assert.deepEqual(eqRes.equivalentDomains, [['example-a.test', 'example-b.test']]);
+
+    const imported = (await runtime.command('importAccounts', {
+      input: {
+        format: 'json',
+        strategy: 'overwrite',
+        content: JSON.stringify([
+          {
+            name: 'FA Demo',
+            url: 'https://b.example.test/login',
+            username: 'fa@example.test',
+            password: PASSWORD,
+            note: 'overwritten-by-agent',
+          },
+        ]),
+      },
+      caller: 'agent',
+      accessMode: 'full-access',
+    })) as { updated: number };
+    assert.equal(imported.updated, 1);
+
+    const personMatch = (await runtime.command('match', {
+      input: { space: 'person', url: 'https://b.example.test/login' },
+      caller: 'agent',
+      accessMode: 'full-access',
+    })) as { matches: unknown[] };
+    assert.ok(Array.isArray(personMatch.matches));
+
+    // 3. 安全底线不变：reveal / totpCode / export 仍仅限 UI
+    await assert.rejects(
+      () => runtime.rpc('reveal', { id, field: 'password' }, { caller: 'agent', accessMode: 'full-access' }),
+      { code: 'ACCOUNT_REVEAL_UI_ONLY' },
+    );
+    await assert.rejects(
+      () => runtime.rpc('export', { confirm: 'plaintext' }, { caller: 'agent', accessMode: 'full-access' }),
+      { code: 'ACCOUNT_EXPORT_UI_ONLY' },
+    );
+  });
 });

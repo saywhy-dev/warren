@@ -8,6 +8,7 @@ import {
   toAppSettings,
 } from '../src/main/domain/approval.ts';
 import { DEFAULT_APP_SETTINGS, DEFAULT_FULL_ACCESS_OPTIONS } from '../src/main/domain/settings-defaults.ts';
+import { secretFillOptionsOf } from '../src/main/plugins/api/browser-secret-auth.ts';
 import { isSameFingerprint, requiresPluginApproval } from '../src/main/plugins/approval-gate.ts';
 
 /*
@@ -228,4 +229,28 @@ test('扩展设置键支持读写归一化且数值被边界夹紧', () => {
   assert.equal(parsed.showControlPill, false);
   assert.equal(parsed.updateInterval, '24h');
   assert.equal(toAppSettings({ updateInterval: 'off' }).updateInterval, 'off');
+});
+
+void test('secretFillOptionsOf：standard 下拒 Agent 跨源豁免，full-access 下放行', () => {
+  const deniedEvents: string[] = [];
+  assert.throws(
+    () =>
+      secretFillOptionsOf({ allowCrossOriginPage: true }, 'agent', (type, msg) => {
+        deniedEvents.push(`${type}:${msg}`);
+      }),
+    /PATH_DENIED/,
+  );
+  assert.equal(deniedEvents.length, 1);
+
+  const allowed = secretFillOptionsOf(
+    { allowCrossOriginPage: true, allowCrossOriginFrame: true },
+    'agent',
+    (type, msg) => {
+      deniedEvents.push(`${type}:${msg}`);
+    },
+    true,
+  );
+  assert.equal(allowed.allowCrossOriginPage, true);
+  assert.equal(allowed.allowCrossOriginFrame, true);
+  assert.equal(deniedEvents.length, 1);
 });

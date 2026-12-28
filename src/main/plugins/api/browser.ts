@@ -117,7 +117,8 @@ function envSnapshotOf(ctx: CapabilityContext, envId: string): TargetEnvSnapshot
 
 function resolveSpaceForCall(ctx: CapabilityContext, envId: string, parsed: ParsedTargetOptions): SpaceId {
   const expectedSpace = parsed.expectedKey?.spaceId;
-  if (ctx.caller() !== 'ui') {
+  const fullAccess = ctx.deps.getAppSettings?.()?.accessMode === 'full-access';
+  if (ctx.caller() !== 'ui' && !fullAccess) {
     if (parsed.space === 'person' || expectedSpace === 'person') spaceForbidden();
     return 'agent';
   }
@@ -126,6 +127,7 @@ function resolveSpaceForCall(ctx: CapabilityContext, envId: string, parsed: Pars
   }
   if (parsed.space) return parsed.space;
   if (expectedSpace) return expectedSpace;
+  if (ctx.caller() !== 'ui') return 'agent';
   const current = ctx.deps.manager.get?.(envId)?.activeSpaceId;
   return current === 'agent' ? 'agent' : 'person';
 }
@@ -505,7 +507,13 @@ export const browserCapabilities: Record<string, CapabilitySpec> = {
       });
       const secret = ctx.text(value);
       const caller = ctx.caller();
-      const opts = secretFillOptionsOf(options, caller, (type, message) => ctx.deps.record(type, message));
+      const allowAgentCrossOrigin = ctx.deps.getAppSettings?.()?.accessMode === 'full-access';
+      const opts = secretFillOptionsOf(
+        options,
+        caller,
+        (type, message) => ctx.deps.record(type, message),
+        allowAgentCrossOrigin,
+      );
       const controller = ctx.deps.manager.controllerFor(resolved.envId, resolved.tabRef, resolved.space);
       const isUnrestricted = !opts.requireDomains && !opts.allowedDomains?.length && !opts.allowedOrigins?.length;
 

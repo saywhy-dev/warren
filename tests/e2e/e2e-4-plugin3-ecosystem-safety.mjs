@@ -133,7 +133,7 @@ async function run() {
 
     const store = new Store(coreDir);
     await store.load();
-    store.setAppSettings({ pluginPolicy: 'auto' });
+    store.setAppSettings({ accessMode: 'standard', pluginPolicy: 'auto' });
 
     const approvalCalls = [];
     const approvalGate = new PluginApprovalGate({

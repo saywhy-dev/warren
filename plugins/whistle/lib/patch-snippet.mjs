@@ -17,7 +17,7 @@ import { isLanListenEnabled } from './lan-guard.mjs';
 import { assertPatchHeadersSafe, assertPatternNotAdminOrImds } from './net-safety.mjs';
 import { redactStringSecrets, redactUrl } from './redact.mjs';
 import { assertSafeRulesWrite, writeAndSelectControlledRule, writeValueRaw } from './rules-presets.mjs';
-import { fail, notifyChanged } from './shared.mjs';
+import { effectiveWhistleWriteCaller, fail, notifyChanged } from './shared.mjs';
 import { findSessionByReqId } from './traffic-replay.mjs';
 import { call, callJson, readRule, requireRunningInstance } from './w2-client.mjs';
 
@@ -176,7 +176,7 @@ async function cleanupOrphanPatchValues(port, valuePrefix, keepNames) {
 export async function patchTraffic(host, input, ctx) {
   const { instance } = await requireRunningInstance(host, input);
   const plan = buildPatchTrafficPlan(input);
-  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const caller = effectiveWhistleWriteCaller(ctx);
   const settings = (await host?.settings?.get?.()) || {};
   assertPatternNotAdminOrImds(plan.pattern, instance, 'patchTraffic');
   assertPatchHeadersSafe(input?.reqHeaders, { instance, caller });

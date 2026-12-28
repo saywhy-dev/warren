@@ -29,7 +29,15 @@ import {
   PATCH_VALUE_PREFIX,
   upsertManagedRuleLine,
 } from '../intents.mjs';
-import { RULE_NAME, envBoundTo, fail, notifyChanged, requireInstance, withSqlTx } from './shared.mjs';
+import {
+  RULE_NAME,
+  effectiveWhistleWriteCaller,
+  envBoundTo,
+  fail,
+  notifyChanged,
+  requireInstance,
+  withSqlTx,
+} from './shared.mjs';
 import { isLanListenEnabled } from './lan-guard.mjs';
 import { assertNotAdminImdsOrSelfPort, assertPatternNotAdminOrImds } from './net-safety.mjs';
 import { redactStringSecrets } from './redact.mjs';
@@ -99,7 +107,10 @@ export async function setRule(host, input, ctx) {
   await enableMultipleChoice(instance.port);
   const rules = String((input && input.rules) || '');
   const settings = (await host?.settings?.get?.()) || {};
-  assertSafeRulesWrite(rules, { caller: ctx?.caller, allowLan: isLanListenEnabled(settings) });
+  assertSafeRulesWrite(rules, {
+    caller: effectiveWhistleWriteCaller(ctx),
+    allowLan: isLanListenEnabled(settings),
+  });
   const name = String((input && input.name) || RULE_NAME);
   const expectedHash = typeof (input && input.expectedHash) === 'string' ? input.expectedHash : undefined;
   const previous = await readRule(instance.port, name);
@@ -383,7 +394,10 @@ export async function applyPreset(host, input, ctx) {
   });
   assertPresetWarnings(composed, input);
   const settings = (await host?.settings?.get?.()) || {};
-  assertSafeRulesWrite(composed.rules, { caller: ctx?.caller, allowLan: isLanListenEnabled(settings) });
+  assertSafeRulesWrite(composed.rules, {
+    caller: effectiveWhistleWriteCaller(ctx),
+    allowLan: isLanListenEnabled(settings),
+  });
   const expectedHash = typeof (input && input.expectedHash) === 'string' ? input.expectedHash : composed.hash;
   if (expectedHash !== composed.hash) {
     fail('PRESET_STALE_PREVIEW', `预览已过期：期望 ${expectedHash.slice(0, 12)}，当前 ${composed.hash.slice(0, 12)}`);
@@ -879,7 +893,7 @@ function assertMapLocalDirSafe(localDir) {
 export async function mapLocal(host, input, ctx) {
   const { instance } = await requireRunningInstance(host, input);
   const plan = buildMapLocalRuleLine(input);
-  const caller = ctx?.caller === 'ui' ? 'ui' : 'agent';
+  const caller = effectiveWhistleWriteCaller(ctx);
   const settings = (await host?.settings?.get?.()) || {};
   assertPatternNotAdminOrImds(plan.pattern, instance, 'mapLocal');
   assertSafeRulesWrite(plan.ruleLine, { caller, allowLan: isLanListenEnabled(settings) });
