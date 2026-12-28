@@ -51,6 +51,33 @@ void test('store/common + store/memory: 真实临时 SQLite 站点记忆、Domai
     // App settings & URL history
     store.setAppSettings({ maxRunning: 4, theme: 'light' });
     assert.equal(store.appSettings().maxRunning, 4);
+    assert.deepEqual(store.setAppSettings({}), store.appSettings());
+    store.setAppSettings({
+      accessMode: 'full-access',
+      fullAccessOptions: {
+        unrestrictedFill: false,
+        pluginExec: true,
+        devLinkAndLan: true,
+        respectRevoked: true,
+      },
+    });
+    const partialOpts = { devLinkAndLan: false, respectRevoked: false } as unknown as NonNullable<
+      ReturnType<typeof store.appSettings>['fullAccessOptions']
+    >;
+    const mergedOpts = store.setAppSettings({ fullAccessOptions: partialOpts }).fullAccessOptions;
+    assert.deepEqual(mergedOpts, {
+      unrestrictedFill: false,
+      pluginExec: true,
+      devLinkAndLan: false,
+      respectRevoked: false,
+    });
+    store.setAppSettings({
+      fullAccessOptions: { pluginExec: false } as unknown as NonNullable<
+        ReturnType<typeof store.appSettings>['fullAccessOptions']
+      >,
+    });
+    assert.equal(store.appSettings().fullAccessOptions?.pluginExec, false);
+    assert.equal(store.appSettings().fullAccessOptions?.unrestrictedFill, false);
     store.recordUrlHistory('https://example.test/docs');
     assert.ok(store.searchUrlHistory('example.test').some((h) => h.url === 'https://example.test/docs'));
     assert.ok(store.clearUrlHistory() >= 1);
