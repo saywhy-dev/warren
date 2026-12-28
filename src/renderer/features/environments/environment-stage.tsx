@@ -15,6 +15,7 @@ import type {
   PluginStatusBadge,
 } from '@/lib/plugin-sdk-types';
 import { environmentActions, useEnvironmentState, type OnboardingDemoResult } from '@/state/environment-store';
+import { usePluginState } from '@/state/plugin-store';
 import { useTelemetryState } from '@/state/telemetry-store';
 import {
   openPluginPage,
@@ -195,6 +196,27 @@ function deriveStageMetrics(opts: {
   return { devToolsDocked, stageViewport, effectiveDevToolsSize, devToolsSplit, splitPageRect, simLayout };
 }
 
+function shouldShowAgentControlBar(opts: {
+  hasCurrent: boolean;
+  running: boolean;
+  splitActive: boolean;
+  humanTakenOver: boolean;
+  controlSummary?: Environment['controlSummary'];
+  activeSpaceId: SpaceId;
+  showControlPill: boolean;
+}): boolean {
+  if (!opts.hasCurrent || !opts.running || opts.splitActive || opts.humanTakenOver) return false;
+  const state = opts.controlSummary?.state;
+  if (!state || state === 'idle') return false;
+  // Agent 空间且底部灵动岛开启时，acting / locked-standby / waiting-next-step 已由灵动岛承担，仅保留必须场景
+  return (
+    state === 'awaiting-approval' ||
+    state === 'inactive-warning' ||
+    opts.activeSpaceId !== 'agent' ||
+    !opts.showControlPill
+  );
+}
+
 function resolveSnapshotError(
   telemetry: ReturnType<typeof useTelemetryState>,
   current: Environment | undefined,
@@ -261,6 +283,7 @@ export function EnvironmentStage({
   pluginRailPages = [],
 }: Props) {
   const { error: storeLoadError, environments: storeEnvironments, activeDemoResult } = useEnvironmentState();
+  const { settings } = usePluginState();
   const telemetry = useTelemetryState();
   const { inspectorOpen, inspectorTab, inspectorDock } = useNavigationState();
   const [inspectorMaximized, setInspectorMaximized] = useState(false);
@@ -725,9 +748,15 @@ export function EnvironmentStage({
     });
   const controlSummary = current?.controlSummary;
   const showDemoBanner = Boolean(current && effectiveDemoResult && effectiveDemoResult.envId === current.id);
-  const showControlBar = Boolean(
-    current && running && !splitActive && !humanTakenOver && controlSummary && controlSummary.state !== 'idle',
-  );
+  const showControlBar = shouldShowAgentControlBar({
+    hasCurrent: Boolean(current),
+    running: Boolean(running),
+    splitActive,
+    humanTakenOver,
+    controlSummary,
+    activeSpaceId: rawActiveSpaceId,
+    showControlPill: settings.showControlPill ?? true,
+  });
 
   const handleStageTakeover = () => {
     if (!current) return;

@@ -17,8 +17,9 @@ import {
 } from '@/features/environments/inspector-panels';
 import { StorageInspectorPanel } from '@/features/environments/storage-inspector-panel';
 import { formatLocalTime } from '@/lib/format';
+import { hostEnvApi } from '@/lib/host-bridge';
 import { setInspectorDock, setInspectorOpen, setInspectorTab } from '@/state/navigation-store';
-import type { Environment, EventRecord } from '@shared/types';
+import type { Environment, EventRecord, OverlayMenuRequest } from '@shared/types';
 import { installMockEnvApi } from './setup';
 
 function makeRunningEnv(): Environment {
@@ -551,23 +552,34 @@ describe('Wave 2A：底部结构化检查器、停靠持久化与 DevTools 共�
     fireEvent.wheel(tabsList, { deltaY: 96, deltaX: 0 });
     expect(tabsList.scrollLeft).toBe(96);
 
-    // 点击溢出快切菜单，验证所有 6 个内置 + 2 个插件项可直达且无 base-ui Group 上下文崩溃
+    // 点击溢出快切菜单，验证改走 OverlayHost 顶层 menu 且包含全部 6 个内置 + 2 个插件项（含品牌字形元信息）
+    const openOverlayMock = vi.mocked(hostEnvApi.openOverlay);
+    openOverlayMock.mockResolvedValueOnce('plugin:com.warren.beta:shared');
     const overflowTrigger = document.querySelector<HTMLButtonElement>('[data-slot="inspector-tab-overflow-trigger"]')!;
     fireEvent.click(overflowTrigger);
     await waitFor(() => {
-      const popup = document.querySelector('[data-slot="dropdown-menu-content"][data-open]');
-      expect(popup).not.toBeNull();
-      const items = [...popup!.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-item"]')];
-      expect(items).toHaveLength(8);
+      expect(openOverlayMock).toHaveBeenCalledTimes(1);
+      expect(onTabChange).toHaveBeenCalledWith('plugin:com.warren.beta:shared');
     });
-    const betaMenuItem = [
-      ...document.querySelectorAll<HTMLElement>(
-        '[data-slot="dropdown-menu-content"][data-open] [data-slot="dropdown-menu-item"]',
-      ),
-    ].find((el) => el.textContent?.includes('Beta 同名面板'))!;
-    expect(betaMenuItem).not.toBeUndefined();
-    fireEvent.click(betaMenuItem);
-    expect(onTabChange).toHaveBeenCalledWith('plugin:com.warren.beta:shared');
+    const req = openOverlayMock.mock.calls[0]?.[0] as OverlayMenuRequest;
+    expect(req.kind).toBe('menu');
+    expect(req.align).toBe('end');
+    expect(req.groups).toHaveLength(2);
+    expect(req.groups[0]?.items).toHaveLength(6);
+    expect(req.groups[1]?.items).toEqual([
+      expect.objectContaining({
+        id: 'plugin:com.warren.alpha:shared',
+        label: 'Alpha 同名面板',
+        checked: true,
+        plugin: { pluginId: 'com.warren.alpha', icon: 'Plug' },
+      }),
+      expect.objectContaining({
+        id: 'plugin:com.warren.beta:shared',
+        label: 'Beta 同名面板',
+        checked: false,
+        plugin: { pluginId: 'com.warren.beta', icon: 'Globe' },
+      }),
+    ]);
     errorSpy.mockRestore();
   });
 

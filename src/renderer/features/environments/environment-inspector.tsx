@@ -1,22 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type WheelEvent as ReactWheelEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type WheelEvent as ReactWheelEvent,
+} from 'react';
 import { PluginSurfaceHost } from '@/app/plugin-surfaces';
 import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
 import { PluginBrandGlyph } from '@/components/identity-glyphs';
 import { Badge } from '@/components/ui/badge';
 import { Button, IconButton } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatBytes, formatLocalTime } from '@/lib/format';
+import { hostEnvApi } from '@/lib/host-bridge';
 import { cn } from '@/lib/utils';
 import type { PluginInspectorTab } from '@/lib/plugin-sdk-types';
 import { telemetryActions, useTelemetryState } from '@/state/telemetry-store';
@@ -27,6 +27,8 @@ import type {
   EventRecord,
   NetHit,
   NetRule,
+  OverlayMenuBadge,
+  OverlayMenuGroup,
   PageKey,
   SpaceId,
   SpaceLayoutMode,
@@ -228,7 +230,13 @@ function InspectorTabOverflowMenu({
   dock,
   onTabChange,
 }: {
-  builtinTabItems: ReadonlyArray<{ id: string; label: string; disabled: boolean; badge: React.ReactNode }>;
+  builtinTabItems: ReadonlyArray<{
+    id: string;
+    label: string;
+    disabled: boolean;
+    badge: React.ReactNode;
+    menuBadge?: OverlayMenuBadge;
+  }>;
   pluginTabs: PluginInspectorTab[];
   activeTab: string;
   running: boolean;
@@ -236,67 +244,63 @@ function InspectorTabOverflowMenu({
   dock: 'bottom' | 'right';
   onTabChange: (tab: string) => void;
 }) {
+  const handleOpenMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const groups: OverlayMenuGroup[] = [
+      {
+        label: '内置调试',
+        items: builtinTabItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+          checked: activeTab === item.id,
+          disabled: item.disabled,
+          ...(item.menuBadge ? { badge: item.menuBadge } : {}),
+        })),
+      },
+    ];
+    if (pluginTabs.length > 0) {
+      groups.push({
+        label: '插件伴随',
+        items: pluginTabs.map((tab) => {
+          const value = getPluginTabValue(tab);
+          return {
+            id: value,
+            label: tab.title,
+            checked: activeTab === value,
+            disabled: tab.requiresRunning !== false && !running,
+            plugin: { pluginId: tab.pluginId, icon: tab.icon },
+          };
+        }),
+      });
+    }
+    void hostEnvApi
+      .openOverlay<string>({
+        kind: 'menu',
+        anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+        align: 'end',
+        side: 'bottom',
+        groups,
+      })
+      .then((picked) => {
+        if (picked) onTabChange(picked);
+      })
+      .catch((err) => {
+        console.warn('[inspector] open overflow menu failed:', err instanceof Error ? err.message : String(err));
+      });
+  };
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <IconButton
-            size="icon-xs"
-            variant={tabsOverflowing || dock === 'right' ? 'secondary' : 'ghost'}
-            data-slot="inspector-tab-overflow-trigger"
-            data-overflow={tabsOverflowing ? 'true' : 'false'}
-            aria-label="全部工作台面板"
-            title="切换全部工作台面板"
-          />
-        }
-      >
-        <Icon name="ChevronDown" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" data-inspector-overflow-menu="" className="min-w-44">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>内置调试</DropdownMenuLabel>
-          {builtinTabItems.map((item) => (
-            <DropdownMenuItem
-              key={item.id}
-              disabled={item.disabled}
-              onClick={() => onTabChange(item.id)}
-              className="justify-between gap-2"
-            >
-              <span className="flex min-w-0 items-center gap-1.5 truncate">
-                <span className="truncate">{item.label}</span>
-                {item.badge}
-              </span>
-              {activeTab === item.id && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-        {pluginTabs.length > 0 && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>插件伴随</DropdownMenuLabel>
-              {pluginTabs.map((tab) => {
-                const value = getPluginTabValue(tab);
-                return (
-                  <DropdownMenuItem
-                    key={value}
-                    disabled={tab.requiresRunning !== false && !running}
-                    onClick={() => onTabChange(value)}
-                    className="justify-between gap-2"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5 truncate">
-                      <PluginBrandGlyph pluginId={tab.pluginId} icon={tab.icon} size={15} />
-                      <span className="truncate">{tab.title}</span>
-                    </span>
-                    {activeTab === value && <Icon name="Check" className="size-3.5 shrink-0 text-accent-text" />}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuGroup>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <IconButton
+      size="icon-xs"
+      variant={tabsOverflowing || dock === 'right' ? 'secondary' : 'ghost'}
+      data-slot="inspector-tab-overflow-trigger"
+      data-overflow={tabsOverflowing ? 'true' : 'false'}
+      aria-label="全部工作台面板"
+      aria-haspopup="menu"
+      title="切换全部工作台面板"
+      onClick={handleOpenMenu}
+    >
+      <Icon name="ChevronDown" />
+    </IconButton>
   );
 }
 
@@ -347,11 +351,22 @@ function buildBuiltinTabItems(opts: {
   networkCount: number;
   netRulesCount: number;
   cookiesCount: number;
-}) {
+}): Array<{
+  id: string;
+  label: string;
+  disabled: boolean;
+  badge: React.ReactNode;
+  menuBadge?: OverlayMenuBadge;
+}> {
   const { running, errorCount, networkErrorCount, networkCount, netRulesCount, cookiesCount } = opts;
   return [
-    { id: 'events', label: 'Agent 轨迹', disabled: false, badge: null as React.ReactNode },
-    { id: 'snapshot', label: '快照', disabled: !running, badge: null },
+    {
+      id: 'events',
+      label: 'Agent 轨迹',
+      disabled: false,
+      badge: null,
+    },
+    { id: 'snapshot', label: '快照', disabled: !running, badge: null, menuBadge: undefined },
     {
       id: 'console',
       label: '控制台',
@@ -367,6 +382,7 @@ function buildBuiltinTabItems(opts: {
             {errorCount}
           </Badge>
         ) : null,
+      menuBadge: errorCount > 0 ? { text: String(errorCount), tone: 'danger', dot: true } : undefined,
     },
     {
       id: 'network',
@@ -387,6 +403,12 @@ function buildBuiltinTabItems(opts: {
             {networkCount}
           </Badge>
         ) : null,
+      menuBadge:
+        networkErrorCount > 0
+          ? { text: String(networkErrorCount), tone: 'danger' }
+          : networkCount > 0
+            ? { text: String(networkCount), tone: 'neutral' }
+            : undefined,
     },
     {
       id: 'rules',
@@ -398,6 +420,7 @@ function buildBuiltinTabItems(opts: {
             {netRulesCount}
           </Badge>
         ) : null,
+      menuBadge: netRulesCount > 0 ? { text: String(netRulesCount), tone: 'neutral' } : undefined,
     },
     {
       id: 'storage',
@@ -409,6 +432,7 @@ function buildBuiltinTabItems(opts: {
             {cookiesCount}
           </Badge>
         ) : null,
+      menuBadge: cookiesCount > 0 ? { text: String(cookiesCount), tone: 'neutral' } : undefined,
     },
   ];
 }

@@ -40,6 +40,45 @@ export interface NativeMenuItem {
   submenu?: NativeMenuItem[];
 }
 
+/** 顶层菜单项的数字徽标（检查器等处的计数提示）。 */
+export interface OverlayMenuBadge {
+  text: string;
+  tone?: 'neutral' | 'danger';
+  /** 危险徽标前是否加状态圆点（对齐检查器标签页的控制台错误样式）。 */
+  dot?: boolean;
+}
+
+/** `OverlayHost` 顶层菜单项：只传可序列化数据，由 `?surface=overlay` 自己绘制。 */
+export interface OverlayMenuItem {
+  id: string;
+  label: string;
+  checked?: boolean;
+  disabled?: boolean;
+  badge?: OverlayMenuBadge;
+  /** 插件伴随项：声明插件身份以绘制品牌字形（不传 React 节点）。 */
+  plugin?: { pluginId: string; icon?: string };
+}
+
+export interface OverlayMenuGroup {
+  label?: string;
+  items: OverlayMenuItem[];
+}
+
+/**
+ * 主窗浮层菜单：由 `OverlayHost` 画在原生 `WebContentsView` 之上，避免侧栏 / 顶栏 / 检查器里的
+ * DOM 菜单越过边界后被页面视图遮住。选择结果经 `overlay:resolve` 回传选项 id，取消回传 null。
+ */
+export interface OverlayMenuRequest {
+  kind: 'menu';
+  /** 触发元素在窗口内容区内的矩形（CSS px，与主窗渲染层同一坐标系）。 */
+  anchor: { x: number; y: number; width: number; height: number };
+  align?: 'start' | 'end';
+  side?: 'bottom' | 'top';
+  /** 可选固定宽度（px）；缺省按内容自适应并钳制在 176–280px。 */
+  width?: number;
+  groups: OverlayMenuGroup[];
+}
+
 export interface OverlayFormOption {
   value: string;
   label: string;
@@ -186,6 +225,7 @@ export type OverlayRequest =
   | { kind: 'edit-env'; environment: Environment }
   | { kind: 'confirm'; title: string; description: string; confirmLabel?: string; destructive?: boolean }
   | { kind: 'command-bar'; initialQuery?: string }
+  | OverlayMenuRequest
   | PluginApprovalOverlayRequest
   | SecretInputOverlayRequest
   | OverlayFormRequest;

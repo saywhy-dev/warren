@@ -14,16 +14,6 @@ import {
 import { ActionTooltip } from '@/components/action-tooltip';
 import { Icon } from '@/components/icons';
 import { Button, IconButton } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getEnvIdentity } from '@/lib/env-identity';
@@ -140,72 +130,66 @@ function SidebarOrganizeMenu({
   onSortModeChange: (next: SidebarSortMode) => void;
 }) {
   const isCustom = groupMode !== 'group' || sortMode !== 'manual';
+  const handleOpenMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    void hostEnvApi
+      .openOverlay<string>({
+        kind: 'menu',
+        anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+        align: 'end',
+        side: 'bottom',
+        width: 176,
+        groups: [
+          {
+            label: '组织方式',
+            items: [
+              { id: 'group:group', label: '按分组', checked: groupMode === 'group' },
+              { id: 'group:status', label: '按状态', checked: groupMode === 'status' },
+              { id: 'group:flat', label: '不分组（平铺）', checked: groupMode === 'flat' },
+            ],
+          },
+          {
+            label: '排序方式',
+            items: [
+              { id: 'sort:manual', label: '默认顺序', checked: sortMode === 'manual' },
+              { id: 'sort:status', label: '运行中优先', checked: sortMode === 'status' },
+              { id: 'sort:recent', label: '最近活跃', checked: sortMode === 'recent' },
+              { id: 'sort:name', label: '名称 A–Z', checked: sortMode === 'name' },
+            ],
+          },
+        ],
+      })
+      .then((picked) => {
+        if (picked === 'group:group' || picked === 'group:status' || picked === 'group:flat') {
+          onGroupModeChange(picked.slice('group:'.length) as SidebarGroupMode);
+          return;
+        }
+        if (
+          picked === 'sort:manual' ||
+          picked === 'sort:status' ||
+          picked === 'sort:recent' ||
+          picked === 'sort:name'
+        ) {
+          onSortModeChange(picked.slice('sort:'.length) as SidebarSortMode);
+        }
+      })
+      .catch((err) => {
+        console.warn('[sidebar] open organize menu failed:', err instanceof Error ? err.message : String(err));
+      });
+  };
   return (
-    <DropdownMenu>
-      <ActionTooltip
-        label={`组织与排序 · ${GROUP_MODE_LABELS[groupMode]} / ${SORT_MODE_LABELS[sortMode]}`}
-        side="bottom"
+    <ActionTooltip label={`组织与排序 · ${GROUP_MODE_LABELS[groupMode]} / ${SORT_MODE_LABELS[sortMode]}`} side="bottom">
+      <IconButton
+        variant={isCustom ? 'secondary' : 'ghost'}
+        data-slot="sidebar-organize-trigger"
+        aria-label="组织与排序"
+        aria-haspopup="menu"
+        onClick={handleOpenMenu}
+        className={cn(isCustom && 'border-surface-selected-border bg-surface-selected text-foreground')}
       >
-        <DropdownMenuTrigger
-          render={
-            <IconButton
-              variant={isCustom ? 'secondary' : 'ghost'}
-              data-slot="sidebar-organize-trigger"
-              aria-label="组织与排序"
-              className={cn(isCustom && 'border-surface-selected-border bg-surface-selected text-foreground')}
-            />
-          }
-        >
-          <Icon name="Sliders" />
-        </DropdownMenuTrigger>
-      </ActionTooltip>
-      <DropdownMenuContent align="end" className="w-44 min-w-44">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>组织方式</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={groupMode}
-            onValueChange={(value) => {
-              if (value === 'group' || value === 'status' || value === 'flat') onGroupModeChange(value);
-            }}
-          >
-            <DropdownMenuRadioItem value="group" data-slot="sidebar-group-mode-group">
-              按分组
-            </DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="status" data-slot="sidebar-group-mode-status">
-              按状态
-            </DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="flat" data-slot="sidebar-group-mode-flat">
-              不分组（平铺）
-            </DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>排序方式</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={sortMode}
-            onValueChange={(value) => {
-              if (value === 'manual' || value === 'status' || value === 'recent' || value === 'name') {
-                onSortModeChange(value);
-              }
-            }}
-          >
-            <DropdownMenuRadioItem value="manual" data-slot="sidebar-sort-mode-manual">
-              默认顺序
-            </DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="status" data-slot="sidebar-sort-mode-status">
-              运行中优先
-            </DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="recent" data-slot="sidebar-sort-mode-recent">
-              最近活跃
-            </DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="name" data-slot="sidebar-sort-mode-name">
-              名称 A–Z
-            </DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <Icon name="Sliders" />
+      </IconButton>
+    </ActionTooltip>
   );
 }
 

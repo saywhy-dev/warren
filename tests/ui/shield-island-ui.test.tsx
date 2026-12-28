@@ -5,7 +5,8 @@ import { App } from '@/app/App';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { EnvironmentStage } from '@/features/environments/environment-stage';
 import { getNavigationSnapshot, setInspectorDock, setInspectorOpen, setInspectorTab } from '@/state/navigation-store';
-import type { ControlOwner, Environment, SpaceId } from '@shared/types';
+import { refreshSettingsOnly, resetPluginStoreForTests } from '@/state/plugin-store';
+import type { ControlOwner, ControlSummary, Environment, SpaceId } from '@shared/types';
 import { installMockEnvApi } from './setup';
 
 function makeEnv(options: { activeSpaceId?: SpaceId; agentOwner?: ControlOwner } = {}): Environment {
@@ -240,5 +241,104 @@ describe('Wave 3：悬浮灵动岛避让锚点、人工接管轻提示条与检�
       expect(getNavigationSnapshot().inspectorOpen).toBe(true);
       expect(getNavigationSnapshot().inspectorTab).toBe('events');
     });
+  });
+
+  it('Agent 空间且胶囊开启时仅在 awaiting-approval / inactive-warning 显示顶部横幅；我的空间或胶囊关闭时保留', async () => {
+    resetPluginStoreForTests();
+    const mocks = installMockEnvApi();
+    const baseProps = {
+      events: [],
+      snapshotLoading: false,
+      onRefreshSnapshot: vi.fn(),
+      onReadCookies: vi.fn(),
+      consoleEntries: [],
+      networkEntries: [],
+      netRules: [],
+      netHits: [],
+      onNetRuleToggle: vi.fn(),
+      stageRef: createRef<HTMLDivElement>(),
+      onStart: vi.fn(),
+      onStartAndNavigate: vi.fn(),
+      onTabSelect: vi.fn(),
+      onTabClose: vi.fn(),
+      onTabCreate: vi.fn(),
+      onTabReopen: vi.fn(),
+      onNavigate: vi.fn(),
+    };
+    const withSummary = (space: SpaceId, summary: ControlSummary): Environment => ({
+      ...makeEnv({ activeSpaceId: space, agentOwner: summary.writeOwner }),
+      controlSummary: summary,
+    });
+
+    const hiddenStates: ControlSummary[] = [
+      { state: 'acting', writeOwner: 'agent', callerLabel: 'CLI', canAgentRecover: 'auto' },
+      { state: 'locked-standby', writeOwner: 'agent', callerLabel: 'CLI', canAgentRecover: 'auto' },
+      { state: 'waiting-next-step', writeOwner: 'none', inactiveMs: 5_000, canAgentRecover: 'auto' },
+    ];
+    const { rerender } = render(
+      <TooltipProvider>
+        <EnvironmentStage {...baseProps} current={withSummary('agent', hiddenStates[0]!)} />
+      </TooltipProvider>,
+    );
+    for (const summary of hiddenStates) {
+      rerender(
+        <TooltipProvider>
+          <EnvironmentStage {...baseProps} current={withSummary('agent', summary)} />
+        </TooltipProvider>,
+      );
+      expect(document.querySelector('[data-slot="agent-control-bar"]')).toBeNull();
+    }
+
+    // awaiting-approval 与 inactive-warning 在 Agent 空间且胶囊开启时仍保留
+    for (const summary of [
+      {
+        state: 'awaiting-approval',
+        writeOwner: 'none',
+        callerLabel: 'Codex',
+        canAgentRecover: 'needs-approval',
+      } satisfies ControlSummary,
+      {
+        state: 'inactive-warning',
+        writeOwner: 'none',
+        inactiveMs: 320_000,
+        isLongInactive: true,
+        canAgentRecover: 'auto',
+      } satisfies ControlSummary,
+    ]) {
+      rerender(
+        <TooltipProvider>
+          <EnvironmentStage {...baseProps} current={withSummary('agent', summary)} />
+        </TooltipProvider>,
+      );
+      expect(document.querySelector('[data-slot="agent-control-bar"]')?.getAttribute('data-control-state')).toBe(
+        summary.state,
+      );
+    }
+
+    // 我的空间下 acting 仍显示顶部横幅（此时灵动岛不可见）
+    rerender(
+      <TooltipProvider>
+        <EnvironmentStage {...baseProps} current={withSummary('person', hiddenStates[0]!)} />
+      </TooltipProvider>,
+    );
+    expect(document.querySelector('[data-slot="agent-control-bar"]')?.getAttribute('data-control-state')).toBe(
+      'acting',
+    );
+
+    // 关闭 showControlPill 后，Agent 空间下 acting 也必须显示顶部横幅作为控制入口
+    const defaultSettings = await mocks.api.settings();
+    vi.mocked(mocks.api.settings).mockResolvedValueOnce({ ...defaultSettings, showControlPill: false });
+    await act(async () => {
+      await refreshSettingsOnly();
+    });
+    rerender(
+      <TooltipProvider>
+        <EnvironmentStage {...baseProps} current={withSummary('agent', hiddenStates[0]!)} />
+      </TooltipProvider>,
+    );
+    expect(document.querySelector('[data-slot="agent-control-bar"]')?.getAttribute('data-control-state')).toBe(
+      'acting',
+    );
+    resetPluginStoreForTests();
   });
 });

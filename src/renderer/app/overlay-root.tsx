@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CommandBarCard } from '@/app/overlay-command-bar';
 import { FormCard } from '@/app/overlay-form';
+import { OverlayMenuCard } from '@/app/overlay-menu';
 import { ApprovalCard, ConfirmCard, CreateEnvCard, EditEnvCard, SecretInputCard } from '@/app/overlay-dialogs';
 import { Button } from '@/components/ui/button';
 import { hostEnvApi } from '@/lib/host-bridge';
@@ -97,7 +98,8 @@ export function OverlayRoot() {
   }, [dirty, confirmDiscard, forceClose]);
 
   useEffect(() => {
-    if (!request) return;
+    // 顶层菜单自带键盘导航（方向键 / Enter / Esc / Tab），不参与模态焦点陷阱。
+    if (!request || request.kind === 'menu') return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (
@@ -149,6 +151,7 @@ export function OverlayRoot() {
   }, [request, requestClose]);
 
   if (!request) return null;
+  if (request.kind === 'menu') return <OverlayMenuCard key={`menu:${requestEntry.seq}`} request={request} />;
 
   const cardKey = `${requestIdentity(request)}:${requestEntry.seq}`;
 
